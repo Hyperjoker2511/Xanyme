@@ -435,10 +435,22 @@ class MainActivity : ComponentActivity() {
                     val twinBuiltin =
                         loader.builtinTwinOf(row.pkg)
                             ?: continue
-                    if (twinBuiltin in rowPkgs ||
-                        loader.isInstalled(
-                            this@MainActivity, twinBuiltin
-                        )
+                    // Public-build quarantine (reviewer
+                    // P1): a builtin-origin leftover that
+                    // will not load here must never retire
+                    // its repo twin — the twin is the copy
+                    // that can actually play. Only a twin
+                    // target that will load (proof builtin,
+                    // or pack/file/repo origin) owns it.
+                    val twinOrigin = rows.firstOrNull {
+                        it.pkg == twinBuiltin
+                    }?.origin
+                    if ((twinBuiltin in rowPkgs ||
+                            loader.isInstalled(
+                                this@MainActivity, twinBuiltin
+                            )) &&
+                        loader.ourCopyWillLoad(twinOrigin) &&
+                        twinBuiltin in rowPkgs
                     ) {
                         migrate[row.pkg] =
                             "Repo copy replaced by the " +
@@ -481,7 +493,26 @@ class MainActivity : ComponentActivity() {
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(
                 this@MainActivity,
                 originRows.filter { it.pkg.isNotBlank() }
-                    .associate { it.pkg to it.origin }
+                    .groupBy { it.pkg }
+                    .mapValues { (_, pkgRows) ->
+                        // Rows for one package can disagree
+                        // after an origin change; a loadable
+                        // origin (pack/file/repo) wins over
+                        // a stale builtin row, never the
+                        // other way round.
+                        pkgRows.firstOrNull {
+                            it.origin ==
+                                com.xanyme.app.data
+                                    .SourceOrigin.PACK
+                        }?.origin ?: pkgRows.firstOrNull {
+                            it.origin ==
+                                com.xanyme.app.data
+                                    .SourceOrigin.FILE ||
+                                it.origin ==
+                                com.xanyme.app.data
+                                    .SourceOrigin.REPO
+                        }?.origin ?: pkgRows.first().origin
+                    }
             )
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)

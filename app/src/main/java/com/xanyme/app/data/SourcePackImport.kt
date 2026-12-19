@@ -10,6 +10,8 @@ import com.google.gson.JsonParser
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -120,11 +122,17 @@ fun classifyImport(
     else -> ImportState.Older
 }
 
-/** Preview checkboxes: everything ticked except a
- *  downgrade, which is sometimes the fix but never
- *  silent — the viewer ticks it themselves. */
-fun importDefaultChecked(state: ImportState): Boolean =
-    state != ImportState.Older
+/** Preview checkboxes (reviewer P2): New/Update start
+ *  ticked; Same starts unticked (reinstalling the same
+ *  version is a deliberate repair, not a default) and a
+ *  downgrade starts unticked — sometimes the fix, but
+ *  never silent. A damaged pack entry never ticks. */
+fun importDefaultChecked(
+    state: ImportState,
+    damaged: Boolean = false
+): Boolean =
+    !damaged &&
+        (state == ImportState.New || state == ImportState.Update)
 
 /** Zip entry safety: no absolute paths, no parent hops,
  *  no backslash tricks, no empty segments. */
@@ -165,6 +173,29 @@ fun mergePackPkgs(
     newlyInstalledPkgs: List<String>
 ): List<String> =
     (stillInstalledPackPkgs + newlyInstalledPkgs).distinct()
+
+/** Pack-record packages that are still true: only
+ *  packages whose installed row still says origin=pack.
+ *  A stale record (source removed, or updated from a
+ *  repo/built-in since) must never claim — or delete —
+ *  a source the pack no longer owns. */
+fun reconcilePackPkgs(
+    recordPkgs: List<String>,
+    packOriginPkgs: List<String>
+): List<String> =
+    recordPkgs.filter { it in packOriginPkgs }.distinct()
+
+/** Pack version stamped on the record (reviewer P2):
+ *  only a FULL pack install (every entry ticked, every
+ *  one landed) earns the new version. A partial or
+ *  subset install keeps the previous version — or no
+ *  version yet — while its landed sources still record. */
+fun packRecordVersion(
+    fullSuccess: Boolean,
+    priorVersion: String?,
+    previewVersion: String
+): String =
+    if (fullSuccess) previewVersion else priorVersion.orEmpty()
 
 private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 
@@ -308,7 +339,11 @@ object SourcePackImport {
         val installedVersion: String,
         val installedCode: Int,
         val stagedFile: File,
-        val sha256: String
+        val sha256: String,
+        /** Non-blank: this pack entry is damaged and
+         *  will not install; the rest of the pack still
+         *  previews (reviewer P2 partial preview). */
+        val damagedReason: String = ""
     )
 
     /** A verified file, ready for the preview sheet.
@@ -622,12 +657,19 @@ object SourcePackImport {
             val actualFiles = byName.keys.filter {
                 it.startsWith("assets/sources/")
             }.toSet()
-            if (actualFiles != expectedFiles) {
+            if (!expectedFiles.containsAll(actualFiles)) {
+                // A file the index never named is a pack
+                // integrity failure, not one damaged
+                // source: refuse the whole pack.
                 throw IOException("This sources pack is damaged — its sources don't match its index.")
             }
             val items = mutableListOf<ImportItem>()
             for (entry in index.sources) {
-                val zipEntry = byName.getValue("assets/sources/${entry.file}")
+              try {
+                val zipEntry = byName["assets/sources/${entry.file}"]
+                    ?: throw IOException(
+                        "${entry.name} is missing inside this pack."
+                    )
                 val staged = File(stagingDir, entry.file)
                 val written = zip.getInputStream(zipEntry).use { input ->
                     copyCapped(input, staged, MAX_APK_BYTES, entry.name)
@@ -675,6 +717,39 @@ object SourcePackImport {
                     stagedFile = staged,
                     sha256 = entry.sha256
                 )
+              } catch (e: CancellationException) {
+                throw e
+              } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                // One damaged inner APK (reviewer P2):
+                // name it in the preview, unticked and
+                // uninstallable, and let the verified
+                // rest of the pack install. Its staged
+                // bytes are deleted so nothing damaged
+                // can reach the installer.
+                runCatching {
+                    File(stagingDir, entry.file).delete()
+                }
+                val truth = installedTruth(context, db, entry.pkg)
+                items += ImportItem(
+                    name = entry.name,
+                    pkg = entry.pkg,
+                    version = entry.version,
+                    versionCode = entry.versionCode,
+                    language = entry.languages.firstOrNull()
+                        ?: languageFromPackage(entry.pkg),
+                    state = classifyImport(
+                        truth.exists, truth.code, entry.versionCode
+                    ),
+                    installedVersion = truth.version,
+                    installedCode = truth.code,
+                    stagedFile = File(stagingDir, entry.file),
+                    sha256 = entry.sha256,
+                    damagedReason = (t as? IOException)?.message
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "${entry.name} inside this pack is damaged."
+                )
+              }
             }
             return ImportPreview(
                 kind = Kind.Pack,
@@ -732,9 +807,38 @@ object SourcePackImport {
                 "That APK is not a source plugin — it has no source inside it."
             )
         }
+        if (facts.versionCode <= 0L ||
+            facts.versionCode > Int.MAX_VALUE ||
+            facts.versionName.isBlank()
+        ) {
+            throw IOException(
+                "That source file has no believable version, so it can't be installed."
+            )
+        }
         val signers = ExtensionLoader.apkSignerDigests(context, picked)
         if (signers.isEmpty()) {
             throw IOException("That source file is not signed, so it can't be installed.")
+        }
+        // Single-plugin identity (reviewer P1): package
+        // AND signers are the identity. Our package name
+        // under another key is not our source; a signer
+        // change over an installed copy is refused at
+        // preview, not discovered mid-install.
+        if (facts.pkg in ExtensionLoader.BUILTIN_EXTENSION_PACKAGES &&
+            signers != setOf(PACK_SIGNER_SHA256)
+        ) {
+            throw IOException(
+                "This file uses our source's package name but was not signed with our key, so it can't be installed. Use our sources pack."
+            )
+        }
+        val installedSigners =
+            ExtensionLoader.installedSignerDigests(context, facts.pkg)
+        if (installedSigners.isNotEmpty() &&
+            installedSigners != signers
+        ) {
+            throw IOException(
+                "This file is signed with a different key than the installed copy. Uninstall the installed source first if you trust this file."
+            )
         }
         val name = facts.label.takeIf { it.isNotBlank() }
             ?: facts.pkg.substringAfterLast('.')
@@ -780,9 +884,14 @@ object SourcePackImport {
         db: AppDatabase,
         preview: ImportPreview,
         selectedPkgs: Set<String>,
+        shouldStop: () -> Boolean = { false },
         onProgress: suspend (done: Int, total: Int, item: ImportItem) -> Unit
     ): List<ImportResult> = withContext(Dispatchers.IO) {
-        val chosen = preview.items.filter { it.pkg in selectedPkgs }
+        // Damaged pack entries never install, even if a
+        // stale selection somehow names them.
+        val chosen = preview.items.filter {
+            it.pkg in selectedPkgs && it.damagedReason.isBlank()
+        }
         val results = mutableListOf<ImportResult>()
         val origin = if (preview.kind == Kind.Pack) {
             SourceOrigin.PACK
@@ -790,11 +899,25 @@ object SourcePackImport {
             SourceOrigin.FILE
         }
         for ((index, item) in chosen.withIndex()) {
+            // Busy-sheet Stop (reviewer P1): checked
+            // BETWEEN sources, so a stop never leaves a
+            // half-replaced APK; landed sources stand
+            // and the result sheet names the partial.
+            if (shouldStop()) break
+            currentCoroutineContext().ensureActive()
             onProgress(index, chosen.size, item)
             val wasInstalled = ExtensionLoader.isInstalled(context, item.pkg)
             try {
+                val twinPkg = ExtensionLoader.builtinTwinOf(item.pkg)
+                val twinOrigin = if (twinPkg == null) {
+                    null
+                } else {
+                    db.source().all().first()
+                        .firstOrNull { it.pkg == twinPkg }?.origin
+                }
                 val apk = ExtensionLoader.installFromFile(
-                    context, item.pkg, item.stagedFile, origin
+                    context, item.pkg, item.stagedFile, origin,
+                    twinOrigin = twinOrigin
                 )
                 val loaded = ExtensionLoader.loadApk(context, apk)
                 if (loaded.isEmpty()) {
@@ -810,19 +933,34 @@ object SourcePackImport {
                         "Couldn't load this source — no working source inside it."
                     )
                 }
+                // Retire the repo twin BEFORE registering
+                // ours (reviewer P1 id collision): twin
+                // and pack copy share the source id, so
+                // retiring after register found no twin
+                // in the registry, left its verdict/pick
+                // state stranded under our id, and lost
+                // its disabled switch. Retiring first,
+                // keeping the ids our copy carries,
+                // transfers pick/pairings to the same
+                // source and clears only the twin's
+                // verdict, which ours must earn itself.
+                var twinDisabledNames = emptySet<String>()
+                if (ExtensionLoader.isOurExtensionPackage(item.pkg) &&
+                    origin == SourceOrigin.PACK
+                ) {
+                    twinDisabledNames = retireRepoTwins(
+                        context, db, item.pkg,
+                        keepIds = loaded.map { it.id }.toSet()
+                    )
+                }
                 LoadedExtensions.unregister(
                     LoadedExtensions.sourcesOfPkg(item.pkg)
                 )
                 LoadedExtensions.register(loaded, item.pkg)
-                writeRows(db, item, loaded, origin)
-                // One source, one owner: our copy landing
-                // from the pack (or a file) retires the repo
-                // twin of the same source (en.* beside our
-                // all.*) instead of leaving two installed
-                // cards until the next app-start migration.
-                if (ExtensionLoader.isOurExtensionPackage(item.pkg)) {
-                    retireRepoTwins(context, db, item.pkg)
-                }
+                writeRows(
+                    db, item, loaded, origin,
+                    disabledNames = twinDisabledNames
+                )
                 LoadedExtensions.clearLoadError(item.pkg)
                 results += ImportResult(
                     item = item,
@@ -836,7 +974,14 @@ object SourcePackImport {
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                // Error catch (reviewer P1): extension
+                // code can throw LinkageError /
+                // ExceptionInInitializerError, not just
+                // Exception. One broken source is named
+                // and the rest still install; only a
+                // real VM failure escapes.
+                if (t is OutOfMemoryError) throw t
                 Diagnostics.record(
                     db, item.name, item.pkg,
                     if (preview.kind == Kind.Pack) {
@@ -844,12 +989,12 @@ object SourcePackImport {
                     } else {
                         "Source file install"
                     },
-                    e
+                    t
                 )
                 results += ImportResult(
                     item = item,
                     outcome = Outcome.Failed,
-                    reason = e.userReason()
+                    reason = t.userReason()
                 )
             }
         }
@@ -858,18 +1003,52 @@ object SourcePackImport {
                 it.outcome != Outcome.Failed
             }.map { it.item.pkg }
             if (landed.isNotEmpty()) {
+                val prior = db.sourcePacks().recordOnce()
                 val rows = db.source().all().first()
                 val stillPack = rows.filter {
                     it.origin == SourceOrigin.PACK
                 }.map { it.pkg }.distinct()
+                // Full success only earns the new pack
+                // version (reviewer P2): every pack
+                // entry ticked and landed. A subset,
+                // a failure, a damaged entry or a Stop
+                // keeps the prior version (or none).
+                val fullSuccess =
+                    chosen.size == preview.items.size &&
+                        results.size == chosen.size &&
+                        results.none {
+                            it.outcome == Outcome.Failed
+                        }
+                val version = packRecordVersion(
+                    fullSuccess, prior?.version,
+                    preview.packVersion
+                )
                 db.sourcePacks().upsert(
                     SourcePackRecord(
                         id = 1,
-                        version = preview.packVersion,
-                        versionCode = preview.packVersionCode,
-                        installedAt = System.currentTimeMillis(),
-                        sourcePkgs = mergePackPkgs(stillPack, landed)
-                            .joinToString(",")
+                        version = version,
+                        versionCode = if (fullSuccess) {
+                            preview.packVersionCode
+                        } else {
+                            prior?.versionCode ?: 0L
+                        },
+                        installedAt = if (fullSuccess) {
+                            System.currentTimeMillis()
+                        } else {
+                            prior?.installedAt
+                                ?: System.currentTimeMillis()
+                        },
+                        sourcePkgs = mergePackPkgs(
+                            reconcilePackPkgs(
+                                prior?.sourcePkgs
+                                    ?.split(',')
+                                    ?.map { it.trim() }
+                                    ?.filter { it.isNotEmpty() }
+                                    ?: emptyList(),
+                                stillPack
+                            ),
+                            landed
+                        ).joinToString(",")
                     )
                 )
             }
@@ -877,21 +1056,59 @@ object SourcePackImport {
         results
     }
 
-    /** Remove repo twins of our just-installed package:
-     *  APK, registry entry, rows, picks, pairings and
-     *  verdicts — the uninstall routine's shape, core-side. */
+    /** Reconcile the pack record with installed truth
+     *  (reviewer P1 stale record): packages whose row no
+     *  longer says origin=pack leave the record; an
+     *  empty record is cleared. Called after individual
+     *  uninstalls and before Remove pack, so a stale
+     *  record can never claim or delete a source the
+     *  pack no longer owns. */
+    suspend fun reconcilePackRecord(db: AppDatabase) {
+        val record = db.sourcePacks().recordOnce() ?: return
+        val packPkgs = db.source().all().first()
+            .filter { it.origin == SourceOrigin.PACK }
+            .map { it.pkg }.distinct()
+        val kept = reconcilePackPkgs(
+            record.sourcePkgs.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
+            packPkgs
+        )
+        when {
+            kept.isEmpty() -> db.sourcePacks().clear()
+            kept.joinToString(",") != record.sourcePkgs ->
+                db.sourcePacks().upsert(
+                    record.copy(
+                        sourcePkgs = kept.joinToString(",")
+                    )
+                )
+        }
+    }
+
+    /** Remove repo twins of our just-installed package
+     *  BEFORE ours registers: APK, registry entry and
+     *  rows go; id-keyed pick/pairings for [keepIds]
+     *  (the same source under our copy) transfer,
+     *  while the twin's health/verdict for those ids
+     *  clears so ours earns its own. Returns the
+     *  twin's disabled source names so the switch
+     *  survives the ownership change. */
     private suspend fun retireRepoTwins(
         context: Context,
         db: AppDatabase,
-        ourPkg: String
-    ) {
+        ourPkg: String,
+        keepIds: Set<Long>
+    ): Set<String> {
         val rows = db.source().all().first()
         val twinPkgs = rows.map { it.pkg }.distinct().filter {
             it != ourPkg &&
                 ExtensionLoader.builtinTwinOf(it) == ourPkg
         }
+        val disabledNames = mutableSetOf<String>()
         for (twinPkg in twinPkgs) {
             val twinRows = rows.filter { it.pkg == twinPkg }
+            twinRows.filter { !it.enabled }
+                .forEach { disabledNames += it.name.lowercase() }
             val twinLoaded = LoadedExtensions.sourcesOfPkg(twinPkg)
             ExtensionLoader.uninstall(context, twinPkg)
             LoadedExtensions.unregister(twinLoaded)
@@ -900,20 +1117,28 @@ object SourcePackImport {
                 SourceHealth.remove(source.id)
                 SourceTestStore.remove(source.id)
                 db.sourceTests().delete(source.id)
-                db.source().deletePick(source.id.toString())
-                db.sourceShow().deleteAllForSource(source.id)
+                if (source.id !in keepIds) {
+                    db.source().deletePick(source.id.toString())
+                    db.sourceShow().deleteAllForSource(source.id)
+                }
             }
             for (row in twinRows) {
                 db.source().delete(row.id)
-                db.source().deletePick(row.id)
-                row.id.toLongOrNull()?.let { id ->
+                val rowId = row.id.toLongOrNull()
+                if (rowId == null || rowId !in keepIds) {
+                    db.source().deletePick(row.id)
+                    rowId?.let { id ->
+                        db.sourceShow().deleteAllForSource(id)
+                    }
+                }
+                rowId?.let { id ->
                     SourceHealth.remove(id)
                     SourceTestStore.remove(id)
                     db.sourceTests().delete(id)
-                    db.sourceShow().deleteAllForSource(id)
                 }
             }
         }
+        return disabledNames
     }
 
     /** DB rows for one installed extension: existing rows
@@ -924,7 +1149,8 @@ object SourcePackImport {
         db: AppDatabase,
         item: ImportItem,
         loaded: List<AnimeCatalogueSource>,
-        origin: String
+        origin: String,
+        disabledNames: Set<String> = emptySet()
     ) {
         val existing = db.source().all().first()
             .filter { it.pkg == item.pkg }
@@ -949,7 +1175,9 @@ object SourcePackImport {
                     language = source.lang,
                     version = item.version,
                     repoUrl = repoUrl,
-                    enabled = match?.enabled ?: true,
+                    enabled = match?.enabled
+                        ?: (source.name.lowercase()
+                            !in disabledNames),
                     pkg = item.pkg,
                     apkUrl = apkUrl,
                     versionCode = item.versionCode,

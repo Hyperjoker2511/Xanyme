@@ -417,17 +417,25 @@ fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
  */
 fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>): List<SourceInfo> {
     if (installed.isEmpty()) return rows
-    val keys = installed.map { sourceIdentityKey(it.pkg, it.name) }.toSet()
+    // A quarantined builtin leftover in a public build
+    // (reviewer P1) suppresses nothing: its repo twin
+    // card must list and install, or neither copy can
+    // ever load there.
+    val live = installed.filter {
+        !ExtensionLoader.isQuarantinedBuiltin(it.pkg, it.origin)
+    }
+    val keys = live.map { sourceIdentityKey(it.pkg, it.name) }.toSet()
     // Built-in vs repo twin: same normalised name +
     // language under a different package is the same
     // source already installed — never a second card.
-    val nameLang = installed.filter {
+    val nameLang = live.filter {
         // Our copy, however it arrived (bundled built-in
-        // or sources pack, 1.22.43), suppresses the repo
-        // twin card.
-        it.repoUrl == REPO_BUILTIN ||
-            it.origin == SourceOrigin.BUILTIN ||
-            it.origin == SourceOrigin.PACK
+        // in a proof build, or sources pack in any
+        // build), suppresses the repo twin card.
+        it.origin == SourceOrigin.PACK ||
+            (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+                (it.repoUrl == REPO_BUILTIN ||
+                    it.origin == SourceOrigin.BUILTIN))
     }.map {
         it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
             "|" + it.language.lowercase()

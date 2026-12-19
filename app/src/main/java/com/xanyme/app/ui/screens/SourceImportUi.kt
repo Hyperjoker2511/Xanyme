@@ -2,6 +2,9 @@ package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +27,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +46,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.xanyme.app.data.ImportState
 import com.xanyme.app.data.SourcePackImport
 import com.xanyme.app.data.signerShort
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvRowFocus
@@ -213,11 +225,38 @@ fun ImportBrowserDialog(
     isTv: Boolean,
     candidates: List<SourcePackImport.ImportFileCandidate>,
     loading: Boolean,
+    focusEpoch: Int = 0,
     onPick: (SourcePackImport.ImportFileCandidate) -> Unit,
     onSystemPicker: () -> Unit,
     onRefresh: () -> Unit,
     onClose: () -> Unit
 ) {
+    // Focus-steal guard (reviewer P1): the first file
+    // claims focus only on the dialog's first landing,
+    // before any stop has held focus. A Refresh, a
+    // late-arriving list or a new first file never
+    // yanks focus from wherever the viewer drove to.
+    // Returning from the system picker (focusEpoch)
+    // deliberately re-lands on the picker button.
+    var focusSeen by remember { mutableStateOf(false) }
+    var initialClaimed by remember { mutableStateOf(false) }
+    val firstGate = remember { FocusGate() }
+    val systemGate = remember { FocusGate() }
+    LaunchedEffect(loading, candidates.isEmpty()) {
+        if (isTv && !loading && !initialClaimed && !focusSeen) {
+            initialClaimed = true
+            if (candidates.isNotEmpty()) {
+                firstGate.claim(1_500L)
+            } else {
+                systemGate.claim(1_500L)
+            }
+        }
+    }
+    LaunchedEffect(focusEpoch) {
+        if (isTv && focusEpoch > 0) {
+            systemGate.claim(1_500L)
+        }
+    }
     ImportSheet(isTv, onClose) {
         SheetTitle(
             isTv,
@@ -267,11 +306,16 @@ fun ImportBrowserDialog(
                             .background(SurfaceVariantDark)
                             .then(
                                 if (isTv && first) {
-                                    Modifier.tvInitialFocus()
+                                    Modifier.focusGate(firstGate)
                                 } else {
                                     Modifier
                                 }
                             )
+                            .onFocusChanged {
+                                if (it.isFocused || it.hasFocus) {
+                                    focusSeen = true
+                                }
+                            }
                             .clickable { onPick(candidate) }
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -335,12 +379,18 @@ fun ImportBrowserDialog(
                 onClick = onClose,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f).height(46.dp)
+                    .onFocusChanged {
+                        if (it.isFocused) focusSeen = true
+                    }
                     .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.02f)
             ) { Text("Cancel", fontWeight = FontWeight.SemiBold) }
             OutlinedButton(
                 onClick = onRefresh,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f).height(46.dp)
+                    .onFocusChanged {
+                        if (it.isFocused) focusSeen = true
+                    }
                     .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.02f)
             ) { Text("Refresh", fontWeight = FontWeight.SemiBold) }
             Button(
@@ -348,12 +398,15 @@ fun ImportBrowserDialog(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1.3f).height(46.dp)
                     .then(
-                        if (isTv && candidates.isEmpty() && !loading) {
-                            Modifier.tvInitialFocus()
+                        if (isTv) {
+                            Modifier.focusGate(systemGate)
                         } else {
                             Modifier
                         }
                     )
+                    .onFocusChanged {
+                        if (it.isFocused) focusSeen = true
+                    }
                     .tvFocus(
                         isTv, RoundedCornerShape(12.dp),
                         focusedScale = 1.02f,
@@ -372,7 +425,9 @@ fun ImportBrowserDialog(
 }
 
 private fun stateWords(item: SourcePackImport.ImportItem): String =
-    when (item.state) {
+    if (item.damagedReason.isNotBlank()) {
+        "Damaged in pack — won't install"
+    } else when (item.state) {
         ImportState.New -> "New  •  v${item.version}"
         ImportState.Update ->
             if (item.installedVersion.isNotBlank()) {
@@ -403,10 +458,16 @@ fun ImportFlowDialog(
     errorText: String?,
     onToggle: (String) -> Unit,
     onInstall: () -> Unit,
+    onCancelBusy: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val busy = phase == ImportPhase.Reading ||
         phase == ImportPhase.Installing
+    // Busy sheets are dismissable through their own
+    // Cancel/Stop button (reviewer P1): Back/outside
+    // stay guarded so a stray press cannot abandon a
+    // half-finished install, but the viewer is never
+    // trapped with no focusable stop.
     ImportSheet(isTv, onClose, dismissable = !busy) {
         when (phase) {
             ImportPhase.Reading -> {
@@ -427,6 +488,13 @@ fun ImportFlowDialog(
                         modifier = Modifier.padding(start = 12.dp)
                     )
                 }
+                SheetButtons(
+                    isTv = isTv,
+                    primaryLabel = null,
+                    secondaryLabel = "Cancel",
+                    secondaryInitialFocus = true,
+                    onSecondary = onCancelBusy
+                )
             }
             ImportPhase.Installing -> {
                 SheetTitle(
@@ -436,7 +504,7 @@ fun ImportFlowDialog(
                     } else {
                         "Installing source"
                     },
-                    "One source at a time — keep this screen open."
+                    "One source at a time. Stop finishes the current source, then stops."
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -455,15 +523,31 @@ fun ImportFlowDialog(
                         modifier = Modifier.padding(start = 12.dp)
                     )
                 }
+                SheetButtons(
+                    isTv = isTv,
+                    primaryLabel = null,
+                    secondaryLabel = "Stop after this source",
+                    secondaryInitialFocus = true,
+                    onSecondary = onCancelBusy
+                )
             }
             ImportPhase.Error -> {
                 SheetTitle(isTv, "Couldn't add that file")
-                Text(
-                    errorText ?: "That file couldn't be used.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.5.sp,
+                Column(
                     modifier = Modifier.padding(top = 10.dp)
-                )
+                        .heightIn(max = if (isTv) 300.dp else 380.dp)
+                        .verticalScroll(rememberScrollState())
+                        .then(
+                            if (isTv) Modifier.focusable()
+                            else Modifier
+                        )
+                ) {
+                    Text(
+                        errorText ?: "That file couldn't be used.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.5.sp
+                    )
+                }
                 SheetButtons(
                     isTv = isTv,
                     primaryLabel = null,
@@ -482,6 +566,8 @@ fun ImportFlowDialog(
                 SheetTitle(
                     isTv,
                     when {
+                        results.size < selected.size ->
+                            "Stopped — installed ${done.size} of ${selected.size} sources"
                         failed.isEmpty() && done.size == 1 ->
                             "${done.first().item.name} is ready"
                         failed.isEmpty() ->
@@ -492,7 +578,13 @@ fun ImportFlowDialog(
                     "Each source now checks itself in the background — its row shows Working when it passes."
                 )
                 Column(
-                    modifier = Modifier.padding(top = 12.dp),
+                    modifier = Modifier.padding(top = 12.dp)
+                        .heightIn(max = if (isTv) 280.dp else 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .then(
+                            if (isTv) Modifier.focusable()
+                            else Modifier
+                        ),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     for (result in results) {
@@ -543,7 +635,17 @@ fun ImportFlowDialog(
                             ?: "Add source from files"
                     },
                     if (pack) {
-                        "Tick the sources to install. Downgrades start unticked."
+                        val damagedCount = preview?.items
+                            ?.count { it.damagedReason.isNotBlank() }
+                            ?: 0
+                        if (damagedCount > 0) {
+                            "$damagedCount damaged in this pack — " +
+                                "the rest can still install. " +
+                                "Same-version and downgrades start unticked."
+                        } else {
+                            "Tick the sources to install. " +
+                                "Same-version and downgrades start unticked."
+                        }
                     } else {
                         preview?.fileName.orEmpty()
                     }
@@ -564,7 +666,9 @@ fun ImportFlowDialog(
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "Signed by ${signerShort(preview.signerSha256.substringBefore(','))}",
+                            "Signed by " + preview.signerSha256
+                                .split(',').filter { it.isNotBlank() }
+                                .joinToString(", ") { signerShort(it) },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.5.sp,
                             modifier = Modifier.padding(top = 6.dp)
@@ -574,7 +678,12 @@ fun ImportFlowDialog(
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyColumn(
                     modifier = Modifier.heightIn(
-                        max = if (isTv) 300.dp else 360.dp
+                        max = when {
+                            pack && isTv -> 300.dp
+                            pack -> 360.dp
+                            isTv -> 210.dp
+                            else -> 280.dp
+                        }
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -582,9 +691,11 @@ fun ImportFlowDialog(
                         preview?.items.orEmpty(),
                         key = { it.pkg }
                     ) { item ->
-                        val ticked = item.pkg in selected
+                        val damaged = item.damagedReason.isNotBlank()
+                        val ticked = !damaged && item.pkg in selected
                         Row(
                             modifier = Modifier.fillMaxWidth()
+                                .alpha(if (damaged) 0.55f else 1f)
                                 .heightIn(min = if (isTv) 56.dp else 60.dp)
                                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
@@ -597,7 +708,7 @@ fun ImportFlowDialog(
                                 // installed-row lesson); the row
                                 // ring still shows where you are.
                                 .then(
-                                    if (isTv) {
+                                    if (isTv || damaged) {
                                         Modifier
                                     } else {
                                         Modifier.clickable {
@@ -613,7 +724,9 @@ fun ImportFlowDialog(
                         ) {
                             Checkbox(
                                 checked = ticked,
-                                onCheckedChange = { onToggle(item.pkg) },
+                                onCheckedChange = {
+                                    if (!damaged) onToggle(item.pkg)
+                                },
                                 modifier = Modifier.tvFocus(
                                     isTv, RoundedCornerShape(8.dp),
                                     focusedScale = 1f
@@ -650,6 +763,7 @@ fun ImportFlowDialog(
                                             ""
                                         },
                                     color = if (
+                                        damaged ||
                                         item.state == ImportState.Older
                                     ) {
                                         MaterialTheme.colorScheme.error
@@ -658,7 +772,7 @@ fun ImportFlowDialog(
                                             .onSurfaceVariant
                                     },
                                     fontSize = 12.5.sp,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }

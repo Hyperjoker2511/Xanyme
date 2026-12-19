@@ -13,6 +13,8 @@ import com.xanyme.app.data.importDefaultChecked
 import com.xanyme.app.data.isSafeZipEntryName
 import com.xanyme.app.data.languageFromPackage
 import com.xanyme.app.data.mergePackPkgs
+import com.xanyme.app.data.packRecordVersion
+import com.xanyme.app.data.reconcilePackPkgs
 import com.xanyme.app.data.parsePackJson
 import com.xanyme.app.data.signerShort
 import org.junit.Assert.assertEquals
@@ -140,9 +142,14 @@ class SourcePackImportTest {
         assertEquals(ImportState.Update, classifyImport(true, 0, 4))
         assertTrue(importDefaultChecked(ImportState.New))
         assertTrue(importDefaultChecked(ImportState.Update))
-        assertTrue(importDefaultChecked(ImportState.Same))
-        // Downgrade is explicit, never silent.
+        // Same-version reinstall and downgrade are
+        // explicit, never silent (reviewer P2).
+        assertFalse(importDefaultChecked(ImportState.Same))
         assertFalse(importDefaultChecked(ImportState.Older))
+        // A damaged pack entry never ticks.
+        assertFalse(
+            importDefaultChecked(ImportState.New, damaged = true)
+        )
     }
 
     @Test
@@ -203,6 +210,24 @@ class SourcePackImportTest {
         assertEquals(
             listOf("a", "b", "c"),
             mergePackPkgs(listOf("a", "b"), listOf("b", "c"))
+        )
+        // Stale pack record: only still-pack packages stay.
+        assertEquals(
+            listOf("a"),
+            reconcilePackPkgs(listOf("a", "b"), listOf("a", "c"))
+        )
+        // Pack version only on full success.
+        assertEquals(
+            "2026.12.19.2",
+            packRecordVersion(true, "2026.12.19.1", "2026.12.19.2")
+        )
+        assertEquals(
+            "2026.12.19.1",
+            packRecordVersion(false, "2026.12.19.1", "2026.12.19.2")
+        )
+        assertEquals(
+            "",
+            packRecordVersion(false, null, "2026.12.19.2")
         )
     }
 

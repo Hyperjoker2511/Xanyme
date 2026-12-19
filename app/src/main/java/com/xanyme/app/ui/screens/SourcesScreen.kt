@@ -702,6 +702,35 @@ private fun SourcesScreenBody(
     }
     val updatePkgs = installed.mapNotNull { row -> updateRepoFor(row)?.let { row.pkg } }.toSet()
 
+    // Bounded self-tests (reviewer P1): a pack install
+    // lands up to 8 sources; checking them all at once
+    // (each a four-leg network probe) bursts strict
+    // sources and the 2 GB box. Same bound as startup:
+    // 1 at a time on TV, 2 on phone, sequential beyond.
+    suspend fun runSelfTestsBounded(
+        sources: List<eu.kanade.tachiyomi.animesource.AnimeCatalogueSource>,
+        manual: Boolean = false
+    ) {
+        if (sources.isEmpty()) return
+        val gate = kotlinx.coroutines.sync.Semaphore(
+            if (isTv) 1 else 2
+        )
+        coroutineScope {
+            sources.map { src ->
+                async(Dispatchers.IO) {
+                    gate.acquire()
+                    try {
+                        runCatching {
+                            SourceHealth.selfTest(src, db, manual)
+                        }
+                    } finally {
+                        gate.release()
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
     // Heal stranded extensions (next-patch fix, 1.4.0 box
     // proof): an extension installed while the record was
     // only written for a passing check lives in the
@@ -767,7 +796,20 @@ private fun SourcesScreenBody(
                         // match by its repo, a built-in
                         // package with no match as builtin.
                         origin = when {
-                            pkg in packPkgs ->
+                            // Stale-record guard (reviewer
+                            // P1): the record alone never
+                            // makes a stranded source ours;
+                            // its APK must carry the pinned
+                            // pack signer too.
+                            pkg in packPkgs &&
+                                ExtensionLoader
+                                    .installedSignerDigests(
+                                        context, pkg
+                                    ) == setOf(
+                                        com.xanyme.app.data
+                                            .SourcePackImport
+                                            .PACK_SIGNER_SHA256
+                                    ) ->
                                 com.xanyme.app.data.SourceOrigin.PACK
                             cat != null ->
                                 com.xanyme.app.data.SourceOrigin
@@ -780,6 +822,8 @@ private fun SourcesScreenBody(
                     )
                 )
             }
+            com.xanyme.app.data.SourcePackImport
+                .reconcilePackRecord(db)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -899,8 +943,12 @@ private fun SourcesScreenBody(
         // 1.22.40): never update the twin back to life;
         // the built-in owns this source.
         val twinBuiltin = ExtensionLoader.builtinTwinOf(pkg)
+        val twinOrigin = twinBuiltin?.let { twin ->
+            installed.firstOrNull { it.pkg == twin }?.origin
+        }
         if (twinBuiltin != null &&
-            installed.any { it.pkg == twinBuiltin }
+            installed.any { it.pkg == twinBuiltin } &&
+            ExtensionLoader.ourCopyWillLoad(twinOrigin)
         ) {
             updateErrors = updateErrors + (pkg to
                 "Replaced by the built-in version — " +
@@ -912,7 +960,10 @@ private fun SourcesScreenBody(
             updateErrors = updateErrors - pkg
             try {
                 val apk = withContext(Dispatchers.IO) {
-                    ExtensionLoader.obtainApk(context, pkg, repo.apkUrl)
+                    ExtensionLoader.obtainApk(
+                        context, pkg, repo.apkUrl,
+                        twinOrigin = twinOrigin
+                    )
                 }
                 val newCode = withContext(Dispatchers.IO) {
                     ExtensionLoader.apkVersionCode(context, apk)
@@ -971,18 +1022,15 @@ private fun SourcesScreenBody(
                         SourceHealth.set(it.id, SourceStatus.Testing)
                     }
                     scope.launch {
-                        coroutineScope {
-                            loaded.map { s ->
-                                async(Dispatchers.IO) {
-                                    SourceHealth.selfTest(s, db)
-                                }
-                            }.awaitAll()
-                        }
+                        runSelfTestsBounded(loaded)
                     }
                 }
-            } catch (e: Exception) {
-                com.xanyme.app.data.Diagnostics.record(db, pkg, pkg, "Source update", e)
-                updateErrors = updateErrors + (pkg to e.userReason())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                com.xanyme.app.data.Diagnostics.record(db, pkg, pkg, "Source update", t)
+                updateErrors = updateErrors + (pkg to t.userReason())
             } finally {
                 updatingPkgs = updatingPkgs - pkg
             }
@@ -1165,11 +1213,30 @@ private fun SourcesScreenBody(
     var tvCandidatesLoading by remember { mutableStateOf(false) }
     var showRemovePack by remember { mutableStateOf(false) }
     var removingPack by remember { mutableStateOf(false) }
+    // Busy-sheet cancel/stop (reviewer P1): Reading can
+    // be cancelled outright; Installing stops between
+    // sources. The generation guard stops a cancelled
+    // prepare that finishes late from resurrecting the
+    // sheet the viewer already closed.
+    var importJob by remember {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
+    var importGeneration by remember { mutableStateOf(0) }
+    var importStopRequested by remember { mutableStateOf(false) }
+    var browserFocusEpoch by remember { mutableStateOf(0) }
+    val removePackGate = remember { FocusGate() }
+    var removePackArmedPressDownTime by remember {
+        mutableStateOf(-1L)
+    }
     // Focus returns to this button when a sheet closes —
     // never nowhere (the Add Repo rule).
     val addFilesGate = remember { FocusGate() }
     var addFilesArmedPressDownTime by remember { mutableStateOf(-1L) }
     fun closeImport() {
+        importGeneration++
+        importJob?.cancel()
+        importJob = null
+        importStopRequested = false
         com.xanyme.app.data.SourcePackImport.cleanup(importPreview)
         importPreview = null
         importPhase = null
@@ -1185,23 +1252,50 @@ private fun SourcesScreenBody(
     ) {
         importPhase = ImportPhase.Reading
         importError = null
-        scope.launch {
+        val generation = ++importGeneration
+        importJob = scope.launch {
             try {
                 val preview = prepare()
+                if (generation != importGeneration) {
+                    // Cancelled while reading: the sheet
+                    // is closed; drop the staging and
+                    // never resurrect it.
+                    com.xanyme.app.data.SourcePackImport
+                        .cleanup(preview)
+                    return@launch
+                }
                 importPreview = preview
                 importSelected = preview.items.filter {
-                    com.xanyme.app.data.importDefaultChecked(it.state)
+                    com.xanyme.app.data.importDefaultChecked(
+                        it.state,
+                        damaged = it.damagedReason.isNotBlank()
+                    )
                 }.map { it.pkg }.toSet()
                 importPhase = ImportPhase.Preview
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                if (generation != importGeneration) {
+                    return@launch
+                }
                 com.xanyme.app.data.Diagnostics.record(
-                    db, "Source file", "", "Add source from files", e
+                    db, "Source file", "", "Add source from files", t
                 )
-                importError = e.userReason()
+                importError = t.userReason()
                 importPhase = ImportPhase.Error
             }
+        }
+    }
+    fun cancelBusyImport() {
+        when (importPhase) {
+            ImportPhase.Reading -> closeImport()
+            ImportPhase.Installing -> {
+                importStopRequested = true
+                importProgress =
+                    "Stopping after this source…"
+            }
+            else -> Unit
         }
     }
     val safPicker = androidx.activity.compose
@@ -1210,9 +1304,12 @@ private fun SourcesScreenBody(
                 .OpenDocument()
         ) { uri ->
             if (uri == null) {
-                // Picker cancelled: back to Manage, focus home.
+                // Picker cancelled: the browser sheet is
+                // still open on TV — re-land focus on its
+                // System picker button (reviewer P1);
+                // on phone, back to Manage, focus home.
                 if (importPhase == ImportPhase.Browser) {
-                    importPhase = ImportPhase.Browser
+                    browserFocusEpoch++
                 } else {
                     closeImport()
                 }
@@ -1317,18 +1414,24 @@ private fun SourcesScreenBody(
         val preview = importPreview ?: return
         if (importSelected.isEmpty()) return
         importPhase = ImportPhase.Installing
+        importStopRequested = false
         importProgress = "Installing…"
-        scope.launch {
+        val generation = ++importGeneration
+        importJob = scope.launch {
             try {
                 val results = com.xanyme.app.data.SourcePackImport
                     .installSelected(
-                        context, db, preview, importSelected
+                        context, db, preview, importSelected,
+                        shouldStop = { importStopRequested }
                     ) { done, total, item ->
                         withContext(Dispatchers.Main) {
                             importProgress =
                                 "Installing ${item.name}… ${done + 1} of $total"
                         }
                     }
+                if (generation != importGeneration) {
+                    return@launch
+                }
                 importResults = results
                 LoadedExtensions.applyEnabledStates(
                     db.source().all().first()
@@ -1342,20 +1445,18 @@ private fun SourcesScreenBody(
                 }
                 if (loaded.isNotEmpty()) {
                     scope.launch {
-                        coroutineScope {
-                            loaded.map { src ->
-                                async(Dispatchers.IO) {
-                                    SourceHealth.selfTest(src, db)
-                                }
-                            }.awaitAll()
-                        }
+                        runSelfTestsBounded(loaded)
                     }
                 }
                 importPhase = ImportPhase.Result
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                importError = e.userReason()
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                if (generation != importGeneration) {
+                    return@launch
+                }
+                importError = t.userReason()
                 importPhase = ImportPhase.Error
             }
         }
@@ -1365,14 +1466,16 @@ private fun SourcesScreenBody(
         removingPack = true
         scope.launch {
             try {
+                // Stale-record guard (reviewer P1): only
+                // rows that still say origin=pack are
+                // removed. A package the record remembers
+                // but a repo/built-in now owns is not the
+                // pack's to delete.
+                com.xanyme.app.data.SourcePackImport
+                    .reconcilePackRecord(db)
                 val rows = db.source().all().first()
-                val recordPkgs = packRecord?.sourcePkgs
-                    ?.split(',')?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }?.toSet()
-                    ?: emptySet()
                 val targets = rows.filter {
-                    it.origin == com.xanyme.app.data.SourceOrigin.PACK ||
-                        it.pkg in recordPkgs
+                    it.origin == com.xanyme.app.data.SourceOrigin.PACK
                 }.distinctBy { it.pkg }
                 // Sequential, one extension at a time, same
                 // removal routine as per-source Uninstall.
@@ -1382,10 +1485,26 @@ private fun SourcesScreenBody(
                     )
                 }
                 db.sourcePacks().clear()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "Sources pack", "", "Remove pack", t
+                )
             } finally {
                 removingPack = false
                 showRemovePack = false
-                if (isTv) addFilesGate.claim(1_000L)
+                if (isTv) {
+                    // The pack row is gone; land on the
+                    // Add source from files door after
+                    // the dialog window has closed, never
+                    // behind it (reviewer P1 focus).
+                    scope.launch {
+                        kotlinx.coroutines.delay(300L)
+                        addFilesGate.claim(1_500L)
+                    }
+                }
             }
         }
     }
@@ -2292,7 +2411,15 @@ private fun SourcesScreenBody(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Our sources pack ${packRecord?.version.orEmpty()}",
+                                if (packRecord?.version
+                                        .isNullOrBlank()
+                                    ) {
+                                        "Our sources pack"
+                                    } else {
+                                        "Our sources pack " +
+                                            packRecord?.version
+                                                .orEmpty()
+                                    },
                                 color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = if (isTv) 14.5.sp else ad.sp(14.5f),
                                 fontWeight = FontWeight.SemiBold,
@@ -2313,10 +2440,58 @@ private fun SourcesScreenBody(
                         )
                     }
                     OutlinedButton(
-                        onClick = { if (!removingPack) showRemovePack = true },
+                        onClick = {
+                            if (!isTv && !removingPack) {
+                                showRemovePack = true
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(if (isTv) 40.dp else ad.dp(40f))
+                            .focusGate(removePackGate)
+                            .then(
+                                if (!isTv) {
+                                    Modifier
+                                } else {
+                                    // Armed-press road (the
+                                    // Add Repo lesson): no
+                                    // half of the opening
+                                    // press reaches the
+                                    // dialog's Cancel.
+                                    Modifier.onPreviewKeyEvent { event ->
+                                        val isCentre = event.key ==
+                                            androidx.compose.ui.input.key.Key.DirectionCenter ||
+                                            event.key == androidx.compose.ui.input.key.Key.Enter ||
+                                            event.key == androidx.compose.ui.input.key.Key.NumPadEnter
+                                        if (!isCentre) {
+                                            false
+                                        } else {
+                                            when (event.type) {
+                                                androidx.compose.ui.input.key.KeyEventType.KeyDown -> {
+                                                    if (event.nativeKeyEvent.repeatCount == 0) {
+                                                        removePackArmedPressDownTime =
+                                                            event.nativeKeyEvent.downTime
+                                                    }
+                                                    true
+                                                }
+                                                androidx.compose.ui.input.key.KeyEventType.KeyUp -> {
+                                                    val armed =
+                                                        removePackArmedPressDownTime
+                                                    removePackArmedPressDownTime = -1L
+                                                    if (armed != -1L &&
+                                                        armed == event.nativeKeyEvent.downTime &&
+                                                        !removingPack
+                                                    ) {
+                                                        showRemovePack = true
+                                                    }
+                                                    true
+                                                }
+                                                else -> true
+                                            }
+                                        }
+                                    }
+                                }
+                            )
                             .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                     ) {
                         Text(
@@ -2499,16 +2674,12 @@ private fun SourcesScreenBody(
                         }
                         if (toTest.isNotEmpty()) {
                             scope.launch {
-                                coroutineScope {
-                                    toTest.map { s ->
-                                        async(Dispatchers.IO) {
-                                            // "Test again" is the
-                                            // viewer's own tap:
-                                            // manual, never gated.
-                                            SourceHealth.selfTest(s, db, manual = true)
-                                        }
-                                    }.awaitAll()
-                                }
+                                // Bounded (reviewer P1),
+                                // manual: the viewer's own
+                                // tap, never gated.
+                                runSelfTestsBounded(
+                                    toTest, manual = true
+                                )
                             }
                         }
                     },
@@ -2783,7 +2954,17 @@ private fun SourcesScreenBody(
                                 installErrors = installErrors - src.id
                                 try {
                                     val apk = withContext(Dispatchers.IO) {
-                                        ExtensionLoader.obtainApk(context, src.pkg, src.apkUrl)
+                                        val twinPkg = ExtensionLoader
+                                            .builtinTwinOf(src.pkg)
+                                        ExtensionLoader.obtainApk(
+                                            context, src.pkg,
+                                            src.apkUrl,
+                                            twinOrigin = twinPkg?.let { twin ->
+                                                installed.firstOrNull {
+                                                    it.pkg == twin
+                                                }?.origin
+                                            }
+                                        )
                                     }
                                     val loaded = withContext(Dispatchers.IO) {
                                         ExtensionLoader.loadApk(context, apk)
@@ -2903,21 +3084,17 @@ private fun SourcesScreenBody(
                                             )
                                         }
                                         scope.launch {
-                                            coroutineScope {
-                                                loaded.map { s ->
-                                                    async(Dispatchers.IO) {
-                                                        SourceHealth
-                                                            .selfTest(s, db)
-                                                    }
-                                                }.awaitAll()
-                                            }
+                                            runSelfTestsBounded(loaded)
                                         }
                                     }
-                                } catch (e: Exception) {
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    if (t is OutOfMemoryError) throw t
                                     com.xanyme.app.data.Diagnostics.record(
-                                        db, src.name, src.id, "Install", e
+                                        db, src.name, src.id, "Install", t
                                     )
-                                    installErrors = installErrors + (src.id to e.userReason())
+                                    installErrors = installErrors + (src.id to t.userReason())
                                 } finally {
                                     installingIds = installingIds - src.id
                                 }
@@ -3175,6 +3352,7 @@ private fun SourcesScreenBody(
             isTv = isTv,
             candidates = tvCandidates,
             loading = tvCandidatesLoading,
+            focusEpoch = browserFocusEpoch,
             onPick = { candidate ->
                 startPrepare {
                     com.xanyme.app.data.SourcePackImport
@@ -3195,13 +3373,19 @@ private fun SourcesScreenBody(
             results = importResults,
             errorText = importError,
             onToggle = { pkg ->
-                importSelected = if (pkg in importSelected) {
-                    importSelected - pkg
-                } else {
-                    importSelected + pkg
+                val damaged = importPreview?.items
+                    ?.firstOrNull { it.pkg == pkg }
+                    ?.damagedReason?.isNotBlank() == true
+                if (!damaged) {
+                    importSelected = if (pkg in importSelected) {
+                        importSelected - pkg
+                    } else {
+                        importSelected + pkg
+                    }
                 }
             },
             onInstall = { doImportInstall() },
+            onCancelBusy = { cancelBusyImport() },
             onClose = { closeImport() }
         )
     }
@@ -3228,14 +3412,37 @@ private fun SourcesScreenBody(
                         fontSize = 15.sp
                     )
                     Button(
-                        onClick = { showRemovePack = false },
+                        onClick = {
+                            if (!removingPack) {
+                                showRemovePack = false
+                                if (isTv) {
+                                    scope.launch {
+                                        kotlinx.coroutines
+                                            .delay(300L)
+                                        removePackGate
+                                            .claim(1_500L)
+                                    }
+                                }
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(50.dp)
                             .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
-                    ) { Text("Cancel", fontSize = 16.sp) }
+                    ) {
+                        Text(
+                            if (removingPack) {
+                                "Removing…"
+                            } else {
+                                "Cancel"
+                            },
+                            fontSize = 16.sp
+                        )
+                    }
                     Button(
-                        onClick = { doRemovePack() },
+                        onClick = {
+                            if (!removingPack) doRemovePack()
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White
@@ -3386,11 +3593,24 @@ internal suspend fun uninstallExtensionEverywhere(
     // written for a pass) has no rows to expand THROUGH, and a
     // row-only expansion would delete its file while leaving
     // every section registered and every verdict in place.
-    val loadedOfPkg = (
+    // Identity by package, never by name alone
+    // (reviewer P1 twin strand): a same-name twin under
+    // another package (repo en.* beside our all.*) must
+    // never be unregistered or have its id-keyed state
+    // deleted when this copy is removed. Name matching
+    // is only the fallback for a row-less/unknown
+    // package, and only for sources whose owner is
+    // unknown.
+    val loadedOfPkg = if (pkg.isNotBlank()) {
+        LoadedExtensions.sourcesOfPkg(pkg)
+    } else {
         rows.flatMap { row ->
-            LoadedExtensions.all().filter { it.name.equals(row.name, ignoreCase = true) }
-        } + if (pkg.isNotBlank()) LoadedExtensions.sourcesOfPkg(pkg) else emptyList()
-        ).distinctBy { it.id }
+            LoadedExtensions.all().filter {
+                it.name.equals(row.name, ignoreCase = true) &&
+                    LoadedExtensions.pkgOf(it.id) == null
+            }
+        }.distinctBy { it.id }
+    }
     if (pkg.isNotBlank()) {
         withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
         LoadedExtensions.clearLoadError(pkg)
@@ -3407,6 +3627,13 @@ internal suspend fun uninstallExtensionEverywhere(
         db.source().delete(row.id)
         db.source().deletePick(row.id)
         row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
+    }
+    // Stale pack record (reviewer P1): an individual
+    // uninstall leaves the record claiming a package
+    // the pack no longer owns — reconcile it away.
+    runCatching {
+        com.xanyme.app.data.SourcePackImport
+            .reconcilePackRecord(db)
     }
 }
 

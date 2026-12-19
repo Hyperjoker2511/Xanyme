@@ -120,6 +120,43 @@ object ExtensionLoader {
     internal fun isOurExtensionPackage(pkg: String?): Boolean =
         pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES
 
+    /** Public-build quarantine test (reviewer P1): a
+     *  builtin-origin (or unknown-origin) copy of one of
+     *  our packages never loads in a public build, while
+     *  the same package the viewer installed from the
+     *  pack, a file or a repo is their own source and
+     *  loads. Twin suppression must use THIS test: a
+     *  quarantined leftover must never also strand its
+     *  repo twin (neither copy loading). */
+    internal fun isQuarantinedBuiltin(
+        pkg: String?,
+        origin: String?
+    ): Boolean =
+        !com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
+            pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES &&
+            origin != SourceOrigin.PACK &&
+            origin != SourceOrigin.FILE &&
+            origin != SourceOrigin.REPO
+
+    /** True when our copy with this origin will actually
+     *  load in this build, so it may own the twin slot. */
+    internal fun ourCopyWillLoad(origin: String?): Boolean =
+        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED ||
+            origin == SourceOrigin.PACK ||
+            origin == SourceOrigin.FILE ||
+            origin == SourceOrigin.REPO
+
+    /** Signing certificates of the installed APK for
+     *  [pkg] (empty when not installed/unreadable). */
+    internal fun installedSignerDigests(
+        context: Context,
+        pkg: String
+    ): Set<String> =
+        apkFileFor(context, pkg)
+            ?.takeIf { it.exists() }
+            ?.let { apkSignerDigests(context, it) }
+            ?: emptySet()
+
     /** The built-in package a repo package twins (same
      *  final segment: en.kickassanime beside our
      *  all.kickassanime — same source id, reviewer P0
@@ -440,7 +477,12 @@ object ExtensionLoader {
      * download, through the same staging, size cap, manifest
      * check and private-storage landing either way.
      */
-    suspend fun obtainApk(context: Context, pkg: String, apkUrl: String): File {
+    suspend fun obtainApk(
+        context: Context,
+        pkg: String,
+        apkUrl: String,
+        twinOrigin: String? = null
+    ): File {
         // Removed built-in (1.22.40): a stale catalogue
         // row can never reinstall it.
         if (pkg in REMOVED_EXTENSION_PACKAGES ||
@@ -460,7 +502,8 @@ object ExtensionLoader {
         if (!apkUrl.startsWith(ASSET_APK_PREFIX)) {
             val twinBuiltin = builtinTwinOf(pkg)
             if (twinBuiltin != null &&
-                isInstalled(context, twinBuiltin)
+                isInstalled(context, twinBuiltin) &&
+                !isQuarantinedBuiltin(twinBuiltin, twinOrigin)
             ) {
                 throw java.io.IOException(
                     "The built-in version of this source " +
@@ -490,7 +533,8 @@ object ExtensionLoader {
         context: Context,
         pkg: String,
         staged: File,
-        origin: String
+        origin: String,
+        twinOrigin: String? = null
     ): File {
         if (pkg in REMOVED_EXTENSION_PACKAGES ||
             isRemovedBuiltinCopy(context, staged, pkg)
@@ -505,9 +549,27 @@ object ExtensionLoader {
         // our installed copy (built-in or pack) does not
         // install beside it. Our own pack packages are
         // the twin target itself, never the twin.
+        // Single-plugin identity (reviewer P1): a file
+        // reusing one of OUR packages must carry our
+        // pinned signer, or it would take the twin slot
+        // and registry ownership of a source it is not.
+        if (origin == SourceOrigin.FILE &&
+            pkg in BUILTIN_EXTENSION_PACKAGES &&
+            apkSignerDigests(context, staged) !=
+            setOf(SourcePackImport.PACK_SIGNER_SHA256)
+        ) {
+            throw java.io.IOException(
+                "This file uses our source's package name " +
+                    "but was not signed with our key, so it " +
+                    "can't be installed. Use our sources pack."
+            )
+        }
         if (origin == SourceOrigin.FILE) {
             val twinBuiltin = builtinTwinOf(pkg)
-            if (twinBuiltin != null && isInstalled(context, twinBuiltin)) {
+            if (twinBuiltin != null &&
+                isInstalled(context, twinBuiltin) &&
+                !isQuarantinedBuiltin(twinBuiltin, twinOrigin)
+            ) {
                 throw java.io.IOException(
                     "Our version of this source is already " +
                         "installed, so this file copy is not installed."
@@ -787,18 +849,33 @@ object ExtensionLoader {
                 )
                 return@mapNotNull null
             }
+            // Public-build quarantine FIRST (reviewer
+            // P1): a quarantined builtin leftover must
+            // not suppress its repo twin below, or
+            // neither copy loads in a public build.
+            // Only origin=builtin (or unknown origin) is
+            // quarantined; pack/file/repo copies the
+            // viewer chose load in any build.
+            if (isQuarantinedBuiltin(pkg, originsByPkg[pkg])) {
+                LoadedExtensions.recordLoadError(
+                    pkg,
+                    "Built-in source not included in this build",
+                    "Private built-in quarantined in public build."
+                )
+                return@mapNotNull null
+            }
             // Repo-twin suppression (reviewer P0): when
-            // our built-in copy is installed, the repo
-            // twin (same source id, e.g. Yuzono
-            // KickAssAnime beside ours) does not load —
-            // one source, one owner. Without the
-            // built-in installed the twin loads as
-            // before. The upgrade migration removes the
-            // twin's row/APK; this guard covers a
-            // migration that could not run.
+            // our copy is installed AND will load, the
+            // repo twin (same source id) does not load.
+            // A quarantined/removed our-copy leaves the
+            // twin free to load as the one owner.
             val twinBuiltin = builtinTwinOf(pkg)
             if (twinBuiltin != null &&
-                twinBuiltin in presentPkgs
+                twinBuiltin in presentPkgs &&
+                !isQuarantinedBuiltin(
+                    twinBuiltin, originsByPkg[twinBuiltin]
+                ) &&
+                !isRemovedBuiltinCopy(context, null, twinBuiltin)
             ) {
                 LoadedExtensions.recordLoadError(
                     pkg,
@@ -808,30 +885,6 @@ object ExtensionLoader {
                         "does not load. Uninstalling the " +
                         "built-in lets the repo copy be " +
                         "installed again."
-                )
-                return@mapNotNull null
-            }
-            // Public-build quarantine (1.22.34, origin-aware
-            // 1.22.43): private built-ins installed under a
-            // proof build must NOT load after upgrading to
-            // a public build. Only origin=builtin (or an
-            // unknown-origin leftover with no row) is
-            // quarantined — the same package installed by
-            // the viewer from our sources pack or a single
-            // file is their own chosen source and loads in
-            // any build, exactly like a repo source. The
-            // file stays on disk; it simply never runs here.
-            if (!com.xanyme.app.BuildConfig
-                    .BUILTIN_SOURCES_INCLUDED &&
-                pkg in BUILTIN_EXTENSION_PACKAGES &&
-                originsByPkg[pkg] != SourceOrigin.PACK &&
-                originsByPkg[pkg] != SourceOrigin.FILE &&
-                originsByPkg[pkg] != SourceOrigin.REPO
-            ) {
-                LoadedExtensions.recordLoadError(
-                    pkg,
-                    "Built-in source not included in this build",
-                    "Private built-in quarantined in public build."
                 )
                 return@mapNotNull null
             }

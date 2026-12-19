@@ -468,11 +468,24 @@ fun InstalledSourcesScreen(
                             // timeout (SourceSelfTest) — "Check
                             // all" ends when the slowest source
                             // ends, not after all of them in a row.
+                            // Bounded (reviewer P1): 1 at a
+                            // time on TV, 2 on phone — a
+                            // full parallel sweep bursts
+                            // strict sources and the box.
+                            val gate = kotlinx.coroutines.sync
+                                .Semaphore(if (isTv) 1 else 2)
                             coroutineScope {
                                 LoadedExtensions.all().map { source ->
                                     async(Dispatchers.IO) {
-                                        // "Check all" is the viewer's tap: manual.
-                                        SourceHealth.selfTest(source, db, manual = true)
+                                        gate.acquire()
+                                        try {
+                                            // "Check all" is the viewer's tap: manual.
+                                            runCatching {
+                                                SourceHealth.selfTest(source, db, manual = true)
+                                            }
+                                        } finally {
+                                            gate.release()
+                                        }
                                     }
                                 }.awaitAll()
                             }
