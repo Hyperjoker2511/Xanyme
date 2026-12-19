@@ -165,7 +165,8 @@ internal val BUILTIN_PACKAGES = setOf(
     "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
     "eu.kanade.tachiyomi.animeextension.all.toonplay",
     "eu.kanade.tachiyomi.animeextension.all.animex",
-    "eu.kanade.tachiyomi.animeextension.all.miruro"
+    "eu.kanade.tachiyomi.animeextension.all.miruro",
+    "eu.kanade.tachiyomi.animeextension.all.desidubanime"
 )
 
 /** Our-source test for an installed row: built-in repo, or a

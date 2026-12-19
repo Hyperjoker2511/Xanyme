@@ -60,7 +60,8 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.watchanimeworld",
         "eu.kanade.tachiyomi.animeextension.all.toonplay",
         "eu.kanade.tachiyomi.animeextension.all.animex",
-        "eu.kanade.tachiyomi.animeextension.all.miruro"
+        "eu.kanade.tachiyomi.animeextension.all.miruro",
+        "eu.kanade.tachiyomi.animeextension.all.desidubanime"
     )
 
 
