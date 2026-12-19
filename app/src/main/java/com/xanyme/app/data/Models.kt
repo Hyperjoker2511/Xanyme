@@ -225,6 +225,15 @@ data class VideoLink(
     val siblingVariants: List<Pair<String, String>> = emptyList(),
     // Plain server label for external playlist entries
     // ("Soft sub · VidStreaming · Audio Japanese · Subs English").
-    val serverLabel: String = ""
+    val serverLabel: String = "",
+    // Subtitle files borrowed from a sibling server of
+    // the same episode (1.22.41): a dub server whose own
+    // subtitleTracks are empty (AniDB eng) carries the
+    // sub/Japanese server's files so the dub offers the
+    // same subtitle languages as the sub. Blank = the
+    // files are this server's own. Borrowed files never
+    // prove this server is Soft sub, and the Quality /
+    // Subtitles panels label them honestly.
+    val borrowedSubtitlesFrom: String = ""
 )
 

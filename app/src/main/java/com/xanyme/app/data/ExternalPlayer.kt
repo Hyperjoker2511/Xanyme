@@ -464,6 +464,36 @@ object ExternalPlayer {
             }
             // Prove the exact road the player will use.
             val kind = preflightThroughProxy(proxyUrl)
+            if (kind == null &&
+                (serverLinks.size > 1 ||
+                    link.subtitleUrls.size > 1 ||
+                    link.siblingVariants.isNotEmpty())
+            ) {
+                // Universal shape fallback (1.22.41): the
+                // full shape (every server in a playlist,
+                // every subtitle language as a rendition,
+                // sibling qualities) failed its check —
+                // the KickAssAnime master-only shape
+                // bounced in VLC while AniDB's simpler
+                // shape played. Retry ONCE with the
+                // simplest honest shape: chosen server
+                // only, chosen subtitle only, audio kept.
+                // Only if that also fails does the plain
+                // blocked message below speak.
+                ExternalStreamProxy.stop()
+                return prepareStreamIntent(
+                    context,
+                    link.copy(
+                        subtitleUrls = remoteSubs,
+                        siblingVariants = emptyList()
+                    ),
+                    title, resumeMs, preferredSubLang,
+                    targetPackage = targetPackage,
+                    durationMs = durationMs,
+                    preferredAudioLang = preferredAudioLang,
+                    serverLinks = emptyList()
+                )
+            }
             if (kind == null ||
                 kind == ExternalStreamProxy.SniffKind.DASH
             ) {
@@ -836,6 +866,42 @@ object ExternalPlayer {
                                 }
                             }
                         }
+                        // Subtitle rendition leg (1.22.41):
+                        // a dead subtitle rendition in a
+                        // master-only shape can bounce VLC
+                        // before the picture — prove its
+                        // playlist + first segment too, so
+                        // the simpler-shape fallback above
+                        // gets its chance instead.
+                        val subUrl = hlsSubtitleRenditionUrl(
+                            masterText, proxyUrl
+                        )
+                        if (subUrl != null) {
+                            val sub = fetch(
+                                subUrl, MAX_PLAYLIST_HEAD, null
+                            ) ?: return@withContext null
+                            if (ExternalStreamProxy.sniffKind(
+                                    sub.contentType, sub.body
+                                ) !=
+                                ExternalStreamProxy.SniffKind.HLS
+                            ) {
+                                return@withContext null
+                            }
+                            val subSeg = firstHlsSegmentUrl(
+                                String(sub.body, Charsets.UTF_8),
+                                subUrl
+                            )
+                            if (subSeg != null) {
+                                val seg = fetch(
+                                    subSeg, 2048, "bytes=0-1023"
+                                )
+                                if (seg == null ||
+                                    !isMediaHead(seg)
+                                ) {
+                                    return@withContext null
+                                }
+                            }
+                        }
                         val variantUrl = bestHlsVariantUrl(
                             masterText, proxyUrl
                         )
@@ -993,6 +1059,29 @@ object ExternalPlayer {
                 line.contains("TYPE=AUDIO")
             ) {
                 val uri = Regex("""URI="([^"]+)"""")
+                    .find(line)?.groupValues?.get(1)
+                if (uri != null) {
+                    return ExternalStreamProxy.resolve(
+                        playlistUrl, uri
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    /** First subtitle rendition playlist URI
+     *  (EXT-X-MEDIA TYPE=SUBTITLES), resolved. Pure. */
+    internal fun hlsSubtitleRenditionUrl(
+        playlistText: String,
+        playlistUrl: String
+    ): String? {
+        for (raw in playlistText.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("#EXT-X-MEDIA") &&
+                line.contains("TYPE=SUBTITLES")
+            ) {
+                val uri = Regex("""URI="([^"]+)""")
                     .find(line)?.groupValues?.get(1)
                 if (uri != null) {
                     return ExternalStreamProxy.resolve(

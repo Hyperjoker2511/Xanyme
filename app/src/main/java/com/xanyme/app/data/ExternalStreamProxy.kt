@@ -309,6 +309,14 @@ object ExternalStreamProxy {
         server?.diagnostics()
             ?: "proxyRequests=0 lastStatus=0 lastKind=none"
 
+    /** Media segments actually served (preflight counts
+     *  too — callers snapshot a baseline at launch). A
+     *  return with no new segment is a bounce, however
+     *  long the other player's loading screen sat. */
+    @Synchronized
+    fun segmentRequestCount(): Int =
+        server?.segmentRequests() ?: 0
+
     private fun stopLocked() {
         server?.let { runCatching { it.stop() } }
         server = null
@@ -911,6 +919,69 @@ object ExternalStreamProxy {
             ).trim() + "\n"
     }
 
+    /**
+     * Start offset for a MEDIA playlist (1.22.41): the
+     * exact place rides inside the playlist itself
+     * (EXT-X-START), not only in the intent extra —
+     * VLC opening a servers playlist, and HLS players
+     * generally, ignore the position extra for playlist
+     * items and started from zero mid-episode. Master
+     * playlists pass untouched (each variant/media
+     * playlist the proxy rewrites carries its own).
+     * Any upstream EXT-X-START is replaced: the
+     * viewer's place outranks the hoster's.
+     * Pure, contract-tested.
+     */
+    internal fun withStartOffset(
+        text: String,
+        resumeMs: Long
+    ): String {
+        if (resumeMs <= 0L) return text
+        val isMedia = text.contains("#EXTINF") &&
+            !text.contains("#EXT-X-STREAM-INF")
+        if (!isMedia) return text
+        val offset = "#EXT-X-START:TIME-OFFSET=" +
+            "%.3f".format(
+                java.util.Locale.US, resumeMs / 1000.0
+            ) + ",PRECISE=YES"
+        val lines = text.lineSequence()
+            .map { it.trimEnd('\r') }
+            .filter { !it.startsWith("#EXT-X-START") }
+            .toList()
+        val out = mutableListOf<String>()
+        var inserted = false
+        for (line in lines) {
+            out += line
+            if (!inserted &&
+                (line.startsWith("#EXTM3U") ||
+                    line.startsWith("#EXT-X-VERSION") ||
+                    line.startsWith("#EXT-X-TARGETDURATION") ||
+                    line.startsWith("#EXT-X-PLAYLIST-TYPE"))
+            ) {
+                // After the last header line seen so far;
+                // simplest correct spot is right before
+                // the first segment tag, handled below if
+                // no header matched.
+                if (line.startsWith("#EXT-X-PLAYLIST-TYPE") ||
+                    lines.none {
+                        it.startsWith("#EXT-X-PLAYLIST-TYPE")
+                    }
+                ) {
+                    out += offset
+                    inserted = true
+                }
+            }
+        }
+        if (!inserted) {
+            val idx = out.indexOfFirst {
+                it.startsWith("#EXTINF")
+            }
+            if (idx >= 0) out.add(idx, offset)
+        }
+        return out.joinToString("\n") +
+            if (text.endsWith("\n")) "\n" else ""
+    }
+
     internal fun rewritePlaylist(
         text: String,
         playlistUrl: String,
@@ -922,6 +993,7 @@ object ExternalStreamProxy {
         extraSubs: List<Pair<String, String>> = emptyList(),
         proxyForTrack: ((String) -> String)? = null,
         proxyForSubTrack: ((String) -> String)? = null,
+        resumeMs: Long = 0L,
         proxyFor: (String) -> String
     ): String {
         val uriAttr = Regex("""URI="([^"]+)"""")
@@ -1391,7 +1463,7 @@ object ExternalStreamProxy {
                 }
             }
         }
-        return ensureVodEndlist(out)
+        return withStartOffset(ensureVodEndlist(out), resumeMs)
     }
 
     /**
@@ -1544,11 +1616,15 @@ object ExternalStreamProxy {
         // Sanitized diagnostics (request count, last
         // status/kind) — no URLs/tokens/headers ever.
         private val requestCount = AtomicInteger(0)
+        private val segmentCount = AtomicInteger(0)
         private val lastStatus = AtomicInteger(0)
+
+        fun segmentRequests(): Int = segmentCount.get()
         @Volatile private var lastKind: String = "none"
 
         fun diagnostics(): String =
             "proxyRequests=${requestCount.get()} " +
+                "segmentRequests=${segmentCount.get()} " +
                 "lastStatus=${lastStatus.get()} " +
                 "lastKind=$lastKind " +
                 "audioRenditions=${extraAudio.size} " +
@@ -1647,11 +1723,26 @@ object ExternalStreamProxy {
                 )
             }
             lastStatus.set(response.status.requestStatus)
+            if (lastKind == "segment" &&
+                response.status.requestStatus in setOf(200, 206)
+            ) {
+                segmentCount.incrementAndGet()
+            }
             return response
         }
 
         fun serversUrl(): String =
             "http://127.0.0.1:$listeningPort/pl/$token/servers.m3u"
+
+        private fun startOffsetLine(): String =
+            if (resumeMs > 0L) {
+                "#EXT-X-START:TIME-OFFSET=" +
+                    "%.3f".format(
+                        java.util.Locale.US, resumeMs / 1000.0
+                    ) + ",PRECISE=YES\n"
+            } else {
+                ""
+            }
 
         private fun trackDurationSec(): Long =
             if (durationMs > 0) (durationMs / 1000).coerceAtLeast(1) else 3600L
@@ -1676,7 +1767,10 @@ object ExternalStreamProxy {
                         if (resumeMs > 0) {
                             append(
                                 "#EXTVLCOPT:start-time=" +
-                                    (resumeMs / 1000) + "\n"
+                                    "%.3f".format(
+                                        java.util.Locale.US,
+                                        resumeMs / 1000.0
+                                    ) + "\n"
                             )
                         }
                         append(proxyUrl(l.url, "master.m3u8"))
@@ -1705,6 +1799,7 @@ object ExternalStreamProxy {
                     val body = "#EXTM3U\n" +
                         "#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
                         "#EXT-X-PLAYLIST-TYPE:VOD\n" +
+                        startOffsetLine() +
                         "#EXTINF:${trackDurationSec()}.000,\n" +
                         "subtitle.vtt\n#EXT-X-ENDLIST\n"
                     val bytes = body.toByteArray(Charsets.UTF_8)
@@ -1889,6 +1984,7 @@ object ExternalStreamProxy {
                 val body = "#EXTM3U\n#EXT-X-VERSION:3\n" +
                     "#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
                     "#EXT-X-PLAYLIST-TYPE:VOD\n" +
+                    startOffsetLine() +
                     "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target, "subseg.vtt") +
                     "\n#EXT-X-ENDLIST\n"
@@ -1950,7 +2046,8 @@ object ExternalStreamProxy {
                 !isPlaylistUrl(target)
             ) {
                 val body = "#EXTM3U\n#EXT-X-TARGETDURATION:${trackDurationSec()}\n" +
-                    "#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:${trackDurationSec()}.000,\n" +
+                    "#EXT-X-PLAYLIST-TYPE:VOD\n" + startOffsetLine() +
+                    "#EXTINF:${trackDurationSec()}.000,\n" +
                     proxyUrl(target) + "\n#EXT-X-ENDLIST\n"
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 return newFixedLengthResponse(
@@ -2260,7 +2357,8 @@ object ExternalStreamProxy {
                         proxyForTrack = { proxyUrl(it, "track.m3u8") },
                         proxyForSubTrack = {
                             proxyUrl(it, "subtrack.m3u8")
-                        }
+                        },
+                        resumeMs = resumeMs
                     ) { proxyUrl(it) }
                     val bytes = rewritten.toByteArray(Charsets.UTF_8)
                     cachePlaylist(target, bytes, session.uri.substringAfterLast('/'))
