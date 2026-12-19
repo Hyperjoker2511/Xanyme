@@ -222,6 +222,9 @@ data class VideoLink(
     // Same-server quality variants (label to url), for the
     // external player's synthetic master: VLC gets every
     // quality, not only the one row that was playing.
-    val siblingVariants: List<Pair<String, String>> = emptyList()
+    val siblingVariants: List<Pair<String, String>> = emptyList(),
+    // Plain server label for external playlist entries
+    // ("Soft sub · VidStreaming · Audio Japanese · Subs English").
+    val serverLabel: String = ""
 )
 

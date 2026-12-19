@@ -8615,6 +8615,43 @@ private fun PlayerCore(
                         // language rides so the proxied
                         // master promotes that audio
                         // rendition to DEFAULT.
+                        serverLinks = run {
+                            // Every server once, chosen first,
+                            // labelled Sub/Dub + languages for
+                            // the VLC playlist (1.22.38).
+                            val seen = mutableSetOf<String>()
+                            val ordered = listOf(link) +
+                                videos.filter { it.url != link.url }
+                            ordered.mapNotNull { l ->
+                                val type = effectiveTypeForLink(l)
+                                val key = type + "|" +
+                                    videoLinkServerName(l, type)
+                                        .lowercase() + "|" +
+                                    (titleLanguageOf(l) ?: "")
+                                if (!seen.add(key)) {
+                                    null
+                                } else {
+                                    val audio = l.audioUrls
+                                        .map { it.first }
+                                        .distinct()
+                                        .joinToString("/")
+                                    val subs = l.subtitleUrls
+                                        .map { it.first }
+                                        .distinct()
+                                        .joinToString("/")
+                                    l.copy(
+                                        serverLabel =
+                                            videoLinkLabel(l, type) +
+                                                (if (audio.isNotBlank())
+                                                    " · Audio $audio"
+                                                else "") +
+                                                (if (subs.isNotBlank())
+                                                    " · Subs $subs"
+                                                else "")
+                                    )
+                                }
+                            }.take(12)
+                        },
                         preferredAudioLang =
                             if (effectiveTypeForLink(link) ==
                                 "dub"

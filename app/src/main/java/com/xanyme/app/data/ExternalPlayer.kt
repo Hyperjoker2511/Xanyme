@@ -346,7 +346,8 @@ object ExternalPlayer {
         preferredSubLang: String,
         targetPackage: String? = null,
         durationMs: Long = 0L,
-        preferredAudioLang: String = ""
+        preferredAudioLang: String = "",
+        serverLinks: List<VideoLink> = emptyList()
     ): Launch {
         val url = link.url.trim()
         if (!url.startsWith("http://", ignoreCase = true) &&
@@ -402,7 +403,9 @@ object ExternalPlayer {
             val proxyUrl = withContext(Dispatchers.IO) {
                 ExternalStreamProxy.start(
                     link, isHlsStream(link),
-                    preferredAudioLang
+                    preferredAudioLang,
+                    serverLinks = serverLinks,
+                    durationMs = durationMs
                 )
             }
             if (proxyUrl == null) {
@@ -448,13 +451,22 @@ object ExternalPlayer {
             proxied = true
             if (kind == ExternalStreamProxy.SniffKind.HLS) {
                 mime = "application/x-mpegurl"
+                // Servers-as-playlist (1.22.38, owner):
+                // VLC gets every server as a labelled
+                // playlist entry, chosen first; switching
+                // server happens inside VLC. Preflight
+                // already proved the chosen entry fast.
+                val playlistUrl = if (
+                    targetPackage == VLC_PACKAGE &&
+                    serverLinks.size > 1
+                ) ExternalStreamProxy.serversPlaylistUrl() else null
                 dataUri = Uri.parse(
-                    if (link.audioUrls.isNotEmpty() ||
+                    playlistUrl ?: (if (link.audioUrls.isNotEmpty() ||
                         link.subtitleUrls.isNotEmpty() ||
                         link.siblingVariants.isNotEmpty()
                     ) proxyUrl else ExternalStreamProxy.currentUrl(
                         link.url, "stream.m3u8"
-                    ) ?: proxyUrl
+                    ) ?: proxyUrl)
                 )
             } else {
                 dataUri = Uri.parse(proxyUrl)
