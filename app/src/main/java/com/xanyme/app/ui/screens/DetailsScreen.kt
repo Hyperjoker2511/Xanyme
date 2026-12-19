@@ -1635,9 +1635,9 @@ fun DetailsScreen(
         // item and the top range rail precede the first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
-            val pos = activeChunk.indexOfFirst { it.number == n }
+            val pos = anchoredEps.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 4 + (if (epChunks.size > 1) 2 else 0)
+                val firstRow = 4
                 runCatching { tvListState.animateScrollToItem(firstRow + pos) }
             }
         }
