@@ -610,10 +610,10 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(recent) { r ->
-                        FilterChip(selected = false, onClick = { query = r }, label = { Text(r, fontSize = 15.sp) })
+                        FilterChip(shape = RoundedCornerShape(12.dp), selected = false, onClick = { query = r }, label = { Text(r, fontSize = 15.sp) })
                     }
                     item {
-                        TextButton(onClick = { clearRecents() }) { Text("Clear", color = MaterialTheme.colorScheme.onBackground) }
+                        TextButton(shape = RoundedCornerShape(12.dp), onClick = { clearRecents() }) { Text("Clear", color = MaterialTheme.colorScheme.onBackground) }
                     }
                 }
             }
@@ -625,7 +625,7 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(popular) { p ->
-                        FilterChip(
+                        FilterChip(shape = RoundedCornerShape(12.dp), 
                             selected = false,
                             onClick = { query = p },
                             label = { Text(p, fontSize = 15.sp) },
@@ -640,7 +640,7 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(GENRE_LINKS) { g ->
-                    FilterChip(
+                    FilterChip(shape = RoundedCornerShape(12.dp), 
                         selected = false,
                         onClick = { query = g },
                         label = { Text(g, fontSize = 15.sp) },
@@ -680,7 +680,7 @@ fun SearchScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                TextButton(onClick = { query = "" }) { Text("Browse instead", color = MaterialTheme.colorScheme.onBackground) }
+                TextButton(shape = RoundedCornerShape(12.dp), onClick = { query = "" }) { Text("Browse instead", color = MaterialTheme.colorScheme.onBackground) }
             }
             return@Column
         }

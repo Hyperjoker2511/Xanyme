@@ -139,7 +139,7 @@ fun PairingSearchDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(variants) { v ->
-                            FilterChip(
+                            FilterChip(shape = RoundedCornerShape(12.dp), 
                                 selected = query == v,
                                 onClick = {
                                     query = v
@@ -187,8 +187,8 @@ fun PairingSearchDialog(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.height(52.dp).tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(52.dp).tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Search", fontWeight = FontWeight.Bold) }
                 }
                 Box(
@@ -290,7 +290,7 @@ fun PairingSearchDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary) }
+            TextButton(shape = RoundedCornerShape(12.dp), onClick = onDismiss) { Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary) }
         },
         dismissButton = {}
     )

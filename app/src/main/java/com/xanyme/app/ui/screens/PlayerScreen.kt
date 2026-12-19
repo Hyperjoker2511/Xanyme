@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -4436,11 +4438,11 @@ private fun PlayerErrorView(
             Row(modifier = Modifier.padding(top = 24.dp)) {
                 TextButton(
                     onClick = onBack,
-                    modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                 ) { Text("Back", color = Color.White) }
                 if (onRetry != null) {
                     Spacer(modifier = Modifier.padding(8.dp))
-                    Button(
+                    Button(shape = RoundedCornerShape(12.dp), 
                         onClick = onRetry,
                         // Retry takes first focus when the accent
                         // Sources door isn't the one claiming it
@@ -4458,7 +4460,7 @@ private fun PlayerErrorView(
                                     Modifier
                                 }
                             )
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Retry") }
                 }
                 if (onOpenSources != null && sourceRelated) {
@@ -4471,14 +4473,14 @@ private fun PlayerErrorView(
                         ),
                         modifier = Modifier
                             .tvClaimFocusUntilDelivered(isTvLocal)
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
                 if (onOpenDiagnostics != null) {
                     Spacer(modifier = Modifier.padding(8.dp))
                     OutlinedButton(
                         onClick = onOpenDiagnostics,
-                        modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("See Diagnostics", color = Color.White) }
                 }
             }
@@ -11179,7 +11181,7 @@ private fun PlayerCore(
                 Row(modifier = Modifier.padding(top = 24.dp)) {
                     TextButton(
                         onClick = onBack,
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Back", color = Color.White) }
                     Spacer(modifier = Modifier.padding(8.dp))
                     Button(
@@ -11208,7 +11210,7 @@ private fun PlayerCore(
                                     Modifier
                                 }
                             )
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Retry") }
                     if (showSourceOffer) {
                         Spacer(modifier = Modifier.padding(8.dp))
@@ -11220,13 +11222,13 @@ private fun PlayerCore(
                             ),
                             modifier = Modifier
                                 .tvClaimFocusUntilDelivered(isTv)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
                     OutlinedButton(
                         onClick = onOpenDiagnostics,
-                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("See Diagnostics", color = Color.White) }
                 }
             }
@@ -11484,7 +11486,7 @@ private fun PlayerCore(
                             resumePrompt = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(56.dp)
                             // 1.17.1 (Item 8): retrying claim —
@@ -11492,7 +11494,7 @@ private fun PlayerCore(
                             // player shows; a lost single-shot
                             // race left the remote nowhere.
                             .then(if (isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text("Resume from ${fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                     }
@@ -11502,12 +11504,12 @@ private fun PlayerCore(
                             startAtMs = 0L
                             resumePrompt = null
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
-                        modifier = Modifier.height(56.dp).tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(56.dp).tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f)
                     ) {
                         Text("Start over", fontSize = 18.sp, color = Color.White)
                     }
-                    TextButton(onClick = onBack) {
+                    TextButton(shape = RoundedCornerShape(12.dp), onClick = onBack) {
                         Text("Back", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
                     }
                 }
@@ -11568,10 +11570,10 @@ private fun PlayerCore(
                                         externalTypeStep = 2
                                     }
                                 },
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                                 modifier = Modifier.height(52.dp)
                                     .fillMaxWidth(0.7f)
-                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                             ) {
                                 Text(
                                     subTypeLabel(type) +
@@ -11610,10 +11612,10 @@ private fun PlayerCore(
                                         typeConfirmed = true
                                     )
                                 },
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                                 modifier = Modifier.height(52.dp)
                                     .fillMaxWidth(0.7f)
-                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(28.dp))
+                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                             ) {
                                 Text(
                                     if (lang == "Off") {
@@ -11628,7 +11630,7 @@ private fun PlayerCore(
                             Spacer(modifier = Modifier.height(10.dp))
                         }
                     }
-                    TextButton(onClick = {
+                    TextButton(shape = RoundedCornerShape(12.dp), onClick = {
                         externalTypeOpen = false
                         controlsVisible = true
                     }) {
@@ -13056,7 +13058,7 @@ private fun PlayerCore(
                         containerColor = Color.Black.copy(alpha = 0.65f),
                         contentColor = Color.White
                     ),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 36.dp)
@@ -13200,12 +13202,12 @@ private fun PlayerCore(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(52.dp)
                         .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
                         .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     Text(
                         iv.label,
@@ -13308,7 +13310,7 @@ private fun PlayerCore(
                             controlsTick++
                             scope.launch { seekGate.claim() }
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(52.dp)
                             .focusGate(nextCancelGate)
@@ -13318,7 +13320,7 @@ private fun PlayerCore(
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
                     }
@@ -13335,7 +13337,7 @@ private fun PlayerCore(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(52.dp)
                             .focusGate(nextPlayGate)
@@ -13345,7 +13347,7 @@ private fun PlayerCore(
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "Play now",
@@ -13425,7 +13427,7 @@ private fun ExternalPlayerDialog(
                         MaterialTheme.colorScheme.onPrimary
                 ),
                 shape = androidx.compose.foundation.shape
-                    .RoundedCornerShape(28.dp),
+                    .RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .height(56.dp)
                     .then(
@@ -13438,7 +13440,7 @@ private fun ExternalPlayerDialog(
                     .tvFocus(
                         isTv,
                         androidx.compose.foundation.shape
-                            .RoundedCornerShape(28.dp),
+                            .RoundedCornerShape(12.dp),
                         focusedScale = 1.05f,
                         ringColor =
                             MaterialTheme.colorScheme.onPrimary
@@ -13456,13 +13458,13 @@ private fun ExternalPlayerDialog(
                 OutlinedButton(
                     onClick = onSecondary,
                     shape = androidx.compose.foundation.shape
-                        .RoundedCornerShape(28.dp),
+                        .RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(56.dp)
                         .tvFocus(
                             isTv,
                             androidx.compose.foundation.shape
-                                .RoundedCornerShape(28.dp),
+                                .RoundedCornerShape(12.dp),
                             focusedScale = 1.05f
                         )
                 ) {
@@ -13473,7 +13475,7 @@ private fun ExternalPlayerDialog(
                     )
                 }
             }
-            TextButton(onClick = onBack) {
+            TextButton(shape = RoundedCornerShape(12.dp), onClick = onBack) {
                 Text(
                     "Back",
                     color = MaterialTheme.colorScheme.primary,
@@ -13564,7 +13566,7 @@ private fun ExternalPlayerPickerDialog(
                     OutlinedButton(
                         onClick = { onPick(choice) },
                         shape = androidx.compose.foundation.shape
-                            .RoundedCornerShape(28.dp),
+                            .RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
@@ -13579,7 +13581,7 @@ private fun ExternalPlayerPickerDialog(
                             .tvFocus(
                                 isTv,
                                 androidx.compose.foundation.shape
-                                    .RoundedCornerShape(28.dp),
+                                    .RoundedCornerShape(12.dp),
                                 focusedScale = 1.03f
                             )
                     ) {
@@ -13609,7 +13611,7 @@ private fun ExternalPlayerPickerDialog(
                 modifier = Modifier.tvFocus(
                     isTv,
                     androidx.compose.foundation.shape
-                        .RoundedCornerShape(28.dp),
+                        .RoundedCornerShape(12.dp),
                     focusedScale = 1.05f
                 )
             ) {
@@ -16230,7 +16232,7 @@ private fun TvControlPill(
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
         label = "controlPillFocusScale"
     )
-    val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+    val pillShape = androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
     Row(
         modifier = Modifier
             .padding(horizontal = du(6f))
@@ -16419,7 +16421,7 @@ private fun TvEpisodesPanel(
                         val selected = i == safeRange
                         Box(
                             modifier = Modifier
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(24f)))
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
                                 .background(
                                     when {
                                         chipFocused -> accent
@@ -16432,7 +16434,7 @@ private fun TvEpisodesPanel(
                                         // 1.17.11 (focus visibility).
                                         Modifier.border(
                                             du(2.5f), Color.White,
-                                            androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+                                            androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
                                         )
                                     } else {
                                         Modifier
@@ -17194,7 +17196,7 @@ private fun TvSkipPill(
 ) {
     var focused by remember { mutableStateOf(false) }
     val accent = AccentStore.current.color
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(24f))
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (focused) 1.12f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,

@@ -194,12 +194,12 @@ fun DiagnosticsScreen(
                 // the shipped inline pair.
                 val headerButtons: @Composable () -> Unit = {
                     if (entries.isNotEmpty()) {
-                        OutlinedButton(
+                        OutlinedButton(shape = RoundedCornerShape(12.dp), 
                             onClick = {
                                 scope.launch { db.diagnostics().clear() }
                             },
                             modifier = Modifier.tvFocus(
-                                isTv, RoundedCornerShape(24.dp)
+                                isTv, RoundedCornerShape(12.dp)
                             )
                         ) { Text("Clear all", maxLines = 1, softWrap = false) }
                     }
@@ -212,13 +212,13 @@ fun DiagnosticsScreen(
                             // Light theme; content follows it.
                             contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .then(
                                 if (isTv) Modifier.tvInitialFocus()
                                 else Modifier
                             )
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) { Text("Back") }
                 }
                 if (isTv) {

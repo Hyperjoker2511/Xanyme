@@ -493,35 +493,35 @@ fun QrSignInPanel(
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
+                Button(shape = RoundedCornerShape(12.dp), 
                     onClick = { finishConfirm() },
                     modifier = Modifier.height(52.dp)
                         .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     Text(
                         if (pending is QrConfirm.Backup) "Yes, copy" else "Yes, sign in",
                         fontWeight = FontWeight.Bold
                     )
                 }
-                OutlinedButton(
+                OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         confirm = null
                         status = "Cancelled — nothing was saved."
                     },
                     modifier = Modifier.height(52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp))
+                        .tvFocus(isTv, RoundedCornerShape(12.dp))
                 ) { Text("Cancel") }
             }
         }
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(
+            OutlinedButton(shape = RoundedCornerShape(12.dp), 
                 onClick = { regenerateTick++ },
                 modifier = Modifier.height(52.dp)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) { Text("New QR") }
-            Button(
+            Button(shape = RoundedCornerShape(12.dp), 
                 onClick = onDismiss,
                 modifier = Modifier.height(52.dp)
                     // Initial D-pad focus (and focus return
@@ -529,7 +529,7 @@ fun QrSignInPanel(
                     // focused button the remote could not
                     // scroll this panel at all.
                     .tvInitialFocusIf(isTv && confirm == null)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
             ) { Text("Done", fontWeight = FontWeight.Bold) }
         }
         Spacer(Modifier.height(8.dp))
@@ -932,7 +932,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             )
             if (tracker != QrTracker.MAL) {
             Spacer(Modifier.height(18.dp))
-            Button(
+            Button(shape = RoundedCornerShape(12.dp), 
                 onClick = {
                     // Remember any stale clipboard code so the
                     // return auto-send only fires for the code
@@ -962,7 +962,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             if (aniListFallbackVisible) {
                 // Small fallback only (1.22.16): the copied
                 // code normally sends itself on return.
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { sendCopiedAniListCode(manual = true) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Send copied code to TV") }
@@ -970,7 +970,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             }
             if (tracker != QrTracker.ANILIST) {
             Spacer(Modifier.height(18.dp))
-            Button(
+            Button(shape = RoundedCornerShape(12.dp), 
                 onClick = {
                     val pending = MalAuth.PendingAuth(
                         verifier = malChallenge, state = malState
@@ -1008,7 +1008,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
             }
             if (copyLibrary) {
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(
+                OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         busy = true
                         scope.launch {
@@ -1038,7 +1038,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                 Text(it, fontSize = 16.sp, color = MaterialTheme.colorScheme.onBackground)
             }
             Spacer(Modifier.height(20.dp))
-            OutlinedButton(
+            OutlinedButton(shape = RoundedCornerShape(12.dp), 
                 onClick = onDismiss,
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) { Text("Close") }

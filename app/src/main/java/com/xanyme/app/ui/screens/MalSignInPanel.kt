@@ -389,9 +389,9 @@ fun MalSignInPanel(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { showWebView = false },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             "Cancel",
@@ -429,7 +429,7 @@ fun MalSignInPanel(
                 Box(
                     modifier = Modifier
                         .size(72.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF2E51A2)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -474,11 +474,11 @@ fun MalSignInPanel(
                                     "Code copied"
                                 )
                             },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .alpha(if (busy) 0.55f else 1f)
                                 .height(52.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Copy code", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
@@ -498,11 +498,11 @@ fun MalSignInPanel(
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .alpha(if (busy) 0.55f else 1f)
                                     .height(52.dp)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                    .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                             ) {
                                 Text(
                                     if (busy) "Checking with MyAnimeList…"
@@ -571,9 +571,9 @@ fun MalSignInPanel(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { manualVisible = !manualVisible },
-                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                 ) {
                     Text(
                         if (manualVisible) "Hide code option" else "Use a code instead",
@@ -606,15 +606,15 @@ fun MalSignInPanel(
                                     "Link copied — open it in a browser"
                                 )
                             },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .alpha(if (busy) 0.55f else 1f)
                                 .height(48.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text("Copy sign-in link", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
-                        TextButton(
+                        TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = {
                                 if (busy) return@TextButton
                                 pending = MalAuth.beginPendingAuth(context)
@@ -623,7 +623,7 @@ fun MalSignInPanel(
                             modifier = Modifier
                                 .alpha(if (busy) 0.55f else 1f)
                                 .height(48.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) {
                             Text(
                                 "Start again",
@@ -660,18 +660,18 @@ fun MalSignInPanel(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = onDismiss,
-                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                 ) {
                     Text(
                         "Cancel",

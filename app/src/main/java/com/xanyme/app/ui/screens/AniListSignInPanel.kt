@@ -720,10 +720,10 @@ fun AniListSignInPanel(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { showWebView = false },
                         modifier = Modifier.tvFocus(
-                            isTv, RoundedCornerShape(24.dp)
+                            isTv, RoundedCornerShape(12.dp)
                         )
                     ) {
                         Text(
@@ -755,7 +755,7 @@ fun AniListSignInPanel(
                 Box(
                     modifier = Modifier
                         .size(72.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF02A9FF)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -844,11 +844,11 @@ fun AniListSignInPanel(
                 if (!isTv && awaitingBrowserReturn) {
                     Button(
                         onClick = { if (!busy) finishFromClipboard(manual = true) },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "I've copied the code — finish",
@@ -858,11 +858,11 @@ fun AniListSignInPanel(
                     }
                 }
                 if (!isTv) {
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { if (!busy) openWebView() },
                         modifier = Modifier
                             .alpha(if (busy) 0.55f else 1f)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             "Sign in inside Xanyme instead",
@@ -872,9 +872,9 @@ fun AniListSignInPanel(
                     }
                 }
                 if (!fallbackVisible) {
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { fallbackVisible = true },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             "Use a code instead",
@@ -928,18 +928,18 @@ fun AniListSignInPanel(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .alpha(if (busy) 0.55f else 1f)
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Connect", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = onDismiss,
-                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                 ) {
                     Text(
                         "Cancel",

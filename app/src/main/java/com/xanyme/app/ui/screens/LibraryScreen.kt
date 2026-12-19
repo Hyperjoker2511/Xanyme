@@ -425,14 +425,14 @@ fun LibraryScreen(
             Text("No anime yet", color = MaterialTheme.colorScheme.onBackground, fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text("Browse and add some to your library", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
+            Button(shape = RoundedCornerShape(12.dp), 
                 onClick = { onBrowse() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 // Primary fill: on-primary focus ring, and a
                 // ring at all — this button had none on TV.
                 modifier = (if (isTv) Modifier.focusGate(browseGate) else Modifier)
                     .tvFocus(
-                        isTv, RoundedCornerShape(24.dp),
+                        isTv, RoundedCornerShape(12.dp),
                         ringColor = MaterialTheme.colorScheme.onPrimary
                     )
             ) { Text("Browse anime") }
@@ -440,10 +440,10 @@ fun LibraryScreen(
             // The schedule door stands even with an empty
             // library: the week's airings are worth seeing
             // before anything has been added.
-            Button(
+            Button(shape = RoundedCornerShape(12.dp), 
                 onClick = { onOpenSchedule() },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onBackground),
-                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
             ) { Text("Airing this week") }
         }
         }
@@ -574,7 +574,7 @@ fun LibraryScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(com.xanyme.app.ui.components.Pack.Card)
                         .clickable {
                             if (!aniSignedIn) {
@@ -906,7 +906,7 @@ fun LibraryScreen(
                         "History", modifier = Modifier.padding(top = 16.dp)
                     )
                     Column(
-                        modifier = Modifier.clip(RoundedCornerShape(24.dp))
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
                             .background(com.xanyme.app.ui.components.Pack.Card)
                             .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {

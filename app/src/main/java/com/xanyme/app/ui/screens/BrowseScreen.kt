@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.foundation.shape.RoundedCornerShape
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -315,7 +317,7 @@ internal fun BrowseBody(
                     Text("No anime match these filters", color = MaterialTheme.colorScheme.onBackground, fontSize = if (isTv) 18.sp else ad.sp(18f))
                     Text("Try a different genre or clear the filters", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
                     Spacer(modifier = Modifier.height(16.dp))
-                    TextButton(onClick = onClearFilters) { Text("Clear filters", color = MaterialTheme.colorScheme.primary) }
+                    TextButton(shape = RoundedCornerShape(12.dp), onClick = onClearFilters) { Text("Clear filters", color = MaterialTheme.colorScheme.primary) }
                 }
             }
             else -> {

@@ -256,7 +256,7 @@ fun Modifier.tvPillFocus(
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .background(fill.value, shape)
         .border(
-            2.5.dp,
+            3.dp,
             TvColors.FocusRing.copy(alpha = ringAlpha.value),
             shape
         )
@@ -282,11 +282,15 @@ fun Modifier.tvBoxFocus(
     // and hid focus entirely (owner TV photo).
     focusedBorder: Color = AccentStore.current.color,
     focusedFill: Color = TvColors.FocusRing.copy(alpha = 0.08f),
-    focusedScale: Float = 1.08f
+    focusedScale: Float = 1.05f
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) focusedScale else 1f,
+        targetValue = if (focused) {
+            if (focusedScale <= 1f) 1f else 1.05f
+        } else {
+            1f
+        },
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvBoxScale"
     )
@@ -324,7 +328,7 @@ fun Modifier.tvBoxFocus(
             shape
         )
         .border(
-            2.5.dp,
+            3.dp,
             focusedBorder.copy(alpha = focusedBorder.alpha * ringAlpha.value),
             shape
         )

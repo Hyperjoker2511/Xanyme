@@ -1547,7 +1547,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             },
             confirmButton = {
-                Button(
+                Button(shape = RoundedCornerShape(12.dp), 
                     enabled = valid,
                     onClick = {
                         val chosen = normalized ?: return@Button
@@ -1563,7 +1563,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 ) { Text("Use this DNS") }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(
+                androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { dnsDialogOpen = false }
                 ) { Text("Cancel") }
             }
@@ -1681,7 +1681,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                                 edgesCandidate, 8
                             )
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp, Color.White.copy(alpha = 0.7f)
                         ),
@@ -1691,7 +1691,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         modifier = Modifier
                             .height(52.dp)
                             .tvInitialFocusIf(isTv)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Bring the frame in", color = Color.White, fontSize = 16.sp)
                     }
@@ -1701,7 +1701,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                                 edgesCandidate, -8
                             )
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp, Color.White.copy(alpha = 0.7f)
                         ),
@@ -1710,7 +1710,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         ),
                         modifier = Modifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Push the frame out", color = Color.White, fontSize = 16.sp)
                     }
@@ -1718,7 +1718,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         onClick = {
                             edgesCandidate = SafeMargins.resetDp()
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp, Color.White.copy(alpha = 0.7f)
                         ),
@@ -1727,7 +1727,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         ),
                         modifier = Modifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Reset", color = Color.White, fontSize = 16.sp)
                     }
@@ -1743,16 +1743,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                             containerColor = Color(0xFFB388FF),
                             contentColor = Color(0xFF0B0B10)
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = Color(0xFF0B0B10))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = Color(0xFF0B0B10))
                     ) {
                         Text("Use this margin", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { edgesOpen = false },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
                     }
@@ -1905,7 +1905,7 @@ private fun AccentPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(shape = RoundedCornerShape(12.dp), onClick = onDismiss) {
                 Text("Cancel", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
             }
         }
@@ -2032,7 +2032,7 @@ private fun AccountCard(
                         }
                     }
                     expired -> {
-                        TextButton(
+                        TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = onSignOutRequest,
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
                         ) {
@@ -2048,7 +2048,7 @@ private fun AccountCard(
                         }
                     }
                     else -> {
-                        TextButton(
+                        TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = onSignOutRequest,
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
                         ) {
@@ -2098,7 +2098,7 @@ private fun PrimaryTrackerSegmented(
     onPrimaryTrackerChange: (String) -> Unit
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(12.dp)
     Surface(
         shape = cardShape,
         color = com.xanyme.app.ui.components.Pack.Card,
@@ -2233,7 +2233,7 @@ internal fun AniListDoor(
                 )
             },
             confirmButton = {
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         signOutConfirmOpen = false
                         doorScope.launch {
@@ -2258,7 +2258,7 @@ internal fun AniListDoor(
             dismissButton = {
                 // Safe action claims first (1.22.8): a stray
                 // OK must never sign the viewer out.
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { signOutConfirmOpen = false },
                     modifier = Modifier.tvInitialFocusIf(isTv)
                 ) {
@@ -2345,7 +2345,7 @@ internal fun MalDoor(
                 )
             },
             confirmButton = {
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         signOutConfirmOpen = false
                         MalAuth.signOut(context)
@@ -2363,7 +2363,7 @@ internal fun MalDoor(
             dismissButton = {
                 // Safe action claims first (1.22.8): a stray
                 // OK must never sign the viewer out.
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { signOutConfirmOpen = false },
                     modifier = Modifier.tvInitialFocusIf(isTv)
                 ) {
@@ -2550,7 +2550,7 @@ internal fun SettingChoiceRow(
             ) {
                 for ((value, optionLabel) in options) {
                     val isSelected = value == selected
-                    FilterChip(
+                    FilterChip(shape = RoundedCornerShape(12.dp), 
                         selected = isSelected,
                         onClick = { onSelect(value) },
                         label = {
@@ -4502,7 +4502,7 @@ private fun TvAccountCard(
                 )
             },
             confirmButton = {
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         signOutConfirmOpen = false
                         onSignOutConfirmed()
@@ -4518,7 +4518,7 @@ private fun TvAccountCard(
             dismissButton = {
                 // Safe action claims first (1.22.8): a stray
                 // OK must never sign the viewer out.
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { signOutConfirmOpen = false },
                     modifier = Modifier.tvInitialFocusIf(true) // TV-only card
                 ) {

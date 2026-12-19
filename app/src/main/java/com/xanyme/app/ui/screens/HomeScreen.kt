@@ -4560,7 +4560,7 @@ private fun TvRowError(title: String, onRetry: () -> Unit) {
         Box(
             modifier = Modifier
                 .padding(top = du(10f))
-                .clip(RoundedCornerShape(du(24f)))
+                .clip(RoundedCornerShape(du(12f)))
                 .background(
                     if (focused) TvColors.Text else TvColors.Text.copy(alpha = 0.14f)
                 )
@@ -5838,11 +5838,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .padding(top = 14.dp)
                         .height(48.dp)
-                        .tvFocus(false, RoundedCornerShape(24.dp))
+                        .tvFocus(false, RoundedCornerShape(12.dp))
                 ) {
                     Text("See Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
@@ -5874,7 +5874,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f)
                 )
-                androidx.compose.material3.TextButton(
+                androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = onDismissUpdate,
                     modifier = Modifier.tvFocus(false, RoundedCornerShape(20.dp))
                 ) {
@@ -5929,7 +5929,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                         color = com.xanyme.app.ui.components.Pack.Muted, fontSize = 14.sp,
                         modifier = Modifier.padding(top = 4.dp)
                     )
-                    Button(
+                    Button(shape = RoundedCornerShape(12.dp), 
                         onClick = { onRetryRow(key) },
                         modifier = Modifier.padding(top = 10.dp).height(44.dp)
                     ) { Text("Retry", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }

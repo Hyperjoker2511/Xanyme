@@ -95,11 +95,11 @@ val XanymeTypography = Typography(
 // all read as one family on phone and TV. Shapes only; no
 // focus or layout behaviour changes.
 val XanymeShapes = Shapes(
-    extraSmall = RoundedCornerShape(percent = 50),
-    small = RoundedCornerShape(percent = 50),
-    medium = RoundedCornerShape(24.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 // 1.22.15 (row 124): the dark scheme's colours are the

@@ -244,7 +244,7 @@ fun HistoryScreen(
                     // 1.18.3: the phone gets the same door
                     // (its empty page was a dead end).
                     run {
-                        Button(
+                        Button(shape = RoundedCornerShape(12.dp), 
                             onClick = onBrowse,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -709,12 +709,12 @@ private fun PhoneHistory(
                 )
             },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), onClick = {
                     clearOpen = false; onClearAll()
                 }) { Text("Clear history", color = Color(0xFFF87171)) }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(
+                androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { clearOpen = false }
                 ) { Text("Keep it", color = com.xanyme.app.ui.components.Pack.Text) }
             }

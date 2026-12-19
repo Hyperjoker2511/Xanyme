@@ -385,7 +385,7 @@ fun MobileEmpty(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            modifier = Modifier.size(ad.dp(80f)).clip(RoundedCornerShape(28.dp))
+            modifier = Modifier.size(ad.dp(80f)).clip(RoundedCornerShape(12.dp))
                 .background(Pack.Card),
             contentAlignment = Alignment.Center
         ) {

@@ -180,13 +180,13 @@ fun ScheduleScreen(
                     containerColor = SurfaceVariantDark,
                     contentColor = com.xanyme.app.ui.theme.TextPrimary
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     // First focus on a fresh visit — except on the
                     // error state, where Retry below is the
                     // primary action and takes the claim instead.
                     .tvInitialFocusIf(isTv && !failed)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) { Text("Back") }
         }
 
@@ -218,10 +218,10 @@ fun ScheduleScreen(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Try again", fontSize = 16.sp) }
                 }
             }

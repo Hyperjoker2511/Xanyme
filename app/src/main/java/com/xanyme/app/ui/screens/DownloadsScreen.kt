@@ -440,7 +440,7 @@ private fun DownloadsPhone(
         item {
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(com.xanyme.app.ui.components.Pack.Card)
                     .padding(ad.dp(16f)),
                 verticalAlignment = Alignment.CenterVertically
@@ -545,8 +545,8 @@ private fun DownloadPhoneCard(
     val isDone = item.state == DownloadState.DONE
     Column(
         modifier = Modifier.fillMaxWidth()
-            .cardGlowShadow(RoundedCornerShape(24.dp))
-            .clip(RoundedCornerShape(24.dp))
+            .cardGlowShadow(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
             .padding(ad.dp(12f))
     ) {

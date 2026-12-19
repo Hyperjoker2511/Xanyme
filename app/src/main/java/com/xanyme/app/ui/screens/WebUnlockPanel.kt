@@ -206,10 +206,10 @@ private fun WebUnlockPanel(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(
+            TextButton(shape = RoundedCornerShape(12.dp), 
                 onClick = { webView?.reload() },
                 enabled = !webViewFailed,
-                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
             ) {
                 Text(
                     "Reload",
@@ -219,11 +219,11 @@ private fun WebUnlockPanel(
             }
             OutlinedButton(
                 onClick = { closeWithoutUnlock() },
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .padding(start = 8.dp)
                     .height(40.dp)
-                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) { Text("Close", maxLines = 1, softWrap = false) }
             Button(
                 onClick = { finishUnlocked() },
@@ -231,14 +231,14 @@ private fun WebUnlockPanel(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .padding(start = 8.dp)
                     .height(40.dp)
                     .tvInitialFocusIf(isTv)
                     .tvFocus(
                         isTv,
-                        RoundedCornerShape(24.dp),
+                        RoundedCornerShape(12.dp),
                         ringColor = MaterialTheme.colorScheme.onPrimary
                     )
             ) {

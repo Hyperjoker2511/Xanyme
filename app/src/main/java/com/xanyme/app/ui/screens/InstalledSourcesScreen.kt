@@ -452,7 +452,7 @@ fun InstalledSourcesScreen(
                         modifier = Modifier.padding(top = if (isTv) 2.dp else 4.dp)
                     )
                 }
-                OutlinedButton(
+                OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         if (loaded.isEmpty() ||
                             healthStatuses.values.any {
@@ -489,7 +489,7 @@ fun InstalledSourcesScreen(
                     // instead, always focusable.
                     modifier = Modifier
                         .focusGate(checkGate)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) {
                     Text(
                         if (healthStatuses.values.any {
@@ -712,8 +712,8 @@ fun InstalledSourcesScreen(
                                 reporter?.invoke(manageGate)
                             }
                         }
-                        .tvRowFocus(isTv, RoundedCornerShape(24.dp))
-                        .clip(RoundedCornerShape(24.dp))
+                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(manageCardColor(false))
                         .clickable { onManageSources() }
                         .padding(if (isTv) 14.dp else ad.dp(12f)),
@@ -849,10 +849,10 @@ fun InstalledSourcesScreen(
                     )
                     Button(
                         onClick = { uninstallGroup = null },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Cancel", fontSize = 18.sp) }
                     Button(
                         onClick = {
@@ -867,10 +867,10 @@ fun InstalledSourcesScreen(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = Color.White)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = Color.White)
                     ) { Text("Uninstall", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
                 }
             },
@@ -1126,9 +1126,9 @@ internal fun InstalledEntryRow(
             ) {
                 OutlinedButton(
                     onClick = onUninstallRequest,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) {
                     Text(
                         "Uninstall",
@@ -1284,9 +1284,9 @@ internal fun InstalledSectionRow(
             ) {
                 OutlinedButton(
                     onClick = onUninstallRequest,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) {
                     Text(
                         "Uninstall",

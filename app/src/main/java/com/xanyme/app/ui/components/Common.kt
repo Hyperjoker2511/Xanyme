@@ -240,43 +240,43 @@ fun PosterActionsDialog(
                     Button(
                         onClick = { onDismiss(); onPlay() },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv && playFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("▶  $playLabel", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
                 if (onToggleLibrary != null && libraryLabel != null) {
                     Button(
                         onClick = { onDismiss(); onToggleLibrary() },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv && libraryFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(libraryLabel, fontSize = 18.sp) }
                 }
                 if (onDetails != null) {
                     Button(
                         onClick = { onDismiss(); onDetails() },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv && detailsFocus) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(detailsLabel, fontSize = 18.sp) }
                 }
                 if (onRemoveFromContinueWatching != null) {
                     Button(
                         onClick = { onDismiss(); onRemoveFromContinueWatching() },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(56.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Remove from Continue Watching", fontSize = 18.sp) }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp) }
+            TextButton(shape = RoundedCornerShape(12.dp), onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp) }
         }
     )
 }
@@ -336,7 +336,14 @@ fun Modifier.tvFocus(
     var focused by remember { mutableStateOf(false) }
     val reduced = AppearanceStore.reduceAnimations
     val scale = animateFloatAsState(
-        targetValue = if (focused) focusedScale else 1f,
+        targetValue = if (focused) {
+            // One focus style everywhere (1.22.37):
+            // 3dp ring + gentle 1.05 grow, whatever
+            // scale a caller asked for (1f = no grow).
+            if (focusedScale <= 1f) 1f else 1.05f
+        } else {
+            1f
+        },
         animationSpec = when {
             reduced -> androidx.compose.animation.core.snap()
             focused -> spring(dampingRatio = 0.8f, stiffness = 420f)
@@ -1286,7 +1293,7 @@ fun ErrorView(message: String, retryGate: FocusGate? = null, onRetry: () -> Unit
             fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Button(
+        Button(shape = RoundedCornerShape(12.dp), 
             onClick = onRetry,
             modifier = if (retryGate != null) Modifier.focusGate(retryGate) else Modifier
         ) { Text("Retry") }

@@ -315,7 +315,7 @@ fun SourceBrowseScreen(
             )
             Spacer(modifier = Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
+                Button(shape = RoundedCornerShape(12.dp), 
                     onClick = onOpenSources,
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
@@ -323,7 +323,7 @@ fun SourceBrowseScreen(
                     ),
                     modifier = Modifier.tvInitialFocusIf(isTv)
                 ) { Text("Go to Sources", fontWeight = FontWeight.Bold) }
-                Button(onClick = onBack) { Text("Back") }
+                Button(shape = RoundedCornerShape(12.dp), onClick = onBack) { Text("Back") }
             }
         }
         return
@@ -625,7 +625,7 @@ fun SourceBrowseScreen(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
+                        Button(shape = RoundedCornerShape(12.dp), onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
                         // A blocked source (Cloudflare check,
                         // gateway wall) is passed on the
                         // site's own page, once; the cookies
@@ -634,13 +634,13 @@ fun SourceBrowseScreen(
                         if (com.xanyme.app.data.SourceWebUnlock
                                 .unlockUrlFor(source) != null
                         ) {
-                            OutlinedButton(
+                            OutlinedButton(shape = RoundedCornerShape(12.dp), 
                                 onClick = {
                                     com.xanyme.app.data.SourceWebUnlock
                                         .request(source)
                                 },
                                 modifier = Modifier.tvFocus(
-                                    isTv, RoundedCornerShape(24.dp)
+                                    isTv, RoundedCornerShape(12.dp)
                                 )
                             ) { Text("Unlock site") }
                         }
@@ -862,9 +862,9 @@ internal fun SourceBrowseHeader(
                         modifier = Modifier.width(170.dp)
                     )
                 }
-                OutlinedButton(
+                OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = onBack,
-                    modifier = Modifier.tvFocus(true, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(true, RoundedCornerShape(12.dp))
                 ) { Text("Back") }
             }
             // Outcome of a poster action (Play / Add to Library),
@@ -902,9 +902,9 @@ internal fun SourceBrowseHeader(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                OutlinedButton(
+                OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = onBack,
-                    modifier = Modifier.tvFocus(false, RoundedCornerShape(24.dp))
+                    modifier = Modifier.tvFocus(false, RoundedCornerShape(12.dp))
                 ) { Text("Back") }
             }
 
@@ -1105,7 +1105,7 @@ internal fun SourceResultsGrid(
                         fontSize = 14.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Button(onClick = onRetryMore) {
+                    Button(shape = RoundedCornerShape(12.dp), onClick = onRetryMore) {
                         Text("Retry")
                     }
                 }

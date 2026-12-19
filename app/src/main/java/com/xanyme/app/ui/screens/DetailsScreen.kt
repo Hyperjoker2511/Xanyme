@@ -1846,7 +1846,7 @@ fun DetailsScreen(
                                     // sky, anything else amber).
                                     Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(du(24f)))
+                                            .clip(RoundedCornerShape(du(12f)))
                                             .background(TvColors.Text.copy(alpha = 0.10f))
                                             .padding(horizontal = du(10f), vertical = du(4f)),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1874,7 +1874,7 @@ fun DetailsScreen(
                                     m.scoreText()?.let { score ->
                                         Row(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(du(24f)))
+                                                .clip(RoundedCornerShape(du(12f)))
                                                 .background(TvColors.Text.copy(alpha = 0.10f))
                                                 .padding(horizontal = du(8f), vertical = du(3f)),
                                             verticalAlignment = Alignment.CenterVertically
@@ -2056,7 +2056,7 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
-                                        RoundedCornerShape(percent = 50),
+                                        RoundedCornerShape(12.dp),
                                         focusedBorder = AccentStore.onColor,
                                         focusedFill = Color.Transparent,
                                         focusedScale = 1.03f
@@ -2094,7 +2094,7 @@ fun DetailsScreen(
                                         .height(du(30f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
+                                        .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
                                         .padding(horizontal = du(16f)),
                                     horizontalArrangement = Arrangement.Center,
@@ -2130,7 +2130,7 @@ fun DetailsScreen(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
                                     .tvBoxFocus(
-                                        RoundedCornerShape(percent = 50),
+                                        RoundedCornerShape(12.dp),
                                         focusedBorder = if (selectMode) {
                                             AccentStore.onColor
                                         } else {
@@ -2184,7 +2184,7 @@ fun DetailsScreen(
                                     .height(du(30f))
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(percent = 50), focusedScale = 1.03f)
+                                    .tvBoxFocus(RoundedCornerShape(12.dp), focusedScale = 1.03f)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
                                     .padding(horizontal = du(16f)),
@@ -2309,9 +2309,9 @@ fun DetailsScreen(
                                     ) { _, g ->
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(du(24f)))
+                                                .clip(RoundedCornerShape(du(12f)))
                                                 .background(TvColors.Surface2)
-                                                .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                .tvBoxFocus(RoundedCornerShape(du(12f)))
                                                 .clickable { onBrowseGenre(g) }
                                                 .padding(horizontal = du(12f), vertical = du(5f))
                                         ) {
@@ -2353,7 +2353,7 @@ fun DetailsScreen(
                                     ) { _, tag ->
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(du(24f)))
+                                                .clip(RoundedCornerShape(du(12f)))
                                                 .background(TvColors.Surface2)
                                                 .padding(horizontal = du(12f), vertical = du(5f))
                                         ) {
@@ -2455,9 +2455,9 @@ fun DetailsScreen(
                                             )
                                             Box(
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(du(24f)))
+                                                    .clip(RoundedCornerShape(du(12f)))
                                                     .background(TvColors.Text.copy(alpha = 0.10f))
-                                                    .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                    .tvBoxFocus(RoundedCornerShape(du(12f)))
                                                     .clickable {
                                                         if (LoadedExtensions.all().isEmpty()) {
                                                             onOpenSources()
@@ -2542,9 +2542,9 @@ fun DetailsScreen(
                                             pickedEps.containsAll(allSelectable)
                                         Box(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(du(24f)))
+                                                .clip(RoundedCornerShape(du(12f)))
                                                 .background(TvColors.Text.copy(alpha = 0.10f))
-                                                .tvBoxFocus(RoundedCornerShape(du(24f)))
+                                                .tvBoxFocus(RoundedCornerShape(du(12f)))
                                                 .clickable {
                                                     pickedEps = if (everything) {
                                                         emptySet()
@@ -3105,7 +3105,7 @@ fun DetailsScreen(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
                                                     .padding(du(4f))
-                                                    .clip(RoundedCornerShape(du(24f)))
+                                                    .clip(RoundedCornerShape(du(12f)))
                                                     .background(Color.Black.copy(alpha = 0.70f))
                                                     .padding(horizontal = du(5f), vertical = du(2f))
                                             ) {
@@ -3253,9 +3253,9 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(36f))
-                                    .clip(RoundedCornerShape(percent = 50))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(percent = 50))
+                                    .tvBoxFocus(RoundedCornerShape(12.dp))
                                     .clickable { exitSelectMode() }
                                     .padding(horizontal = du(14f)),
                                 verticalAlignment = Alignment.CenterVertically
@@ -3271,12 +3271,12 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(36f))
-                                    .clip(RoundedCornerShape(percent = 50))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         if (canDownload) AccentStore.current.color else TvColors.Text.copy(alpha = 0.15f)
                                     )
                                     .tvBoxFocus(
-                                        RoundedCornerShape(percent = 50),
+                                        RoundedCornerShape(12.dp),
                                         focusedBorder = if (canDownload) {
                                             AccentStore.onColor
                                         } else {
@@ -3735,10 +3735,10 @@ fun DetailsScreen(
                     // Rewatching / Dropped / Remove — and
                     // the label names the current status.
                     onClick = { openStatusSheet() },
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = buttonModifier.height(56.dp)
                         .then(statusSheetOpenKeyModifier())
-                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f)
                 ) {
                     Text(
                         if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
@@ -3750,8 +3750,8 @@ fun DetailsScreen(
                 OutlinedButton(
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
                     onClick = { trailerOpen = true },
-                    shape = RoundedCornerShape(28.dp),
-                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f)
                 ) {
                     Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -3772,7 +3772,7 @@ fun DetailsScreen(
                 Button(
                     onClick = { playEpisode(nextEp) },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    shape = RoundedCornerShape(28.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         // Mobile redesign (1.21.0): Play is the
                         // full-width primary on phone; Library
@@ -3785,7 +3785,7 @@ fun DetailsScreen(
                         // colour (investigation #3; the old
                         // white overlay ring vanished on the
                         // default white accent).
-                        .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
                 ) {
                     // Resume-aware label (owner ruling, 1.1.8): a
                     // saved position on the episode this button
@@ -3999,7 +3999,7 @@ fun DetailsScreen(
                         if (clean.length > 300) {
                             OutlinedButton(
                                 onClick = { expanded = !expanded },
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = SurfaceVariantDark,
                                     contentColor = com.xanyme.app.ui.theme.TextPrimary
@@ -4007,7 +4007,7 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .padding(top = 12.dp)
                                     .height(48.dp)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                    .tvFocus(isTv, RoundedCornerShape(12.dp))
                             ) {
                                 Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
@@ -4081,11 +4081,11 @@ fun DetailsScreen(
                         // 1.1.8): this is a navigation button, not
                         // the page's primary CTA.
                         colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .padding(top = 12.dp)
                             .height(48.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Go to Sources", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
@@ -4302,12 +4302,12 @@ fun DetailsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { pairingSource = match.source },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = SurfaceVariantDark,
                                 contentColor = com.xanyme.app.ui.theme.TextPrimary
                             ),
-                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) { Text("Change pairing", fontSize = 14.sp) }
                         OutlinedButton(
                             onClick = {
@@ -4316,12 +4316,12 @@ fun DetailsScreen(
                                     pairTick++
                                 }
                             },
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = SurfaceVariantDark,
                                 contentColor = com.xanyme.app.ui.theme.TextPrimary
                             ),
-                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                            modifier = Modifier.height(44.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) { Text("Remove pairing", fontSize = 14.sp) }
                     }
                 }
@@ -4332,11 +4332,11 @@ fun DetailsScreen(
                             containerColor = SurfaceVariantDark,
                             contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .padding(start = 18.dp, bottom = 14.dp)
                             .height(44.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) { Text("Find it on ${match.source.name}", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                 }
                 }
@@ -4449,8 +4449,8 @@ fun DetailsScreen(
                             // page's primary CTA — its focus ring
                             // carries the accent, as focus does.
                             colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) {
                             Text("Go", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
@@ -4513,8 +4513,8 @@ fun DetailsScreen(
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) {
                             Text("Search", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         }
@@ -4526,8 +4526,8 @@ fun DetailsScreen(
                                     epSearchNote = null
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(24.dp))
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
                             ) {
                                 Text("Clear", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
@@ -4844,12 +4844,12 @@ fun DetailsScreen(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -4862,7 +4862,7 @@ fun DetailsScreen(
                                 playEpisode(n)
                             }
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = SurfaceVariantDark,
                             contentColor = com.xanyme.app.ui.theme.TextPrimary
@@ -4870,7 +4870,7 @@ fun DetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Start over", fontSize = 16.sp)
                     }
@@ -4880,7 +4880,7 @@ fun DetailsScreen(
                             epActionFor = null
                             markEpisode(n, watched = !wasWatched)
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = SurfaceVariantDark,
                             contentColor = com.xanyme.app.ui.theme.TextPrimary
@@ -4888,16 +4888,16 @@ fun DetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             if (n <= watchedEp) "Mark as unwatched" else "Mark as watched",
                             fontSize = 16.sp
                         )
                     }
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { epActionFor = null },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                     }
@@ -5027,7 +5027,7 @@ fun DetailsScreen(
                         }
                     }
                     if (inLibrary) {
-                        TextButton(
+                        TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = {
                                 if (statusSheetOpeningPressInFlight) {
                                     return@TextButton
@@ -5053,7 +5053,7 @@ fun DetailsScreen(
                     // exactly the old button's condition.
                     val statusSheetContext = androidx.compose.ui.platform.LocalContext.current
                     if (AniListAuth.isSignedIn(statusSheetContext)) {
-                        TextButton(
+                        TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = {
                                 if (statusSheetOpeningPressInFlight) {
                                     return@TextButton
@@ -5066,7 +5066,7 @@ fun DetailsScreen(
                             Text("AniList tracking", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                         }
                     }
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = {
                             if (statusSheetOpeningPressInFlight) {
                                 return@TextButton
@@ -5136,7 +5136,7 @@ fun DetailsScreen(
                             containerColor = SurfaceVariantDark,
                             contentColor = com.xanyme.app.ui.theme.TextPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .then(
                                 if (isTv) Modifier.tvInitialFocus()
@@ -5144,13 +5144,13 @@ fun DetailsScreen(
                             )
                             .fillMaxWidth()
                             .height(48.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Sync now", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     }
-                    TextButton(
+                    TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { trackingSheetOpen = false },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Close", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
                     }
@@ -6714,7 +6714,7 @@ private fun TvEpisodeRangeRail(
             var focused by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(percent = 50))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(if (isActive || focused) AccentStore.current.color else TvColors.Surface2)
                     .tvPillFocus()
                     .onFocusChanged { focused = it.isFocused }
@@ -7026,7 +7026,7 @@ private fun TvSourceCard(
             if (selected) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(du(24f)))
+                        .clip(RoundedCornerShape(du(12f)))
                         .background(AccentStore.current.color)
                         .padding(horizontal = du(6f), vertical = du(2f))
                 ) {

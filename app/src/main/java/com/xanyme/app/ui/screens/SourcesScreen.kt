@@ -1411,7 +1411,7 @@ private fun SourcesScreenBody(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(40.dp)
                             .focusGate(addRepoGate)
                             .then(addRepoOpenKeyModifier())
@@ -1419,7 +1419,7 @@ private fun SourcesScreenBody(
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "+ Add Repo",
@@ -1440,7 +1440,7 @@ private fun SourcesScreenBody(
                                 .copy(alpha = if (loading) 0.55f else 1f),
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(40.dp)
                             .focusGate(refreshGate)
                             .onFocusChanged { state ->
@@ -1464,7 +1464,7 @@ private fun SourcesScreenBody(
                                 up = FocusRequester.Cancel
                             }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
-                            .tvFocus(true, RoundedCornerShape(24.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.06f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",
@@ -1659,7 +1659,7 @@ private fun SourcesScreenBody(
                                         fontSize = 11.5.sp,
                                         modifier = Modifier.weight(1f), maxLines = 2
                                     )
-                                    OutlinedButton(
+                                    OutlinedButton(shape = RoundedCornerShape(12.dp), 
                                         modifier = Modifier.height(40.dp)
                                             .tvFocus(isTv, RoundedCornerShape(20.dp)),
                                         onClick = {
@@ -1675,9 +1675,9 @@ private fun SourcesScreenBody(
                         }
                     },
                     confirmButton = {
-                        Button(
+                        Button(shape = RoundedCornerShape(12.dp), 
                             modifier = Modifier.height(48.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = MaterialTheme.colorScheme.onPrimary),
+                                .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary),
                             onClick = {
                             val added =
                                 com.xanyme.app.data.CustomRepos.add(context, repoLink)
@@ -1695,10 +1695,10 @@ private fun SourcesScreenBody(
                         }) { Text("Add Repo", fontWeight = FontWeight.Bold) }
                     },
                     dismissButton = {
-                        OutlinedButton(
+                        OutlinedButton(shape = RoundedCornerShape(12.dp), 
                             onClick = { closeAddRepo() },
                             modifier = Modifier.height(48.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp))
+                                .tvFocus(isTv, RoundedCornerShape(12.dp))
                         ) { Text("Cancel") }
                     }
                 )
@@ -1897,10 +1897,10 @@ private fun SourcesScreenBody(
                                 disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                 disabledContentColor = MaterialTheme.colorScheme.onPrimary
                             ),
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .height(if (isTv) 34.dp else 40.dp)
-                                .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text(
                                 "Update all (${updatePkgs.size})",
@@ -2545,7 +2545,7 @@ private fun SourcesScreenBody(
                                     disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                     disabledContentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                shape = RoundedCornerShape(24.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 contentPadding =
                                     androidx.compose.foundation.layout
                                         .PaddingValues(
@@ -2569,7 +2569,7 @@ private fun SourcesScreenBody(
                                         }
                                     }
                                     .tvInitialFocusIf(isTv && installClaimsFocus && src.id == firstStartHereId)
-                                    .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                                    .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                             ) {
                                 if (rowInstalling) {
                                     CircularProgressIndicator(
@@ -2630,9 +2630,9 @@ private fun SourcesScreenBody(
         item(key = "repo-footer") {
             Column(modifier = Modifier.padding(top = 10.dp, bottom = if (isTv) 24.dp else 8.dp)) {
                 Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                TextButton(
+                TextButton(shape = RoundedCornerShape(12.dp), 
                     onClick = { refresh() },
-                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) { Text("Check for source updates", color = MaterialTheme.colorScheme.onBackground) }
             }
         }
@@ -2652,7 +2652,7 @@ private fun SourcesScreenBody(
                 SourceSettingsPanel(srcId, isTv)
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(shape = RoundedCornerShape(12.dp), onClick = {
                     context.getSharedPreferences(
                         "source_$srcId",
                         android.content.Context.MODE_PRIVATE
@@ -2700,10 +2700,10 @@ private fun SourcesScreenBody(
                     )
                     Button(
                         onClick = { uninstallTarget = null },
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = (if (isTv) Modifier.tvInitialFocus() else Modifier)
                             .fillMaxWidth().height(50.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Cancel", fontSize = 16.sp) }
                     Button(
                         onClick = {
@@ -2714,10 +2714,10 @@ private fun SourcesScreenBody(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(28.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth().height(50.dp)
-                            .tvFocus(isTv, RoundedCornerShape(28.dp), focusedScale = 1.03f, ringColor = Color.White)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = Color.White)
                     ) { Text("Uninstall", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
             },
@@ -3061,13 +3061,13 @@ fun InstalledSourceRow(
                         .copy(alpha = if (anyBusy) 0.45f else 1f),
                     contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
                     .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(
-                        isTv, RoundedCornerShape(24.dp),
+                        isTv, RoundedCornerShape(12.dp),
                         focusedScale = 1f,
                         ringColor = MaterialTheme.colorScheme.onPrimary
                     )
@@ -3090,12 +3090,12 @@ fun InstalledSourceRow(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             ),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(12.dp),
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(end = 6.dp)
                 .height(if (isTv) 40.dp else ad.dp(38f))
-                .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
         ) {
             Text(
                 if (testing) "Testing…" else "Test again",
@@ -3117,13 +3117,13 @@ fun InstalledSourceRow(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 ),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
                     .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(
-                        isTv, RoundedCornerShape(24.dp),
+                        isTv, RoundedCornerShape(12.dp),
                         focusedScale = 1f
                     )
             ) {
@@ -3138,12 +3138,12 @@ fun InstalledSourceRow(
         if (onSourceSettings != null) {
             OutlinedButton(
                 onClick = onSourceSettings,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(12.dp),
                 contentPadding = smallPadding,
                 modifier = Modifier
                     .padding(end = 6.dp)
                     .height(if (isTv) 40.dp else ad.dp(38f))
-                    .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
             ) {
                 Text("Reset settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
             }
@@ -3162,7 +3162,7 @@ fun InstalledSourceRow(
                 uncheckedBorderColor = MaterialTheme.colorScheme.outline
             ),
             modifier = Modifier.tvFocus(
-                isTv, RoundedCornerShape(24.dp), focusedScale = 1f
+                isTv, RoundedCornerShape(12.dp), focusedScale = 1f
             )
         )
         OutlinedButton(
@@ -3174,12 +3174,12 @@ fun InstalledSourceRow(
                     MaterialTheme.colorScheme.onSurfaceVariant
                 }
             ),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(12.dp),
             contentPadding = smallPadding,
             modifier = Modifier
                 .padding(start = 6.dp)
                 .height(if (isTv) 40.dp else ad.dp(38f))
-                .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1f)
+                .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
         ) {
             Text(
                 "Uninstall",

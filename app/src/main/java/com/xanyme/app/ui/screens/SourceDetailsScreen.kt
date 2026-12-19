@@ -713,10 +713,10 @@ fun SourceDetailsScreen(
                             containerColor = Accent,
                             contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = buttonModifier
                             .height(if (isTv) 60.dp else 54.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Color.White)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = Color.White)
                             .focusGate(playGate)
                     ) {
                         Icon(
@@ -746,7 +746,7 @@ fun SourceDetailsScreen(
                 OutlinedButton(
                     onClick = { toggleLibrary() },
                     enabled = !adding,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.outlinedButtonColors(
                         containerColor = SurfaceFillRaised,
                         contentColor = TextPrimary
@@ -754,7 +754,7 @@ fun SourceDetailsScreen(
                     border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                     modifier = buttonModifier
                         .height(if (isTv) 56.dp else 52.dp)
-                        .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
+                        .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = Accent)
                 ) {
                     Icon(
                         if (inLibrary) Icons.Filled.Check else Icons.Filled.Add,
@@ -775,7 +775,7 @@ fun SourceDetailsScreen(
                     OutlinedButton(
                         onClick = { openInAnimeDetails() },
                         enabled = !openingDetails,
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = SurfaceFillRaised,
                             contentColor = TextPrimary
@@ -783,7 +783,7 @@ fun SourceDetailsScreen(
                         border = BorderStroke(1.dp, Accent.copy(alpha = 0.55f)),
                         modifier = buttonModifier
                             .height(if (isTv) 56.dp else 52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), focusedScale = 1.05f, ringColor = Accent)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = Accent)
                     ) {
                         // Premium v2 (owner): the existing
                         // full-details road, renamed plainly —
@@ -1051,12 +1051,12 @@ fun SourceDetailsScreen(
                             containerColor = Accent,
                             contentColor = Color.White
                         ),
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
                             .then(if (isTv) Modifier.tvInitialFocus() else Modifier)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp), ringColor = Color.White)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = Color.White)
                     ) {
                         Text("Play episode $n", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
@@ -1066,7 +1066,7 @@ fun SourceDetailsScreen(
                             epActionFor = null
                             markEpisode(n, watched = !wasWatched)
                         },
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1074,16 +1074,16 @@ fun SourceDetailsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(24.dp))
+                            .tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             if (n <= watchedEp) "Mark as unwatched" else "Mark as watched",
                             fontSize = 16.sp
                         )
                     }
-                    androidx.compose.material3.TextButton(
+                    androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), 
                         onClick = { epActionFor = null },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(24.dp))
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = TextPrimary, fontSize = 16.sp)
                     }
