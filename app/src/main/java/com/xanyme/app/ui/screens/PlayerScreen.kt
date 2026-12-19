@@ -6489,7 +6489,32 @@ private fun PlayerCore(
                         append(
                             " [type=${types[i].ifBlank { "?" }}]"
                         )
+                        // Universal per-link track evidence
+                        // (1.22.37): counts + labels + host +
+                        // redacted path shape for EVERY link
+                        // and source — never a signed URL.
+                        append(
+                            " audio=${link.audioUrls.size}" +
+                                link.audioUrls.map { it.first }
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.joinToString(",", " [", "]")
+                                    .orEmpty() +
+                                " subs=${link.subtitleUrls.size}" +
+                                link.subtitleUrls.map { it.first }
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.joinToString(",", " [", "]")
+                                    .orEmpty() +
+                                " " + com.xanyme.app.data
+                                    .TrackRecovery
+                                    .redactedShape(link.url)
+                        )
                         append("\n")
+                    }
+                    val recoveryNotes = com.xanyme.app.data
+                        .ExtensionBridge.drainTrackRecoveryNotes()
+                    if (recoveryNotes.isNotEmpty()) {
+                        append("Track recovery:\n")
+                        recoveryNotes.forEach { append("- $it\n") }
                     }
                     if (dropped.isNotEmpty()) {
                         append("Dropped hosters:\n")
@@ -10238,8 +10263,15 @@ private fun PlayerCore(
             .firstOrNull { it.externalAudioIndex == audioPick }?.label
             ?: "Separate audio file"
         else -> embeddedAudioOptions.firstOrNull { it.selected }?.label
+            ?: currentLink?.audioUrls?.singleOrNull()?.first
+                ?.takeIf { it.isNotBlank() }
             ?: if (currentLink?.audioUrls?.isNotEmpty() == true) {
                 "Audio track"
+            } else if (tracksReady && embeddedAudioOptions.size == 1) {
+                // One verified track, language unstated:
+                // say so plainly, never a bare "Default"
+                // that reads like a missing choice.
+                "One audio track (language not stated)"
             } else {
                 "Default"
             }

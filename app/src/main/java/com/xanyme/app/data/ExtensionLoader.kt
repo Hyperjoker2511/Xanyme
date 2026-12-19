@@ -2252,139 +2252,194 @@ object ExtensionBridge {
         )
     }
 
-    // Master-playlist track recovery (1.22.36, owner
-    // KickAssAnime Mashle): some extensions split a master
-    // into quality variants and drop its EXT-X-MEDIA audio
-    // renditions, so Audio showed only Default while the
-    // master carried every language. When a video has
-    // subtitle files but no audio tracks (or the reverse),
-    // fetch its playlist once (bounded, cached, max 3
-    // distinct URLs per hoster) and attach the master's
-    // audio/subtitle renditions as tracks. Siblings on the
-    // same host inherit. Any failure returns videos as-is:
-    // recovery never blocks or breaks playback.
+    // Universal track recovery (1.22.37): app-level and
+    // shape-based for every source/title (TrackRecovery).
+    // A video missing an audio or subtitle leg (embedded-
+    // only included; hard-sub rows only ever gain audio)
+    // gets its master candidates tried serially, bounded
+    // (<=4 candidates, <=3 needy server groups per hoster,
+    // one shared time budget), and only a VERIFIED master
+    // (stream URI resolves to the handed variant) donates
+    // its renditions. Positive results cache; an empty /
+    // unverified result is NEVER cached, so a later retry
+    // (unlock, next episode, another server) can succeed.
+    // Siblings on the same host inherit the missing leg.
+    // Any failure returns videos as-is: recovery never
+    // blocks or breaks playback.
     private val masterTrackCache =
-        ConcurrentHashMap<String, Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>>>()
+        ConcurrentHashMap<String, TrackRecovery.Recovered>()
 
-    private fun parseMasterTracks(
-        text: String,
-        base: okhttp3.HttpUrl
-    ): Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>> {
-        val audio = mutableListOf<eu.kanade.tachiyomi.animesource.model.Track>()
-        val subs = mutableListOf<eu.kanade.tachiyomi.animesource.model.Track>()
-        fun attr(line: String, name: String): String? =
-            Regex(name + "=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
-                .find(line)?.groupValues?.get(1)
-                ?: Regex(name + "=([^,]+)", RegexOption.IGNORE_CASE)
-                    .find(line)?.groupValues?.get(1)?.trim()
-        for (raw in text.lineSequence()) {
-            val line = raw.trim()
-            if (line.startsWith("#EXT-X-MEDIA", true)) {
-                val type = attr(line, "TYPE")?.uppercase() ?: continue
-                val uri = attr(line, "URI") ?: continue
-                val resolved = base.resolve(uri)?.toString() ?: continue
-                val label = attr(line, "NAME")
-                    ?: attr(line, "LANGUAGE")
-                    ?: attr(line, "GROUP-ID") ?: continue
-                val track = eu.kanade.tachiyomi.animesource.model.Track(resolved, label)
-                when (type) {
-                    "AUDIO" -> audio += track
-                    "SUBTITLES" -> subs += track
-                }
-            }
+    /** Recovery result words per link shape, drained into
+     *  Diagnostics by the player's link-list record. No
+     *  signed URLs or secrets: host + redacted path shape. */
+    val trackRecoveryNotes =
+        java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun drainTrackRecoveryNotes(): List<String> =
+        synchronized(trackRecoveryNotes) {
+            val out = trackRecoveryNotes.toList()
+            trackRecoveryNotes.clear()
+            out
         }
-        // DASH: AdaptationSet audio/text with BaseURL.
-        if (audio.isEmpty() && subs.isEmpty() &&
-            text.contains("<MPD", true)
-        ) {
-            val sets = Regex(
-                "<AdaptationSet[^>]*>(.*?)</AdaptationSet>",
-                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-            ).findAll(text)
-            for (m in sets) {
-                val head = m.value.substringBefore(">")
-                val mime = Regex("mimeType=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
-                    .find(head)?.groupValues?.get(1)?.lowercase() ?: ""
-                val lang = Regex("lang=\"([^\"]*)\"", RegexOption.IGNORE_CASE)
-                    .find(head)?.groupValues?.get(1) ?: continue
-                val baseUrl = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
-                    .find(m.value)?.groupValues?.get(1)?.trim() ?: continue
-                val resolved = base.resolve(baseUrl)?.toString() ?: continue
-                val track = eu.kanade.tachiyomi.animesource.model.Track(resolved, lang)
-                when {
-                    mime.startsWith("audio") -> audio += track
-                    mime.startsWith("text") -> subs += track
-                }
+
+    private fun fetchPlaylistText(
+        url: okhttp3.HttpUrl,
+        video: Video,
+        timeoutMs: Long
+    ): String? = try {
+        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+            .client.newBuilder()
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder().url(url).apply {
+            var hasUa = false
+            video.headers?.forEach { (n, v) ->
+                header(n, v)
+                if (n.equals("User-Agent", true)) hasUa = true
             }
+            if (!hasUa) header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36")
+        }.build()
+        client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) return@use null
+            val stream = res.body?.byteStream() ?: return@use null
+            val buf = ByteArray(262_144); var read = 0
+            while (read < buf.size) {
+                val n = stream.read(buf, read, buf.size - read)
+                if (n < 0) break; read += n
+            }
+            String(buf, 0, read, Charsets.UTF_8).takeIf { it.isNotBlank() }
         }
-        return audio.distinctBy { it.lang.lowercase() + "|" + it.url } to
-            subs.distinctBy { it.lang.lowercase() + "|" + it.url }
+    } catch (t: Throwable) {
+        null
     }
 
     private fun recoverMissingTracks(videos: List<Video>): List<Video> {
-        val needy = videos.filter {
-            (it.audioTracks.isEmpty() && it.subtitleTracks.isNotEmpty()) ||
-                (it.subtitleTracks.isEmpty() && it.audioTracks.isNotEmpty())
+        fun isHard(v: Video) = v.videoTitle.contains("hard", true)
+        val needy = videos.filter { v ->
+            val path = v.videoUrl.trim().toHttpUrlOrNull()
+                ?.encodedPath?.lowercase().orEmpty()
+            (path.endsWith(".m3u8") || path.endsWith(".mpd")) &&
+                (v.audioTracks.isEmpty() ||
+                    (v.subtitleTracks.isEmpty() && !isHard(v)))
         }
         if (needy.isEmpty()) return videos
-        var found: Pair<List<eu.kanade.tachiyomi.animesource.model.Track>, List<eu.kanade.tachiyomi.animesource.model.Track>>? = null
-        var foundHost = ""
-        for (video in needy.distinctBy { it.videoUrl }.take(1)) {
-            val url = video.videoUrl.trim().toHttpUrlOrNull() ?: continue
-            val path = url.encodedPath.lowercase()
-            if (!path.endsWith(".m3u8") && !path.endsWith(".mpd")) continue
-            masterTrackCache[video.videoUrl]?.let {
-                if (it.first.isNotEmpty() || it.second.isNotEmpty()) {
-                    found = it; foundHost = url.host
+        // Up to 3 needy server groups (host + directory):
+        // other servers in the same hoster still get their
+        // own chance instead of one server eating the budget.
+        val groups = needy.groupBy { v ->
+            val u = v.videoUrl.trim().toHttpUrlOrNull()
+            (u?.host ?: "") + "|" +
+                (u?.pathSegments?.dropLast(1)?.joinToString("/") ?: "")
+        }.values.take(3)
+        val deadline = System.currentTimeMillis() + 9_000L
+        var result = videos
+        for (group in groups) {
+            val probe = group.first()
+            val shape = TrackRecovery.redactedShape(probe.videoUrl)
+            var found: TrackRecovery.Recovered? = null
+            var note = "no verified master found"
+            val isDash = probe.videoUrl.trim().toHttpUrlOrNull()
+                ?.encodedPath?.endsWith(".mpd", true) == true
+            if (isDash) {
+                val cached = masterTrackCache[probe.videoUrl]
+                if (cached != null) {
+                    found = cached; note = cached.result + " (cached)"
                 } else {
-                    return videos
+                    val left = deadline - System.currentTimeMillis()
+                    val text = if (left > 400) {
+                        probe.videoUrl.trim().toHttpUrlOrNull()?.let {
+                            fetchPlaylistText(it, probe, minOf(3_000L, left))
+                        }
+                    } else {
+                        null
+                    }
+                    val parsed = text?.let {
+                        TrackRecovery.parseDashTracks(it, probe.videoUrl)
+                    }
+                    if (parsed != null &&
+                        (parsed.audio.isNotEmpty() || parsed.subs.isNotEmpty())
+                    ) {
+                        found = parsed; note = parsed.result
+                        if (masterTrackCache.size > 64) masterTrackCache.clear()
+                        masterTrackCache[probe.videoUrl] = parsed
+                    } else if (parsed != null) {
+                        note = parsed.result
+                    }
+                }
+            } else {
+                for (candidate in TrackRecovery.masterCandidates(probe.videoUrl)) {
+                    val cached = masterTrackCache[candidate]
+                    if (cached != null) {
+                        // Cached positive still must verify
+                        // against THIS variant before donating.
+                        val variantHp = probe.videoUrl.trim()
+                            .toHttpUrlOrNull()
+                            ?.let { it.host + it.encodedPath } ?: ""
+                        if (variantHp in cached.streamHostPaths ||
+                            TrackRecovery.sameHostPath(
+                                candidate, probe.videoUrl
+                            )
+                        ) {
+                            found = cached
+                            note = cached.result + " (cached)"
+                            break
+                        }
+                        continue
+                    }
+                    val left = deadline - System.currentTimeMillis()
+                    if (left <= 400) {
+                        note = "recovery time budget spent"
+                        break
+                    }
+                    val candUrl = candidate.toHttpUrlOrNull() ?: continue
+                    val text = fetchPlaylistText(
+                        candUrl, probe, minOf(2_500L, left)
+                    ) ?: continue
+                    val parsed = TrackRecovery.parseVerifiedMaster(
+                        text, candidate, probe.videoUrl
+                    ) ?: continue
+                    found = parsed; note = parsed.result
+                    if (masterTrackCache.size > 64) masterTrackCache.clear()
+                    masterTrackCache[candidate] = parsed
+                    break
                 }
             }
-            if (found != null) break
-            try {
-                val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
-                    .client.newBuilder()
-                    .callTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                    .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-                val request = Request.Builder().url(url).apply {
-                    var hasUa = false
-                    video.headers?.forEach { (n, v) ->
-                        header(n, v)
-                        if (n.equals("User-Agent", true)) hasUa = true
-                    }
-                    if (!hasUa) header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36")
-                }.build()
-                val text = client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@use ""
-                    val stream = res.body?.byteStream() ?: return@use ""
-                    val buf = ByteArray(262_144); var read = 0
-                    while (read < buf.size) {
-                        val n = stream.read(buf, read, buf.size - read)
-                        if (n < 0) break; read += n
-                    }
-                    String(buf, 0, read, Charsets.UTF_8)
+            synchronized(trackRecoveryNotes) {
+                trackRecoveryNotes +=
+                    "$shape audio=${probe.audioTracks.size} " +
+                    "subs=${probe.subtitleTracks.size} -> $note"
+                while (trackRecoveryNotes.size > 24) {
+                    trackRecoveryNotes.removeAt(0)
                 }
-                if (text.isBlank()) continue
-                val parsed = if (text.contains("#EXT-X-STREAM-INF") || text.contains("<MPD")) parseMasterTracks(text, url) else emptyList<eu.kanade.tachiyomi.animesource.model.Track>() to emptyList()
-                if (masterTrackCache.size > 64) masterTrackCache.clear()
-                masterTrackCache[video.videoUrl] = parsed
-                if (parsed.first.isNotEmpty() || parsed.second.isNotEmpty()) {
-                    found = parsed; foundHost = url.host; break
+            }
+            val tracks = found ?: continue
+            val host = probe.videoUrl.trim().toHttpUrlOrNull()?.host ?: ""
+            result = result.map { video ->
+                val vHost = video.videoUrl.trim()
+                    .toHttpUrlOrNull()?.host ?: ""
+                if (vHost != host) {
+                    video
+                } else {
+                    video.copy(
+                        audioTracks = if (video.audioTracks.isEmpty()) {
+                            tracks.audio
+                        } else {
+                            video.audioTracks
+                        },
+                        subtitleTracks = if (
+                            video.subtitleTracks.isEmpty() && !isHard(video)
+                        ) {
+                            tracks.subs
+                        } else {
+                            video.subtitleTracks
+                        }
+                    )
                 }
-            } catch (t: Throwable) {
-                // Recovery is best-effort only.
             }
         }
-        val tracks = found ?: return videos
-        return videos.map { video ->
-            val host = video.videoUrl.trim().toHttpUrlOrNull()?.host ?: ""
-            if (host != foundHost || video !in needy || video.videoTitle.contains("hard", true)) video else video.copy(
-                audioTracks = if (video.audioTracks.isEmpty()) tracks.first else video.audioTracks,
-                subtitleTracks = if (video.subtitleTracks.isEmpty()) tracks.second else video.subtitleTracks
-            )
-        }
+        return result
     }
 
     /**
