@@ -347,13 +347,14 @@ class MainActivity : ComponentActivity() {
         // in this tree (the manifest names none), so onCreate is
         // the app-start site — the same place Injekt and the
         // extension load are wired above and below.
-        com.xanyme.app.data.DownloadEngine.init(this)
+        runCatching { com.xanyme.app.data.DownloadEngine.init(this) }
         // Load any extension APKs already in private storage, so they are
         // usable right after the app starts (no reinstall needed), then
         // prove each one with the Step 1b self-test (a real catalogue
         // call) so "installed" always means "working" — failures keep
         // their real reason in SourceHealth / LoadedExtensions.loadErrors.
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            try {
             val installed = com.xanyme.app.data.ExtensionLoader.loadAllInstalled(this@MainActivity)
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)
@@ -429,15 +430,20 @@ class MainActivity : ComponentActivity() {
                 )
             }
             kotlinx.coroutines.withTimeoutOrNull(90_000L) {
+                val gate = kotlinx.coroutines.sync.Semaphore(if (isTv()) 1 else 2)
                 coroutineScope {
                     toTest.map { source ->
                         async {
-                            runCatching {
-                                com.xanyme.app.data.SourceHealth.selfTest(source, db)
-                            }
+                            gate.acquire()
+                            try { runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) } }
+                            finally { gate.release() }
                         }
                     }.awaitAll()
                 }
+            }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                runCatching { com.xanyme.app.data.Diagnostics.record(db, "startup", "startup", "Loading sources at startup", "Sources could not load at startup", t.toString()) }
             }
         }
         // The viewer's accent (1.6.0): load the persisted preset
