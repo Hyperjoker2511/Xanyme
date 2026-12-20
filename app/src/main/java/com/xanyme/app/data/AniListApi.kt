@@ -416,6 +416,63 @@ object AniListApi {
         searchDetailed(query, page, perPage) ?: (emptyList<Media>() to false)
 
     /**
+     * Title-batched poster lookup (row 326): ONE
+     * aliased GraphQL request for up to 25 titles,
+     * through the shared rate gate — a 200-result
+     * provider search enriches in a handful of
+     * requests, never one per row. Result aligns with
+     * [titles]: each entry is that title's candidate
+     * (name set to cover URL) or null when AniList
+     * has no hit for it. Null overall = the request
+     * itself failed (unknown, not "no posters").
+     * Exact-name acceptance is the caller's check.
+     */
+    suspend fun postersByTitles(
+        titles: List<String>
+    ): List<Pair<List<String>, String>?>? {
+        val wanted = titles.take(25)
+        if (wanted.isEmpty()) return emptyList()
+        return runCatching {
+            AniListRateGate.shared.acquire()
+            val variables = wanted.mapIndexed { i, t ->
+                "s$i" to t as Any?
+            }.toMap()
+            val response = service.raw(
+                GraphQlRequest(
+                    seanimePosterBatchQuery(wanted.size),
+                    variables
+                )
+            )
+            val data = response.data
+                ?: return@runCatching null
+            wanted.indices.map { i ->
+                val node = data.get("a$i")
+                val media = if (node != null &&
+                    node.isJsonObject
+                ) {
+                    runCatching {
+                        gson.fromJson(
+                            node, Media::class.java
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val cover = media?.coverUrl()
+                if (media == null || cover.isNullOrBlank()) {
+                    null
+                } else {
+                    (listOfNotNull(
+                        media.title?.english,
+                        media.title?.romaji,
+                        media.title?.native
+                    ) + media.synonyms.orEmpty()) to cover
+                }
+            }
+        }.onFailure { notePublicFailure(it) }.getOrNull()
+    }
+
+    /**
      * Latest AIRED episode count per show, for the Library's
      * "NEW" badge (1.3.0, C2). One batched query per chunk of 50
      * ids — no per-show fetch storm. A show missing from the map

@@ -555,6 +555,47 @@ fun seanimePosterMatch(
     return null
 }
 
+/** Exact-name poster match for title-batched
+ *  lookup (row 326): AniList's best search hit for a
+ *  title is accepted only when one of its names IS
+ *  that title (normalised) — containment is not
+ *  enough here, a wrong poster is worse than a
+ *  blank one. Pure. */
+fun seanimePosterExactMatch(
+    resultTitle: String,
+    candidate: Pair<List<String>, String>?
+): String? {
+    if (candidate == null) return null
+    val (names, cover) = candidate
+    if (cover.isBlank()) return null
+    val norm = seanimeTitleNorm(resultTitle)
+    if (norm.isBlank()) return null
+    return if (names.any { seanimeTitleNorm(it) == norm }) {
+        cover
+    } else {
+        null
+    }
+}
+
+/** Aliased AniList poster query for [count] titles
+ *  (row 326): one GraphQL request, one `Media`
+ *  alias per title (`a0`, `a1`, …), variables
+ *  `s0`, `s1`, … — the same alias road Home rows
+ *  already ride. Pure. */
+fun seanimePosterBatchQuery(count: Int): String {
+    val n = count.coerceIn(1, 25)
+    val vars = (0 until n).joinToString(", ") {
+        "\$s$it: String"
+    }
+    val fields = (0 until n).joinToString("\n") {
+        "a$it: Media(search: \$s$it, type: ANIME, " +
+            "isAdult: false) { title { romaji " +
+            "english native } synonyms coverImage " +
+            "{ large extraLarge } }"
+    }
+    return "query($vars) {\n$fields\n}"
+}
+
 /** A provider-stated poster URL, cleaned: web URLs
  *  only, protocol-relative and site-relative forms
  *  resolved against the result's own address.

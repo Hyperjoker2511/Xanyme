@@ -10,6 +10,8 @@ import com.xanyme.app.data.SeanimeTsStrip
 import com.xanyme.app.data.SourceOrigin
 import com.xanyme.app.data.parseSeanimeManifest
 import com.xanyme.app.data.parseSeanimeMarketplace
+import com.xanyme.app.data.seanimePosterBatchQuery
+import com.xanyme.app.data.seanimePosterExactMatch
 import com.xanyme.app.data.seanimePosterMatch
 import com.xanyme.app.data.seanimePosterUrl
 import com.xanyme.app.data.seanimeHostIsPrivate
@@ -570,6 +572,37 @@ class SeanimeContractTest {
                 "javascript:alert(1)", "https://e.com/x"
             )
         )
+    }
+
+    @Test
+    fun posterBatchQueryAndExactMatch() {
+        // Row 326: one aliased request per chunk of
+        // titles; exact-name acceptance only.
+        val q = seanimePosterBatchQuery(3)
+        assertTrue(q.contains("a0: Media(search: \$s0"))
+        assertTrue(q.contains("a2: Media(search: \$s2"))
+        assertTrue(q.contains("\$s0: String"))
+        assertFalse(q.contains("a3:"))
+        assertEquals(
+            "https://cdn.example/n.jpg",
+            seanimePosterExactMatch(
+                "Naruto: Shippuuden",
+                listOf(
+                    "Naruto Shippuden",
+                    "Naruto: Shippuuden"
+                ) to "https://cdn.example/n.jpg"
+            )
+        )
+        // Containment is not enough on this road:
+        // a longer/shorter title never takes the art.
+        assertNull(
+            seanimePosterExactMatch(
+                "One Piece Film: Red",
+                listOf("One Piece") to
+                    "https://cdn.example/op.jpg"
+            )
+        )
+        assertNull(seanimePosterExactMatch("Naruto", null))
     }
 
     @Test

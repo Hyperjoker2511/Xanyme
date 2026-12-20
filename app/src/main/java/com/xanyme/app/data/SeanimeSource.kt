@@ -24,6 +24,7 @@ import okhttp3.Headers
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -68,40 +69,48 @@ object SeanimeMediaHint {
     }
 }
 
-/** AniList poster candidates per search query,
- *  ten minutes — re-searching the same words on
- *  Sub and Dub (or back-and-forth) never re-asks
- *  AniList. Bounded; a full cache simply clears. */
-private object SeanimePosterCache {
+/** AniList poster by normalised result title
+ *  (row 326), ten minutes — re-searching never
+ *  re-asks AniList for a title already answered,
+ *  including a plain "no exact match" (null cover).
+ *  Bounded; a full cache simply clears. */
+private object SeanimePosterTitleCache {
     private const val TTL_MS = 10 * 60_000L
     private val cache = ConcurrentHashMap<
-        String,
-        Pair<Long, List<Pair<List<String>, String>>>
+        String, Pair<Long, String?>
     >()
 
-    fun get(
-        query: String
-    ): List<Pair<List<String>, String>>? {
-        val key = seanimeTitleNorm(query)
-        val hit = cache[key] ?: return null
+    /** Cached cover, or null when unknown/expired.
+     *  [known] separates "answered: no poster" from
+     *  "never asked". */
+    fun get(title: String): Pair<Boolean, String?> {
+        val key = seanimeTitleNorm(title)
+        val hit = cache[key] ?: return false to null
         if (System.currentTimeMillis() - hit.first >
             TTL_MS
         ) {
             cache.remove(key)
-            return null
+            return false to null
         }
-        return hit.second
+        return true to hit.second
     }
 
-    fun put(
-        query: String,
-        candidates: List<Pair<List<String>, String>>
-    ) {
-        if (cache.size > 64) cache.clear()
-        cache[seanimeTitleNorm(query)] =
-            System.currentTimeMillis() to candidates
+    fun put(title: String, cover: String?) {
+        if (cache.size > 512) cache.clear()
+        cache[seanimeTitleNorm(title)] =
+            System.currentTimeMillis() to cover
     }
 }
+
+/** Background poster enrichment (row 326): chunks
+ *  past the first screenful fill in while the
+ *  viewer scrolls — search results never wait on
+ *  art. App-scoped, bounded by the caller's cap. */
+private val seanimePosterScope =
+    kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() +
+            kotlinx.coroutines.Dispatchers.IO
+    )
 
 private const val SEANIME_REF_PREFIX = "seanime-ref:"
 
@@ -336,12 +345,19 @@ class SeanimeSource(
     }
 
     /**
-     * Fill blank search posters from AniList art:
-     * one AniList search for the query (cached ten
-     * minutes), matched to each result by name —
-     * never a per-row fetch storm, never a guessed
-     * poster. Best-effort: AniList unreachable leaves
-     * the cards as they were, search itself stands.
+     * Fill blank search posters from AniList art by
+     * each result's OWN title, batched (row 326).
+     * The old road asked AniList once for the search
+     * word and matched 200 provider results against
+     * its first 24 hits — almost every card blank
+     * (owner AnimeGG "demon" proof). Now: provider
+     * art first (already set), cache by normalised
+     * title, first screenful (24 distinct titles) in
+     * ONE aliased request with a short cap so search
+     * is never blocked by art, the rest in background
+     * chunks through the rate gate as the grid
+     * scrolls. Exact-name acceptance only — never a
+     * wrong poster. Best-effort throughout.
      */
     private suspend fun enrichPosters(
         results: List<SAnime>,
@@ -373,43 +389,85 @@ class SeanimeSource(
         // Details matching is not a poster grid:
         // no extra AniList search on that road.
         if (media != null) return
-        val candidates = SeanimePosterCache.get(query)
-            ?: try {
-                val (found, _) = AniListApi.search(
-                    query, 1, 24
-                )
-                val mapped = found.mapNotNull { m ->
-                    val cover = m.coverUrl()
-                        ?: return@mapNotNull null
-                    mediaNames(m) to cover
+
+        // Distinct blank titles, in result order,
+        // capped so a huge provider list cannot turn
+        // into an unbounded AniList walk.
+        val byTitle = LinkedHashMap<String, MutableList<SAnime>>()
+        for (anime in blanks) {
+            if (anime.thumbnail_url.isNullOrBlank()) {
+                byTitle.getOrPut(anime.title) {
+                    mutableListOf()
+                }.add(anime)
+            }
+        }
+        val titles = byTitle.keys.take(240)
+        if (titles.isEmpty()) return
+
+        // Cache first: every answered title fills at
+        // once, all 200 on a re-search.
+        val uncached = mutableListOf<String>()
+        for (title in titles) {
+            val (known, cover) =
+                SeanimePosterTitleCache.get(title)
+            if (known) {
+                if (!cover.isNullOrBlank()) {
+                    byTitle[title]?.forEach {
+                        it.thumbnail_url = cover
+                    }
                 }
-                SeanimePosterCache.put(query, mapped)
-                mapped
+            } else {
+                uncached += title
+            }
+        }
+        if (uncached.isEmpty()) return
+
+        suspend fun fillChunk(chunk: List<String>) {
+            val found = try {
+                AniListApi.postersByTitles(chunk)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                return
+                null
+            } ?: return
+            chunk.forEachIndexed { i, title ->
+                val cover = seanimePosterExactMatch(
+                    title, found.getOrNull(i)
+                )
+                SeanimePosterTitleCache.put(title, cover)
+                if (!cover.isNullOrBlank()) {
+                    byTitle[title]?.forEach {
+                        it.thumbnail_url = cover
+                    }
+                }
             }
-        if (candidates.isEmpty()) return
-        for (anime in blanks) {
-            seanimePosterMatch(anime.title, candidates)
-                ?.let { anime.thumbnail_url = it }
         }
-        // One show found under a name AniList files
-        // differently: when the query itself matches
-        // a candidate exactly and every result is
-        // that one show, its art is the poster's.
-        val stillBlank = blanks.filter {
-            it.thumbnail_url.isNullOrBlank()
+
+        val first = uncached.take(24)
+        val rest = uncached.drop(24)
+        // First screenful now, but art never blocks
+        // search: a slow/rate-paused AniList times
+        // out here and the chunk joins the background
+        // walk instead.
+        val filledFirst = try {
+            kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                fillChunk(first)
+                true
+            } ?: false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            false
         }
-        if (stillBlank.isNotEmpty() &&
-            results.map { seanimeTitleNorm(it.title) }
-                .distinct().size == 1
-        ) {
-            seanimePosterMatch(query, candidates)?.let {
-                cover ->
-                stillBlank.forEach {
-                    it.thumbnail_url = cover
+        val background = if (filledFirst) {
+            rest
+        } else {
+            first + rest
+        }
+        if (background.isNotEmpty()) {
+            seanimePosterScope.launch {
+                for (chunk in background.chunked(24)) {
+                    runCatching { fillChunk(chunk) }
                 }
             }
         }
