@@ -198,10 +198,12 @@ class NavLagGhostingTest {
         val profile = source(
             "src/main/baselineProfiles/baseline-prof.txt"
         )
-        assertTrue(profile.contains("HSPLcom/xanyme/app/MainActivity;"))
+        // Class rules carry no flags (AGP compileArtProfile
+        // rejects HSP on a class rule — CI 50597305936).
+        assertTrue(profile.contains("Lcom/xanyme/app/MainActivity;"))
         assertTrue(
             profile.contains(
-                "HSPLcom/xanyme/app/ui/screens/InstalledSourcesScreenKt;"
+                "Lcom/xanyme/app/ui/screens/InstalledSourcesScreenKt;"
             )
         )
     }
