@@ -1,6 +1,7 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.UnlockHostMarker
+import com.xanyme.app.data.plainReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -178,6 +179,249 @@ class VideoServerUnlockTest {
         assertEquals(
             "Unlock video server (stream.example.com)",
             UnlockHostMarker.doorLabel("stream.example.com")
+        )
+    }
+
+    @Test
+    fun rateLimitedFailureEarnsNoDoorThroughDroppedFallback() {
+        val marker = "check failed " +
+            "XANYME_UNLOCK_HOST=stream.example.com"
+        // The dropped server beside a rate-limited
+        // failure must not record the door the 429
+        // refused (reviewer P1).
+        assertNull(
+            UnlockHostMarker.doorEvidence(
+                failureEvidence = "HTTP 429 $marker",
+                droppedDetails = listOf(marker),
+                rateLimited = true
+            )
+        )
+        // Drain shape: a 429 anywhere in the outcome
+        // suppresses every error's marker.
+        assertNull(
+            UnlockHostMarker.doorEvidence(
+                failureEvidence = null,
+                droppedDetails = listOf(marker, "HTTP 429"),
+                rateLimited = true
+            )
+        )
+        // Not rate-limited: failure evidence first,
+        // dropped detail as the fallback.
+        assertEquals(
+            marker,
+            UnlockHostMarker.doorEvidence(
+                marker, listOf("other $marker"), false
+            )
+        )
+        assertEquals(
+            marker,
+            UnlockHostMarker.doorEvidence(
+                "plain refusal", listOf(marker), false
+            )
+        )
+        // A dropped detail carrying its own real 429
+        // earns nothing either.
+        assertNull(
+            UnlockHostMarker.doorEvidence(
+                null, listOf("HTTP 429 $marker"), false
+            )
+        )
+    }
+
+    @Test
+    fun doorAdoptionMatchesShowIdentityNotEpisodeAlone() {
+        // Same show, same episode: adopted (failover
+        // playback of another source included — media
+        // identity is the match, not the serving URL).
+        assertTrue(
+            UnlockHostMarker.doorBelongs(
+                doorMediaId = 42,
+                doorEpisodeUrl = "https://a.example/ep5",
+                doorEpisodeNumber = 5,
+                mediaId = 42,
+                episodeNumber = 5,
+                knownEpisodeUrls = setOf(
+                    "https://b.example/ep5"
+                )
+            )
+        )
+        // Another show, same episode number: refused.
+        assertFalse(
+            UnlockHostMarker.doorBelongs(
+                42, "https://a.example/ep5", 5,
+                mediaId = 99, episodeNumber = 5,
+                knownEpisodeUrls = emptySet()
+            )
+        )
+        // A media door never lands in a player that
+        // cannot name the same show.
+        assertFalse(
+            UnlockHostMarker.doorBelongs(
+                42, "https://a.example/ep5", 5,
+                mediaId = null, episodeNumber = 5,
+                knownEpisodeUrls = emptySet()
+            )
+        )
+        // Source-only door: episode URL must be one
+        // this player knows is its own.
+        assertTrue(
+            UnlockHostMarker.doorBelongs(
+                null, "https://a.example/ep5", 5,
+                mediaId = null, episodeNumber = 5,
+                knownEpisodeUrls = setOf(
+                    "https://a.example/ep5"
+                )
+            )
+        )
+        assertFalse(
+            UnlockHostMarker.doorBelongs(
+                null, "https://a.example/ep5", 5,
+                mediaId = null, episodeNumber = 5,
+                knownEpisodeUrls = setOf(
+                    "https://other.example/ep5"
+                )
+            )
+        )
+        // Wrong episode never belongs.
+        assertFalse(
+            UnlockHostMarker.doorBelongs(
+                42, "https://a.example/ep5", 5,
+                mediaId = 42, episodeNumber = 6,
+                knownEpisodeUrls = emptySet()
+            )
+        )
+    }
+
+    @Test
+    fun reopeningSameDoorNeverReclearsUnfailedClearance() {
+        // First tap on a door clears the stale
+        // clearance; reopening the same door after a
+        // cancel does not clear again.
+        assertTrue(
+            UnlockHostMarker.shouldClearStaleClearance(
+                doorNonce = 7L,
+                clearedDoorNonces = emptySet()
+            )
+        )
+        assertFalse(
+            UnlockHostMarker.shouldClearStaleClearance(
+                doorNonce = 7L,
+                clearedDoorNonces = setOf(7L)
+            )
+        )
+        // A fresh failure records a fresh door nonce:
+        // that door clears again.
+        assertTrue(
+            UnlockHostMarker.shouldClearStaleClearance(
+                doorNonce = 8L,
+                clearedDoorNonces = setOf(7L)
+            )
+        )
+        // Catalog Unlock site road (nonce 0) keeps its
+        // clear-every-session shape.
+        assertTrue(
+            UnlockHostMarker.shouldClearStaleClearance(
+                doorNonce = 0L,
+                clearedDoorNonces = setOf(7L)
+            )
+        )
+    }
+
+    @Test
+    fun evidenceBracketNeverReachesViewerWords() {
+        val unlockWords = "The video server needs " +
+            "verification. Tap Unlock video server, " +
+            "then retry."
+        // The bracket is stripped with the marker; the
+        // viewer sees the Unlock words, not telemetry
+        // and not a bare refusal.
+        assertEquals(
+            unlockWords,
+            plainReason(
+                RuntimeException(
+                    "$unlockWords " +
+                        "[stage=embed code=403] " +
+                        "XANYME_UNLOCK_HOST=" +
+                        "stream.example.com"
+                )
+            )
+        )
+        // code=429 in the bracket must not mislabel a
+        // clearance failure as a rate limit.
+        assertEquals(
+            unlockWords,
+            plainReason(
+                RuntimeException(
+                    "$unlockWords " +
+                        "[stage=embed code=429] " +
+                        "XANYME_UNLOCK_HOST=" +
+                        "stream.example.com"
+                )
+            )
+        )
+        assertEquals(
+            unlockWords,
+            UnlockHostMarker.stripMarker(
+                "$unlockWords [stage=embed code=403]"
+            )
+        )
+        // A real HTTP status still reads as one.
+        assertEquals(
+            "The site is rate-limiting the app " +
+                "(HTTP 429)",
+            plainReason(RuntimeException("HTTP 429"))
+        )
+    }
+
+    @Test
+    fun videoServerRoadBlocksPrivateAndDowngradeHops() {
+        val marker = "stream.example.com"
+        assertTrue(
+            UnlockHostMarker.videoServerNavigationAllowed(
+                marker, "https", "stream.example.com"
+            )
+        )
+        assertTrue(
+            UnlockHostMarker.videoServerNavigationAllowed(
+                marker, "https", "gateway.example.net"
+            )
+        )
+        // Private / loopback redirects refused.
+        for (host in listOf(
+            "127.0.0.1", "192.168.1.10", "10.0.0.5",
+            "172.16.0.9", "localhost", "nas.local",
+            "[::1]"
+        )) {
+            assertFalse(
+                host,
+                UnlockHostMarker
+                    .videoServerNavigationAllowed(
+                        marker, "https", host
+                    )
+            )
+        }
+        // Http downgrade off the marker host refused;
+        // on the marker host/twin it may stay.
+        assertFalse(
+            UnlockHostMarker.videoServerNavigationAllowed(
+                marker, "http", "gateway.example.net"
+            )
+        )
+        assertTrue(
+            UnlockHostMarker.videoServerNavigationAllowed(
+                marker, "http", "www.stream.example.com"
+            )
+        )
+        // Capture identity: marker host + www twin only.
+        assertTrue(
+            UnlockHostMarker.isMarkerHostOrTwin(
+                marker, "www.stream.example.com"
+            )
+        )
+        assertFalse(
+            UnlockHostMarker.isMarkerHostOrTwin(
+                marker, "gateway.example.net"
+            )
         )
     }
 

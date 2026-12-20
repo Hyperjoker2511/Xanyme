@@ -257,7 +257,14 @@ private data class SessionResolve(
     val sourceId: Long,
     val dropped: List<ExtensionBridge.DroppedHoster>,
     val request: com.xanyme.app.data.PlaybackRequest?,
-    val episodeUrl: String = ""
+    val episodeUrl: String = "",
+    // Plain failure reason when a catalog leg (search /
+    // episodes / videos) failed (reviewer P1): carried
+    // through instead of collapsing to null, so a 429
+    // stop line — and the Unlock door beside it — is
+    // what the viewer reads, never a generic line.
+    // Non-null only with empty [videos].
+    val failureReason: String? = null
 )
 
 /** What a player loader hands the core (1.22.9): the ranked
@@ -2142,7 +2149,12 @@ object VideoResolver {
         // may serve. The old road fell through to other
         // sources and then persisted/labelled the pick as if
         // the picked source had played.
-        exclusive: Boolean = false
+        exclusive: Boolean = false,
+        // Unlock-door road (reviewer P1): only the
+        // player's play/switch/failover roads pass true;
+        // downloads and prefetch through this same
+        // resolver record no door.
+        recordDoor: Boolean = false
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
@@ -2308,6 +2320,8 @@ object VideoResolver {
                     ExtensionBridge.videos(
                         source, ep, manual,
                         preferredType = preferredSubType,
+                        recordDoor = recordDoor,
+                        doorMediaId = mediaId,
                         // Pre-extraction type gate on
                         // the auto-failover road (hoster
                         // names); manual exclusive pick
@@ -4116,7 +4130,8 @@ fun PlayerScreen(
                     ?.takeUnless { it == "auto" }
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, preferred, db,
-                preferredSubType = PlaybackSettings.preferredSubType(context)
+                preferredSubType = PlaybackSettings.preferredSubType(context),
+                recordDoor = true
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
                     out.videos, out.dropped,
@@ -4135,7 +4150,8 @@ fun PlayerScreen(
             // source this attempt already tried.
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, null, db, exclude = triedSourceIds,
-                preferredSubType = PlaybackSettings.preferredSubType(context)
+                preferredSubType = PlaybackSettings.preferredSubType(context),
+                recordDoor = true
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
                     out.videos, out.dropped,
@@ -4180,14 +4196,20 @@ fun PlayerScreen(
         // never auto-fails-over afterwards (the existing rule).
         sourceOptions = sourceOptions,
         activeSourceKey = activeKey,
-        switchLoader = { key ->
+        switchLoader = { key, unlockPreferredType ->
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, key.takeUnless { it == "auto" }, db,
-                preferredSubType = PlaybackSettings.preferredSubType(context),
+                // Unlock retry asks for the door's own
+                // side (a Dub door retries Dub); an
+                // ordinary pick rides the viewer's
+                // Settings default (reviewer P1).
+                preferredSubType = unlockPreferredType
+                    ?: PlaybackSettings.preferredSubType(context),
                 // Manual pick is EXCLUSIVE: only the picked
                 // source may serve, or the switch fails
                 // plainly and playback stays where it was.
-                exclusive = key != "auto"
+                exclusive = key != "auto",
+                recordDoor = true
             )) {
                 is ResolveOutcome.Success -> SourceSwitchOutcome.Success(
                     out.videos, out.sourceName, out.dropped,
@@ -4429,22 +4451,39 @@ fun SessionPlayerScreen(
         // gate. Manual exclusive pick bypasses the
         // gate, never the deadline.
         deadlineAtMs: Long = Long.MAX_VALUE,
-        autoTypeGate: Boolean = false
+        autoTypeGate: Boolean = false,
+        // Unlock retry: the door's own side, carried
+        // through the switch loader (reviewer P1).
+        preferredTypeOverride: String? = null
     ): SessionResolve? {
         fun legMs(capMs: Long): Long =
             (deadlineAtMs - System.currentTimeMillis())
                 .coerceIn(0L, capMs)
+        // Catalog-leg failures carry their plain reason
+        // (reviewer P1): collapsing them to null lost
+        // the 429 stop wording and left a generic line
+        // beside the Unlock door.
+        fun fail(reason: String) = SessionResolve(
+            emptyList(), source.name, source.id,
+            emptyList(), null, failureReason = reason
+        )
         val results = try {
-            if (legMs(60_000L) < 1_000L) return null
+            if (legMs(60_000L) < 1_000L) {
+                return fail(
+                    "${source.name} took too long to answer"
+                )
+            }
             withTimeoutOrNull(legMs(60_000L)) {
                 ExtensionBridge.search(
                     source, req.title, manual = true
                 )
-            } ?: return null
+            } ?: return fail(
+                "${source.name} took too long to answer"
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return null
+            return fail(t.plainUserReason())
         }
         fun norm(v: String): String = v.lowercase()
             .replace(Regex("[^a-z0-9]+"), " ").trim()
@@ -4457,45 +4496,62 @@ fun SessionPlayerScreen(
                 else -> 2 + wanted.split(" ")
                     .count { it.isNotBlank() && it !in got.split(" ") }
             }
-        } ?: return null
+        } ?: return fail("Couldn't find it on ${source.name}")
         // No shared title words at all: not this show.
         val wantedWords = wanted.split(" ").filter { it.length > 2 }
         if (wantedWords.isNotEmpty() &&
             wantedWords.none { it in norm(anime.title).split(" ") }
         ) {
-            return null
+            return fail("Couldn't find it on ${source.name}")
         }
         val episodes = try {
-            if (legMs(60_000L) < 1_000L) return null
+            if (legMs(60_000L) < 1_000L) {
+                return fail(
+                    "${source.name} took too long to answer"
+                )
+            }
             withTimeoutOrNull(legMs(60_000L)) {
                 ExtensionBridge.episodes(
                     source, anime, manual = true
                 )
-            } ?: return null
+            } ?: return fail(
+                "${source.name} took too long to answer"
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return null
+            return fail(t.plainUserReason())
         }
         val epObj = episodes.firstOrNull {
             it.episode_number.toInt() == episodeNumber &&
                 it.episode_number % 1f == 0f
-        } ?: return null
-        val preferredType =
-            PlaybackSettings.preferredSubType(context)
+        } ?: return fail(
+            "Episode $episodeNumber is not in " +
+                "${source.name}'s list"
+        )
+        val preferredType = preferredTypeOverride
+            ?: PlaybackSettings.preferredSubType(context)
         val videos = try {
-            if (legMs(36_000L) < 1_000L) return null
+            if (legMs(36_000L) < 1_000L) {
+                return fail(
+                    "${source.name} took too long to answer"
+                )
+            }
             withTimeoutOrNull(legMs(36_000L)) {
                 ExtensionBridge.videos(
                     source, epObj, manual = true,
                     preferredType = preferredType,
-                    autoTypeGate = autoTypeGate
+                    autoTypeGate = autoTypeGate,
+                    recordDoor = true,
+                    doorMediaId = sessionMediaId
                 )
-            } ?: return null
+            } ?: return fail(
+                "${source.name} took too long to answer"
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return null
+            return fail(t.plainUserReason())
         }
         // Post-extraction backstop (pre-extraction
         // hoster-name gate is primary): auto road
@@ -4511,16 +4567,24 @@ fun SessionPlayerScreen(
                 )
         ) {
             LocalProxyServers.releaseForVideos(videos)
-            return null
+            val side = if (
+                com.xanyme.app.data.StreamWalkPolicy
+                    .sideOf(preferredType) == "dub"
+            ) "Sub" else "Dub"
+            return fail(
+                "${source.name} only has the $side side " +
+                    "for this episode — not auto-played; " +
+                    "pick that source yourself to watch it"
+            )
         }
         val dropped = ExtensionBridge.takeDropped(source, epObj)
         val links = videos.toLinks(
             (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
-            PlaybackSettings.preferredSubType(context)
+            preferredType
         )
         if (links.isEmpty()) {
             LocalProxyServers.releaseForVideos(videos)
-            return null
+            return fail("No usable video links came back")
         }
         return SessionResolve(
             videos = links,
@@ -4541,7 +4605,11 @@ fun SessionPlayerScreen(
 
     suspend fun resolveSession(
         key: String?,
-        exclude: Set<Long>
+        exclude: Set<Long>,
+        // Unlock retry: the door's own side (a Dub door
+        // retries Dub), never the Settings Sub default
+        // (reviewer P1).
+        preferredTypeOverride: String? = null
     ): SessionResolve? {
         val mid = sessionMediaId
         if (mid != null) {
@@ -4549,11 +4617,21 @@ fun SessionPlayerScreen(
                 mid, episodeNumber,
                 key?.takeUnless { it == "auto" }, db,
                 exclude = exclude,
-                preferredSubType =
-                    PlaybackSettings.preferredSubType(context),
-                exclusive = key != null && key != "auto"
+                preferredSubType = preferredTypeOverride
+                    ?: PlaybackSettings
+                        .preferredSubType(context),
+                exclusive = key != null && key != "auto",
+                recordDoor = true
             )
-            if (out !is ResolveOutcome.Success) return null
+            if (out !is ResolveOutcome.Success) {
+                // Carry the plain reason (429 stop words
+                // included) instead of a generic line.
+                val failure = out as ResolveOutcome.Failure
+                return SessionResolve(
+                    emptyList(), "", 0L, emptyList(), null,
+                    failureReason = failure.reason
+                )
+            }
             // Carry: match the serving source's own entry so
             // Next/Prev/prefetch re-point at it on commit.
             val pickedSource = LoadedExtensions.byId(out.sourceId)
@@ -4597,18 +4675,28 @@ fun SessionPlayerScreen(
             com.xanyme.app.data.StreamWalkPolicy
                 .RESOLVE_TOTAL_MANUAL_MS
         val exclusivePick = key != null && key != "auto"
+        var lastFailure: SessionResolve? = null
         for (candidate in candidates) {
             if (System.currentTimeMillis() >=
                 deadlineAtMs - 1_000L
             ) {
                 break
             }
-            resolveByTitle(
+            val resolved = resolveByTitle(
                 candidate, deadlineAtMs,
-                autoTypeGate = !exclusivePick
-            )?.let { return it }
+                autoTypeGate = !exclusivePick,
+                preferredTypeOverride = preferredTypeOverride
+            )
+            if (resolved != null &&
+                resolved.videos.isNotEmpty()
+            ) {
+                return resolved
+            }
+            if (resolved?.failureReason != null) {
+                lastFailure = resolved
+            }
         }
-        return null
+        return lastFailure
     }
 
     fun commitSessionResolve(
@@ -4632,12 +4720,19 @@ fun SessionPlayerScreen(
         }
     }
 
-    val sessionSwitchLoader: suspend (String) -> SourceSwitchOutcome =
-        { key ->
-            val resolved = resolveSession(key, emptySet())
-            if (resolved == null) {
+    val sessionSwitchLoader:
+        suspend (String, String?) -> SourceSwitchOutcome =
+        { key, unlockPreferredType ->
+            val resolved = resolveSession(
+                key, emptySet(), unlockPreferredType
+            )
+            if (resolved == null ||
+                resolved.videos.isEmpty()
+            ) {
                 SourceSwitchOutcome.Failure(
-                    "That source couldn't play this episode."
+                    resolved?.failureReason
+                        ?: "That source couldn't play " +
+                        "this episode."
                 )
             } else {
                 SourceSwitchOutcome.Success(
@@ -4654,7 +4749,7 @@ fun SessionPlayerScreen(
     // installed). Excludes every source already tried.
     val sessionNextSourceLoader: suspend () -> LoadedLinks? = {
         val resolved = resolveSession(null, sessionTriedIds)
-        resolved?.let {
+        resolved?.takeIf { it.videos.isNotEmpty() }?.let {
             LoadedLinks(
                 it.videos, it.dropped, it.sourceName, it.sourceId,
                 episodeUrl = it.episodeUrl,
@@ -4672,7 +4767,9 @@ fun SessionPlayerScreen(
                 ExtensionBridge.videos(
                     req.source, ep,
                     preferredType =
-                        PlaybackSettings.preferredSubType(context)
+                        PlaybackSettings.preferredSubType(context),
+                    recordDoor = true,
+                    doorMediaId = sessionMediaId
                 )
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
@@ -4778,6 +4875,10 @@ fun SessionPlayerScreen(
         // AniList id for tracking/skip times.
         intentIdentityOverride = req.mediaId?.let { "anilist:$it" }
             ?: "source:${req.source.id}:${req.anime.url}",
+        // Door identity (reviewer P1): this session's
+        // own episode URL, so a source-only door is
+        // adopted only for THIS episode of THIS show.
+        identityEpisodeUrl = ep.url,
         episodeDurationMins = sessionEpisodeDurationMins
     )
 }
@@ -5147,7 +5248,14 @@ private fun PlayerCore(
     // passes nothing and gets no Source pill.
     sourceOptions: List<PlayerSourceOption> = emptyList(),
     activeSourceKey: String? = null,
-    switchLoader: (suspend (String) -> SourceSwitchOutcome)? = null,
+    // Second argument: the Unlock door's own side on
+    // the post-unlock retry (null on an ordinary pick,
+    // which rides the Settings default).
+    switchLoader: (suspend (String, String?) -> SourceSwitchOutcome)? = null,
+    // This player's own episode URL when the road
+    // knows it upfront (session road): Unlock-door
+    // identity for source-only plays (reviewer P1).
+    identityEpisodeUrl: String = "",
     // Stable per-show identity for the manual Quality intent:
     // "anilist:<id>", or "source:<source id>:<show url>" for
     // source-only plays with no AniList identity. Null falls
@@ -5447,6 +5555,15 @@ private fun PlayerCore(
         mutableStateOf<
             com.xanyme.app.data.SourceWebUnlock.VideoServerDoor?
         >(null)
+    }
+    // True when the door was adopted while its own
+    // source was already playing (the Dub-drain door
+    // beside working Sub playback): that door stands
+    // until tapped — playing success clears a door
+    // only when the source STARTS playing after the
+    // failure that earned it (reviewer P1).
+    var unlockDoorBesidePlayback by remember {
+        mutableStateOf(false)
     }
     // Brief seek note (1.22.12, row 107): hidden-controls
     // Left/Right seek shows "-10s  12:34" for ~1.4 s while
@@ -5978,7 +6095,8 @@ private fun PlayerCore(
             ExtensionBridge.fetchRemaining(
                 servingSourceId, servingEpisodeUrl,
                 preferredType =
-                    PlaybackSettings.preferredSubType(context)
+                    PlaybackSettings.preferredSubType(context),
+                mediaId = mediaId
             )
         } else if (servingSourceId != 0L &&
             servingEpisodeUrl.isNotBlank()
@@ -6155,7 +6273,14 @@ private fun PlayerCore(
      *  preferred type (hard by default) + resolution. */
     fun rankedLinks(
         links: List<VideoLink>,
-        servingSourceName: String?
+        servingSourceName: String?,
+        // Unlock retry (reviewer P1): rank the door's
+        // own side/language/quality first — a Dub door
+        // must not land on a parked Sub link just
+        // because the show intent says Sub.
+        unlockType: String? = null,
+        unlockLanguage: String = "",
+        unlockResolution: Int? = null
     ): List<VideoLink> {
         if (links.size <= 1 || localMode) return links
         val types = links.map { link ->
@@ -6165,11 +6290,31 @@ private fun PlayerCore(
                     servingSourceName ?: activeSourceName
             )
         }
+        val doorLang = unlockLanguage.replaceFirstChar {
+            it.uppercase()
+        }
         return rankLinkIndices(
             links = links,
-            intent = playbackIntent,
-            preferredSubType =
-                PlaybackSettings.preferredSubType(context),
+            intent = if (unlockType.isNullOrBlank()) {
+                playbackIntent
+            } else {
+                PlaybackIntent(
+                    type = unlockType,
+                    resolution = unlockResolution,
+                    audioLang = if (unlockType == "dub") {
+                        doorLang
+                    } else {
+                        ""
+                    },
+                    subtitleLang = if (unlockType == "dub") {
+                        ""
+                    } else {
+                        doorLang
+                    }
+                )
+            },
+            preferredSubType = unlockType
+                ?: PlaybackSettings.preferredSubType(context),
             sourceName = servingSourceName ?: activeSourceName,
             types = types,
             subtitleProof = subtitleProofMemory,
@@ -6178,7 +6323,9 @@ private fun PlayerCore(
             } else {
                 prefSubLang.ifBlank { "English" }
             },
-            preferredAudioLang = prefAudioLang
+            preferredAudioLang = doorLang.ifBlank {
+                prefAudioLang
+            }
         ).map { links[it] }
     }
 
@@ -7553,7 +7700,14 @@ private fun PlayerCore(
         // instead of re-running the whole first load,
         // which would extract the same road again and
         // could loop the viewer through failover.
-        fromUnlockRetry: Boolean = false
+        fromUnlockRetry: Boolean = false,
+        // The door's stated side/language/quality on
+        // the unlock retry (reviewer P1): resolution
+        // and ranking ask for that same Dub/quality,
+        // never the Settings Sub default.
+        unlockPreferredType: String? = null,
+        unlockLanguage: String = "",
+        unlockResolution: Int? = null
     ) {
         val loaderFn = switchLoader ?: return
         // 1.22.6: a manual source change NEVER opens settings
@@ -7637,7 +7791,7 @@ private fun PlayerCore(
         controlsVisible = true
         resolveJob = scope.launch {
             val outcome = try {
-                loaderFn(key)
+                loaderFn(key, unlockPreferredType)
             } catch (e: CancellationException) {
                 if (isActive) settleCancelledResolve(generation)
                 throw e
@@ -7711,9 +7865,14 @@ private fun PlayerCore(
                         val replacedLinks = videos
                         // A manual source switch still ranks
                         // by the show's Quality intent (nearest
-                        // first); it does not rewrite it.
+                        // first); it does not rewrite it. The
+                        // unlock retry ranks the door's own
+                        // side/language/quality first.
                         val ranked = rankedLinks(
-                            outcome.videos, outcome.sourceName
+                            outcome.videos, outcome.sourceName,
+                            unlockType = unlockPreferredType,
+                            unlockLanguage = unlockLanguage,
+                            unlockResolution = unlockResolution
                         )
                         // Commit after prepare succeeds
                         // (below): a pick whose prepare
@@ -7858,7 +8017,9 @@ private fun PlayerCore(
         runCatching { exoPlayer.pause() }
         controlsVisible = true
         if (!com.xanyme.app.data.SourceWebUnlock
-                .requestVideoServer(source, door.host)
+                .requestVideoServer(
+                    source, door.host, door.nonce
+                )
         ) {
             playerNote = "That video server can't be " +
                 "unlocked from here."
@@ -10937,13 +11098,17 @@ private fun PlayerCore(
     }
 
     // Second-domain Unlock door adoption: the bridge
-    // records a door when a manual stream failure carries
+    // records a door when a player stream failure carries
     // a valid marker host. Only a door recorded while
-    // THIS core lives, for THIS episode, is adopted — a
-    // stale door from an earlier play, a download tap or
-    // a source test never surfaces here. Adoption only
-    // shows the door and says why; failover playback (or
-    // the error view) carries on exactly as before.
+    // THIS core lives, for THIS show and episode, is
+    // adopted — identity is the media id / episode URL
+    // the door carries, never episode number alone, so
+    // a stale door from an earlier play, a download tap
+    // or a source test never surfaces here (reviewer
+    // P1; downloads/self-test record no door at all).
+    // Adoption only shows the door and says why;
+    // failover playback (or the error view) carries on
+    // exactly as before.
     val recordedDoor by com.xanyme.app.data.SourceWebUnlock
         .videoServerDoor.collectAsState()
     var handledDoorNonce by remember {
@@ -10955,9 +11120,25 @@ private fun PlayerCore(
             return@LaunchedEffect
         }
         handledDoorNonce = door.nonce
-        if (localMode || door.episodeNumber != episodeNumber) {
+        if (localMode ||
+            !com.xanyme.app.data.UnlockHostMarker.doorBelongs(
+                doorMediaId = door.mediaId,
+                doorEpisodeUrl = door.episodeUrl,
+                doorEpisodeNumber = door.episodeNumber,
+                mediaId = mediaId,
+                episodeNumber = episodeNumber,
+                knownEpisodeUrls = setOf(
+                    identityEpisodeUrl, servingEpisodeUrl
+                ).filter { it.isNotBlank() }.toSet()
+            )
+        ) {
             return@LaunchedEffect
         }
+        // Adopted beside its own source already playing
+        // (Dub drain beside Sub): the door stands until
+        // tapped; playing success must not clear it.
+        unlockDoorBesidePlayback = isPlaying &&
+            servingSourceId == door.sourceId
         unlockDoor = door
         playerNote = "The video server needs " +
             "verification — tap " +
@@ -10996,6 +11177,7 @@ private fun PlayerCore(
         handledUnlockNonce = done.nonce
         if (!retry || door == null) return@LaunchedEffect
         unlockDoor = null
+        unlockDoorBesidePlayback = false
         loadError = null
         streamError = null
         showSourceOffer = false
@@ -11004,7 +11186,11 @@ private fun PlayerCore(
             switchSource(
                 door.sourceId.toString(),
                 force = true,
-                fromUnlockRetry = true
+                fromUnlockRetry = true,
+                unlockPreferredType = door.hosterType
+                    .takeIf { it.isNotBlank() },
+                unlockLanguage = door.hosterLanguage,
+                unlockResolution = door.resolution
             )
         } else {
             retryTick++
@@ -11042,8 +11228,24 @@ private fun PlayerCore(
     // ahead max; failures are silent (Diagnostics only).
 // Manual play = Working (owner 2026-12-18): first playing
     // frame clears a stale "Check failed" for this source.
-    LaunchedEffect(isPlaying, activeSourceKeyState) {
+    LaunchedEffect(
+        isPlaying, activeSourceKeyState, servingSourceId
+    ) {
         if (!isPlaying) return@LaunchedEffect
+        // That source is playing successfully now: its
+        // Unlock door is spent — tapping it would clear
+        // a clearance that just proved itself (reviewer
+        // P1). Serving identity, not the pick key: an
+        // Auto play's key names no source. A door
+        // adopted beside this source's already-working
+        // playback (Dub drain beside Sub) is the
+        // exception: it stands until tapped.
+        if (!unlockDoorBesidePlayback &&
+            servingSourceId != 0L &&
+            unlockDoor?.sourceId == servingSourceId
+        ) {
+            unlockDoor = null
+        }
         val sid = activeSourceKeyState?.toLongOrNull()
             ?: return@LaunchedEffect
         scope.launch {

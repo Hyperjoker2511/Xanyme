@@ -85,14 +85,20 @@ fun plainReason(t: Throwable): String {
         // HTTP status carried in a message ("HTTP 403", "HTTP
         // error 500" — the host HttpException's message shape,
         // which the plain regex missed until the 1.2.0 photo —
-        // "code=403", "Invalid response code: 403" from the media
-        // data source).
+        // "Invalid response code: 403" from the media data
+        // source). A bare "code=403" is NOT read as a status:
+        // it is the evidence-bracket shape sources ride
+        // beside an Unlock marker, and reading it flattened
+        // the viewer's Unlock words into a bare refusal —
+        // or, at code=429, mislabelled a clearance failure
+        // as a rate limit (reviewer P1). stripMarker has
+        // already removed the bracket itself.
         // A Cloudflare check names itself ONLY on the
         // cf-mitigated: challenge signal — Server: cloudflare
         // or the word Cloudflare alone is a plain refusal.
         // The ACTUAL code is shown; none is invented.
         val http = Regex(
-            """\b(?:HTTP(?:\s+error)?|response\s+code|code)\s*[:=]?\s*(\d{3})(?!\d)""",
+            """\b(?:HTTP(?:\s+error)?|response\s+code)\s*[:=]?\s*(\d{3})(?!\d)""",
             RegexOption.IGNORE_CASE
         ).find(msg)?.groupValues?.get(1)
             ?.takeIf { (it.toIntOrNull() ?: 0) in 100..599 }

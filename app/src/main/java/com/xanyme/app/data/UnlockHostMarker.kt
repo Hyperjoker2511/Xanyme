@@ -157,6 +157,32 @@ object UnlockHostMarker {
     }
 
     /**
+     * Which evidence earns the door, if any (reviewer
+     * P1): the failure's own evidence first, else the
+     * first dropped server's detail carrying a marker.
+     * A rate-limited failure earns NOTHING through
+     * either road — the dropped-server fallback must
+     * not record the door the 429 just refused, and a
+     * drain outcome with a 429 among its errors is
+     * judged whole before any door is recorded.
+     */
+    fun doorEvidence(
+        failureEvidence: String?,
+        droppedDetails: List<String>,
+        rateLimited: Boolean
+    ): String? {
+        if (rateLimited) return null
+        if (failureEvidence != null &&
+            doorHost(failureEvidence) != null
+        ) {
+            return failureEvidence
+        }
+        return droppedDetails.firstOrNull {
+            doorHost(it) != null
+        }
+    }
+
+    /**
      * Evidence text for one failure: class name + message
      * for the whole cause chain AND every suppressed
      * cause (the all-servers-failed shape carries its
@@ -187,12 +213,144 @@ object UnlockHostMarker {
     /** The marker is machinery, never viewer words: strip
      *  it (and the gap it leaves) from any plain sentence
      *  built out of a source's message. The host itself
-     *  is named by the door label, not by raw text. */
-    fun stripMarker(text: String): String {
-        if (!text.contains(MARKER)) return text
-        return text.replace(Regex("""\s*XANYME_UNLOCK_HOST=\S+"""), "")
+     *  is named by the door label, not by raw text. The
+     *  evidence bracket a source may ride beside it
+     *  ("[stage=embed code=403]") is machinery too: left
+     *  in, it reached the viewer verbatim and its bare
+     *  code=429 shape mislabelled a clearance failure
+     *  as a rate limit (reviewer P1). */
+    fun stripMarker(text: String): String =
+        text.replace(
+            Regex(
+                """\s*\[[^\]]*(?:stage|code)\s*=[^\]]*]""",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        ).replace(Regex("""\s*XANYME_UNLOCK_HOST=\S+"""), "")
             .replace(Regex("""XANYME_UNLOCK_HOST=\S+\s*"""), "")
             .trim()
+
+    /**
+     * Door identity at adoption (reviewer P1): a door
+     * belongs to THIS player only when the episode
+     * number matches AND the show identity matches —
+     * the AniList media id when both sides carry one,
+     * else the source episode URL against a URL this
+     * player knows is its own (the session episode, or
+     * the serving episode a Quality drain ran on). A
+     * door with a media id never lands in a player
+     * that cannot name the same show, and a source-only
+     * door never lands on episode number alone: that
+     * is how another show's / another road's failure
+     * used to surface here.
+     */
+    fun doorBelongs(
+        doorMediaId: Int?,
+        doorEpisodeUrl: String,
+        doorEpisodeNumber: Int,
+        mediaId: Int?,
+        episodeNumber: Int,
+        knownEpisodeUrls: Set<String>
+    ): Boolean {
+        if (doorEpisodeNumber != episodeNumber) return false
+        if (doorMediaId != null && mediaId != null) {
+            return doorMediaId == mediaId
+        }
+        if (doorEpisodeUrl.isBlank()) return false
+        return doorEpisodeUrl in knownEpisodeUrls
+    }
+
+    /**
+     * Never clear an unfailed clearance twice for the
+     * same door (reviewer P1): the first tap on a door
+     * clears the stale clearance the failure proved
+     * dead; cancelling after the check passed and
+     * reopening the SAME door (same nonce) must not
+     * wipe the clearance just earned — it never failed
+     * a retry. A fresh failure records a fresh door
+     * nonce, and that door clears again. The catalog
+     * Unlock site road (nonce 0) keeps its row-304
+     * clear-every-session shape.
+     */
+    fun shouldClearStaleClearance(
+        doorNonce: Long,
+        clearedDoorNonces: Set<Long>
+    ): Boolean =
+        doorNonce == 0L || doorNonce !in clearedDoorNonces
+
+    /** Loopback / LAN / link-local host spellings a
+     *  video-server redirect must never aim the unlock
+     *  WebView at. Names and literal IPs only — no DNS
+     *  is resolved here. */
+    fun isPrivateOrLoopbackHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase()
+            ?.removeSurrounding("[", "]")
+            .orEmpty()
+        if (h.isEmpty()) return true
+        if (h == "localhost" || h.endsWith(".localhost") ||
+            h.endsWith(".local") || h.endsWith(".lan") ||
+            h.endsWith(".internal") || h.endsWith(".home.arpa")
+        ) {
+            return true
+        }
+        if (h.contains(':')) {
+            // IPv6 literal: loopback, unspecified,
+            // link-local fe80::/10, unique-local fc00::/7.
+            return h == "::1" || h == "::" ||
+                h.startsWith("fe8") || h.startsWith("fe9") ||
+                h.startsWith("fea") || h.startsWith("feb") ||
+                h.startsWith("fc") || h.startsWith("fd")
+        }
+        val parts = h.split('.')
+        if (parts.size == 4 &&
+            parts.all { it.toIntOrNull() in 0..255 }
+        ) {
+            val a = parts[0].toInt()
+            val b = parts[1].toInt()
+            return a == 0 || a == 10 || a == 127 ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168) ||
+                (a == 169 && b == 254) ||
+                (a == 100 && b in 64..127)
+        }
+        return false
+    }
+
+    /** The marker host and its www twin — the only
+     *  hosts whose cookies a video-server unlock
+     *  captures, and the only hosts an http hop may
+     *  stay on. */
+    fun isMarkerHostOrTwin(
+        markerHost: String,
+        host: String?
+    ): Boolean {
+        val h = host?.trim()?.lowercase().orEmpty()
+        return h == markerHost || h == "www.$markerHost"
+    }
+
+    /**
+     * Video-server road navigation guard: a redirect
+     * to a private/loopback host is refused, and an
+     * http downgrade is refused off the marker host
+     * (a check may bounce https across its own
+     * gateway hosts; it may not drop to plain http
+     * on some other host and have those cookies
+     * captured as earned clearance).
+     */
+    fun videoServerNavigationAllowed(
+        markerHost: String,
+        scheme: String?,
+        host: String?
+    ): Boolean {
+        val s = scheme?.lowercase().orEmpty()
+        if (s != "http" && s != "https") return false
+        if (isPrivateOrLoopbackHost(host)) return false
+        if (s == "http" &&
+            !isMarkerHostOrTwin(markerHost, host)
+        ) {
+            return false
+        }
+        return true
     }
 
     /** The one plain door label, host from the marker. */

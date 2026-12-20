@@ -2350,7 +2350,11 @@ object ExtensionBridge {
      */
     fun fetchRemaining(
         sourceId: Long, episodeUrl: String,
-        preferredType: String? = null
+        preferredType: String? = null,
+        // Show identity for a door this drain records
+        // (reviewer P1): the player adopts only its
+        // own show's door.
+        mediaId: Int? = null
     ) {
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return
@@ -2460,24 +2464,39 @@ object ExtensionBridge {
                     // records the same Unlock video server
                     // door as the play road; it surfaces
                     // when the panel closes, beside the
-                    // still-playing picture. 429 = no door.
-                    if (live()) {
-                        for (error in outcome.errors) {
-                            if (SourceWebUnlock
-                                    .noteVideoServerDoor(
-                                        pending.source,
-                                        pending.episode
-                                            .episode_number
-                                            .toInt(),
-                                        UnlockHostMarker
-                                            .evidenceOf(error),
-                                        SourceRateGate
-                                            .isRateLimited(error)
-                                    )
-                            ) {
-                                break
+                    // still-playing picture. 429 = no door:
+                    // judged over the WHOLE outcome before
+                    // any door is recorded — one error's
+                    // marker must not earn a door while a
+                    // sibling error is the rate limit that
+                    // says stop (reviewer P1).
+                    val drainEvidence = UnlockHostMarker
+                        .doorEvidence(
+                            failureEvidence = null,
+                            droppedDetails = outcome.errors
+                                .map {
+                                    UnlockHostMarker
+                                        .evidenceOf(it)
+                                },
+                            rateLimited = outcome.errors.any {
+                                SourceRateGate
+                                    .isRateLimited(it)
                             }
-                        }
+                        )
+                    if (live() && drainEvidence != null) {
+                        val facts = doorFactsOf(next)
+                        SourceWebUnlock.noteVideoServerDoor(
+                            pending.source,
+                            pending.episode.episode_number
+                                .toInt(),
+                            drainEvidence,
+                            rateLimited = false,
+                            mediaId = mediaId,
+                            episodeUrl = pending.episode.url,
+                            hosterType = facts.first,
+                            hosterLanguage = facts.second,
+                            resolution = facts.third
+                        )
                     }
                     if (live()) {
                         parkLate(
@@ -2644,7 +2663,17 @@ object ExtensionBridge {
         // only extracted video titles). Manual
         // exclusive picks pass false — hand pick
         // always works.
-        autoTypeGate: Boolean = false
+        autoTypeGate: Boolean = false,
+        // Unlock-door road (reviewer P1): ONLY the
+        // player's own play/switch roads record a
+        // video-server door. Downloads (manual=true
+        // for the rate gate) and the source self-test
+        // pass false — their failure must never surface
+        // as a door in whatever episode is playing.
+        recordDoor: Boolean = false,
+        // Show identity carried into the door so the
+        // player adopts only its own show's door.
+        doorMediaId: Int? = null
     ): List<Video> {
         // Resolve epoch (1.22.46 P1-E): this resolve
         // supersedes any earlier one for the same
@@ -2727,35 +2756,78 @@ object ExtensionBridge {
             // whose evidence carries a valid marker host
             // (and is not a 429) records a non-blocking
             // "Unlock video server" door for the player.
-            // This is the one choke point every manual
-            // play road resolves through, so the door
-            // survives the domain short-circuit and the
-            // failover to the next source that follow —
-            // neither is changed by recording it. A
+            // This is the one choke point every player
+            // play/switch road resolves through, so the
+            // door survives the domain short-circuit and
+            // the failover to the next source that follow
+            // — neither is changed by recording it. A
             // dropped server beside a playing one counts
-            // too. Manual roads only (prefetch/background
-            // never surfaces a door), epoch-guarded like
-            // every other side effect here.
-            if (manual && live() && !result.typeSkip) {
+            // too. Player roads only ([recordDoor]:
+            // downloads/self-test/prefetch never surface
+            // a door), epoch-guarded like every other
+            // side effect here. The 429 judgement is
+            // computed ONCE over the whole failure and
+            // gates BOTH roads in: the dropped-server
+            // fallback must not record the door the
+            // rate-limited failure just refused
+            // (reviewer P1).
+            if (recordDoor && live() && !result.typeSkip) {
                 val episodeNumber =
                     episode.episode_number.toInt()
-                val noted = result.failure?.let { failure ->
-                    SourceWebUnlock.noteVideoServerDoor(
-                        source, episodeNumber,
-                        UnlockHostMarker.evidenceOf(failure),
-                        SourceRateGate.isRateLimited(failure)
-                    )
-                } ?: false
-                if (!noted) {
-                    for (dropped in allDropped) {
-                        if (SourceWebUnlock.noteVideoServerDoor(
-                                source, episodeNumber,
-                                dropped.detail
-                            )
-                        ) {
-                            break
+                val failure = result.failure
+                val failureEvidence = failure?.let {
+                    UnlockHostMarker.evidenceOf(it)
+                }
+                val rateLimited = failure != null &&
+                    SourceRateGate.isRateLimited(failure)
+                val evidence = UnlockHostMarker.doorEvidence(
+                    failureEvidence = failureEvidence,
+                    droppedDetails =
+                        allDropped.map { it.detail },
+                    rateLimited = rateLimited
+                )
+                if (evidence != null) {
+                    // A dropped server beside a playing
+                    // one (incl. a parked drain answer)
+                    // names its own side in its hoster
+                    // name; that stated side wins over
+                    // the resolve's facts, so a Dub drain
+                    // door is never rewritten as the Sub
+                    // default.
+                    val dropped = if (
+                        evidence == failureEvidence
+                    ) {
+                        null
+                    } else {
+                        allDropped.firstOrNull {
+                            it.detail == evidence
                         }
                     }
+                    val droppedType = dropped?.let {
+                        StreamWalkPolicy.statedType(
+                            it.hosterName
+                        )
+                    }.orEmpty()
+                    SourceWebUnlock.noteVideoServerDoor(
+                        source, episodeNumber, evidence,
+                        rateLimited = false,
+                        mediaId = doorMediaId,
+                        episodeUrl = episode.url,
+                        hosterType = droppedType.ifBlank {
+                            result.doorHosterType
+                        },
+                        hosterLanguage = dropped?.let {
+                            languageOfText(it.hosterName)
+                        } ?: result.doorHosterLanguage,
+                        resolution = dropped?.let {
+                            Regex(
+                                """(\d{3,4})\s*p\b""",
+                                RegexOption.IGNORE_CASE
+                            ).find(it.hosterName)
+                                ?.groupValues?.get(1)
+                                ?.toIntOrNull()
+                        } ?: result.doorResolution
+                    )
                 }
             }
             // Record BEFORE any throw, so the all-failed path's
@@ -2840,7 +2912,15 @@ object ExtensionBridge {
         val dropped: List<DroppedHoster>,
         val failure: Throwable?,
         // Auto type-gate skip: not a stream failure.
-        val typeSkip: Boolean = false
+        val typeSkip: Boolean = false,
+        // The marker-carrying hoster's stated type /
+        // language / resolution (reviewer P1): carried
+        // into the Unlock door so the post-unlock retry
+        // asks for the same side/quality that failed,
+        // never the viewer's Sub default for a Dub door.
+        val doorHosterType: String = "",
+        val doorHosterLanguage: String = "",
+        val doorResolution: Int? = null
     )
 
     private class HosterOutcome(
@@ -2863,6 +2943,28 @@ object ExtensionBridge {
             hoster.hosterName,
             hoster.videoList.orEmpty().map { it.videoTitle }
         )
+
+    /** Stated type / language / resolution of one
+     *  hoster, from its name and carried titles — the
+     *  facts an Unlock door remembers for its retry.
+     *  Unstated stays unstated; nothing is invented. */
+    private fun doorFactsOf(
+        hoster: Hoster
+    ): Triple<String, String, Int?> {
+        val titles = hoster.videoList.orEmpty()
+            .map { it.videoTitle }
+        val hay = hoster.hosterName + " " +
+            titles.joinToString(" ")
+        val resolution = Regex(
+            """(\d{3,4})\s*p\b""", RegexOption.IGNORE_CASE
+        ).find(hay)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it in 144..4320 }
+        return Triple(
+            statedTypeOf(hoster),
+            languageOfText(hay).orEmpty(),
+            resolution
+        )
+    }
 
     private fun domainKeyOf(
         source: AnimeCatalogueSource,
@@ -3068,7 +3170,14 @@ object ExtensionBridge {
             SourceRateGate.notePossibleRateLimit(
                 source, listOf(t)
             ) { live() }
-            return VideosResult(emptyList(), emptyList(), t)
+            // Catalog-leg failure: no hoster was reached,
+            // so the door remembers the type this resolve
+            // was asked for — the retry asks for that
+            // same side, not a default (reviewer P1).
+            return VideosResult(
+                emptyList(), emptyList(), t,
+                doorHosterType = preferredType.orEmpty()
+            )
         }
         if (hosters.isEmpty()) {
             if (live()) {
@@ -3277,7 +3386,27 @@ object ExtensionBridge {
         } else {
             null
         }
-        return VideosResult(videos, dropped, failure)
+        // Door facts: the first tried hoster whose own
+        // evidence carries the marker names the side /
+        // language / quality the retry must ask for.
+        val doorFacts = triedHosters.zip(outcomes)
+            .firstOrNull { (_, outcome) ->
+                outcome.errors.any {
+                    UnlockHostMarker.parseHost(
+                        UnlockHostMarker.evidenceOf(it)
+                    ) != null
+                } || outcome.dropped.any {
+                    UnlockHostMarker.parseHost(it.detail) != null
+                }
+            }?.let { (hoster, _) -> doorFactsOf(hoster) }
+        return VideosResult(
+            videos, dropped, failure,
+            doorHosterType = doorFacts?.first
+                ?.ifBlank { preferredType.orEmpty() }
+                ?: preferredType.orEmpty(),
+            doorHosterLanguage = doorFacts?.second.orEmpty(),
+            doorResolution = doorFacts?.third
+        )
     }
 
     /** One hoster: fetch (or use carried) videos, resolve each

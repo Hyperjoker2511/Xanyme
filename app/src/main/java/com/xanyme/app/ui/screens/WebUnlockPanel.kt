@@ -130,15 +130,34 @@ private fun WebUnlockPanel(
     // Kept in the session (SourceWebUnlock), so rotation
     // does not forget the hops.
     fun noteVisited(url: String) = SourceWebUnlock.noteVisited(url)
-    fun visitedUrls(): Set<String> =
-        SourceWebUnlock.visitedUrls() + request.url
+    fun visitedUrls(): Set<String> {
+        val all = SourceWebUnlock.visitedUrls() + request.url
+        val markerHost = request.videoServerHost
+            ?: return all
+        // Video-server road: capture ONLY the marker
+        // host and its www twin. A gateway hop to some
+        // other host may be navigated (https), but its
+        // cookies are not the clearance this door
+        // earned and must not ride into the shared jar.
+        return all.filter { url ->
+            com.xanyme.app.data.UnlockHostMarker
+                .isMarkerHostOrTwin(
+                    markerHost,
+                    android.net.Uri.parse(url).host
+                )
+        }.toSet() + request.url
+    }
     // Row 304: clear the host's stale clearance BEFORE the
     // site loads (remember runs in composition, ahead of
     // the AndroidView factory), and hand the gate the
     // stale fingerprints so a leftover copy can never be
     // mistaken for a fresh pass.
     val gate = remember {
-        UnlockGate(SourceWebUnlock.clearStaleClearance(request.url))
+        UnlockGate(
+            SourceWebUnlock.clearStaleClearance(
+                request.url, request.doorNonce
+            )
+        )
     }
 
     // Capture into the shared jar (same UA the WebView
@@ -493,6 +512,26 @@ private fun WebUnlockPanel(
                                         ?.lowercase()
                                     if (scheme != "http" &&
                                         scheme != "https"
+                                    ) {
+                                        return true
+                                    }
+                                    // Video-server road guard:
+                                    // no redirect to a
+                                    // private/loopback host,
+                                    // no http downgrade off
+                                    // the marker host. The
+                                    // catalog road keeps its
+                                    // existing shape.
+                                    val markerHost =
+                                        request.videoServerHost
+                                    if (markerHost != null &&
+                                        !com.xanyme.app.data
+                                            .UnlockHostMarker
+                                            .videoServerNavigationAllowed(
+                                                markerHost,
+                                                scheme,
+                                                req.url.host
+                                            )
                                     ) {
                                         return true
                                     }

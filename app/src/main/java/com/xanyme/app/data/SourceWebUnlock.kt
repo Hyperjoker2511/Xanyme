@@ -54,7 +54,12 @@ object SourceWebUnlock {
          *  named by the source's stream-failure marker
          *  ([UnlockHostMarker]). Null is the ordinary
          *  Unlock site road for the source's own site. */
-        val videoServerHost: String? = null
+        val videoServerHost: String? = null,
+        /** The door nonce that opened this panel (0 on
+         *  the catalog road): reopening the same door
+         *  after a cancel must not re-clear a clearance
+         *  that never failed a retry (reviewer P1). */
+        val doorNonce: Long = 0L
     )
 
     /** A finished unlock: which source, how many cookies
@@ -90,7 +95,23 @@ object SourceWebUnlock {
         val sourceName: String,
         val host: String,
         val episodeNumber: Int,
-        val nonce: Long
+        val nonce: Long,
+        /** Show identity the failure belonged to: the
+         *  AniList media id when the road knew it, and
+         *  the source's own episode URL always. The
+         *  player adopts only a door whose identity
+         *  matches its own show/episode — never on
+         *  episode number alone (reviewer P1). */
+        val mediaId: Int? = null,
+        val episodeUrl: String = "",
+        /** The failed hoster's stated type / language /
+         *  resolution, when its name stated them: the
+         *  post-unlock retry asks for that same side
+         *  (a Dub door retries Dub, not the viewer's
+         *  Sub default) at that same quality. */
+        val hosterType: String = "",
+        val hosterLanguage: String = "",
+        val resolution: Int? = null
     )
 
     private val _videoServerDoor =
@@ -112,7 +133,12 @@ object SourceWebUnlock {
         source: AnimeCatalogueSource,
         episodeNumber: Int,
         evidence: String?,
-        rateLimited: Boolean = false
+        rateLimited: Boolean = false,
+        mediaId: Int? = null,
+        episodeUrl: String = "",
+        hosterType: String = "",
+        hosterLanguage: String = "",
+        resolution: Int? = null
     ): Boolean {
         val host = UnlockHostMarker.doorHost(
             evidence, rateLimited
@@ -122,7 +148,12 @@ object SourceWebUnlock {
             sourceName = source.name,
             host = host,
             episodeNumber = episodeNumber,
-            nonce = ++nonce
+            nonce = ++nonce,
+            mediaId = mediaId,
+            episodeUrl = episodeUrl,
+            hosterType = hosterType,
+            hosterLanguage = hosterLanguage,
+            resolution = resolution
         )
         return true
     }
@@ -189,7 +220,8 @@ object SourceWebUnlock {
      *  from it on the retry. */
     fun request(
         source: AnimeCatalogueSource,
-        urlOverride: String? = null
+        urlOverride: String? = null,
+        doorNonce: Long = 0L
     ): Boolean {
         val overrideHost = urlOverride?.let { override ->
             val prefix = "https://"
@@ -221,7 +253,8 @@ object SourceWebUnlock {
             url = url,
             host = parsed.host,
             session = continuing?.session ?: ++nonce,
-            videoServerHost = overrideHost
+            videoServerHost = overrideHost,
+            doorNonce = doorNonce
         )
         return true
     }
@@ -232,11 +265,12 @@ object SourceWebUnlock {
      *  never opened on the caller's word alone. */
     fun requestVideoServer(
         source: AnimeCatalogueSource,
-        host: String
+        host: String,
+        doorNonce: Long = 0L
     ): Boolean {
         val valid = UnlockHostMarker.validHost(host)
             ?: return false
-        return request(source, "https://$valid/")
+        return request(source, "https://$valid/", doorNonce)
     }
 
     /** Close the overlay without marking an unlock done
@@ -392,9 +426,34 @@ object SourceWebUnlock {
      * recomposing the panel gets the same snapshot back
      * WITHOUT re-clearing — clearance earned this session
      * is never wiped by the panel merely reappearing.
+     * Idempotent across sessions for one door too
+     * ([doorNonce], reviewer P1): reopening the same
+     * door after a cancel never re-clears.
      */
-    fun clearStaleClearance(url: String): Map<String, Set<Int>> {
+    // Door nonces whose stale clearance was already
+    // cleared once (reviewer P1): reopening the same
+    // door after a cancel — clearance earned, retry
+    // never run, so never failed — must not wipe it.
+    // Bounded: only the newest few doors can still be
+    // reopened, older nonces are forgotten.
+    private val clearedDoorNonces = LinkedHashSet<Long>()
+
+    fun clearStaleClearance(
+        url: String,
+        doorNonce: Long = 0L
+    ): Map<String, Set<Int>> {
         sessionStale?.let { if (sessionUrl == url) return it }
+        if (!UnlockHostMarker.shouldClearStaleClearance(
+                doorNonce, clearedDoorNonces
+            )
+        ) {
+            // Same door reopened: whatever clearance is
+            // present is the earned, unfailed one. No
+            // stale fingerprints either — the gate must
+            // count it as the fresh pass it is.
+            if (sessionUrl == url) sessionStale = emptyMap()
+            return emptyMap()
+        }
         val parsed = url.toHttpUrlOrNull() ?: return emptyMap()
         val staleMaps = mutableListOf<Map<String, Set<Int>>>()
         val jar = runCatching { NetworkHelper.get().cookieJar }
@@ -449,6 +508,14 @@ object SourceWebUnlock {
         }
         val stale = mergeFingerprints(staleMaps)
         if (sessionUrl == url) sessionStale = stale
+        if (doorNonce != 0L) {
+            clearedDoorNonces += doorNonce
+            while (clearedDoorNonces.size > 8) {
+                clearedDoorNonces.remove(
+                    clearedDoorNonces.first()
+                )
+            }
+        }
         return stale
     }
 
