@@ -844,7 +844,12 @@ object SourceSelfTest {
                 }
             }
             if (serversTried >= MAX_PROBE_SERVERS ||
-                System.currentTimeMillis() >= deadline
+                System.currentTimeMillis() >= deadline ||
+                // A 429 during the probe opens the stream
+                // breaker: stop, never hammer (1.22.45).
+                SourceRateGate.breakerRemainingSeconds(
+                    source
+                ) > 0
             ) {
                 break
             }

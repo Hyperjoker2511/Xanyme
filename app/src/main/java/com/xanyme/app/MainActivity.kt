@@ -276,6 +276,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Persisted 429 breakers + stream-failing marks
+        // restore before any source call (1.22.45).
+        com.xanyme.app.data.SourceRateGate.init(this)
+        com.xanyme.app.data.SourceHealth.init(this)
         intent?.data?.toString()?.let {
             com.xanyme.app.data.MalRedirectBus.publish(it)
             com.xanyme.app.data.QrPairingBus.publish(it)

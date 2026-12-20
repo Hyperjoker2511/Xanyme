@@ -104,6 +104,46 @@ object SourceHealth {
     fun remove(sourceId: Long) {
         _statuses.update { it - sourceId }
         _streamStatuses.update { it - sourceId }
+        persistStream()
+    }
+
+    // Stream-failing marks persist across restart
+    // (1.22.45 P2): a source whose stream road failed
+    // yesterday still says so today until a play
+    // clears it — never silently reset by a restart.
+    private var appContext: android.content.Context? = null
+
+    fun init(context: android.content.Context) {
+        appContext = context.applicationContext
+        val prefs = context.getSharedPreferences(
+            "source_stream_health",
+            android.content.Context.MODE_PRIVATE
+        )
+        val restored = prefs.getStringSet("failing", emptySet())
+            .orEmpty().mapNotNull { line ->
+                val id = line.substringBefore('|')
+                    .toLongOrNull() ?: return@mapNotNull null
+                id to StreamStatus.Failing(
+                    line.substringAfter('|', "stream failing")
+                )
+            }.toMap()
+        if (restored.isNotEmpty()) {
+            _streamStatuses.update { restored + it }
+        }
+    }
+
+    private fun persistStream() {
+        val context = appContext ?: return
+        val lines = _streamStatuses.value.entries
+            .mapNotNull { (id, status) ->
+                (status as? StreamStatus.Failing)?.let {
+                    "$id|${it.reason.replace('|', '/')}"
+                }
+            }.toSet()
+        context.getSharedPreferences(
+            "source_stream_health",
+            android.content.Context.MODE_PRIVATE
+        ).edit().putStringSet("failing", lines).apply()
     }
 
     private val _streamStatuses =
@@ -121,6 +161,7 @@ object SourceHealth {
         _streamStatuses.update {
             it + (sourceId to StreamStatus.Failing(reason))
         }
+        persistStream()
     }
 
     /** A stream actually played: the only clear. */
@@ -129,6 +170,7 @@ object SourceHealth {
         _streamStatuses.update {
             it + (sourceId to StreamStatus.Ready)
         }
+        persistStream()
     }
 
     /** Plain suffix for status lines, or null when the
