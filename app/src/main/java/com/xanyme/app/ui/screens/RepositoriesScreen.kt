@@ -55,6 +55,7 @@ import kotlinx.coroutines.launch
  * other two, and its installed sources hide while
  * it is off.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun RepositoriesScreen(
     isTv: Boolean,
