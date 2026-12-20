@@ -2246,20 +2246,22 @@ object VideoResolver {
                 // no longer waits in-line — the host breaker
                 // fails fast with a plain wait message and
                 // the resolver moves to the next source.
-                val attemptTimeout = minOf(
-                    if (manual) {
+                // Nested remaining (1.22.46 P1-C):
+                // match and videos are SEQUENTIAL legs
+                // of one total deadline — each leg's
+                // budget is recomputed from the time
+                // left AT ITS START, never both taken
+                // from the same pre-match remaining
+                // (20s match + 36s videos could stack
+                // past the total).
+                val matchTimeout = com.xanyme.app.data
+                    .StreamWalkPolicy.nestedLegMs(
                         com.xanyme.app.data.StreamWalkPolicy
-                            .PLAYER_VIDEO_ATTEMPT_MS
-                    } else {
-                        28_000L
-                    },
-                    resolveRemainingMs()
-                ).coerceAtLeast(1_000L)
-                val matchTimeout = minOf(
-                    com.xanyme.app.data.StreamWalkPolicy
-                        .TITLE_MATCH_MS,
-                    resolveRemainingMs()
-                ).coerceAtLeast(1_000L)
+                            .TITLE_MATCH_MS,
+                        resolveTotalMs,
+                        System.currentTimeMillis() -
+                            resolveStartedAt
+                    ).coerceAtLeast(1_000L)
                 val match = when (val out = withTimeoutOrNull(matchTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
@@ -2283,10 +2285,36 @@ object VideoResolver {
                         .stageFetchingServers(source.name),
                     manual
                 )
+                val attemptTimeout = com.xanyme.app.data
+                    .StreamWalkPolicy.nestedLegMs(
+                        if (manual) {
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .PLAYER_VIDEO_ATTEMPT_MS
+                        } else {
+                            28_000L
+                        },
+                        resolveTotalMs,
+                        System.currentTimeMillis() -
+                            resolveStartedAt
+                    )
+                if (attemptTimeout < 1_000L) {
+                    throw java.util.concurrent
+                        .TimeoutException(
+                            "resolve deadline reached"
+                        )
+                }
                 val videos = withTimeoutOrNull(attemptTimeout) {
                     ExtensionBridge.videos(
                         source, ep, manual,
-                        preferredType = preferredSubType
+                        preferredType = preferredSubType,
+                        // Pre-extraction type gate on
+                        // the auto-failover road (hoster
+                        // names); manual exclusive pick
+                        // bypasses (1.22.46).
+                        autoTypeGate = !exclusive &&
+                            (sourceIndex > 0 ||
+                                exclude.isNotEmpty())
                     )
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
@@ -4393,10 +4421,26 @@ fun SessionPlayerScreen(
     // exclusive (only the picked source); Auto/failover walk
     // the enabled sources in order, excluding tried ones.
     suspend fun resolveByTitle(
-        source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+        source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource,
+        // Session-road total deadline + auto type
+        // gate (1.22.46 P1-C): the candidate loop
+        // used to stack search+episodes+videos per
+        // source with no total cap and no Sub/Dub
+        // gate. Manual exclusive pick bypasses the
+        // gate, never the deadline.
+        deadlineAtMs: Long = Long.MAX_VALUE,
+        autoTypeGate: Boolean = false
     ): SessionResolve? {
+        fun legMs(capMs: Long): Long =
+            (deadlineAtMs - System.currentTimeMillis())
+                .coerceIn(0L, capMs)
         val results = try {
-            ExtensionBridge.search(source, req.title, manual = true)
+            if (legMs(60_000L) < 1_000L) return null
+            withTimeoutOrNull(legMs(60_000L)) {
+                ExtensionBridge.search(
+                    source, req.title, manual = true
+                )
+            } ?: return null
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -4422,7 +4466,12 @@ fun SessionPlayerScreen(
             return null
         }
         val episodes = try {
-            ExtensionBridge.episodes(source, anime, manual = true)
+            if (legMs(60_000L) < 1_000L) return null
+            withTimeoutOrNull(legMs(60_000L)) {
+                ExtensionBridge.episodes(
+                    source, anime, manual = true
+                )
+            } ?: return null
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -4432,15 +4481,36 @@ fun SessionPlayerScreen(
             it.episode_number.toInt() == episodeNumber &&
                 it.episode_number % 1f == 0f
         } ?: return null
+        val preferredType =
+            PlaybackSettings.preferredSubType(context)
         val videos = try {
-            ExtensionBridge.videos(
-                source, epObj, manual = true,
-                preferredType =
-                    PlaybackSettings.preferredSubType(context)
-            )
+            if (legMs(36_000L) < 1_000L) return null
+            withTimeoutOrNull(legMs(36_000L)) {
+                ExtensionBridge.videos(
+                    source, epObj, manual = true,
+                    preferredType = preferredType,
+                    autoTypeGate = autoTypeGate
+                )
+            } ?: return null
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            return null
+        }
+        // Post-extraction backstop (pre-extraction
+        // hoster-name gate is primary): auto road
+        // never plays only-the-other-side silently.
+        if (autoTypeGate &&
+            !com.xanyme.app.data.StreamWalkPolicy
+                .failoverTypeAllowed(
+                    preferredType,
+                    videos.map {
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .statedType(it.videoTitle)
+                    }
+                )
+        ) {
+            LocalProxyServers.releaseForVideos(videos)
             return null
         }
         val dropped = ExtensionBridge.takeDropped(source, epObj)
@@ -4519,8 +4589,24 @@ fun SessionPlayerScreen(
                 key == null || key == "auto" ||
                     it.id.toString() == key
             }
+        // One total deadline across the candidate
+        // loop (1.22.46), same manual total as the
+        // AniList road; auto candidates are type-
+        // gated, a manual exclusive pick is not.
+        val deadlineAtMs = System.currentTimeMillis() +
+            com.xanyme.app.data.StreamWalkPolicy
+                .RESOLVE_TOTAL_MANUAL_MS
+        val exclusivePick = key != null && key != "auto"
         for (candidate in candidates) {
-            resolveByTitle(candidate)?.let { return it }
+            if (System.currentTimeMillis() >=
+                deadlineAtMs - 1_000L
+            ) {
+                break
+            }
+            resolveByTitle(
+                candidate, deadlineAtMs,
+                autoTypeGate = !exclusivePick
+            )?.let { return it }
         }
         return null
     }
