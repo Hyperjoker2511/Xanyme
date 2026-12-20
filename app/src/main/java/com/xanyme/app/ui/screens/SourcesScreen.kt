@@ -3416,10 +3416,17 @@ private fun SourcesScreenBody(
                         scope.launch { db.source().upsert(src.copy(enabled = en)) }
                     },
                     onUninstall = { uninstallTarget = src },
+                    // Source settings for EVERY loaded
+                    // source (row 323): the panel's
+                    // domain/mirror section is generic;
+                    // a source with no preferences of
+                    // its own says so plainly there.
+                    // Gating on ConfigurableAnimeSource
+                    // hid the door entirely for sources
+                    // that don't declare prefs (owner
+                    // TV: "source settings are not
+                    // there").
                     onSourceSettings = loadedSource
-                        ?.takeIf {
-                            it is eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
-                        }
                         ?.let { ls -> { sourceSettingsFor = ls.name to ls.id } }
                 )
                 // The extension's sections, filed under its row
@@ -4450,7 +4457,13 @@ private fun SourcesScreenBody(
                 )
             },
             confirmButton = {
-                TextButton(shape = RoundedCornerShape(12.dp), onClick = {
+                TextButton(
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocus(
+                        isTv, RoundedCornerShape(12.dp),
+                        focusedScale = 1f
+                    ),
+                    onClick = {
                     context.getSharedPreferences(
                         "source_$srcId",
                         android.content.Context.MODE_PRIVATE
@@ -4479,10 +4492,20 @@ private fun SourcesScreenBody(
                     com.xanyme.app.data.SourceHealth
                         .remove(srcId)
                     sourceSettingsFor = null
-                }) { Text("Reset source settings") }
+                    }
+                ) { Text("Reset source settings") }
             },
             dismissButton = {
-                TextButton(onClick = { sourceSettingsFor = null }, shape = RoundedCornerShape(12.dp)) {
+                TextButton(
+                    onClick = { sourceSettingsFor = null },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(
+                            isTv, RoundedCornerShape(12.dp),
+                            focusedScale = 1f
+                        )
+                ) {
                     Text("Close")
                 }
             }
@@ -4742,8 +4765,8 @@ fun InstalledSourceRow(
         Column(
             modifier = blockModifier
                 .then(
-                    if (onOpen != null &&
-                        !compactTapActions
+                    if (!compactTapActions &&
+                        (isTv || onOpen != null)
                     ) {
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -4754,7 +4777,24 @@ fun InstalledSourceRow(
                                     Modifier
                                 }
                             )
-                            .clickable { onOpen() }
+                            .clickable {
+                                // TV (row 323): selecting
+                                // an installed source opens
+                                // its options (Open / Test
+                                // again / Unlock site /
+                                // Source settings / Enabled
+                                // / Uninstall); Open inside
+                                // goes to the source page.
+                                // The inline action buttons
+                                // beside the row stay as
+                                // before. Phone opens the
+                                // source directly.
+                                if (isTv) {
+                                    showActions = true
+                                } else {
+                                    onOpen?.invoke()
+                                }
+                            }
                             .padding(end = 4.dp)
                     } else {
                         Modifier
@@ -5012,7 +5052,7 @@ fun InstalledSourceRow(
                     .height(if (isTv) 40.dp else ad.dp(38f))
                     .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
             ) {
-                Text("Reset settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
+                Text("Source settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
             }
         }
         Switch(
@@ -5152,20 +5192,34 @@ fun InstalledSourceRow(
             }
         }
     }
-    if (compactTapActions && showActions) {
+    if ((compactTapActions || isTv) && showActions) {
         // Actions sheet: every row action in one clean
         // place, big one-line rows. Nothing is lost
         // from the old button row — Open / Update /
         // Source settings ride along when they exist.
+        // First options row claims D-pad focus on TV
+        // so the dialog opens ready to move; Back
+        // dismisses and focus returns to the row that
+        // opened it (row 323).
+        var firstActionRow = true
         val actionRow: @Composable (
             String, Color, Boolean, () -> Unit
         ) -> Unit = { label, color, active, onTap ->
+            val claimFocus = isTv && firstActionRow
+            firstActionRow = false
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = ad.dp(52f))
+                    .tvInitialFocusIf(claimFocus)
+                    .heightIn(
+                        min = if (isTv) 52.dp else ad.dp(52f)
+                    )
                     .clip(RoundedCornerShape(12.dp))
                     .background(SurfaceVariantDark)
+                    .tvFocus(
+                        isTv, RoundedCornerShape(12.dp),
+                        focusedScale = 1f
+                    )
                     .clickable { if (active) onTap() }
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterStart
@@ -5266,23 +5320,58 @@ fun InstalledSourceRow(
                             onUnlock()
                         }
                     }
-                    if (onSourceSettings != null) {
-                        actionRow(
-                            "Source settings",
-                            MaterialTheme.colorScheme
-                                .onBackground,
-                            true
-                        ) {
-                            showActions = false
-                            onSourceSettings()
-                        }
+                    // Always present (row 323): a source
+                    // that is not loaded yet (repo off /
+                    // load failed) says so plainly
+                    // instead of the door vanishing.
+                    actionRow(
+                        if (onSourceSettings != null) {
+                            "Source settings"
+                        } else {
+                            "Source settings — turn its " +
+                                "repo on first"
+                        },
+                        MaterialTheme.colorScheme
+                            .onBackground,
+                        onSourceSettings != null
+                    ) {
+                        showActions = false
+                        onSourceSettings?.invoke()
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = ad.dp(52f))
+                            .heightIn(
+                                min = if (isTv) {
+                                    52.dp
+                                } else {
+                                    ad.dp(52f)
+                                }
+                            )
                             .clip(RoundedCornerShape(12.dp))
                             .background(SurfaceVariantDark)
+                            .tvFocus(
+                                isTv,
+                                RoundedCornerShape(12.dp),
+                                focusedScale = 1f
+                            )
+                            .then(
+                                // TV: the row is the ONE
+                                // focus stop and OK
+                                // toggles; a focusable
+                                // Switch inside a
+                                // clickable row is the
+                                // row-322 trap again.
+                                if (isTv) {
+                                    Modifier.clickable {
+                                        onToggleEnabled(
+                                            !enabled
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .padding(horizontal = 16.dp),
                         verticalAlignment =
                             Alignment.CenterVertically
@@ -5297,7 +5386,14 @@ fun InstalledSourceRow(
                         )
                         Switch(
                             checked = enabled,
-                            onCheckedChange = onToggleEnabled,
+                            // TV: display only, the row
+                            // toggles (above). Phone: the
+                            // switch itself is tapped.
+                            onCheckedChange = if (isTv) {
+                                null
+                            } else {
+                                onToggleEnabled
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor =
                                     MaterialTheme.colorScheme
@@ -5333,11 +5429,19 @@ fun InstalledSourceRow(
             confirmButton = {
                 TextButton(
                     onClick = { showActions = false },
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocus(
+                        isTv, RoundedCornerShape(12.dp),
+                        focusedScale = 1f
+                    )
                 ) {
                     Text(
                         "Close",
-                        fontSize = ad.sp(15f),
+                        fontSize = if (isTv) {
+                            15.sp
+                        } else {
+                            ad.sp(15f)
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

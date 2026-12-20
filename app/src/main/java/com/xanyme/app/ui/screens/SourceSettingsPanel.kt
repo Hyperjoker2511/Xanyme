@@ -26,6 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -38,6 +46,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.xanyme.app.ui.components.tvFocus
+
+/**
+ * TV text-field OK key (row 324, same pattern as the
+ * Manage search / Add Repo fields): focus alone never
+ * opens the keyboard, OK/Enter starts editing and the
+ * matching KeyUp is consumed so the release cannot
+ * fall through. Without this the domain/mirror field
+ * on TV could be focused but never typed into.
+ */
+private fun Modifier.tvSettingsFieldOkKey(
+    editing: Boolean,
+    onStartEditing: () -> Unit
+): Modifier = onPreviewKeyEvent { event ->
+    val ok = event.key == Key.DirectionCenter ||
+        event.key == Key.Enter ||
+        event.key == Key.NumPadEnter
+    when {
+        !ok -> false
+        event.type == KeyEventType.KeyDown &&
+            !editing -> {
+            onStartEditing()
+            true
+        }
+        event.type == KeyEventType.KeyUp -> true
+        else -> false
+    }
+}
 
 /**
  * Generic per-source settings (1.22.37): every
@@ -226,6 +261,14 @@ fun SourceSettingsPanel(
                     var text by remember(pref.key, refresh) {
                         mutableStateOf(pref.text.orEmpty())
                     }
+                    var editing by remember(pref.key) {
+                        mutableStateOf(false)
+                    }
+                    val keyboard =
+                        LocalSoftwareKeyboardController.current
+                    LaunchedEffect(isTv, editing) {
+                        if (isTv && editing) keyboard?.show()
+                    }
                     Text(
                         pref.title?.toString().orEmpty(),
                         color = MaterialTheme.colorScheme.onBackground,
@@ -239,9 +282,28 @@ fun SourceSettingsPanel(
                             text = it
                             runCatching { pref.text = it }
                         },
+                        readOnly = isTv && !editing,
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
+                            .tvFocus(
+                                isTv, RoundedCornerShape(12.dp)
+                            )
+                            .onFocusChanged { state ->
+                                if (!state.isFocused && isTv) {
+                                    editing = false
+                                }
+                            }
+                            .then(
+                                if (isTv) {
+                                    Modifier
+                                        .tvSettingsFieldOkKey(
+                                            editing
+                                        ) { editing = true }
+                                } else {
+                                    Modifier
+                                }
+                            )
                     )
                 }
                 else -> {
@@ -356,6 +418,14 @@ private fun SourceDomainSection(
     var testing by remember(sourceId) {
         mutableStateOf(false)
     }
+    var mirrorEditing by remember(sourceId) {
+        mutableStateOf(false)
+    }
+    val mirrorKeyboard =
+        LocalSoftwareKeyboardController.current
+    LaunchedEffect(isTv, mirrorEditing) {
+        if (isTv && mirrorEditing) mirrorKeyboard?.show()
+    }
 
     fun clearStale(vararg hosts: String?) {
         val jar = runCatching {
@@ -391,11 +461,26 @@ private fun SourceDomainSection(
     OutlinedTextField(
         value = text,
         onValueChange = { text = it; note = null },
+        readOnly = isTv && !mirrorEditing,
         singleLine = true,
         label = { Text("Mirror address (https://…)") },
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
             .tvFocus(isTv, RoundedCornerShape(12.dp))
+            .onFocusChanged { state ->
+                if (!state.isFocused && isTv) {
+                    mirrorEditing = false
+                }
+            }
+            .then(
+                if (isTv) {
+                    Modifier.tvSettingsFieldOkKey(
+                        mirrorEditing
+                    ) { mirrorEditing = true }
+                } else {
+                    Modifier
+                }
+            )
     )
     note?.let {
         Text(
