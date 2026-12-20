@@ -6360,6 +6360,7 @@ internal fun DetailsStatusSheet(
  * [detailsStatusSheetDismissAllowed]). Presentation is
  * the shipped row exactly.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailsActionsRow(
     isTv: Boolean,

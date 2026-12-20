@@ -2800,10 +2800,13 @@ private fun SourcesScreenBody(
                                 testState.value[section.id]
                             }
                         }
-                        val sLine = when (sHealth) {
+                        // Local copy: smart cast cannot
+                        // see through the delegated property.
+                        val sHealthNow = sHealth
+                        val sLine = when (sHealthNow) {
                             is SourceStatus.Working ->
                                 sTest?.summaryLine() ?: "Working"
-                            is SourceStatus.Failed -> sHealth.reason
+                            is SourceStatus.Failed -> sHealthNow.reason
                             is SourceStatus.Testing -> "Checking…"
                             // Stored verdict speaks (Round 1):
                             // a first failed check returns the

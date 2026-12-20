@@ -1703,7 +1703,7 @@ object SourcePackImport {
                 .filterNotNull().forEach { appDirs += it }
         }
         runCatching {
-            context.getExternalMediaDirs
+            context.getExternalMediaDirs()
                 .filterNotNull().forEach { appDirs += it }
         }
         for (appDir in appDirs) {

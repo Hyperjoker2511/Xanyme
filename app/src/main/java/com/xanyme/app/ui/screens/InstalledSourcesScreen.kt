@@ -371,6 +371,9 @@ fun InstalledSourcesScreen(
         val stream by remember(source.id) {
             derivedStateOf { streamState.value[source.id] }
         }
+        // Local copy: smart cast cannot see through the
+        // delegated property below.
+        val testNow = test
         return when {
             // Round 1: a check RUNNING now outranks the stored
             // verdict — the row must say "Checking…" while it
@@ -391,7 +394,7 @@ fun InstalledSourcesScreen(
                 (streamWords ?: "Working") to
                     MaterialTheme.colorScheme.onBackground
             }
-            test != null && test.allOk -> {
+            testNow != null && testNow.allOk -> {
                 // Stored verdict + stream mark together
                 // (1.22.45 P2): a passed check never hides
                 // a failing stream road.
@@ -402,10 +405,10 @@ fun InstalledSourcesScreen(
                 ("Working — passed its check$streamWords") to
                     MaterialTheme.colorScheme.onBackground
             }
-            test != null ->
+            testNow != null ->
                 // One short plain line, muted not a long
                 // red paragraph (owner 2026-12-18).
-                test.summaryLine() to
+                testNow.summaryLine() to
                     MaterialTheme.colorScheme.onSurfaceVariant
             health is SourceStatus.Failed ->
                 "Couldn't check — tap Browse to try it" to
