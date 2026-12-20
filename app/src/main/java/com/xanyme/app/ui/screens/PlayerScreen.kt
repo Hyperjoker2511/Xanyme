@@ -2210,10 +2210,29 @@ object VideoResolver {
         var furthestStage = "Finding the show"
         val failures = mutableListOf<String>()
         val failureDetails = mutableListOf<String>()
-        for (source in ordered) {
+        // Total resolve deadline across sources
+        // (1.22.45): title match + videos per source no
+        // longer stack without a cap.
+        val resolveStartedAt = System.currentTimeMillis()
+        val resolveTotalMs = if (manual) {
+            com.xanyme.app.data.StreamWalkPolicy
+                .RESOLVE_TOTAL_MANUAL_MS
+        } else {
+            com.xanyme.app.data.StreamWalkPolicy
+                .RESOLVE_TOTAL_BACKGROUND_MS
+        }
+        fun resolveRemainingMs(): Long = resolveTotalMs -
+            (System.currentTimeMillis() - resolveStartedAt)
+        for ((sourceIndex, source) in ordered.withIndex()) {
+            if (resolveRemainingMs() < 3_000L) {
+                failures += "Stopped after " +
+                    "${resolveTotalMs / 1000} seconds — " +
+                    "the remaining sources were not tried"
+                break
+            }
             var stage = "Finding the show"
             ExtensionBridge.setResolveStage(
-                "Finding the show on ${source.name}…"
+                "Finding the show on ${source.name}…", manual
             )
             try {
                 // Round 1: each source attempt is hard-bounded —
@@ -2227,14 +2246,21 @@ object VideoResolver {
                 // no longer waits in-line — the host breaker
                 // fails fast with a plain wait message and
                 // the resolver moves to the next source.
-                val attemptTimeout =
+                val attemptTimeout = minOf(
                     if (manual) {
                         com.xanyme.app.data.StreamWalkPolicy
                             .PLAYER_VIDEO_ATTEMPT_MS
                     } else {
                         28_000L
-                    }
-                val match = when (val out = withTimeoutOrNull(20_000L) {
+                    },
+                    resolveRemainingMs()
+                ).coerceAtLeast(1_000L)
+                val matchTimeout = minOf(
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .TITLE_MATCH_MS,
+                    resolveRemainingMs()
+                ).coerceAtLeast(1_000L)
+                val match = when (val out = withTimeoutOrNull(matchTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
@@ -2245,7 +2271,8 @@ object VideoResolver {
                 }
                 stage = "Loading episodes"
                 ExtensionBridge.setResolveStage(
-                    "Loading episodes from ${source.name}…"
+                    "Loading episodes from ${source.name}…",
+                    manual
                 )
                 val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
                     ?: match.episodes.getOrNull(episode - 1)
@@ -2253,7 +2280,8 @@ object VideoResolver {
                 stage = "Loading videos"
                 ExtensionBridge.setResolveStage(
                     com.xanyme.app.data.StreamWalkPolicy
-                        .stageFetchingServers(source.name)
+                        .stageFetchingServers(source.name),
+                    manual
                 )
                 val videos = withTimeoutOrNull(attemptTimeout) {
                     ExtensionBridge.videos(
@@ -2262,6 +2290,38 @@ object VideoResolver {
                     )
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
+                // Type-constrained auto failover
+                // (1.22.45): after a first source failed
+                // (or on the next-source road), a source
+                // offering ONLY the other Sub/Dub side is
+                // skipped, never played silently. A
+                // manual exclusive pick bypasses this —
+                // the viewer's hand pick always works.
+                if (!exclusive &&
+                    (sourceIndex > 0 || exclude.isNotEmpty()) &&
+                    !com.xanyme.app.data.StreamWalkPolicy
+                        .failoverTypeAllowed(
+                            preferredSubType,
+                            videos.map {
+                                com.xanyme.app.data
+                                    .StreamWalkPolicy
+                                    .statedType(it.videoTitle)
+                            }
+                        )
+                ) {
+                    LocalProxyServers.releaseForVideos(videos)
+                    val side = if (
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .sideOf(preferredSubType) == "dub"
+                    ) "Sub" else "Dub"
+                    throw StageException(
+                        stage,
+                        "${source.name} only has the $side " +
+                            "side for this episode — not " +
+                            "auto-played; pick that source " +
+                            "yourself to watch it"
+                    )
+                }
                 // Dropped hosters (1.22.9, row 84): a hoster
                 // that failed while others answered is named
                 // in Diagnostics here and rides the Success so
@@ -2325,6 +2385,7 @@ object VideoResolver {
                 }
             }
         }
+        ExtensionBridge.clearResolveStage(manual)
         ResolveOutcome.Failure(
             stage = furthestStage,
             reason = failures.joinToString("  •  ").take(300),
@@ -4586,7 +4647,11 @@ fun SessionPlayerScreen(
         nextLoader = nextEpObj?.let { nObj ->
             {
                 try {
-                    val videos = ExtensionBridge.videos(navSource, nObj, manual = false)
+                    val videos = ExtensionBridge.videos(
+                        navSource, nObj, manual = false,
+                        preferredType =
+                            PlaybackSettings.preferredSubType(context)
+                    )
                     val dropped = ExtensionBridge.takeDropped(navSource, nObj)
                     if (dropped.isNotEmpty()) {
                         com.xanyme.app.data.Diagnostics.record(
@@ -5766,6 +5831,16 @@ private fun PlayerCore(
             servingEpisodeUrl.isNotBlank()
         ) {
             ExtensionBridge.fetchRemaining(
+                servingSourceId, servingEpisodeUrl,
+                preferredType =
+                    PlaybackSettings.preferredSubType(context)
+            )
+        } else if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            // Panel closed: the drain stops instead of
+            // extracting on behind playback (1.22.45).
+            ExtensionBridge.cancelDrain(
                 servingSourceId, servingEpisodeUrl
             )
         }

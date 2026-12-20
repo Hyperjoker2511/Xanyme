@@ -378,11 +378,17 @@ fun InstalledSourcesScreen(
                 (streamWords ?: "Working") to
                     MaterialTheme.colorScheme.onBackground
             }
-            test != null && test.allOk ->
-                // onBackground, not white: invisible on
-                // the Light page (fresh review).
-                "Working — passed its check" to
+            test != null && test.allOk -> {
+                // Stored verdict + stream mark together
+                // (1.22.45 P2): a passed check never hides
+                // a failing stream road.
+                val streamWords = (
+                    streamStatuses[source.id] as?
+                        com.xanyme.app.data.StreamStatus.Failing
+                    )?.let { " · stream failing" }.orEmpty()
+                ("Working — passed its check$streamWords") to
                     MaterialTheme.colorScheme.onBackground
+            }
             test != null ->
                 // One short plain line, muted not a long
                 // red paragraph (owner 2026-12-18).
@@ -603,6 +609,11 @@ fun InstalledSourcesScreen(
                             color = MaterialTheme.colorScheme
                                 .onSurfaceVariant,
                             fontSize = if (isTv) 13.5.sp else ad.sp(14f),
+                            // Fixed two-line geometry: the
+                            // card never jumps as the
+                            // subtitle wraps (1.22.45 P2).
+                            maxLines = 2,
+                            minLines = 2,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }
@@ -697,7 +708,17 @@ fun InstalledSourcesScreen(
                             (t != null && !t.allOk) || h is SourceStatus.Failed -> failed++
                         }
                     }
-                    healthText = extensionCheckSummary(group.sections.size, working, failed)
+                    val streamFailing = group.sections.count {
+                        streamStatuses[it.first.id] is
+                            com.xanyme.app.data.StreamStatus.Failing
+                    }
+                    healthText = extensionCheckSummary(
+                        group.sections.size, working, failed
+                    ) + if (streamFailing > 0) {
+                        " · stream failing"
+                    } else {
+                        ""
+                    }
                     healthColor = when {
                         failed > 0 -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.onBackground
