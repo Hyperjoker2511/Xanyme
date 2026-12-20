@@ -105,13 +105,39 @@ fun RepositoriesScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark)
                     .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                    .clickable { onOpenRepo(repo) }
+                    // TV (row 322): the row container takes
+                    // NO click — a focusable Switch inside
+                    // a full-width clickable row is
+                    // unreachable by D-pad (the 1.2.0
+                    // focus-trap family; owner TV test:
+                    // repo switch not selectable). The
+                    // text column is the browse stop and
+                    // the Switch its own stop beside it;
+                    // tvRowFocus rings the whole row for
+                    // either, the Switch ring tells them
+                    // apart. Phone keeps whole-row tap.
+                    .then(
+                        if (isTv) Modifier
+                        else Modifier.clickable {
+                            onOpenRepo(repo)
+                        }
+                    )
                     .padding(
                         horizontal = 18.dp,
                         vertical = if (isTv) 18.dp else 16.dp
                     )
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f).then(
+                        if (isTv) {
+                            Modifier.clickable {
+                                onOpenRepo(repo)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                ) {
                     Text(
                         repo.displayName,
                         color = MaterialTheme.colorScheme
@@ -240,13 +266,31 @@ fun RepositoriesScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark)
                     .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                    .clickable { onOpenCustomRepo(url) }
+                    // Row 322: same TV focus split as the
+                    // named repos above — text column
+                    // browses, Switch is its own stop.
+                    .then(
+                        if (isTv) Modifier
+                        else Modifier.clickable {
+                            onOpenCustomRepo(url)
+                        }
+                    )
                     .padding(
                         horizontal = 18.dp,
                         vertical = if (isTv) 18.dp else 16.dp
                     )
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f).then(
+                        if (isTv) {
+                            Modifier.clickable {
+                                onOpenCustomRepo(url)
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                ) {
                     Text(
                         repoDisplayName(url),
                         color = MaterialTheme.colorScheme
