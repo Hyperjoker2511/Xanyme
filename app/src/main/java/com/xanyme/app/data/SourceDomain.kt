@@ -1129,12 +1129,186 @@ object SourceDomain {
         return candidate
     }
 
+    /** Panel declared base, branch on type FIRST
+     *  (row 339 replacement-4 re-review P1): the
+     *  panel read AnimeHttpSource.baseUrl for every
+     *  source, but SeanimeSource's baseUrl getter is
+     *  the EFFECTIVE main/mirror — a blank-stated
+     *  Seanime source with a saved main/mirror thus
+     *  showed that new domain as its "declared" old
+     *  domain, poisoning profile state, applyProfile
+     *  saves, prefill/display, Clone/Save-mirror
+     *  guards, reopened Tests (oldHost == newHost,
+     *  refresh early-return, false green) and Remove
+     *  old (targeting the new host). A Seanime
+     *  source's declared base is its stated/learned
+     *  base only — the caller does not even read
+     *  baseUrl for it; other HTTP sources state
+     *  theirs in baseUrl. Blank/hostless = not
+     *  stated. Pure. */
+    fun panelDeclaredBase(
+        isSeanime: Boolean,
+        statedBaseUrl: String?,
+        httpBaseUrl: String?
+    ): String? {
+        val candidate = if (isSeanime) {
+            statedBaseUrl
+        } else {
+            httpBaseUrl
+        }?.trim()?.takeIf { it.isNotBlank() }
+            ?: return null
+        return candidate.takeIf { hostOf(it) != null }
+    }
+
+    private fun bareHostOf(base: String?): String? =
+        hostOf(base)?.removePrefix("www.")
+
+    private fun effectiveHosts(
+        mainBase: String?,
+        mirrors: List<String>
+    ): Set<String> =
+        (listOf(mainBase) + mirrors)
+            .mapNotNull { bareHostOf(it) }.toSet()
+
+    /** Declared base that may be trusted as the OLD
+     *  domain (replacement-4 re-review P1). A saved
+     *  declaredBase equal to the saved main/mirror
+     *  is exactly the poison the type-blind panel
+     *  wrote (effective read back as declared), so
+     *  it counts only when genuinely stated
+     *  evidence corroborates it: [panelDeclaredBase]
+     *  is type-first stated evidence (Seanime
+     *  statedBaseUrl / other HTTP baseUrl). A saved
+     *  declared differing from every effective host
+     *  is non-effective evidence and stands (the
+     *  historical old domain, e.g. AniChan .net
+     *  after the source itself moved to .to).
+     *  Poisoned/blank saved falls back to the stated
+     *  panel base, itself possibly null = unknown.
+     *  Pure. */
+    fun sanitizedDeclaredBase(
+        savedDeclaredBase: String?,
+        panelDeclaredBase: String?,
+        mainBase: String?,
+        mirrors: List<String>
+    ): String? {
+        val savedHost = bareHostOf(savedDeclaredBase)
+        val statedHost = bareHostOf(panelDeclaredBase)
+        if (savedHost != null &&
+            (savedHost == statedHost ||
+                savedHost !in effectiveHosts(
+                    mainBase, mirrors
+                ))
+        ) {
+            return savedDeclaredBase
+        }
+        return panelDeclaredBase?.takeIf {
+            statedHost != null
+        }
+    }
+
+    /** Staged-Test INITIAL old base (replacement-4
+     *  re-review P1): reopening Test with a poisoned
+     *  saved declaredBase == saved main/mirror ==
+     *  typed new host (www twin included) made
+     *  oldHost == newHost at start, refreshLearned
+     *  Base early-returned, still-old could never
+     *  flag, and the verdict went false-green while
+     *  the old API answered. Initial old == new is
+     *  therefore UNKNOWN (null: refresh may learn
+     *  the stated base, else the verdict cap
+     *  applies) unless genuinely stated: the
+     *  type-first stated base itself, or a saved
+     *  declared that is non-effective evidence
+     *  (differs from main/mirrors — testing the
+     *  declared domain itself). Pure. */
+    fun initialOldBase(
+        savedDeclaredBase: String?,
+        panelDeclaredBase: String?,
+        mainBase: String?,
+        mirrors: List<String>,
+        newBase: String?
+    ): String? {
+        val base = sanitizedDeclaredBase(
+            savedDeclaredBase, panelDeclaredBase,
+            mainBase, mirrors
+        ) ?: return null
+        val host = bareHostOf(base) ?: return null
+        val newHost = bareHostOf(newBase)
+        if (host != newHost) return base
+        // old == new at start: genuine only when
+        // stated evidence says so, or the saved
+        // declared is non-effective evidence.
+        val statedHost = bareHostOf(panelDeclaredBase)
+        val savedHost = bareHostOf(savedDeclaredBase)
+        val genuine = host == statedHost ||
+            (host == savedHost && host !in
+                effectiveHosts(mainBase, mirrors))
+        return if (genuine) base else null
+    }
+
+    /** Removed hosts that may stand: never the
+     *  current main, a mirror, or the typed new
+     *  host (www twins included) — a poisoned
+     *  Remove-old could otherwise keep blocking
+     *  the domain the user moved TO. Pure. */
+    fun sanitizedRemovedHosts(
+        removedHosts: Set<String>,
+        mainBase: String?,
+        mirrors: List<String>,
+        newBase: String? = null
+    ): Set<String> {
+        val protected = effectiveHosts(mainBase, mirrors) +
+            listOfNotNull(bareHostOf(newBase))
+        return removedHosts.filter { host ->
+            host.lowercase().trimEnd('.')
+                .removePrefix("www.") !in protected
+        }.toSet()
+    }
+
+    /** One guard for Set as main / Save as mirror /
+     *  Clone (replacement-4 re-review P1: only Set
+     *  as main was guarded, and its guard read the
+     *  poisoned effective declaredBase, so a
+     *  blank-stated Seanime source could Clone/Save
+     *  a mirror with no known old domain at all).
+     *  A domain change needs a known old domain to
+     *  rewrite from, or the source's own native
+     *  domain preference to write into. Pure. */
+    fun domainChangeAllowed(
+        knownDeclaredBase: String?,
+        hasNativeDomainPreference: Boolean
+    ): Boolean =
+        hostOf(knownDeclaredBase) != null ||
+            hasNativeDomainPreference
+
+    /** Remove-old target (replacement-4 re-review
+     *  P1): the declared old host, or null when it
+     *  is unknown OR is the current main, a mirror,
+     *  or the typed new host (www twins included) —
+     *  Remove old must never target the domain the
+     *  user is moving to. Pure. */
+    fun removeOldTarget(
+        declaredBase: String?,
+        mainBase: String?,
+        mirrors: List<String>,
+        typedNewBase: String?
+    ): String? {
+        val old = bareHostOf(declaredBase) ?: return null
+        val protected = effectiveHosts(mainBase, mirrors) +
+            listOfNotNull(bareHostOf(typedNewBase))
+        return if (old in protected) null else old
+    }
+
     /** Still-old judgement (final review P1): any
      *  audited host that IS the old host or under it
      *  (api.old), and is not the typed new host.
      *  Unknown old host = false here; the verdict
      *  cap below handles that honestly instead of
-     *  letting it read as success. Pure. */
+     *  letting it read as success. Genuinely stated
+     *  old == new (testing the declared domain
+     *  itself) is never still-old: api.new is the
+     *  new API, not the old one. Pure. */
     fun stillCallsOld(
         auditHosts: Set<String>,
         oldHost: String?,
@@ -1144,6 +1318,7 @@ object SourceDomain {
             ?.removePrefix("www.") ?: return false
         val new = newHost?.lowercase()
             ?.removePrefix("www.")
+        if (old == new) return false
         return auditHosts.any { h ->
             val host = h.lowercase().removePrefix("www.")
             host != new &&

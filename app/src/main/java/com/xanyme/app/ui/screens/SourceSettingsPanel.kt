@@ -403,9 +403,30 @@ private fun SourceDomainSection(
     val source = remember(sourceId) {
         LoadedExtensions.all().firstOrNull { it.id == sourceId }
     }
+    // Type FIRST (row 339 replacement-4 P1):
+    // SeanimeSource extends AnimeHttpSource and its
+    // baseUrl getter is the EFFECTIVE main/mirror,
+    // so reading baseUrl here showed a blank-stated
+    // Seanime source's new domain as its declared
+    // old domain and poisoned profile state,
+    // applyProfile saves, display/prefill, the
+    // Clone/Save-mirror guards, reopened Tests and
+    // Remove old. Seanime reads statedBaseUrl only
+    // — baseUrl is not even read for it.
     val declaredBase = remember(sourceId) {
-        (source as? eu.kanade.tachiyomi.animesource.online
-            .AnimeHttpSource)?.baseUrl
+        val seanime = source as?
+            com.xanyme.app.data.SeanimeSource
+        SourceDomain.panelDeclaredBase(
+            isSeanime = seanime != null,
+            statedBaseUrl = seanime?.statedBaseUrl,
+            httpBaseUrl = if (seanime != null) {
+                null
+            } else {
+                (source as? eu.kanade.tachiyomi
+                    .animesource.online
+                    .AnimeHttpSource)?.baseUrl
+            }
+        )
     }
     val domainPref = declaredPrefs.firstOrNull { pref ->
         (pref is androidx.preference.EditTextPreference ||
@@ -419,11 +440,28 @@ private fun SourceDomainSection(
         mutableStateOf(
             SourceDomain.profileFor(context, sourceId)
                 .let {
-                    if (it.declaredBase.isNullOrBlank()) {
-                        it.copy(declaredBase = declaredBase)
-                    } else {
-                        it
-                    }
+                    // Clean an already-poisoned saved
+                    // profile on open (replacement-4
+                    // P1): a saved declaredBase equal
+                    // to the saved main/mirror with no
+                    // stated evidence behind it is the
+                    // effective domain read back as
+                    // "old" — drop it to the stated
+                    // base (or unknown), and never let
+                    // removed hosts target main/mirror.
+                    it.copy(
+                        declaredBase = SourceDomain
+                            .sanitizedDeclaredBase(
+                                it.declaredBase,
+                                declaredBase,
+                                it.mainBase, it.mirrors
+                            ),
+                        removedHosts = SourceDomain
+                            .sanitizedRemovedHosts(
+                                it.removedHosts,
+                                it.mainBase, it.mirrors
+                            )
+                    )
                 }
         )
     }
@@ -589,8 +627,27 @@ private fun SourceDomainSection(
             return
         }
         val toSave = next.copy(
-            declaredBase = next.declaredBase
-                ?: declaredBase,
+            // Never persist the effective domain as
+            // "declared" (replacement-4 P1): vet the
+            // declared base against the PREVIOUS
+            // main/mirrors it could have been read
+            // back from, falling back to the type-
+            // first stated base (or unknown). Vetting
+            // against the previous effective set, not
+            // the next, keeps a genuine declared base
+            // when the user moves TO that same host.
+            // Removed hosts never target the next
+            // main/mirrors either.
+            declaredBase = SourceDomain
+                .sanitizedDeclaredBase(
+                    next.declaredBase, declaredBase,
+                    profile.mainBase, profile.mirrors
+                ),
+            removedHosts = SourceDomain
+                .sanitizedRemovedHosts(
+                    next.removedHosts,
+                    next.mainBase, next.mirrors
+                ),
             nativeKey = domainPref?.key,
             // Preserve the ORIGINAL native value until
             // Restore (reviewer fix): overwriting it on
@@ -630,6 +687,28 @@ private fun SourceDomainSection(
         if (isTv) {
             runCatching { openRequester.requestFocus() }
         }
+    }
+
+    /** One guard for Set as main / Save as mirror /
+     *  Clone (replacement-4 P1: Clone and Save as
+     *  mirror were unguarded, and Set as main read
+     *  the poisoned effective declaredBase). Known
+     *  old domain = sanitized saved declared, else
+     *  the type-first stated base; a native domain
+     *  preference is the other road in. */
+    fun domainChangeRefused(): Boolean {
+        if (SourceDomain.domainChangeAllowed(
+                profile.declaredBase ?: declaredBase,
+                domainPref != null
+            )
+        ) {
+            return false
+        }
+        note = "This source has not stated its " +
+            "site address yet, so a domain " +
+            "change cannot be set. Open the " +
+            "source once, then try again."
+        return true
     }
 
     Text(
@@ -802,7 +881,7 @@ private fun SourceDomainSection(
                 val verdict = withContext(Dispatchers.IO) {
                     stagedDomainTest(
                         context, src, sourceId,
-                        declaredBase, mirror,
+                        mirror,
                         if (confirmMappings) {
                             suggestedMappings
                         } else {
@@ -864,13 +943,7 @@ private fun SourceDomainSection(
                 note = "Type the new site address first."
                 return@DomainButton
             }
-            if (SourceDomain.hostOf(declaredBase) == null &&
-                domainPref == null
-            ) {
-                note = "This source has not stated its " +
-                    "site address yet, so a domain " +
-                    "change cannot be set. Open the " +
-                    "source once, then try again."
+            if (domainChangeRefused()) {
                 return@DomainButton
             }
             applyProfile(
@@ -894,6 +967,9 @@ private fun SourceDomainSection(
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
                 note = "Type the new site address first."
+                return@DomainButton
+            }
+            if (domainChangeRefused()) {
                 return@DomainButton
             }
             applyProfile(
@@ -940,6 +1016,9 @@ private fun SourceDomainSection(
                 note = "Type the new site address first."
                 return@DomainButton
             }
+            if (domainChangeRefused()) {
+                return@DomainButton
+            }
             // Clone: original profile snapshot kept;
             // delete clone (Restore) = full revert.
             applyProfile(
@@ -967,11 +1046,30 @@ private fun SourceDomainSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton("Remove old") {
-            val oldHost = SourceDomain.hostOf(
-                profile.declaredBase ?: declaredBase
+            // Never target main/mirror/typed new
+            // (replacement-4 P1): the poisoned panel
+            // declaredBase WAS the effective new
+            // domain, so Remove old removed the site
+            // the user had moved to.
+            val candidate = profile.declaredBase
+                ?: declaredBase
+            val oldHost = SourceDomain.removeOldTarget(
+                candidate, profile.mainBase,
+                profile.mirrors,
+                SourceDomain.normalizeMirror(text)
             )
             if (oldHost == null) {
-                note = "No old domain stated."
+                note = if (SourceDomain
+                        .hostOf(candidate) == null
+                ) {
+                    "No old domain stated."
+                } else {
+                    "That is your current main, " +
+                        "mirror or new site — Remove " +
+                        "old only removes the source's " +
+                        "old domain, never the site " +
+                        "you are moving to."
+                }
                 return@DomainButton
             }
             if (profile.mainBase == null &&
@@ -1052,10 +1150,29 @@ private fun SourceDomainSection(
                         ?: previous.nativeBefore
                         ?: profile.nativeBefore
                 )
-                SourceDomain.saveProfile(
-                    context, sourceId, previous
+                // A snapshot written by the poisoned
+                // panel must not revive an effective
+                // domain as "declared" (replacement-4
+                // P1) — same cleaning as panel open.
+                val cleaned = previous.copy(
+                    declaredBase = SourceDomain
+                        .sanitizedDeclaredBase(
+                            previous.declaredBase,
+                            declaredBase,
+                            previous.mainBase,
+                            previous.mirrors
+                        ),
+                    removedHosts = SourceDomain
+                        .sanitizedRemovedHosts(
+                            previous.removedHosts,
+                            previous.mainBase,
+                            previous.mirrors
+                        )
                 )
-                profile = previous
+                SourceDomain.saveProfile(
+                    context, sourceId, cleaned
+                )
+                profile = cleaned
             } else {
                 restoreNative(profile.nativeBefore)
                 SourceDomain.clearProfile(context, sourceId)
@@ -1101,11 +1218,32 @@ private suspend fun stagedDomainTest(
     context: android.content.Context,
     source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource,
     sourceId: Long,
-    declaredBase: String?,
     mirror: String,
     confirmedMappings: Map<String, String>
 ): Pair<String, Map<String, String>> {
     val saved = SourceDomain.profileFor(context, sourceId)
+    // Stated base recomputed type-first HERE, never
+    // taken from the panel (replacement-4 P1): the
+    // panel's old type-blind declaredBase was the
+    // effective main/mirror for a Seanime source,
+    // so a reopened Test started oldHost ==
+    // newHost, refreshLearnedBase early-returned,
+    // and the verdict went false-green. Seanime
+    // reads statedBaseUrl only; baseUrl is not
+    // even read for it.
+    val seanimeSource = source as?
+        com.xanyme.app.data.SeanimeSource
+    val statedBase = SourceDomain.panelDeclaredBase(
+        isSeanime = seanimeSource != null,
+        statedBaseUrl = seanimeSource?.statedBaseUrl,
+        httpBaseUrl = if (seanimeSource != null) {
+            null
+        } else {
+            (source as? eu.kanade.tachiyomi
+                .animesource.online
+                .AnimeHttpSource)?.baseUrl
+        }
+    )
     // Final review P1: a Seanime/no-website source may
     // state NO base at Test start (oldHost null) and
     // learn it during search — the old API then
@@ -1113,8 +1251,18 @@ private suspend fun stagedDomainTest(
     // verdict claimed the new domain works. Track the
     // learned/declared base and re-derive oldHost
     // after every stage, before any verdict.
-    var learnedBase: String? =
-        saved.declaredBase ?: declaredBase
+    // Replacement-4 P1: the INITIAL value is vetted
+    // too — a saved declaredBase equal to the saved
+    // main/mirror/typed new host (www twin) with no
+    // genuinely stated evidence behind it is the
+    // poisoned effective domain, treated as unknown
+    // (refresh may learn the stated base; otherwise
+    // the verdict cap applies, never success).
+    var learnedBase: String? = SourceDomain
+        .initialOldBase(
+            saved.declaredBase, statedBase,
+            saved.mainBase, saved.mirrors, mirror
+        )
     var oldHost = SourceDomain.hostOf(learnedBase)
         ?.removePrefix("www.")
     val newHost = SourceDomain.hostOf(mirror)
@@ -1157,10 +1305,19 @@ private suspend fun stagedDomainTest(
         )
     }
     val testProfile = SourceDomain.Profile(
-        declaredBase = saved.declaredBase ?: declaredBase,
+        // Vetted initial old base only — a poisoned
+        // declared == main/mirror must not ride the
+        // test profile's rewrite road either, and
+        // removed hosts never target the typed new
+        // host/main/mirrors (replacement-4 P1).
+        declaredBase = learnedBase,
         mainBase = mirror,
         mirrors = saved.mirrors,
-        removedHosts = saved.removedHosts,
+        removedHosts = SourceDomain
+            .sanitizedRemovedHosts(
+                saved.removedHosts, mirror,
+                saved.mirrors, mirror
+            ),
         hostMappings = saved.hostMappings +
             confirmedMappings,
         mode = SourceDomain.Mode.MAIN
