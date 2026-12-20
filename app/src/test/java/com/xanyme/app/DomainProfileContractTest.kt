@@ -6,6 +6,7 @@ import com.xanyme.app.data.RepoIndex
 import com.xanyme.app.data.SourceDomain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -606,6 +607,137 @@ class DomainProfileContractTest {
         assertFalse(report.contains("jsonsession456"))
         assertFalse(report.contains("jsonkey789"))
         assertFalse(report.contains("jsonbearer000"))
+    }
+
+    @Test
+    fun seanimeBlankBaseNeverFallsThroughToBaseUrl() {
+        // Row 339 re-review P1: SeanimeSource extends
+        // AnimeHttpSource; blank statedBaseUrl used
+        // to fall through to baseUrl = effective
+        // typed new domain, oldHost == newHost, cap
+        // bypassed, false green. Branch type first:
+        // Seanime reads statedBaseUrl only.
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = true,
+                statedBaseUrl = "",
+                httpBaseUrl = "https://new.example",
+                newHost = "new.example"
+            )
+        )
+        // Even an old-looking baseUrl is never a
+        // Seanime source's stated old base.
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = true,
+                statedBaseUrl = null,
+                httpBaseUrl = "https://old.example",
+                newHost = "new.example"
+            )
+        )
+        // Learned stated base wins, baseUrl ignored.
+        assertEquals(
+            "https://old.example",
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = true,
+                statedBaseUrl = "https://old.example",
+                httpBaseUrl = "https://new.example",
+                newHost = "new.example"
+            )
+        )
+        // Defence: learned host == typed new host
+        // (www twin too) refused as old, whoever
+        // states it.
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = true,
+                statedBaseUrl = "https://www.new.example",
+                httpBaseUrl = null,
+                newHost = "new.example"
+            )
+        )
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = false,
+                statedBaseUrl = null,
+                httpBaseUrl = "https://new.example",
+                newHost = "new.example"
+            )
+        )
+        // Non-Seanime HTTP source: baseUrl is its
+        // stated base.
+        assertEquals(
+            "https://old.example",
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = false,
+                statedBaseUrl = null,
+                httpBaseUrl = "https://old.example",
+                newHost = "new.example"
+            )
+        )
+        // Never learned: null, so oldHostKnown=false
+        // and the verdict cap applies, never success.
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = true,
+                statedBaseUrl = "",
+                httpBaseUrl = null,
+                newHost = "new.example"
+            )
+        )
+        assertNull(
+            SourceDomain.chooseLearnedOldBase(
+                isSeanime = false,
+                statedBaseUrl = null,
+                httpBaseUrl = "  ",
+                newHost = "new.example"
+            )
+        )
+        val v = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = false,
+            oldHostKnown = SourceDomain
+                .chooseLearnedOldBase(
+                    isSeanime = true,
+                    statedBaseUrl = "",
+                    httpBaseUrl = "https://new.example",
+                    newHost = "new.example"
+                ) != null
+        )
+        assertFalse(v.contains("Works through"))
+        assertTrue(v.contains("cannot prove"))
+    }
+
+    @Test
+    fun diagnosticsScrubEscapedQuoteAndNewKeys() {
+        // Row 339 re-review P2: escaped quote inside
+        // a JSON value leaked the tail after it;
+        // accessToken/id_token/client_secret/
+        // x-auth-token were not scrubbed at all.
+        val report = Diagnostics.copyableReport(
+            "1.22.52", "AniChan", "catalog",
+            """{"token":"abc\"TAILSECRET123"}""",
+            """{"accessToken":"camelSECRET1",""" +
+                """"id_token":"idSECRET2",""" +
+                """"client_secret":"clientSECRET3",""" +
+                """"x-auth-token":"xauthSECRET4"} """ +
+                """{\"session\":\"strSECRET5\"} """ +
+                "x-auth-token: headerSECRET6 " +
+                "accessToken=eqSECRET7 " +
+                "client_secret: colonSECRET8"
+        )
+        assertFalse(report.contains("TAILSECRET123"))
+        assertFalse(report.contains("camelSECRET1"))
+        assertFalse(report.contains("idSECRET2"))
+        assertFalse(report.contains("clientSECRET3"))
+        assertFalse(report.contains("xauthSECRET4"))
+        assertFalse(report.contains("strSECRET5"))
+        assertFalse(report.contains("headerSECRET6"))
+        assertFalse(report.contains("eqSECRET7"))
+        assertFalse(report.contains("colonSECRET8"))
     }
 
     @Test
