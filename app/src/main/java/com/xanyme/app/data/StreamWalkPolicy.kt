@@ -274,6 +274,27 @@ object StreamWalkPolicy {
         "Still resolving ${hosterName.ifBlank { "server" }} — " +
             "the site may be verifying security…"
 
+    /**
+     * 429 circuit breaker cooldown: the server's stated
+     * wait wins (clamped 1..600s); with no stated wait,
+     * consecutive rate-limits escalate 60 / 180 / 600s.
+     * During cooldown the host makes NO call to that
+     * source — walk, failover, Quality drain and
+     * background checks all fail fast with a plain wait
+     * message instead of hammering (WebView included:
+     * no extraction starts, so no clearance is earned).
+     */
+    fun breakerCooldownSeconds(
+        statedWaitSeconds: Long?,
+        strikes: Int
+    ): Long = when {
+        statedWaitSeconds != null ->
+            statedWaitSeconds.coerceIn(1L, 600L)
+        strikes <= 1 -> 60L
+        strikes == 2 -> 180L
+        else -> 600L
+    }
+
     fun stageRateLimited(waitSeconds: Long?): String =
         if (waitSeconds != null && waitSeconds > 0) {
             "Rate-limited — waiting about $waitSeconds seconds…"

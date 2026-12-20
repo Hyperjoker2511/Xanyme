@@ -144,4 +144,39 @@ class StreamWalkPolicyTest {
         assertEquals("hard", StreamWalkPolicy.statedType("Hard sub"))
         assertEquals("", StreamWalkPolicy.statedType("Yameii 1080p"))
     }
+
+    @Test
+    fun breakerCooldownStatedWaitWinsClamped() {
+        assertEquals(30L, StreamWalkPolicy.breakerCooldownSeconds(30, 1))
+        assertEquals(600L, StreamWalkPolicy.breakerCooldownSeconds(9_999, 1))
+        assertEquals(1L, StreamWalkPolicy.breakerCooldownSeconds(0, 1))
+    }
+
+    @Test
+    fun breakerCooldownEscalatesWithoutStatedWait() {
+        assertEquals(60L, StreamWalkPolicy.breakerCooldownSeconds(null, 1))
+        assertEquals(180L, StreamWalkPolicy.breakerCooldownSeconds(null, 2))
+        assertEquals(600L, StreamWalkPolicy.breakerCooldownSeconds(null, 3))
+        assertEquals(600L, StreamWalkPolicy.breakerCooldownSeconds(null, 9))
+    }
+
+    @Test
+    fun stageWordsNameTheWait() {
+        assertTrue(
+            StreamWalkPolicy.stageFetchingServers("AnimePahe")
+                .contains("AnimePahe")
+        )
+        assertTrue(
+            StreamWalkPolicy.stageResolving("Soft sub 1080p")
+                .contains("Soft sub")
+        )
+        assertTrue(
+            StreamWalkPolicy.stageVerifying("Yameii")
+                .contains("verifying security")
+        )
+        assertTrue(
+            StreamWalkPolicy.stageRateLimited(45)
+                .contains("45")
+        )
+    }
 }

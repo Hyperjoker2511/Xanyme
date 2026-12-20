@@ -1289,6 +1289,11 @@ object SourceRateGate {
          *  also fails fast until then (with its countdown);
          *  manual still tries — the gate never blocks it. */
         var serverWaitUntil = 0L
+        /** 1.22.44 429 circuit breaker: until this time
+         *  NO call to the source starts, manual included.
+         *  A real 429 opens it; success closes it. */
+        var breakerUntil = 0L
+        var breakerStrikes = 0
     }
 
     private val gates = ConcurrentHashMap<Long, Gate>()
@@ -1447,15 +1452,73 @@ object SourceRateGate {
      *  server-stated wait is remembered for background
      *  fail-fast. Returns the plain exception to throw. */
     private fun onRateLimited(gate: Gate, t: Throwable): SourceRateLimitedException {
-        val wait = serverWaitSeconds(t)
+        val stated = serverWaitSeconds(t)
         val now = System.currentTimeMillis()
-        synchronized(gate) {
-            gate.bgQuietUntil = maxOf(gate.bgQuietUntil, now + BG_QUIET_AFTER_429_MS)
-            if (wait != null) {
-                gate.serverWaitUntil = maxOf(gate.serverWaitUntil, now + wait * 1000)
+        val cooldown = synchronized(gate) {
+            gate.breakerStrikes++
+            val cd = StreamWalkPolicy.breakerCooldownSeconds(
+                stated, gate.breakerStrikes
+            )
+            gate.breakerUntil = maxOf(
+                gate.breakerUntil, now + cd * 1000
+            )
+            gate.bgQuietUntil = maxOf(
+                gate.bgQuietUntil, now + BG_QUIET_AFTER_429_MS
+            )
+            if (stated != null) {
+                gate.serverWaitUntil = maxOf(
+                    gate.serverWaitUntil, now + stated * 1000
+                )
             }
+            cd
         }
-        return SourceRateLimitedException(wait)
+        return SourceRateLimitedException(cooldown)
+    }
+
+    /** Seconds left on this source's 429 breaker, or 0. */
+    fun breakerRemainingSeconds(
+        source: AnimeCatalogueSource
+    ): Long {
+        val gate = gates[source.id] ?: return 0L
+        val left = synchronized(gate) {
+            gate.breakerUntil - System.currentTimeMillis()
+        }
+        return if (left <= 0) 0L else (left + 999) / 1000
+    }
+
+    /** A stream-road failure the walk caught itself
+     *  (hoster outcome, never thrown through the gate):
+     *  if it is a real 429, open the breaker so walk /
+     *  failover / drain stop retrying this source. */
+    fun notePossibleRateLimit(
+        source: AnimeCatalogueSource,
+        errors: List<Throwable>
+    ): Long? {
+        val hit = errors.firstOrNull { isRateLimited(it) }
+            ?: return null
+        val gate = gates.computeIfAbsent(source.id) { Gate() }
+        onRateLimited(gate, hit)
+        return breakerRemainingSeconds(source)
+    }
+
+    private fun throwIfBreakerOpen(gate: Gate) {
+        val left = synchronized(gate) {
+            gate.breakerUntil - System.currentTimeMillis()
+        }
+        if (left > 0) {
+            throw SourceRateLimitedException(
+                ((left + 999) / 1000).coerceAtLeast(1)
+            )
+        }
+    }
+
+    private fun clearBreaker(gate: Gate) {
+        synchronized(gate) {
+            gate.bgQuietUntil = 0L
+            gate.serverWaitUntil = 0L
+            gate.breakerUntil = 0L
+            gate.breakerStrikes = 0
+        }
     }
 
     suspend fun <T> run(
@@ -1466,43 +1529,23 @@ object SourceRateGate {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
         if (manual) {
             // The viewer's own tap: register so background
-            // yields, then go straight through. No queue, no
-            // spacing, no cooldown, no retry — Aniyomi shape.
+            // yields, then go straight through. No queue,
+            // no spacing — Aniyomi shape. ONE exception
+            // (1.22.44): an open 429 breaker fails fast
+            // with a plain wait message and makes no call,
+            // so repeated taps cannot hammer a source that
+            // just rate-limited us (or its WebView road).
+            // The old in-line 429 retry is gone: retrying
+            // inside the walk is what the breaker replaces.
+            throwIfBreakerOpen(gate)
             synchronized(gate) {
                 gate.manualActive++
                 gate.lastStartAt = System.currentTimeMillis()
             }
             try {
-                try {
-                    val result = block()
-                    synchronized(gate) {
-                        gate.bgQuietUntil = 0L
-                        gate.serverWaitUntil = 0L
-                    }
-                    return result
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    // A REAL 429 on the viewer's own tap
-                    // retries ONCE after the server's stated
-                    // wait (cap 60 s; no stated wait = 3 s).
-                    // A longer stated wait is not waited out:
-                    // the plain countdown line shows instead.
-                    // Cloudflare/other errors never retry.
-                    val retryDelay = manualRetryDelayMs(serverWaitSeconds(t))
-                    if (cloudflareCode(t) == null && isRateLimited(t) &&
-                        retryDelay != null
-                    ) {
-                        delay(retryDelay)
-                        val result = block()
-                        synchronized(gate) {
-                            gate.bgQuietUntil = 0L
-                            gate.serverWaitUntil = 0L
-                        }
-                        return result
-                    }
-                    throw t
-                }
+                val result = block()
+                clearBreaker(gate)
+                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -1519,6 +1562,9 @@ object SourceRateGate {
                 val now = System.currentTimeMillis()
                 val waitMs = synchronized(gate) {
                     when {
+                        now < gate.breakerUntil -> throw SourceRateLimitedException(
+                            ((gate.breakerUntil - now) / 1000).coerceAtLeast(1)
+                        )
                         now < gate.serverWaitUntil -> throw SourceRateLimitedException(
                             ((gate.serverWaitUntil - now) / 1000).coerceAtLeast(1),
                             fromOurGate = true
@@ -1536,10 +1582,7 @@ object SourceRateGate {
             synchronized(gate) { gate.lastStartAt = System.currentTimeMillis() }
             try {
                 val result = block()
-                synchronized(gate) {
-                    gate.bgQuietUntil = 0L
-                    gate.serverWaitUntil = 0L
-                }
+                clearBreaker(gate)
                 result
             } catch (e: CancellationException) {
                 throw e
@@ -1927,6 +1970,9 @@ object ExtensionBridge {
 
         @Synchronized
         fun isEmpty(): Boolean = queue.isEmpty()
+
+        @Synchronized
+        fun peek(): Hoster? = queue.firstOrNull()
     }
 
     private val pendingByKey =
@@ -2012,7 +2058,42 @@ object ExtensionBridge {
         if (!pending.draining.compareAndSet(false, true)) return
         fillScope.launch {
             try {
+                // 1.22.44: an open 429 breaker stops the
+                // Quality drain before it pops anything —
+                // pending servers stay pending, no call is
+                // made, no WebView clearance is hammered.
+                if (SourceRateGate.breakerRemainingSeconds(
+                        pending.source
+                    ) > 0
+                ) {
+                    return@launch
+                }
+                val failedDomains = mutableSetOf<String>()
                 while (true) {
+                    val next = pending.peek() ?: break
+                    val key2 = domainKeyOf(pending.source, next)
+                    if (key2 in failedDomains) {
+                        // Domain already failed in this
+                        // drain: skip its remaining
+                        // qualities, named as dropped.
+                        pending.pop()
+                        parkLate(
+                            key, pending.source,
+                            pending.episode,
+                            HosterOutcome(
+                                next.hosterName, emptyList(),
+                                listOf(
+                                    DroppedHoster(
+                                        next.hosterName,
+                                        "skipped — its server " +
+                                            "domain already failed"
+                                    )
+                                ),
+                                emptyList()
+                            )
+                        )
+                        continue
+                    }
                     val hoster = pending.pop() ?: break
                     // The viewer's Quality tap is manual:
                     // straight through the rate gate, with
@@ -2026,9 +2107,25 @@ object ExtensionBridge {
                             expandAuto = true
                         )
                     }
+                    if (outcome.videos.isEmpty() &&
+                        failureKindOf(outcome.errors) ==
+                        StreamWalkPolicy.FailureKind.DOMAIN
+                    ) {
+                        failedDomains +=
+                            domainKeyOf(pending.source, hoster)
+                    }
+                    SourceRateGate.notePossibleRateLimit(
+                        pending.source, outcome.errors
+                    )
                     parkLate(
                         key, pending.source, pending.episode, outcome
                     )
+                    if (SourceRateGate.breakerRemainingSeconds(
+                            pending.source
+                        ) > 0
+                    ) {
+                        break
+                    }
                 }
             } finally {
                 pending.draining.set(false)
@@ -2442,6 +2539,9 @@ object ExtensionBridge {
             // No fresh server list: a previous resolve's
             // pending set must not drain as if current.
             pendingByKey.remove(droppedKey(source, episode))
+            SourceRateGate.notePossibleRateLimit(
+                source, listOf(t)
+            )
             return VideosResult(emptyList(), emptyList(), t)
         }
         if (hosters.isEmpty()) {
@@ -2529,6 +2629,12 @@ object ExtensionBridge {
                 break
             }
             gate.recordFailure(key, failureKindOf(outcome.errors))
+            // 429 opens the host breaker: this walk stops
+            // (domain skip) and no later walk/failover/
+            // drain retries this source during cooldown.
+            SourceRateGate.notePossibleRateLimit(
+                source, outcome.errors
+            )
             untried = ordered.drop(index + 1)
         }
         if (outcomes.none { it.videos.isNotEmpty() }) {
@@ -2617,13 +2723,42 @@ object ExtensionBridge {
                     "This source gave no servers for this episode"
                 )
             }
-            withTimeoutOrNull(remainingMs().coerceAtLeast(1_000L)) {
-                source.getVideoList(hoster)
-            } ?: throw java.util.concurrent.TimeoutException(
-                "server ${hoster.hosterName} timed out " +
-                    "(a blocking call inside the source may " +
-                    "still be running)"
-            )
+            // Cancellable extraction (1.22.44): the fetch
+            // runs as a child job; the budget timeout
+            // cancels it, and cancellation propagates into
+            // the source (a source on suspending/cancellable
+            // calls — AnimePahe 16.8's shape — actually
+            // stops its socket/WebView). Honesty: a source
+            // still on a blocking execute() cannot be
+            // interrupted by coroutine cancellation; that
+            // thread may run on, its late result is
+            // discarded, and the domain short-circuit stops
+            // the walk stacking more work on that road.
+            kotlinx.coroutines.coroutineScope {
+                val child = kotlinx.coroutines.async {
+                    source.getVideoList(hoster)
+                }
+                try {
+                    withTimeoutOrNull(
+                        remainingMs().coerceAtLeast(1_000L)
+                    ) { child.await() }
+                        ?: run {
+                            child.cancel()
+                            throw java.util.concurrent
+                                .TimeoutException(
+                                    "server ${hoster.hosterName} " +
+                                        "timed out (cancellation " +
+                                        "sent; a blocking call " +
+                                        "inside the source may " +
+                                        "still be running, its " +
+                                        "result will be discarded)"
+                                )
+                        }
+                } catch (e: CancellationException) {
+                    child.cancel()
+                    throw e
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -2651,6 +2786,14 @@ object ExtensionBridge {
         val resolveFailures = mutableListOf<String>()
         val errors = mutableListOf<Throwable>()
         for (v in vids) {
+            kotlinx.coroutines.currentCoroutineContext()
+                .let {
+                    if (!it.isActive) {
+                        throw CancellationException(
+                            "extraction cancelled"
+                        )
+                    }
+                }
             if (source !is AnimeHttpSource) {
                 if (v.videoUrl.isNotBlank()) out += v
                 continue

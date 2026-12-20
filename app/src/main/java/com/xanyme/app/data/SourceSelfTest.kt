@@ -785,7 +785,7 @@ object SourceSelfTest {
             ExtensionBridge.videos(
                 source, episode, manual,
                 extendedBudget = true,
-                probeBudgetMs = if (manual) 45_000L else 35_000L
+                probeBudgetMs = if (manual) 32_000L else 28_000L
             )
         } catch (e: CancellationException) {
             throw e
