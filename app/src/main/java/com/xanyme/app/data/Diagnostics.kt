@@ -95,7 +95,7 @@ object Diagnostics {
     ): String {
         fun scrub(text: String): String =
             text.replace(
-                Regex("https?://([^/\s?#]+)[^\s]*"),
+                Regex("""https?://([^/\s?#]+)[^\s]*"""),
                 "https://$1/…"
             ).take(2000)
         return buildString {
