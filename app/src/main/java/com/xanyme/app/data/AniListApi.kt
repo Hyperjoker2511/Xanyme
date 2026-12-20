@@ -432,7 +432,11 @@ object AniListApi {
     ): List<Pair<List<String>, String>?>? {
         val wanted = titles.take(25)
         if (wanted.isEmpty()) return emptyList()
-        return runCatching {
+        // Cancellation must propagate (reviewer): the
+        // caller's first-screenful timeout relies on
+        // it; runCatching would swallow it and the
+        // chunk would never join the background walk.
+        return try {
             AniListRateGate.shared.acquire()
             val variables = wanted.mapIndexed { i, t ->
                 "s$i" to t as Any?
@@ -443,8 +447,7 @@ object AniListApi {
                     variables
                 )
             )
-            val data = response.data
-                ?: return@runCatching null
+            val data = response.data ?: return null
             wanted.indices.map { i ->
                 val node = data.get("a$i")
                 val media = if (node != null &&
@@ -469,7 +472,12 @@ object AniListApi {
                     ) + media.synonyms.orEmpty()) to cover
                 }
             }
-        }.onFailure { notePublicFailure(it) }.getOrNull()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            notePublicFailure(t)
+            null
+        }
     }
 
     /**
