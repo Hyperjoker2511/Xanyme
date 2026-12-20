@@ -668,7 +668,14 @@ fun SourceBrowseScreen(
                         // site's own page, once; the cookies
                         // are reused here and this page
                         // retries itself when done.
-                        if (com.xanyme.app.data.SourceWebUnlock
+                        // 429 never Unlock on the
+                        // catalog road (reviewer fix):
+                        // a rate limit is waited out.
+                        if (!com.xanyme.app.data.Diagnostics
+                                .isRateLimitedText(
+                                    loadError.orEmpty()
+                                ) &&
+                            com.xanyme.app.data.SourceWebUnlock
                                 .unlockUrlFor(source) != null
                         ) {
                             OutlinedButton(shape = RoundedCornerShape(12.dp), 

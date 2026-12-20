@@ -121,26 +121,50 @@ fun languageName(code: String): String = when (code.lowercase()) {
 
 /** Short repo label for a row, so the viewer knows which repo a
  *  source installs from (plan Step 2). */
-fun repoDisplayName(repoUrl: String): String = when {
-    repoUrl == REPO_BUILTIN -> "Built-in"
-    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Sources pack"
-    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "Installed from storage"
-    repoUrl.contains("yuzono", ignoreCase = true) -> "Yuzono"
-    repoUrl.contains("salmanbappi", ignoreCase = true) -> "Salman"
-    repoUrl == com.xanyme.app.data.REPO_SEANIME -> "Seanime"
-    repoUrl.contains("aniyomiorg", ignoreCase = true) -> "Aniyomi"
-    else -> {
-        // Custom repo: host alone collides when two repos
-        // share a host — name owner/repo path parts too.
-        val clean = repoUrl.substringBefore('?').substringBefore('#')
-            .removePrefix("https://").removePrefix("http://")
-            .removeSuffix("index.min.json").trim('/')
-        val parts = clean.split('/').filter { it.isNotBlank() }
-        when {
-            parts.size >= 3 -> parts[1] + "/" + parts[2]
-            parts.size == 2 -> parts[0] + "/" + parts[1]
-            parts.isNotEmpty() -> parts[0]
-            else -> "Added repo"
+fun repoDisplayName(repoUrl: String): String {
+    // Provenance by exact host+owner path, never a
+    // URL substring (reviewer fix): a custom repo at
+    // example.com/yuzono-fake must not label Yuzono.
+    val clean = repoUrl.substringBefore('?')
+        .substringBefore('#').trim()
+    val host = clean.substringAfter("://", "")
+        .substringBefore('/').substringBefore(':')
+        .lowercase()
+    val pathParts = clean.substringAfter("://", "")
+        .substringAfter('/', "")
+        .split('/').filter { it.isNotBlank() }
+    val owner = pathParts.getOrNull(0)?.lowercase()
+    return when {
+        repoUrl == REPO_BUILTIN -> "Built-in"
+        repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Sources pack"
+        repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "Installed from storage"
+        repoUrl == com.xanyme.app.data.REPO_SEANIME -> "Seanime"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "yuzono" -> "Yuzono"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "salmanbappi" -> "Salman"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "aniyomiorg" -> "Aniyomi"
+        else -> {
+            // Custom repo: host alone collides when
+            // two repos share a host — name owner/repo
+            // path parts too.
+            val parts = listOf(host) + pathParts
+            val trimmed = parts.map {
+                it.removeSuffix("index.min.json")
+                    .removeSuffix("index.json")
+            }.filter { it.isNotBlank() }
+            when {
+                trimmed.size >= 3 ->
+                    trimmed[1] + "/" + trimmed[2]
+                trimmed.size == 2 ->
+                    trimmed[0] + "/" + trimmed[1]
+                trimmed.isNotEmpty() -> trimmed[0]
+                else -> "Added repo"
+            }
         }
     }
 }
@@ -3455,8 +3479,21 @@ private fun SourcesScreenBody(
                     },
                     onUnlock = loadedSource
                         ?.takeIf {
-                            com.xanyme.app.data.SourceWebUnlock
-                                .unlockUrlFor(it) != null
+                            // 429 never Unlock (catalog
+                            // road): a rate-limited last
+                            // verdict hides the door.
+                            val failedReason =
+                                (health as? com.xanyme.app
+                                    .data.SourceStatus.Failed)
+                                    ?.reason.orEmpty()
+                            com.xanyme.app.data
+                                .SourceWebUnlock
+                                .unlockUrlFor(it) != null &&
+                                !com.xanyme.app.data
+                                    .Diagnostics
+                                    .isRateLimitedText(
+                                        failedReason
+                                    )
                         }
                         ?.let { ls ->
                             {

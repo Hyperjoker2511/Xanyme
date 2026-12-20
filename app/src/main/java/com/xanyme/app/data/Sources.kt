@@ -186,7 +186,8 @@ enum class RepoFormat {
      *  list, so Add Repo does not keep it saved. */
     val definitive: Boolean
         get() = this == CloudStream ||
-            this == Seanime || this == Unsupported
+            this == Seanime || this == Mangayomi ||
+            this == Kototoro || this == Unsupported
 }
 
 object RepoIndex {
@@ -217,6 +218,7 @@ object RepoIndex {
         var aniyomi = false
         var cloudStream = false
         var seanime = false
+        var mangayomi = false
         for (el in arr) {
             val obj = runCatching { el.asJsonObject }
                 .getOrNull() ?: continue
@@ -236,7 +238,7 @@ object RepoIndex {
                 obj.has("sourceCodeUrl") ||
                     (obj.has("lang") && obj.has("baseUrl") &&
                         obj.has("typeSource")) ->
-                    return RepoFormat.Mangayomi
+                    mangayomi = true
                 // Seanime marketplace entry.
                 obj.has("manifestURI") ||
                     obj.get("type")?.takeIf {
@@ -246,9 +248,15 @@ object RepoIndex {
                     ) == true -> seanime = true
             }
         }
+        // Mixed arrays judged whole (reviewer fix):
+        // installable Aniyomi rows win over foreign
+        // rows beside them; a purely foreign list is
+        // named by its format, never masked by the
+        // first entry seen.
         return when {
             aniyomi -> RepoFormat.Aniyomi
             cloudStream -> RepoFormat.CloudStream
+            mangayomi -> RepoFormat.Mangayomi
             seanime -> RepoFormat.Seanime
             else -> RepoFormat.Unsupported
         }

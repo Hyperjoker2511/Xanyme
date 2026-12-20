@@ -52,6 +52,22 @@ object Diagnostics {
         }
     }
 
+    /** Precise rate-limit evidence in text: an HTTP
+     *  429 status shape or the app's own rate-limit
+     *  line — never any bare "429" substring (an
+     *  episode number, a byte count). Pure. */
+    fun isRateLimitedText(text: String): Boolean {
+        val t = text.lowercase()
+        return Regex(
+            """\bhttp(?:\s+error)?\s*[:=]?\s*429(?!\d)"""
+        ).containsMatchIn(t) ||
+            "rate limited (429)" in t ||
+            "rate-limiting the app (http 429)" in t ||
+            "too many requests (429)" in t ||
+            Regex("""\b429\s+too many requests\b""")
+                .containsMatchIn(t)
+    }
+
     /** Row 334 plain one-line verdict per failure
      *  class. Host + stage named, never tokens/query. */
     fun plainVerdict(
@@ -59,7 +75,7 @@ object Diagnostics {
     ): String {
         val text = (summary + " " + detail).lowercase()
         return when {
-            "429" in text || "rate limit" in text ->
+            isRateLimitedText(summary + " " + detail) ->
                 "Rate limited — wait, not Unlock"
             "cf-mitigated" in text ||
                 "cloudflare" in text ||
@@ -85,7 +101,48 @@ object Diagnostics {
     }
 
     /** Copyable report for GitHub issue / Telegram.
-     *  URLs reduced to hosts; query/token never copied. */
+     *  URLs reduced to hosts (userinfo dropped with
+     *  the rest); bare token=/Bearer/Cookie/
+     *  cf_clearance/API-key shapes scrubbed wherever
+     *  they appear, not only inside URLs. Pure. */
+    fun scrubForCopy(text: String): String {
+        var out = text
+        // URL -> scheme://host/… (userinfo, path,
+        // query, fragment all dropped).
+        out = out.replace(
+            Regex(
+                """https?://(?:[^/@\s?#]+@)?([^/\s?#]+)[^\s]*"""
+            ),
+            "https://$1/…"
+        )
+        // Header-shaped secrets.
+        out = out.replace(
+            Regex(
+                """(?i)\b(authorization|cookie|set-cookie|x-api-key|api[-_ ]?key)\s*[:=]\s*[^\s;,]+(?:\s+[^\s;,]+)?"""
+            ),
+            "$1: …"
+        )
+        out = out.replace(
+            Regex("""(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"""),
+            "Bearer …"
+        )
+        // key=value secrets anywhere.
+        out = out.replace(
+            Regex(
+                """(?i)\b(token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*=\s*[^\s&;,]+"""
+            ),
+            "$1=…"
+        )
+        // cf_clearance named with a value beside it.
+        out = out.replace(
+            Regex(
+                """(?i)\bcf_clearance\b\s*[: ]\s*[A-Za-z0-9._~+/=-]{8,}"""
+            ),
+            "cf_clearance …"
+        )
+        return out.take(2000)
+    }
+
     fun copyableReport(
         appVersion: String,
         sourceName: String,
@@ -93,11 +150,6 @@ object Diagnostics {
         summary: String,
         detail: String
     ): String {
-        fun scrub(text: String): String =
-            text.replace(
-                Regex("""https?://([^/\s?#]+)[^\s]*"""),
-                "https://$1/…"
-            ).take(2000)
         return buildString {
             appendLine("Xanyme $appVersion report")
             appendLine("Source: $sourceName")
@@ -106,9 +158,9 @@ object Diagnostics {
                 "Verdict: " +
                     plainVerdict(stage, summary, detail)
             )
-            appendLine("Summary: ${scrub(summary)}")
+            appendLine("Summary: ${scrubForCopy(summary)}")
             appendLine("Details:")
-            append(scrub(detail))
+            append(scrubForCopy(detail))
         }
     }
 
