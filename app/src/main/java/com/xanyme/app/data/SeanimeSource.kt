@@ -187,26 +187,64 @@ class SeanimeSource(
         settingsCache = null
     }
 
-    /** Row 334: stall/stack eviction + retry ONCE on a
-     *  fresh isolate. A wedged session is closed, never
-     *  reused; second failure is plain, no loop. */
+    /** Row 334 reviewer-fixed: stall eviction +
+     *  timeout in callProvider; a stack overflow is
+     *  deterministic for the same call, so it is NOT
+     *  retried on a fresh isolate (that only doubled
+     *  the wait) — the poisoned session is evicted
+     *  and the plain error stands. A call that stalls
+     *  past the bound abandons its session (never
+     *  reused) and answers plainly; the abandoned
+     *  thread stays bounded by the run gate and the
+     *  fetch/sleep caps. */
     private fun callProvider(
         method: String,
         argJson: String?,
         secondArgJson: String? = null
     ): com.google.gson.JsonElement? {
-        return try {
-            session().call(method, argJson, secondArgJson)
-        } catch (t: Throwable) {
-            val msg = t.message.orEmpty()
-            if (msg.contains("stack overflow", true) ||
-                msg.contains("ran in circles", true)
-            ) {
-                closeSession()
-                session().call(method, argJson, secondArgJson)
-            } else {
-                throw t
+        val current = session()
+        val executor = java.util.concurrent
+            .Executors.newSingleThreadExecutor { r ->
+                Thread(r, "seanime-call").apply {
+                    isDaemon = true
+                }
             }
+        try {
+            val future = executor.submit<
+                com.google.gson.JsonElement?> {
+                current.call(method, argJson, secondArgJson)
+            }
+            return try {
+                future.get(
+                    75, java.util.concurrent.TimeUnit.SECONDS
+                )
+            } catch (e: java.util.concurrent
+                .TimeoutException) {
+                current.abandon()
+                synchronized(this) {
+                    if (session === current) {
+                        session = null
+                        settingsCache = null
+                    }
+                }
+                throw SeanimeProviderException(
+                    "$name took too long and was stopped " +
+                        "— try again or another source"
+                )
+            } catch (e: java.util.concurrent
+                .ExecutionException) {
+                val cause = e.cause ?: e
+                if (cause is SeanimeProviderException) {
+                    throw cause
+                }
+                throw SeanimeProviderException(
+                    cause.message?.lineSequence()
+                        ?.firstOrNull()?.take(200)
+                        ?: "$name failed"
+                )
+            }
+        } finally {
+            executor.shutdownNow()
         }
     }
 
@@ -261,6 +299,27 @@ class SeanimeSource(
         // subOrDub=both instead of duplicate rows
         // (Anikoto duplicate English rows).
         val indexById = mutableMapOf<String, Int>()
+        // Reviewer fix: sub/dub arrivals of the same
+        // show often carry DIFFERENT provider ids
+        // (Anikoto duplicate English rows). Merge by
+        // normalised title + language when the sides
+        // differ, preserving BOTH ids in the ref so
+        // episodes/servers keep dub identity.
+        val indexByTitleLang = mutableMapOf<String, Int>()
+        fun titleLangKey(
+            title: String, obj: JsonObject
+        ): String {
+            val lang = listOf(
+                "lang", "language", "audioLanguage"
+            ).firstNotNullOfOrNull {
+                obj.s(it).trim().takeIf { v ->
+                    v.isNotBlank()
+                }
+            }?.lowercase().orEmpty()
+            val norm = title.lowercase()
+                .filter { it.isLetterOrDigit() }
+            return "$norm|$lang"
+        }
         fun collect(dub: Boolean) {
             val opts = JsonObject()
             opts.add("media", mediaJson(media, query))
@@ -284,28 +343,92 @@ class SeanimeSource(
                 }
                 val subOrDub = obj.s("subOrDub")
                     .ifBlank { if (dub) "dub" else "sub" }
+                val titleKey = titleLangKey(title, obj)
                 val existingIdx = indexById[resultId]
+                    ?: indexByTitleLang[titleKey]?.takeIf {
+                        idx ->
+                        val oldSide = decodeRef(
+                            results[idx].url
+                        )?.s("subOrDub")?.lowercase()
+                            .orEmpty()
+                        val newSide =
+                            subOrDub.lowercase()
+                        // Merge only across sides (or
+                        // into a both row): same-side
+                        // same-title rows may be
+                        // distinct seasons, kept apart.
+                        oldSide != newSide ||
+                            oldSide == "both" ||
+                            newSide == "both"
+                    }
                 if (existingIdx != null) {
                     val existing = results[existingIdx]
                     val oldRef = decodeRef(existing.url)
                     val oldSide = oldRef?.s("subOrDub")
                         ?.lowercase().orEmpty()
                     val newSide = subOrDub.lowercase()
-                    if (oldSide != newSide &&
-                        oldSide != "both" &&
-                        newSide != "both"
-                    ) {
-                        oldRef?.addProperty(
-                            "subOrDub", "both"
-                        )
-                        if (oldRef != null) {
-                            existing.url = encodeRef(oldRef)
+                    if (oldRef != null) {
+                        // Preserve both identities.
+                        when (newSide) {
+                            "dub" -> {
+                                oldRef.addProperty(
+                                    "dubId", resultId
+                                )
+                                if (obj.s("url")
+                                        .isNotBlank()
+                                ) {
+                                    oldRef.addProperty(
+                                        "dubUrl",
+                                        obj.s("url")
+                                    )
+                                }
+                            }
+                            "sub" -> {
+                                oldRef.addProperty(
+                                    "subId", resultId
+                                )
+                                if (obj.s("url")
+                                        .isNotBlank()
+                                ) {
+                                    oldRef.addProperty(
+                                        "subUrl",
+                                        obj.s("url")
+                                    )
+                                }
+                            }
                         }
-                        existing.description =
-                            seanimeSubOrDubWords("both")
-                                .takeIf { it.isNotBlank() }
-                                ?.let { "$it · $name" }
+                        if (oldSide == "sub" &&
+                            oldRef.s("subId").isBlank()
+                        ) {
+                            oldRef.addProperty(
+                                "subId", oldRef.s("id")
+                            )
+                        }
+                        if (oldSide == "dub" &&
+                            oldRef.s("dubId").isBlank()
+                        ) {
+                            oldRef.addProperty(
+                                "dubId", oldRef.s("id")
+                            )
+                        }
+                        if (oldSide != newSide &&
+                            oldSide != "both" &&
+                            newSide != "both"
+                        ) {
+                            oldRef.addProperty(
+                                "subOrDub", "both"
+                            )
+                            existing.description =
+                                seanimeSubOrDubWords("both")
+                                    .takeIf {
+                                        it.isNotBlank()
+                                    }?.let {
+                                        "$it · $name"
+                                    }
+                        }
+                        existing.url = encodeRef(oldRef)
                     }
+                    indexById[resultId] = existingIdx
                     continue
                 }
                 val poster = statedPoster(obj)
@@ -319,6 +442,17 @@ class SeanimeSource(
                 }
                 learnBaseUrl(obj.s("url"))
                 indexById[resultId] = results.size
+                indexByTitleLang.putIfAbsent(
+                    titleKey, results.size
+                )
+                when (subOrDub.lowercase()) {
+                    "dub" -> ref.addProperty(
+                        "dubId", resultId
+                    )
+                    "sub" -> ref.addProperty(
+                        "subId", resultId
+                    )
+                }
                 results += SAnime.create().apply {
                     url = encodeRef(ref)
                     this.title = title
@@ -572,6 +706,14 @@ class SeanimeSource(
             .substringBefore(":")
         if (!seanimeHostIsPrivate(host)) {
             learnedBaseUrl = origin
+            // A domain profile saved while the learned
+            // base was blank must start rewriting now
+            // (reviewer fix), not stay inert.
+            runCatching {
+                SourceDomain.updateDeclaredBaseIfBlank(
+                    context, id, origin
+                )
+            }
         }
     }
 
@@ -601,9 +743,11 @@ class SeanimeSource(
                 "$name could not open this show " +
                     "(its saved link is not a $name link)"
             )
+        val episodeSourceId = ref.s("subId")
+            .ifBlank { ref.s("id") }
         val value = callProvider(
             "findEpisodes",
-            Gson().toJson(ref.s("id"))
+            Gson().toJson(episodeSourceId)
         )
         val array = value?.takeIf { it.isJsonArray }
             ?.asJsonArray ?: return emptyList()
@@ -622,6 +766,13 @@ class SeanimeSource(
             epRef.addProperty("url", obj.s("url"))
             epRef.addProperty("title", obj.s("title"))
             epRef.addProperty("subOrDub", subOrDub)
+            if (ref.s("subId").isNotBlank()) {
+                epRef.addProperty("subId", ref.s("subId"))
+            }
+            if (ref.s("dubId").isNotBlank()) {
+                epRef.addProperty("dubId", ref.s("dubId"))
+            }
+            epRef.addProperty("showId", ref.s("id"))
             SEpisode.create().apply {
                 url = encodeRef(epRef)
                 name = obj.s("title").trim().ifBlank {
@@ -652,15 +803,47 @@ class SeanimeSource(
             )
         val servers = settings().first
             .ifEmpty { listOf("Default") }
-        return servers.map { server ->
-            Hoster(
-                hosterUrl = episode.url,
-                hosterName = seanimeServerName(
-                    ref.s("subOrDub"), server
-                ),
-                internalData = server
-            )
+        val side = ref.s("subOrDub").lowercase()
+        if (side != "both") {
+            return servers.map { server ->
+                Hoster(
+                    hosterUrl = episode.url,
+                    hosterName = seanimeServerName(
+                        ref.s("subOrDub"), server
+                    ),
+                    internalData = server
+                )
+            }
         }
+        // Merged sub+dub row: both sides' servers,
+        // each hoster carrying its own side + show id
+        // so extraction asks the dub identity for dub
+        // servers, never the sub id relabelled.
+        val out = mutableListOf<Hoster>()
+        for (oneSide in listOf("sub", "dub")) {
+            val sideRef = JsonObject()
+            for ((k, v) in ref.entrySet()) {
+                sideRef.add(k, v)
+            }
+            sideRef.addProperty("subOrDub", oneSide)
+            val sideShowId = if (oneSide == "dub") {
+                ref.s("dubId")
+            } else {
+                ref.s("subId")
+            }.ifBlank { ref.s("showId") }
+                .ifBlank { ref.s("id") }
+            sideRef.addProperty("sideShowId", sideShowId)
+            for (server in servers) {
+                out += Hoster(
+                    hosterUrl = encodeRef(sideRef),
+                    hosterName = seanimeServerName(
+                        oneSide, server
+                    ),
+                    internalData = server
+                )
+            }
+        }
+        return out
     }
 
     override suspend fun getVideoList(
@@ -671,8 +854,43 @@ class SeanimeSource(
             ?: throw SeanimeProviderException(
                 "$name could not open this episode"
             )
+        // Merged row, dub side: the episode id from
+        // the sub list is not the dub episode. Ask
+        // the dub show's episodes and match by number
+        // so dub identity survives to extraction.
+        var episodeIdForServer = ref.s("id")
+        val sideShowId = ref.s("sideShowId")
+        if (sideShowId.isNotBlank() &&
+            ref.s("subOrDub").equals("dub", true) &&
+            ref.s("dubId").isNotBlank()
+        ) {
+            val numberWanted = runCatching {
+                ref.get("number")?.asFloat
+            }.getOrNull() ?: 0f
+            val dubEpisodes = runCatching {
+                callProvider(
+                    "findEpisodes",
+                    Gson().toJson(sideShowId)
+                )
+            }.getOrNull()
+            val match = dubEpisodes
+                ?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull {
+                    it.takeIf { e -> e.isJsonObject }
+                        ?.asJsonObject
+                }?.firstOrNull { obj ->
+                    val n = runCatching {
+                        obj.get("number")?.asFloat
+                    }.getOrNull() ?: -1f
+                    n == numberWanted &&
+                        obj.s("id").isNotBlank()
+                }
+            if (match != null) {
+                episodeIdForServer = match.s("id")
+            }
+        }
         val episodeObj = JsonObject()
-        episodeObj.addProperty("id", ref.s("id"))
+        episodeObj.addProperty("id", episodeIdForServer)
         episodeObj.addProperty(
             "number",
             runCatching { ref.get("number")?.asFloat }

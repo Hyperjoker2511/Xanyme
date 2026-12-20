@@ -323,8 +323,85 @@ function §habari(title) {
 
 // fetch: synchronous host road, shared cookie jar
 // and User-Agent, private hosts refused host-side.
+function __abortError(signal) {
+  var reason = signal && signal.reason;
+  if (reason !== undefined) return reason;
+  var e = new Error("The operation was aborted");
+  e.name = "AbortError";
+  return e;
+}
+function __bodyToText(body, headers) {
+  if (body === undefined || body === null) return null;
+  if (typeof body === "string") return body;
+  if (typeof URLSearchParams !== "undefined" &&
+      body instanceof URLSearchParams) {
+    var hasCt = Object.keys(headers).some(function (n) {
+      return n.toLowerCase() === "content-type";
+    });
+    if (!hasCt) {
+      headers["Content-Type"] =
+        "application/x-www-form-urlencoded";
+    }
+    return String(body);
+  }
+  if (typeof FormData !== "undefined" &&
+      body instanceof FormData) {
+    var boundary = "----xanyme" +
+      Math.floor(Math.random() * 1e9).toString(16);
+    headers["Content-Type"] =
+      "multipart/form-data; boundary=" + boundary;
+    var out = "";
+    body.forEach(function (value, key) {
+      out += "--" + boundary + "\r\n" +
+        "Content-Disposition: form-data; name=\"" +
+        key + "\"\r\n\r\n" + String(value) + "\r\n";
+    });
+    out += "--" + boundary + "--\r\n";
+    return out;
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    if (body.type && !Object.keys(headers).some(
+        function (n) {
+          return n.toLowerCase() === "content-type";
+        })) {
+      headers["Content-Type"] = body.type;
+    }
+    return body._text();
+  }
+  if (body instanceof ArrayBuffer ||
+      (typeof ArrayBuffer !== "undefined" &&
+       ArrayBuffer.isView && ArrayBuffer.isView(body))) {
+    var bytes = __viewBytes(body);
+    var text = "";
+    for (var i = 0; i < bytes.length; i++) {
+      text += String.fromCharCode(bytes[i]);
+    }
+    return text;
+  }
+  return JSON.stringify(body);
+}
+function __viewBytes(input) {
+  // Exact view bounds: byteOffset/byteLength honoured
+  // (a subarray must not decode its whole buffer).
+  if (input instanceof ArrayBuffer) {
+    return new Uint8Array(input);
+  }
+  if (typeof ArrayBuffer !== "undefined" &&
+      ArrayBuffer.isView && ArrayBuffer.isView(input)) {
+    return new Uint8Array(
+      input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (Array.isArray(input)) return new Uint8Array(input);
+  if (input && typeof input.length === "number") {
+    return new Uint8Array(input);
+  }
+  return new Uint8Array(0);
+}
 function fetch(url, opts) {
   opts = opts || {};
+  if (opts.signal && opts.signal.aborted) {
+    throw __abortError(opts.signal);
+  }
   var headers = {};
   var rawHeaders = opts.headers || {};
   if (rawHeaders && typeof rawHeaders.forEach === "function") {
@@ -334,31 +411,25 @@ function fetch(url, opts) {
     for (var pair = entries.next(); !pair.done; pair = entries.next()) {
       headers[pair.value[0]] = String(pair.value[1]);
     }
+  } else if (Array.isArray(rawHeaders)) {
+    rawHeaders.forEach(function (pair) {
+      if (pair && pair.length >= 2) {
+        headers[String(pair[0])] = String(pair[1]);
+      }
+    });
   } else {
     for (var k in rawHeaders) headers[k] = String(rawHeaders[k]);
   }
-  var body = null;
-  if (opts.body !== undefined && opts.body !== null) {
-    if (typeof opts.body === "string") {
-      body = opts.body;
-    } else if (opts.body instanceof URLSearchParams) {
-      body = String(opts.body);
-      var hasContentType = Object.keys(headers).some(function (name) {
-        return name.toLowerCase() === "content-type";
-      });
-      if (!hasContentType) {
-        headers["Content-Type"] = "application/x-www-form-urlencoded";
-      }
-    } else {
-      body = JSON.stringify(opts.body);
-    }
-  }
+  var body = __bodyToText(opts.body, headers);
   var res = JSON.parse(__xanymeHost.fetch(JSON.stringify({
     url: String(url),
     method: String(opts.method || "GET"),
     headers: headers,
     body: body
   })));
+  if (opts.signal && opts.signal.aborted) {
+    throw __abortError(opts.signal);
+  }
   if (res.error) throw new Error(res.error);
   var headerMap = res.headers || {};
   return {
@@ -527,12 +598,6 @@ TextEncoder.prototype.encode = function (str) {
   var out = new Uint8Array(bytes.length);
   for (var i = 0; i < bytes.length; i++) out[i] = bytes[i];
   return out;
-};
-function TextDecoder() {}
-TextDecoder.prototype.decode = function (input) {
-  var bytes = [];
-  if (input) for (var i = 0; i < input.length; i++) bytes.push(input[i]);
-  return __utf8String(bytes);
 };
 
 // URL / URLSearchParams subset.
@@ -792,35 +857,78 @@ var CryptoJS = {
 // Row 334 harness completeness: globals providers
 // commonly touch. All inside the isolate; eval stays
 // isolate-only, no host/file/token access added.
+function AbortSignal() {
+  this.aborted = false;
+  this.reason = undefined;
+  this._listeners = [];
+}
+AbortSignal.prototype.addEventListener = function (type, cb) {
+  if (type === "abort" && typeof cb === "function") {
+    this._listeners.push(cb);
+  }
+};
+AbortSignal.prototype.removeEventListener = function (type, cb) {
+  this._listeners = this._listeners.filter(function (f) {
+    return f !== cb;
+  });
+};
+AbortSignal.prototype.throwIfAborted = function () {
+  if (this.aborted) throw __abortError(this);
+};
 function AbortController() {
-  this.signal = { aborted: false, reason: undefined,
-    addEventListener: function () {},
-    removeEventListener: function () {} };
+  this.signal = new AbortSignal();
 }
 AbortController.prototype.abort = function (reason) {
-  this.signal.aborted = true; this.signal.reason = reason;
+  if (this.signal.aborted) return;
+  this.signal.aborted = true;
+  this.signal.reason = reason;
+  var listeners = this.signal._listeners.slice();
+  this.signal._listeners = [];
+  listeners.forEach(function (cb) {
+    try { cb({ type: "abort" }); } catch (e) {}
+  });
 };
-function TextDecoder() {}
-TextDecoder.prototype.decode = function (bytes) {
-  if (!bytes) return "";
-  var arr = bytes instanceof Uint8Array ? bytes
-    : new Uint8Array(bytes.buffer || bytes);
-  var out = "";
-  for (var i = 0; i < arr.length; i++) {
-    out += String.fromCharCode(arr[i]);
+function TextDecoder(label) {
+  this.encoding = String(label || "utf-8").toLowerCase();
+}
+TextDecoder.prototype.decode = function (input) {
+  if (!input) return "";
+  var bytes = __viewBytes(input);
+  if (this.encoding.indexOf("utf-16") === 0) {
+    var out16 = "";
+    var le = this.encoding !== "utf-16be";
+    for (var i = 0; i + 1 < bytes.length; i += 2) {
+      out16 += String.fromCharCode(le
+        ? (bytes[i] | (bytes[i + 1] << 8))
+        : ((bytes[i] << 8) | bytes[i + 1]));
+    }
+    return out16;
   }
-  try { return decodeURIComponent(escape(out)); }
-  catch (e) { return out; }
+  var arr = [];
+  for (var j = 0; j < bytes.length; j++) arr.push(bytes[j]);
+  return __utf8String(arr);
 };
 function Headers(init) {
   this._map = {};
-  if (init) {
-    if (typeof init.forEach === "function") {
-      var self = this;
-      init.forEach(function (v, k) { self.set(k, v); });
-    } else {
-      for (var k in init) this.set(k, init[k]);
+  if (!init) return;
+  var self = this;
+  if (Array.isArray(init)) {
+    init.forEach(function (pair) {
+      if (pair && pair.length >= 2) {
+        self.append(String(pair[0]), String(pair[1]));
+      }
+    });
+  } else if (typeof init.forEach === "function") {
+    init.forEach(function (v, k) { self.set(k, v); });
+  } else if (typeof init.entries === "function") {
+    var entries = init.entries();
+    for (var pair = entries.next(); !pair.done;
+         pair = entries.next()) {
+      self.append(String(pair.value[0]),
+                  String(pair.value[1]));
     }
+  } else {
+    for (var k in init) this.set(k, init[k]);
   }
 }
 Headers.prototype.get = function (k) {
@@ -853,24 +961,132 @@ Headers.prototype.entries = function () {
       : { value: undefined, done: true };
   } };
 };
+Headers.prototype.keys = function () {
+  var keys = Object.keys(this._map), i = 0;
+  return { next: function () {
+    return i < keys.length
+      ? { value: keys[i++], done: false }
+      : { value: undefined, done: true };
+  } };
+};
+Headers.prototype.values = function () {
+  var map = this._map;
+  var vals = Object.keys(map).map(function (k) {
+    return map[k];
+  }), i = 0;
+  return { next: function () {
+    return i < vals.length
+      ? { value: vals[i++], done: false }
+      : { value: undefined, done: true };
+  } };
+};
 function Blob(parts, opts) {
   this._parts = parts || [];
   this.type = (opts && opts.type) || "";
-  this.size = this._parts.join("").length;
+  var size = 0;
+  this._parts.forEach(function (part) {
+    if (typeof part === "string") {
+      size += __utf8Bytes(part).length;
+    } else if (part instanceof Blob) {
+      size += part.size;
+    } else if (part instanceof ArrayBuffer ||
+        (ArrayBuffer.isView && ArrayBuffer.isView(part))) {
+      size += __viewBytes(part).length;
+    } else {
+      size += __utf8Bytes(String(part)).length;
+    }
+  });
+  this.size = size;
 }
+Blob.prototype._text = function () {
+  return this._parts.map(function (part) {
+    if (typeof part === "string") return part;
+    if (part instanceof Blob) return part._text();
+    if (part instanceof ArrayBuffer ||
+        (ArrayBuffer.isView && ArrayBuffer.isView(part))) {
+      var bytes = __viewBytes(part), out = "";
+      for (var i = 0; i < bytes.length; i++) {
+        out += String.fromCharCode(bytes[i]);
+      }
+      return out;
+    }
+    return String(part);
+  }).join("");
+};
 Blob.prototype.text = function () {
-  return __SyncPromise.resolve(this._parts.join(""));
+  return __SyncPromise.resolve(this._text());
 };
-function FormData() { this._map = {}; }
+Blob.prototype.arrayBuffer = function () {
+  var bytes = __utf8Bytes(this._text());
+  var buffer = new ArrayBuffer(bytes.length);
+  var view = new Uint8Array(buffer);
+  for (var i = 0; i < bytes.length; i++) view[i] = bytes[i];
+  return __SyncPromise.resolve(buffer);
+};
+Blob.prototype.slice = function (start, end, type) {
+  var text = this._text();
+  return new Blob(
+    [text.slice(start || 0,
+                end === undefined ? text.length : end)],
+    { type: type || this.type });
+};
+function FormData() { this._entries = []; }
 FormData.prototype.append = function (k, v) {
-  this._map[String(k)] = String(v);
+  this._entries.push([String(k),
+    v instanceof Blob ? v._text() : String(v)]);
 };
-FormData.prototype.set = FormData.prototype.append;
+FormData.prototype.set = function (k, v) {
+  this.delete(k);
+  this.append(k, v);
+};
 FormData.prototype.get = function (k) {
-  var v = this._map[String(k)];
-  return v === undefined ? null : v;
+  for (var i = 0; i < this._entries.length; i++) {
+    if (this._entries[i][0] === String(k)) {
+      return this._entries[i][1];
+    }
+  }
+  return null;
 };
-var performance = { now: function () { return Date.now(); } };
+FormData.prototype.getAll = function (k) {
+  return this._entries.filter(function (e) {
+    return e[0] === String(k);
+  }).map(function (e) { return e[1]; });
+};
+FormData.prototype.has = function (k) {
+  return this.get(k) !== null;
+};
+FormData.prototype.delete = function (k) {
+  this._entries = this._entries.filter(function (e) {
+    return e[0] !== String(k);
+  });
+};
+FormData.prototype.forEach = function (cb) {
+  this._entries.forEach(function (e) { cb(e[1], e[0]); });
+};
+FormData.prototype.entries = function () {
+  var entries = this._entries.slice(), i = 0;
+  return { next: function () {
+    return i < entries.length
+      ? { value: entries[i++], done: false }
+      : { value: undefined, done: true };
+  } };
+};
+// Monotonic performance.now: never goes backwards
+// even if the wall clock does.
+var __perfLast = 0;
+var __perfStart = Date.now();
+var performance = {
+  now: function () {
+    var elapsed = Date.now() - __perfStart;
+    if (elapsed <= __perfLast) {
+      __perfLast += 0.001;
+    } else {
+      __perfLast = elapsed;
+    }
+    return __perfLast;
+  },
+  timeOrigin: __perfStart
+};
 var navigator = {
   userAgent: "Mozilla/5.0 (Linux; Android 10; K) " +
     "AppleWebKit/537.36 (KHTML, like Gecko) " +
@@ -879,8 +1095,25 @@ var navigator = {
 };
 var crypto = {
   getRandomValues: function (arr) {
-    for (var i = 0; i < arr.length; i++) {
-      arr[i] = Math.floor(Math.random() * 256);
+    if (!arr || typeof arr.length !== "number" ||
+        !(arr instanceof Uint8Array ||
+          arr instanceof Int8Array ||
+          arr instanceof Uint8ClampedArray ||
+          arr instanceof Int16Array ||
+          arr instanceof Uint16Array ||
+          arr instanceof Int32Array ||
+          arr instanceof Uint32Array)) {
+      throw new Error(
+        "crypto.getRandomValues needs an integer typed array");
+    }
+    if (arr.byteLength > 65536) {
+      throw new Error(
+        "crypto.getRandomValues quota exceeded");
+    }
+    var bytes = new Uint8Array(
+      arr.buffer, arr.byteOffset, arr.byteLength);
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
     }
     return arr;
   },
@@ -894,8 +1127,60 @@ var crypto = {
   }
 };
 function structuredClone(value) {
-  return value === undefined ? undefined
-    : JSON.parse(JSON.stringify(value));
+  // Honest limits: functions/symbols/host objects
+  // cannot clone — plain error, never a silent
+  // JSON-shaped loss. Date/RegExp/Map/Set/typed
+  // arrays/ArrayBuffer clone as themselves.
+  var seen = [];
+  function clone(v) {
+    if (v === null || v === undefined) return v;
+    var type = typeof v;
+    if (type === "function" || type === "symbol") {
+      throw new Error(
+        "structuredClone cannot clone " + type + " values");
+    }
+    if (type !== "object") return v;
+    if (v instanceof Date) return new Date(v.getTime());
+    if (v instanceof RegExp) {
+      return new RegExp(v.source, v.flags);
+    }
+    if (v instanceof ArrayBuffer) return v.slice(0);
+    if (ArrayBuffer.isView && ArrayBuffer.isView(v)) {
+      if (typeof DataView !== "undefined" &&
+          v instanceof DataView) {
+        return new DataView(
+          v.buffer.slice(
+            v.byteOffset, v.byteOffset + v.byteLength));
+      }
+      return new v.constructor(v);
+    }
+    if (seen.indexOf(v) !== -1) {
+      throw new Error(
+        "structuredClone cannot clone circular data in this sandbox");
+    }
+    seen.push(v);
+    try {
+      if (Array.isArray(v)) return v.map(clone);
+      if (typeof Map !== "undefined" && v instanceof Map) {
+        var map = new Map();
+        v.forEach(function (val, key) {
+          map.set(clone(key), clone(val));
+        });
+        return map;
+      }
+      if (typeof Set !== "undefined" && v instanceof Set) {
+        var set = new Set();
+        v.forEach(function (val) { set.add(clone(val)); });
+        return set;
+      }
+      var out = {};
+      for (var k in v) out[k] = clone(v[k]);
+      return out;
+    } finally {
+      seen.pop();
+    }
+  }
+  return clone(value);
 }
 
 // Explicit globals: later evaluate() calls must
@@ -917,6 +1202,7 @@ globalThis.§habari = §habari;
 globalThis.ChromeDP = ChromeDP;
 globalThis.__xanymeCall = __xanymeCall;
 globalThis.AbortController = AbortController;
+globalThis.AbortSignal = AbortSignal;
 globalThis.TextDecoder = TextDecoder;
 globalThis.TextEncoder = TextEncoder;
 globalThis.Headers = Headers;
