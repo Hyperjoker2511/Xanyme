@@ -350,6 +350,198 @@ class DomainProfileContractTest {
     }
 
     @Test
+    fun auditGlobalBucketRecorded() {
+        // Re-review P1: global shared/cloudflare/
+        // network.client road records under 0L; the
+        // bucket must exist or Test goes false-green.
+        SourceDomain.beginAudit(4242L)
+        try {
+            SourceDomain.recordAuditHost(
+                0L, "api.anichan.net"
+            )
+            SourceDomain.recordAuditHost(
+                4242L, "anichan.to"
+            )
+            assertEquals(
+                setOf("api.anichan.net", "anichan.to"),
+                SourceDomain.auditHosts(4242L)
+            )
+            SourceDomain.noteRedirectToRemoved(
+                0L, "anichan.net"
+            )
+            assertTrue(
+                SourceDomain.redirectsToRemoved(4242L)
+                    .contains("anichan.net")
+            )
+        } finally {
+            SourceDomain.endAudit(4242L)
+        }
+    }
+
+    @Test
+    fun stillOldOutranksServersSuccess() {
+        // Re-review P1: servers answering while the
+        // old domain/API is still called is never
+        // "Works through the new domain".
+        val v = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = true
+        )
+        assertFalse(v.contains("Works through"))
+        assertTrue(v.contains("still calls its old"))
+        assertTrue(
+            v.contains("not proof the new domain")
+        )
+    }
+
+    @Test
+    fun removedHostMirrorCandidates() {
+        // Re-review P1: mirror-only + Remove old ->
+        // mirrors only, old never tried as-is.
+        val removed = SourceDomain.Profile(
+            declaredBase = "https://anichan.net",
+            mirrors = listOf("https://anichan.to"),
+            removedHosts = setOf("anichan.net"),
+            mode = SourceDomain.Mode.MIRROR
+        )
+        assertEquals(
+            listOf("https://anichan.to/api/x?ep=1"),
+            SourceDomain.candidatesForProfile(
+                removed,
+                "https://anichan.net/api/x?ep=1"
+            )
+        )
+        assertEquals(
+            listOf("https://anichan.to/api/x"),
+            SourceDomain.candidatesForProfile(
+                removed, "https://www.anichan.net/api/x"
+            )
+        )
+        // Mirror-only, old NOT removed: declared
+        // first, mirror fallback (unchanged).
+        val kept = removed.copy(
+            removedHosts = emptySet()
+        )
+        assertEquals(
+            listOf(
+                "https://anichan.net/api/x",
+                "https://anichan.to/api/x"
+            ),
+            SourceDomain.candidatesForProfile(
+                kept, "https://anichan.net/api/x"
+            )
+        )
+        // Removed api.old, no mapping: single
+        // untouched candidate (scoped road blocks).
+        val apiRemoved = removed.copy(
+            removedHosts = setOf("api.anichan.net")
+        )
+        assertEquals(
+            listOf("https://api.anichan.net/x"),
+            SourceDomain.candidatesForProfile(
+                apiRemoved, "https://api.anichan.net/x"
+            )
+        )
+    }
+
+    @Test
+    fun legacyMirrorLoadedAtReload() {
+        // Re-review P1: pre-333 mirror_/original_
+        // keys become a live MAIN profile at reload,
+        // so the first scoped request rewrites.
+        val stored = mapOf<String, Any>(
+            "mirror_77" to "https://anichan.to",
+            "original_77" to "https://anichan.net"
+        )
+        val profiles =
+            SourceDomain.profilesFromStored(stored)
+        val legacy = profiles[77L]
+        assertEquals(
+            "https://anichan.to", legacy?.mainBase
+        )
+        assertEquals(
+            SourceDomain.Mode.MAIN, legacy?.mode
+        )
+        assertEquals(
+            listOf("https://anichan.to/api/x"),
+            SourceDomain.candidatesForProfile(
+                legacy!!, "https://anichan.net/api/x"
+            )
+        )
+        // A real profile_ wins over legacy keys.
+        val withProfile = stored + (
+            "profile_77" to SourceDomain.encodeProfile(
+                SourceDomain.Profile(
+                    declaredBase = "https://anichan.net",
+                    mirrors = listOf(
+                        "https://mirror.example"
+                    ),
+                    mode = SourceDomain.Mode.MIRROR
+                )
+            )
+            )
+        assertEquals(
+            null,
+            SourceDomain.profilesFromStored(
+                withProfile
+            )[77L]?.mainBase
+        )
+    }
+
+    @Test
+    fun p2Shapes() {
+        // Colon-form token scrubbed from copies.
+        val report = Diagnostics.copyableReport(
+            "1.22.52", "AniChan", "catalog",
+            "token: colonsecret123 failed",
+            "session: sessionsecret456"
+        )
+        assertFalse(report.contains("colonsecret123"))
+        assertFalse(report.contains("sessionsecret456"))
+        // Ordinary e/st/h API params still rewrite.
+        assertFalse(
+            SourceDomain.looksSigned(
+                "https://anichan.to/api/x?e=1&st=ok&h=720"
+            )
+        )
+        assertFalse(
+            SourceDomain.looksSigned(
+                "https://anichan.to/api/e=12/list"
+            )
+        )
+        // Token-shaped e/st/h still protected.
+        assertTrue(
+            SourceDomain.looksSigned(
+                "https://cdn.example/v.m3u8" +
+                    "?h=0123456789abcdef0123"
+            )
+        )
+        assertTrue(
+            SourceDomain.looksSigned(
+                "https://cdn.example/v.m3u8?e=1893456000"
+            )
+        )
+        // www/bare force-network twins share a key.
+        assertEquals(
+            SourceDomain.forceNetworkHostKey(
+                "www.anichan.to"
+            ),
+            SourceDomain.forceNetworkHostKey(
+                "ANICHAN.TO."
+            )
+        )
+        // Test profile outlives the stage budget.
+        assertTrue(
+            SourceDomain.TEST_PROFILE_TTL_MS >
+                15_000L + 45_000L + 45_000L +
+                60_000L + 60_000L
+        )
+    }
+
+    @Test
     fun catalogCloudflareVerdictGuidance() {
         val v = SourceDomain.stagedVerdict(
             siteAnswered = true, catalogOk = false,
