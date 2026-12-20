@@ -74,36 +74,33 @@ android {
         applicationId = "com.xanyme.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 99
-        versionName = "1.22.45"
+        versionCode = 100
+        versionName = "1.22.46"
         // ARM only (owner's ruling 2026-12-15: "Remove x86"):
         // arm64-v8a for phones, armeabi-v7a for the Jio box.
         // x86/x86_64 removed before the 1.18.0 build.
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-        // Runtime half of the proof/public split (see the
-        // publicRelease switch at the top of this file): when
-        // false, RepoIndex.builtinRows() returns nothing, the
-        // Manage "Ours" pill/mark never render, and
-        // ExtensionLoader refuses bundled-asset installs —
-        // even if a stale catalogue cache or an installed
-        // record from a proof build survives the upgrade.
+        // No built-ins in ANY build (1.22.45): always
+        // false — RepoIndex.builtinRows() returns
+        // nothing and bundled-asset installs are
+        // refused, even if a stale catalogue cache or
+        // an installed record from an older build
+        // survives the upgrade. Preserved/pack copies
+        // load from private storage, never the APK.
         buildConfigField(
             "boolean", "BUILTIN_SOURCES_INCLUDED", "false"
         )
     }
 
-    // Packaging half of the split: a public release build
-    // strips the whole private bundle (index + every
-    // .apk.enc) out of the merged assets, so the APK/AAB
-    // physically contains zero built-in extension files.
-    // Proof builds keep assets exactly as before.
-    // NOTE: AndroidSourceDirectorySet has no exclude() in
-    // this AGP/Kotlin DSL (CI compile error 1.22.30 first
-    // push), so stripping happens in the
-    // stripBuiltinAssetsPublic task below, which deletes
-    // the merged builtin-repo assets before packaging.
+    // Zero built-in assets exist in the tree since
+    // 1.22.45; the verify tasks below are armed in
+    // EVERY build (proof and public) and fail the
+    // build if a builtin-repo/.apk.enc file ever
+    // reappears in merged assets or the APK. The
+    // strip task is now only a belt-and-braces
+    // delete of anything that should not exist.
 
     buildTypes {
         release {
@@ -122,9 +119,9 @@ android {
         }
     }
 
-    // Built-in bundle files are AES-GCM ciphertext (.apk.enc,
-    // 1.22.26) — incompressible by construction, so store them
-    // as-is instead of spending build time deflating them.
+    // Legacy .apk.enc assets no longer ship (1.22.45);
+    // kept so a stray one would fail verification
+    // stored as-is, never silently compressed in.
     androidResources {
         noCompress += "enc"
     }
@@ -338,9 +335,9 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
-// ---- Public-release built-in exclusion verification ----
-// Two independent guards, both armed only by
-// -Pxanyme.publicRelease=true (proof/CI builds are untouched):
+// ---- Built-in exclusion verification (all builds) ----
+// Two independent guards, armed unconditionally
+// since 1.22.45 (zero built-ins proof and public):
 //
 // 1. verifyNoBuiltinAssetsMerged runs BEFORE packaging
 //    (packageRelease/bundleRelease depend on it, it depends
@@ -351,15 +348,14 @@ dependencies {
 // 2. verifyNoBuiltinSourcesInApk scans the finished
 //    APK/AAB zip entries and fails if any built-in entry is
 //    present; it is wired as a finalizer of
-//    assembleRelease/bundleRelease in public mode, and can
+//    assembleRelease/bundleRelease in every mode, and can
 //    also be run by hand against an already-built artifact:
-//      gradle :app:verifyNoBuiltinSourcesInApk \
-//          -Pxanyme.publicRelease=true
+//      gradle :app:verifyNoBuiltinSourcesInApk
 //    Run by hand it refuses to pass vacuously: no artifact
 //    found is a failure, not a pass.
 val stripBuiltinAssetsPublic = tasks.register("stripBuiltinAssetsPublic") {
     group = "build"
-    description = "Public release only: deletes merged private " +
+    description = "Deletes any merged private " +
         "built-in source assets before packaging."
     dependsOn("mergeReleaseAssets")
     doLast {
@@ -386,7 +382,7 @@ val stripBuiltinAssetsPublic = tasks.register("stripBuiltinAssetsPublic") {
 
 val verifyNoBuiltinAssetsMerged = tasks.register("verifyNoBuiltinAssetsMerged") {
     group = "verification"
-    description = "Fails a public release build if private " +
+    description = "Fails the build if private " +
         "built-in sources survived into the merged release assets."
     dependsOn(stripBuiltinAssetsPublic)
     doLast {
@@ -408,7 +404,7 @@ val verifyNoBuiltinAssetsMerged = tasks.register("verifyNoBuiltinAssetsMerged") 
         }
         if (leaks.isNotEmpty()) {
             throw GradleException(
-                "PUBLIC RELEASE LEAK: private built-in sources " +
+                "BUILT-IN LEAK: private built-in sources " +
                     "are in the merged release assets and would " +
                     "ship in the APK: $leaks. The " +
                     "stripBuiltinAssetsPublic task in " +
@@ -448,8 +444,8 @@ val verifyNoBuiltinSourcesInApk = tasks.register("verifyNoBuiltinSourcesInApk") 
             throw GradleException(
                 "verifyNoBuiltinSourcesInApk: no release APK/AAB " +
                     "found under ${artifactDirs.map { it.path }} — " +
-                    "build first (gradle assembleRelease " +
-                    "-Pxanyme.publicRelease=true). Refusing to " +
+                    "build first (gradle assembleRelease). " +
+                    "Refusing to " +
                     "pass without an artifact to inspect."
             )
         }
@@ -470,10 +466,10 @@ val verifyNoBuiltinSourcesInApk = tasks.register("verifyNoBuiltinSourcesInApk") 
         }
         if (leaks.isNotEmpty()) {
             throw GradleException(
-                "PUBLIC RELEASE LEAK: private built-in sources " +
+                "BUILT-IN LEAK: private built-in sources " +
                     "are inside the release artifact: $leaks. " +
-                    "Rebuild with -Pxanyme.publicRelease=true " +
-                    "and do not publish this artifact."
+                    "Remove the built-in assets and do " +
+                    "not publish this artifact."
             )
         }
         logger.lifecycle(
