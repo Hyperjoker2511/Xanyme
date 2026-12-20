@@ -177,7 +177,7 @@ fun RepositoriesScreen(
                                     // explicitly (Sources
                                     // door), not spatial luck.
                                     left = shellFocus
-                                        ?.railGateFor("sources")
+                                        ?.railGateFor("installed")
                                         ?.requester
                                         ?: FocusRequester.Cancel
                                 }
@@ -356,7 +356,7 @@ fun RepositoriesScreen(
                                     down = switchRequesters[repoIndex]
                                     up = switchRequesters[repoIndex - 1]
                                     left = shellFocus
-                                        ?.railGateFor("sources")
+                                        ?.railGateFor("installed")
                                         ?.requester
                                         ?: FocusRequester.Cancel
                                 }
