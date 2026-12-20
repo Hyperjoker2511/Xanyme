@@ -121,7 +121,7 @@ object TvMotion {
      * through a row. ~260 ms to settle at stiffness 420.
      */
     val FocusIn: FiniteAnimationSpec<Float>
-        get() = if (reduced) snap() else spring(dampingRatio = 0.9f, stiffness = 420f)
+        get() = if (reduced) snap() else spring(dampingRatio = 1f, stiffness = 420f) // row 330: no overshoot catch-frame
 
     /** Focus loss is a quick, non-bouncy tween so the previous
      *  item is never still "hot" after focus has moved on. */

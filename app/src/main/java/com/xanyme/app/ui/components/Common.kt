@@ -346,10 +346,15 @@ fun Modifier.tvFocus(
         },
         animationSpec = when {
             reduced -> androidx.compose.animation.core.snap()
-            // Row 307: damping 0.9 — bounce kept, no visible
-            // overshoot past 1.05 for a dropped frame to catch
-            // as "zoomed big".
-            focused -> spring(dampingRatio = 0.9f, stiffness = 420f)
+            // Row 330 (owner TV verdict 1.22.51): backing
+            // out of Manage/Repositories still showed
+            // zoom/ghosting. TV page transitions are None
+            // and roots are opaque, so the remaining zoom
+            // is this focus grow catching a dropped frame
+            // while the heavy returning list composes.
+            // Critically damped (1.0): grow settles at
+            // 1.05 and can never overshoot past it.
+            focused -> spring(dampingRatio = 1f, stiffness = 420f)
             else -> spring(dampingRatio = 1f, stiffness = 600f)
         },
         label = "tvFocusScale"
