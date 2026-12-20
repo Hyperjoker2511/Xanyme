@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
@@ -471,57 +472,64 @@ fun DetailsScreen(
     // [inLibrary] keeps them in step.
     var libraryStatus by remember { mutableStateOf<String?>(null) }
     var libraryScore by remember { mutableStateOf<Int?>(null) }
-    // TV Details sheets (1.15.0): the My List status sheet and
-    // the Tracking (AniList) sheet, opened from the left pane.
+    // My List status sheet (both faces): opened from the
+    // status button (TV pill / phone Library button, whose
+    // label names the current status — "Watching" etc.).
+    //
+    // Row 170/305 (owner, phone + TV): that button looked
+    // dead. The old road made the TV press prove its
+    // identity — Centre Down armed the press by its native
+    // downTime and only an Up carrying the SAME downTime
+    // opened the sheet, while the preview handler consumed
+    // both halves either way, so clickable never fired as
+    // a fallback: any press whose Down/Up identities did
+    // not match (synthetic remote events, a repeat, focus
+    // settling between halves) was eaten whole and nothing
+    // opened. The sheet then guarded every action behind
+    // the same identity, so a mismatch could also leave
+    // the sheet ignoring its first real press. All of that
+    // machinery is gone. Now: touch opens through the
+    // button's plain onClick; TV Centre Down is consumed
+    // and Centre Up opens (slow hold, fast tap, repeats —
+    // every complete press opens, exactly once, on the Up,
+    // so no half of the opening press is left to act
+    // inside the sheet). Inside the sheet, a Centre Up
+    // that arrives without a Centre Down seen in the sheet
+    // is the opening press finishing and is consumed; a
+    // real press (Down then Up in the sheet) acts at once,
+    // however fast it follows opening. See
+    // [detailsStatusButtonKeyAction] / [DetailsStatusSheetKeyGate].
     var statusSheetOpen by remember { mutableStateOf(false) }
-    // The opening press, by IDENTITY (its native downTime),
-    // never by elapsed time. The Watching (4th) button
-    // looked dead on TV: the OK press that opened the
-    // sheet also clicked the sheet's initially-focused
-    // row on key-UP, closing it instantly with the same
-    // status. The 1.22.21 guard was a 400 ms window on
-    // the status rows only — a slow opening press still
-    // closed the sheet, a fast legitimate press was
-    // eaten, and Remove / Tracking / Cancel / dismiss
-    // were unguarded entirely. Now the button consumes
-    // Centre Down AND Up and opens on the Up, so the
-    // whole opening press is spent before the sheet
-    // exists; the sheet additionally consumes any event
-    // carrying the opening press's identity and guards
-    // every action + dismiss while that press is still
-    // in flight (the held-press path), so no road lets
-    // one press both open and act.
-    var statusSheetOpeningPressDownTime by remember {
-        mutableStateOf(-1L)
-    }
-    var statusSheetOpeningPressInFlight by remember {
-        mutableStateOf(false)
-    }
-    // Centre Down seen on the status button, awaiting
-    // its Up (the press that will open the sheet).
-    var statusSheetArmedPressDownTime by remember {
-        mutableStateOf(-1L)
-    }
-    fun openStatusSheet(pressDownTime: Long = -1L) {
-        statusSheetOpeningPressDownTime = pressDownTime
-        // Opened on the Up (or by touch): that press is
-        // already spent. It only becomes in-flight if
-        // the sheet itself sees the press still held.
-        statusSheetOpeningPressInFlight = false
+    // TV focus return: the status pill carries this
+    // requester, so closing the sheet (pick, Remove,
+    // Cancel, dismiss) lands focus back on the button that
+    // opened it. If the pill has scrolled out of
+    // composition the request simply fails and the TV
+    // pane's overlay-return claim (Play / first visible)
+    // is the fallback, exactly as before.
+    val statusButtonFocusRequester = remember { FocusRequester() }
+    var statusSheetReturnFocus by remember { mutableStateOf(true) }
+    fun openStatusSheet() {
         statusSheetOpen = true
     }
-    fun closeStatusSheet() {
+    fun closeStatusSheet(returnFocus: Boolean = true) {
+        statusSheetReturnFocus = returnFocus
         statusSheetOpen = false
-        statusSheetOpeningPressDownTime = -1L
-        statusSheetOpeningPressInFlight = false
-        statusSheetArmedPressDownTime = -1L
     }
-    // The status button's key road (TV): consume Centre
-    // Down (arm, by identity; repeats stay armed) and
-    // Centre Up (open, only for the armed press), so
-    // clickable never fires for keys and no half of the
-    // opening press can reach the sheet. Touch still
-    // opens through clickable, with no press identity.
+    val statusSheetWasOpen = remember { booleanArrayOf(false) }
+    LaunchedEffect(statusSheetOpen) {
+        if (statusSheetWasOpen[0] && !statusSheetOpen &&
+            isTv && statusSheetReturnFocus
+        ) {
+            // Let the dialog window release focus first,
+            // then claim the pill back.
+            kotlinx.coroutines.delay(60)
+            runCatching { statusButtonFocusRequester.requestFocus() }
+        }
+        statusSheetWasOpen[0] = statusSheetOpen
+    }
+    // The status button's key road (TV only; phone touch
+    // opens through onClick and needs no key handling).
     fun statusSheetOpenKeyModifier(): Modifier =
         if (!isTv) {
             Modifier
@@ -530,32 +538,17 @@ fun DetailsScreen(
                 val isCentre = event.key == Key.DirectionCenter ||
                     event.key == Key.Enter ||
                     event.key == Key.NumPadEnter
-                if (!isCentre) {
-                    false
-                } else {
-                    when (event.type) {
-                        KeyEventType.KeyDown -> {
-                            if (event.nativeKeyEvent
-                                    .repeatCount == 0
-                            ) {
-                                statusSheetArmedPressDownTime =
-                                    event.nativeKeyEvent.downTime
-                            }
-                            true
-                        }
-                        KeyEventType.KeyUp -> {
-                            val armed =
-                                statusSheetArmedPressDownTime
-                            statusSheetArmedPressDownTime = -1L
-                            if (armed != -1L && armed ==
-                                event.nativeKeyEvent.downTime
-                            ) {
-                                openStatusSheet(armed)
-                            }
-                            true
-                        }
-                        else -> true
+                when (detailsStatusButtonKeyAction(
+                    isCentre = isCentre,
+                    isDown = event.type == KeyEventType.KeyDown,
+                    isUp = event.type == KeyEventType.KeyUp
+                )) {
+                    DetailsStatusKeyAction.OPEN -> {
+                        openStatusSheet()
+                        true
                     }
+                    DetailsStatusKeyAction.CONSUME -> true
+                    DetailsStatusKeyAction.PASS -> false
                 }
             }
         }
@@ -2189,6 +2182,7 @@ fun DetailsScreen(
                                     .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
                                     .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
+                                    .focusRequester(statusButtonFocusRequester)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
                                     .padding(horizontal = du(18f)),
@@ -3537,7 +3531,6 @@ fun DetailsScreen(
                     onClick = { openStatusSheet() },
                     shape = RoundedCornerShape(10.dp),
                     modifier = buttonModifier.height(56.dp)
-                        .then(statusSheetOpenKeyModifier())
                         .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
                 ) {
                     Text(
@@ -4707,180 +4700,35 @@ fun DetailsScreen(
             dismissButton = {}
         )
     }
-    // TV My List status sheet (1.15.0): the left pane's My List
-    // action opens this; status is set here — the five library
-    // statuses Xanyme carries, plus removal. Every write goes
-    // through setLibraryStatus → LibraryStore, and the AniList
-    // sync engine picks the change up on its own schedule.
+    // My List status sheet (both faces): the status
+    // button opens this; status is set here — the six
+    // library statuses Xanyme carries, plus removal.
+    // Every write goes through setLibraryStatus →
+    // LibraryStore, and the sync engine picks the change
+    // up on its own schedule.
     if (statusSheetOpen) {
-        androidx.compose.material3.AlertDialog(
-            // Dismiss is guarded by the same press
-            // identity as every action below: while the
-            // opening press is still in flight inside the
-            // sheet, nothing it generates — action or
-            // dismiss — may close the sheet it just opened.
-            onDismissRequest = {
-                if (!statusSheetOpeningPressInFlight) {
-                    closeStatusSheet()
-                }
+        DetailsStatusSheet(
+            isTv = isTv,
+            inLibrary = inLibrary,
+            libraryStatus = libraryStatus,
+            showTracking = AniListAuth.isSignedIn(
+                androidx.compose.ui.platform.LocalContext.current
+            ),
+            onPick = { value ->
+                closeStatusSheet()
+                setLibraryStatus(value)
             },
-            containerColor = SurfaceDark,
-            title = {
-                Text(
-                    "My List",
-                    color = com.xanyme.app.ui.theme.TextPrimary,
-                    fontSize = if (isTv) 22.sp else 20.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+            onRemove = {
+                closeStatusSheet()
+                setLibraryStatus(null)
             },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.onPreviewKeyEvent { event ->
-                        // Press-identity guard for EVERY
-                        // action in the sheet (status rows,
-                        // Remove, Tracking, Cancel — all
-                        // live under this Column, so preview
-                        // sees the press before any of their
-                        // clickables): an event carrying the
-                        // opening press's downTime is that
-                        // press still finishing, and is
-                        // consumed whole. Any other press —
-                        // however fast after opening — is a
-                        // new press and passes untouched.
-                        val isCentre =
-                            event.key == Key.DirectionCenter ||
-                                event.key == Key.Enter ||
-                                event.key == Key.NumPadEnter
-                        if (!isCentre ||
-                            statusSheetOpeningPressDownTime == -1L ||
-                            event.nativeKeyEvent.downTime !=
-                                statusSheetOpeningPressDownTime
-                        ) {
-                            false
-                        } else {
-                            statusSheetOpeningPressInFlight =
-                                event.type == KeyEventType.KeyDown
-                            true
-                        }
-                    }
-                ) {
-                    val options = listOf(
-                        "WATCHING" to "Watching",
-                        "PLANNING" to "Plan to Watch",
-                        "COMPLETED" to "Completed",
-                        "ON_HOLD" to "On Hold",
-                        "REPEATING" to "Rewatching",
-                        "DROPPED" to "Dropped"
-                    )
-                    for ((value, label) in options) {
-                        val isCurrent = inLibrary && libraryStatus == value
-                        // Initial claimant (1.22.8): the current
-                        // status, else the first option — never
-                        // Remove/Cancel by default.
-                        val claimsFocus = isTv &&
-                            (isCurrent ||
-                                (!inLibrary && value == options.first().first) ||
-                                (inLibrary && options.none { it.first == libraryStatus } &&
-                                    value == options.first().first))
-                        Row(
-                            modifier = Modifier
-                                .then(
-                                    if (claimsFocus) Modifier.tvInitialFocus()
-                                    else Modifier
-                                )
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isCurrent) SurfaceVariantDark else Color.Transparent)
-                                .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                                .clickable {
-                                    // The opening press can
-                                    // never act (press
-                                    // identity, guarded at the
-                                    // sheet's Column preview
-                                    // and here for any click
-                                    // generated without a key).
-                                    if (statusSheetOpeningPressInFlight) {
-                                        return@clickable
-                                    }
-                                    closeStatusSheet()
-                                    setLibraryStatus(value)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                label,
-                                color = com.xanyme.app.ui.theme.TextPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isCurrent) {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = AccentStore.current.color,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (inLibrary) {
-                        TextButton(shape = RoundedCornerShape(12.dp), 
-                            onClick = {
-                                if (statusSheetOpeningPressInFlight) {
-                                    return@TextButton
-                                }
-                                closeStatusSheet()
-                                setLibraryStatus(null)
-                            },
-                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
-                        ) {
-                            Text(
-                                "Remove from My List",
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 16.sp
-                            )
-                        }
-                    }
-                    // Tracking (1.17.0): the commissioned Details
-                    // design has THREE actions only, so the TV
-                    // pane's standalone Tracking button is gone —
-                    // the door lives here instead, opening the
-                    // existing tracking sheet, and only when a
-                    // tracker is connected (AniList signed in),
-                    // exactly the old button's condition.
-                    val statusSheetContext = androidx.compose.ui.platform.LocalContext.current
-                    if (AniListAuth.isSignedIn(statusSheetContext)) {
-                        TextButton(shape = RoundedCornerShape(12.dp), 
-                            onClick = {
-                                if (statusSheetOpeningPressInFlight) {
-                                    return@TextButton
-                                }
-                                closeStatusSheet()
-                                trackingSheetOpen = true
-                            },
-                            modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
-                        ) {
-                            Text("AniList tracking", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
-                        }
-                    }
-                    TextButton(shape = RoundedCornerShape(12.dp), 
-                        onClick = {
-                            if (statusSheetOpeningPressInFlight) {
-                                return@TextButton
-                            }
-                            closeStatusSheet()
-                        },
-                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
-                    ) {
-                        Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
-                    }
-                }
+            onTracking = {
+                // Focus belongs to the tracking sheet next,
+                // not back on the status pill.
+                closeStatusSheet(returnFocus = false)
+                trackingSheetOpen = true
             },
-            confirmButton = {},
-            dismissButton = {}
+            onDismiss = { closeStatusSheet() }
         )
     }
     // TV Tracking sheet (1.15.0): this title's AniList state —
@@ -6342,6 +6190,207 @@ internal fun DetailsWatchedToggle(
 // face keeps its own components above, untouched. All metrics
 // are design units via the foundation's du/su, all colours from
 // TvColors, focus from the foundation's white focus kit (§3.4).
+
+/**
+ * The My List sheet's status options, in sheet order:
+ * stored value to plain label. Remove is a separate
+ * action below these, shown only for a listed title.
+ */
+internal val detailsStatusOptions: List<Pair<String, String>> = listOf(
+    "WATCHING" to "Watching",
+    "PLANNING" to "Plan to Watch",
+    "COMPLETED" to "Completed",
+    "ON_HOLD" to "On Hold",
+    "REPEATING" to "Rewatching",
+    "DROPPED" to "Dropped"
+)
+
+/** What the status button's key road does with one key event. */
+internal enum class DetailsStatusKeyAction { PASS, CONSUME, OPEN }
+
+/**
+ * The status button's TV key road, as a pure decision
+ * (row 170/305): Centre/Enter Down is consumed (so the
+ * pill's clickable never also fires for keys), Centre/Enter
+ * Up opens the sheet and is consumed. No press identity,
+ * no timing window: a slow hold (Down, repeats, Up), a
+ * fast tap, and a press whose Down was never seen here
+ * (synthetic remote event, focus settling mid-press) all
+ * open exactly once, on the Up — the opening press is
+ * fully spent before the sheet exists. Every other key
+ * passes untouched, so D-pad travel is unaffected.
+ */
+internal fun detailsStatusButtonKeyAction(
+    isCentre: Boolean,
+    isDown: Boolean,
+    isUp: Boolean
+): DetailsStatusKeyAction = when {
+    !isCentre -> DetailsStatusKeyAction.PASS
+    isUp -> DetailsStatusKeyAction.OPEN
+    isDown -> DetailsStatusKeyAction.CONSUME
+    else -> DetailsStatusKeyAction.CONSUME
+}
+
+/**
+ * The sheet's own key gate (row 170/305): returns true
+ * when the event must be consumed. A Centre/Enter Up
+ * arriving without a Centre/Enter Down first seen inside
+ * the sheet can only be the opening press finishing —
+ * it is consumed so it can never pick a status, remove,
+ * or cancel. A real press inside the sheet (Down, then
+ * Up) passes whole and acts immediately, however soon
+ * after opening it comes. Back and D-pad keys always
+ * pass, so dismiss and focus travel are untouched.
+ */
+internal class DetailsStatusSheetKeyGate {
+    private var downSeenInSheet = false
+
+    fun onKey(isCentre: Boolean, isDown: Boolean, isUp: Boolean): Boolean {
+        if (!isCentre) return false
+        return when {
+            isDown -> {
+                downSeenInSheet = true
+                false
+            }
+            isUp -> {
+                val strayOpeningUp = !downSeenInSheet
+                downSeenInSheet = false
+                strayOpeningUp
+            }
+            else -> false
+        }
+    }
+}
+
+/**
+ * The My List status sheet (both faces), extracted from
+ * [DetailsScreen] so its options and actions are directly
+ * testable. Presentation is the shipped sheet exactly:
+ * same dialog, title, option order, current-status tick,
+ * Remove / AniList tracking / Cancel doors, and TV
+ * initial focus on the current status (else the first
+ * option — never Remove/Cancel by default).
+ */
+@Composable
+internal fun DetailsStatusSheet(
+    isTv: Boolean,
+    inLibrary: Boolean,
+    libraryStatus: String?,
+    showTracking: Boolean,
+    onPick: (String) -> Unit,
+    onRemove: () -> Unit,
+    onTracking: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val keyGate = remember { DetailsStatusSheetKeyGate() }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Text(
+                "My List",
+                color = com.xanyme.app.ui.theme.TextPrimary,
+                fontSize = if (isTv) 22.sp else 20.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    // Every sheet action lives under this
+                    // Column, so preview sees the press
+                    // before any row/button clickable: a
+                    // stray opening-press Up is consumed
+                    // here and can act on nothing.
+                    val isCentre =
+                        event.key == Key.DirectionCenter ||
+                            event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter
+                    keyGate.onKey(
+                        isCentre = isCentre,
+                        isDown = event.type == KeyEventType.KeyDown,
+                        isUp = event.type == KeyEventType.KeyUp
+                    )
+                }
+            ) {
+                for ((value, label) in detailsStatusOptions) {
+                    val isCurrent = inLibrary && libraryStatus == value
+                    // Initial claimant: the current status,
+                    // else the first option.
+                    val claimsFocus = isTv &&
+                        (isCurrent ||
+                            (!inLibrary && value == detailsStatusOptions.first().first) ||
+                            (inLibrary && detailsStatusOptions.none { it.first == libraryStatus } &&
+                                value == detailsStatusOptions.first().first))
+                    Row(
+                        modifier = Modifier
+                            .then(
+                                if (claimsFocus) Modifier.tvInitialFocus()
+                                else Modifier
+                            )
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isCurrent) SurfaceVariantDark else Color.Transparent)
+                            .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                            .clickable { onPick(value) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            label,
+                            color = com.xanyme.app.ui.theme.TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isCurrent) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = AccentStore.current.color,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (inLibrary) {
+                    TextButton(shape = RoundedCornerShape(12.dp),
+                        onClick = onRemove,
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            "Remove from My List",
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+                // Tracking: the commissioned Details design
+                // has three actions only, so the tracking
+                // door lives here, opening the existing
+                // tracking sheet, and only when a tracker
+                // is connected (AniList signed in).
+                if (showTracking) {
+                    TextButton(shape = RoundedCornerShape(12.dp),
+                        onClick = onTracking,
+                        modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                    ) {
+                        Text("AniList tracking", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
+                    }
+                }
+                TextButton(shape = RoundedCornerShape(12.dp),
+                    onClick = onDismiss,
+                    modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
+                ) {
+                    Text("Cancel", color = com.xanyme.app.ui.theme.TextPrimary, fontSize = 16.sp)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
+}
 
 /** A library status, in plain words for the TV pane + sheets. */
 private fun prettyLibraryStatus(status: String?): String = when (status?.uppercase()) {
