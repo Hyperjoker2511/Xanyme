@@ -2217,14 +2217,21 @@ object VideoResolver {
                 // a hanging source fails over to the next instead
                 // of holding playback (and every later source)
                 // behind it forever.
-                // Manual attempts may wait out a server 429
-                // wait (cap 60 s) + one retry; don't cut it.
-                // Covers the bridge's extended deadline +
-                // extension (115 s + 30 s) so the resolver
-                // never cuts a proven-slow hoster the
-                // bridge is still honestly waiting on.
-                val attemptTimeout = if (manual) 50_000L else 40_000L // fail-fast 1.22.34
-                val match = when (val out = withTimeoutOrNull(attemptTimeout) {
+                // 1.22.44 budgets fit inside each other:
+                // title match 20s; videos attempt 36s manual
+                // (bridge bound 35s inside it) / 28s
+                // background (bridge 27s inside it). A 429
+                // no longer waits in-line — the host breaker
+                // fails fast with a plain wait message and
+                // the resolver moves to the next source.
+                val attemptTimeout =
+                    if (manual) {
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .PLAYER_VIDEO_ATTEMPT_MS
+                    } else {
+                        28_000L
+                    }
+                val match = when (val out = withTimeoutOrNull(20_000L) {
                     com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out

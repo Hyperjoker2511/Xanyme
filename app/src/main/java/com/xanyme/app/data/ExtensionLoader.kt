@@ -1938,7 +1938,8 @@ object ExtensionBridge {
      *  generous (a proven-slow server answers ~35 s) but
      *  serial, so one dead server delays only the rows
      *  behind it, never playback. */
-    private const val REMAINING_HOSTER_BUDGET_MS = 15_000L
+    private const val REMAINING_HOSTER_BUDGET_MS =
+        StreamWalkPolicy.REMAINING_HOSTER_MS
 
     private fun storePending(
         source: AnimeCatalogueSource,
@@ -2137,9 +2138,17 @@ object ExtensionBridge {
         // downloads pass manual = false and yield.
         bounded(
             manual,
-            manualMs = probeBudgetMs?.plus(15_000L) ?: 50_000L,
-            backgroundMs = probeBudgetMs?.plus(15_000L)
-                ?: if (extendedBudget) 50_000L else 40_000L
+            // 1.22.44 budgets fit: walk 32s < bridge 35s
+            // < player attempt 36s; probe keeps its own
+            // short budget plus merge room.
+            manualMs = probeBudgetMs?.plus(3_000L)
+                ?: StreamWalkPolicy.BRIDGE_MANUAL_MS,
+            backgroundMs = probeBudgetMs?.plus(3_000L)
+                ?: if (extendedBudget) {
+                    StreamWalkPolicy.BRIDGE_MANUAL_MS
+                } else {
+                    StreamWalkPolicy.BRIDGE_BACKGROUND_MS
+                }
         ) {
         SourceRateGate.run(source, manual) {
             val result = withContext(Dispatchers.IO) {
@@ -2232,17 +2241,37 @@ object ExtensionBridge {
     /** Crude type read of a server/video name — ordering
      *  only; the player's own parse stays the display
      *  truth. */
-    private fun typeOfText(text: String): String {
-        val lower = text.lowercase()
-        return when {
-            Regex("""\b(h-?sub|hard\s?-?sub)""").containsMatchIn(lower) ->
-                "hard"
-            Regex("""\bdub(bed)?\b""").containsMatchIn(lower) -> "dub"
-            Regex("""\b(soft\s?-?sub|sub(bed|s)?)\b""")
-                .containsMatchIn(lower) -> "soft"
-            else -> ""
-        }
-    }
+    private fun typeOfText(text: String): String =
+        StreamWalkPolicy.statedType(text)
+
+    private fun statedTypeOf(hoster: Hoster): String =
+        typeOfText(
+            hoster.hosterName + " " +
+                hoster.videoList.orEmpty()
+                    .joinToString(" ") { it.videoTitle }
+        )
+
+    private fun domainKeyOf(
+        source: AnimeCatalogueSource,
+        hoster: Hoster
+    ): String = StreamWalkPolicy.domainKey(
+        source.id, hoster.hosterName, hoster.hosterUrl,
+        hoster.videoList.orEmpty().map { it.videoUrl }
+    )
+
+    private fun failureKindOf(
+        errors: List<Throwable>
+    ): StreamWalkPolicy.FailureKind =
+        StreamWalkPolicy.classifyOutcome(
+            errors.map { t ->
+                Triple(
+                    t::class.simpleName.orEmpty(),
+                    (t.message.orEmpty() + " " +
+                        (t.cause?.message.orEmpty())),
+                    SourceRateGate.httpCode(t)
+                )
+            }
+        )
 
     private val KNOWN_LANGUAGES = listOf(
         "hindi", "english", "telugu", "tamil", "malayalam",
@@ -2388,13 +2417,19 @@ object ExtensionBridge {
         // first server must not eat minutes before the
         // plain error / next server.
         val deadlineMs = probeBudgetMs
-            ?: if (extended) 40_000L else 30_000L
+            ?: if (extended) {
+                StreamWalkPolicy.WALK_EXTENDED_MS
+            } else {
+                StreamWalkPolicy.WALK_BACKGROUND_MS
+            }
         fun remainingMs(): Long =
             deadlineMs - (System.currentTimeMillis() - startedAt)
         val hosters = try {
             withTimeoutOrNull(
-                minOf(15_000L, remainingMs())
-                    .coerceAtLeast(1_000L)
+                minOf(
+                    StreamWalkPolicy.HOSTER_LIST_MS,
+                    remainingMs()
+                ).coerceAtLeast(1_000L)
             ) {
                 source.getHosterList(episode)
             } ?: throw java.util.concurrent.TimeoutException(
@@ -2433,25 +2468,75 @@ object ExtensionBridge {
             // Fail-fast budgets (1.22.34): first server
             // ~15 s, later servers ~10 s, ~40 s total.
             // The self-test probe keeps its own short shape.
-            val cap = when {
-                probeBudgetMs != null ->
-                    if (index == 0) 15_000L else 10_000L
-                index == 0 -> 15_000L
-                else -> 10_000L
+            // First candidate ~12.5s inside the host
+            // limit (1.22.44); later candidates 8s. The
+            // preferred hoster is first after ordering,
+            // so extraction tries it first, no fan-out:
+            // one candidate at a time, serially.
+            val cap = if (index == 0) {
+                StreamWalkPolicy.FIRST_CANDIDATE_MS
+            } else {
+                StreamWalkPolicy.LATER_CANDIDATE_MS
             }
             return minOf(cap, remainingMs()).coerceAtLeast(1_000L)
         }
 
         val outcomes = mutableListOf<HosterOutcome>()
+        // 1.22.44 domain short-circuit + Sub/Dub
+        // non-crossing: a domain failure (timeout /
+        // challenge / 429 / connect) skips every remaining
+        // quality on that domain group at once and the
+        // walk ends for this source — the resolver fails
+        // over to the next SOURCE, never silently to the
+        // other Sub/Dub side. Only an item failure (404 /
+        // no videos on that item) tries a sibling quality.
+        // Skipped hosters stay pending for Quality/manual
+        // pick; they are named in the failure line below.
+        val gate = StreamWalkPolicy.WalkGate(
+            ordered.firstOrNull()?.let { statedTypeOf(it) }
+                .orEmpty()
+        )
+        val skipped = mutableListOf<Pair<Hoster, String>>()
         var untried: List<Hoster> = ordered
+        var triedCount = 0
+        val triedHosters = mutableListOf<Hoster>()
         for ((index, hoster) in ordered.withIndex()) {
             if (remainingMs() <= 1_000L) break
+            val key = domainKeyOf(source, hoster)
+            when (gate.decide(key, statedTypeOf(hoster))) {
+                StreamWalkPolicy.Decision.SKIP_DOMAIN -> {
+                    skipped += hoster to
+                        "skipped — its server domain already failed"
+                    continue
+                }
+                StreamWalkPolicy.Decision.SKIP_OTHER_TYPE -> {
+                    skipped += hoster to
+                        "not auto-tried — different Sub/Dub side, " +
+                        "pick it in Quality"
+                    continue
+                }
+                StreamWalkPolicy.Decision.TRY -> Unit
+            }
             val outcome = fetchHosterGuarded(
-                source, hoster, budgetFor(index, hoster)
+                source, hoster, budgetFor(triedCount, hoster)
             )
+            triedCount++
+            triedHosters += hoster
             outcomes += outcome
+            if (outcome.videos.isNotEmpty()) {
+                untried = ordered.drop(index + 1) +
+                    skipped.map { it.first }
+                break
+            }
+            gate.recordFailure(key, failureKindOf(outcome.errors))
             untried = ordered.drop(index + 1)
-            if (outcome.videos.isNotEmpty()) break
+        }
+        if (outcomes.none { it.videos.isNotEmpty() }) {
+            // Everything not extracted (domain-skipped,
+            // other-type, deadline-cut) stays pending.
+            untried = ordered.filter { h ->
+                triedHosters.none { it === h }
+            }
         }
         // Whatever was not extracted waits pending — after
         // a success for Quality-on-open, after a deadline
@@ -2469,13 +2554,22 @@ object ExtensionBridge {
                     ?: "no playable videos"
                 "${outcome.hosterName.ifBlank { "(unnamed server)" }}: $why"
             }
-            val unasked = if (untried.isEmpty()) {
-                ""
-            } else {
-                "${untried.size} more server" +
-                    (if (untried.size == 1) "" else "s") +
-                    " not tried in time"
+            val skippedWords = skipped.joinToString("; ") {
+                "${it.first.hosterName.ifBlank { "(unnamed server)" }}: ${it.second}"
             }
+            val deadlineCut = untried.filter { h ->
+                skipped.none { it.first === h }
+            }
+            val unasked = listOf(
+                skippedWords,
+                if (deadlineCut.isEmpty()) {
+                    ""
+                } else {
+                    "${deadlineCut.size} more server" +
+                        (if (deadlineCut.size == 1) "" else "s") +
+                        " not tried in time"
+                }
+            ).filter { it.isNotBlank() }.joinToString("; ")
             val all = listOf(named, unasked)
                 .filter { it.isNotBlank() }.joinToString("; ")
             if (errors.isEmpty() && all.isBlank()) {
@@ -2570,7 +2664,7 @@ object ExtensionBridge {
             // Resolver cap lower (1.22.34): 8 s per video.
             // A resolve that cannot answer in 8 s keeps
             // the original link below instead of dying.
-            val share = minOf(8_000L, remainingMs())
+            val share = minOf(StreamWalkPolicy.RESOLVE_SHARE_MS, remainingMs())
                 .coerceAtLeast(0L)
             var resolveThrew = false
             val resolved: Video? = try {
