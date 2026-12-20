@@ -60,6 +60,14 @@ import java.util.zip.ZipFile
  *  loads in any build). */
 object SourceOrigin {
     const val BUILTIN = "builtin"
+    /** 1.22.45: a formerly built-in source whose APK was
+     *  already extracted in private storage when the
+     *  bundle left the app. It keeps loading, keeps its
+     *  Ours mark, and a pack/single-source install
+     *  updates it by signer/version like any installed
+     *  copy. It is NOT pack-owned: Remove pack never
+     *  deletes it. */
+    const val PRESERVED = "preserved"
     const val PACK = "pack"
     const val REPO = "repo"
     const val FILE = "file"
@@ -70,12 +78,12 @@ object SourceOrigin {
      *  the other half of the test, exactly as the Ours
      *  mark already treated it. */
     fun derive(repoUrl: String?, pkg: String?): String = when {
-        repoUrl == REPO_BUILTIN -> BUILTIN
+        repoUrl == REPO_BUILTIN -> PRESERVED
         repoUrl == SourcePackImport.REPO_PACK -> PACK
         repoUrl == SourcePackImport.REPO_FILE -> FILE
         repoUrl.isNullOrBlank() &&
             pkg != null &&
-            pkg in ExtensionLoader.BUILTIN_EXTENSION_PACKAGES -> BUILTIN
+            pkg in ExtensionLoader.BUILTIN_EXTENSION_PACKAGES -> PRESERVED
         else -> REPO
     }
 
@@ -84,7 +92,8 @@ object SourceOrigin {
      *  pack. A file plugin that merely reuses one of our
      *  package names is NOT ours. */
     fun isOurs(origin: String?): Boolean =
-        origin == BUILTIN || origin == PACK
+        origin == BUILTIN || origin == PRESERVED ||
+            origin == PACK
 }
 
 /** One source inside the pack index (assets/pack.json). */

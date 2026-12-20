@@ -200,4 +200,167 @@ class StreamWalkPolicyTest {
         assertEquals(null, h.streamFailingWords(4242L))
         h.remove(4242L)
     }
+
+    @Test
+    fun genericNamesDoNotFalseGroup() {
+        // Server 1 failing must not skip Server 2.
+        val s1 = key("Server 1", "https://site.example/ep")
+        val s2 = key("Server 2", "https://site.example/ep")
+        assertTrue(s1 != s2)
+        assertEquals(s1, key("Server 1", "https://site.example/ep"))
+        // Quality-only generic names stay distinct too.
+        assertTrue(
+            key("1080p", "https://site.example/ep") !=
+                key("720p", "https://site.example/ep")
+        )
+    }
+
+    @Test
+    fun mirrorAndQualityNamesGroup() {
+        val base = key("Yameii · Soft sub · 1080p")
+        assertEquals(base, key("Yameii mirror · Soft sub · FHD"))
+        assertEquals(base, key("Yameii2 · Dub · HD"))
+        assertEquals(base, key("Mirror Yameii · SD"))
+        // cdn subdomain is the same road.
+        assertEquals(
+            StreamWalkPolicy.domainKey(
+                7L, "Yameii 1080p", "https://cdn.animepahe.pw/x"
+            ),
+            StreamWalkPolicy.domainKey(
+                7L, "Yameii 720p", "https://animepahe.pw/x"
+            )
+        )
+    }
+
+    @Test
+    fun classificationDomainSignalsBeatItemWords() {
+        // Challenge page containing "not found" = DOMAIN.
+        assertEquals(
+            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.classifyFailure(
+                "HttpException",
+                "cf-mitigated: challenge — page not found",
+                403
+            )
+        )
+        assertEquals(
+            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.classifyFailure(
+                "TimeoutException",
+                "timed out, video not found", null
+            )
+        )
+        assertEquals(
+            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.classifyFailure(
+                "HttpException",
+                "HTTP 429 too many requests, not found", 429
+            )
+        )
+        // Plain item still item.
+        assertEquals(
+            StreamWalkPolicy.FailureKind.ITEM,
+            StreamWalkPolicy.classifyFailure(
+                "HttpException", "HTTP 404 not found", 404
+            )
+        )
+    }
+
+    @Test
+    fun failoverTypeGateSides() {
+        val p = StreamWalkPolicy
+        // Soft viewer, Dub-only source: skipped in auto.
+        assertTrue(!p.failoverTypeAllowed("soft", listOf("dub", "dub")))
+        assertTrue(!p.failoverTypeAllowed("hard", listOf("dub")))
+        // Dub viewer, sub-only: skipped.
+        assertTrue(!p.failoverTypeAllowed("dub", listOf("soft", "hard")))
+        // Same side / unstated / mixed: allowed.
+        assertTrue(p.failoverTypeAllowed("soft", listOf("hard")))
+        assertTrue(p.failoverTypeAllowed("soft", listOf("")))
+        assertTrue(p.failoverTypeAllowed("soft", listOf("dub", "soft")))
+        assertTrue(p.failoverTypeAllowed(null, listOf("dub")))
+        assertTrue(p.failoverTypeAllowed("dub", emptyList()))
+    }
+
+    @Test
+    fun drainBoundsAndRetain() {
+        val p = StreamWalkPolicy
+        assertEquals(
+            StreamWalkPolicy.DrainDecision.TRY,
+            p.drainDecision("a|b", emptySet(), 0L, 0)
+        )
+        assertEquals(
+            StreamWalkPolicy.DrainDecision.RETAIN_FAILED_DOMAIN,
+            p.drainDecision("a|b", setOf("a|b"), 0L, 0)
+        )
+        assertEquals(
+            StreamWalkPolicy.DrainDecision.STOP_BUDGET,
+            p.drainDecision("a|b", emptySet(), p.DRAIN_TOTAL_MS, 0)
+        )
+        assertEquals(
+            StreamWalkPolicy.DrainDecision.STOP_COUNT,
+            p.drainDecision(
+                "a|b", emptySet(), 0L, p.DRAIN_MAX_HOSTERS
+            )
+        )
+        assertTrue(p.DRAIN_TOTAL_MS <= 30_000L)
+        assertTrue(
+            p.RESOLVE_TOTAL_MANUAL_MS >
+                p.TITLE_MATCH_MS + p.PLAYER_VIDEO_ATTEMPT_MS
+        )
+        assertTrue(p.POST_PROCESS_RESERVE_MS < p.FIRST_CANDIDATE_MS)
+    }
+
+    @Test
+    fun lateResultGenerationGuard() {
+        val g = StreamWalkPolicy.GenerationGuard()
+        val gen = g.begin()
+        assertTrue(g.accept(gen))
+        g.invalidate() // timeout abandons the child
+        assertTrue(!g.accept(gen))
+        val gen2 = g.begin()
+        assertTrue(g.accept(gen2))
+        assertTrue(!g.accept(gen))
+    }
+
+    @Test
+    fun breakerPersistenceShapeAndHonestWords() {
+        val p = StreamWalkPolicy
+        val line = p.encodeBreaker(42L, "stream", 9_999_999L, 2)
+        val decoded = p.decodeBreaker(line, 1_000L)!!
+        assertEquals(42L, decoded[0])
+        assertEquals("stream", decoded[1])
+        assertEquals(2, decoded[3])
+        assertEquals(null, p.decodeBreaker("junk", 0L))
+        assertEquals(
+            null, p.decodeBreaker("1|stream|10|0", 1_000L)
+        )
+        assertTrue(
+            p.rateLimitedWords(60, statedBySite = false)
+                .contains("the app is waiting")
+        )
+        assertTrue(
+            p.rateLimitedWords(60, statedBySite = true)
+                .contains("it asked to wait")
+        )
+    }
+
+    @Test
+    fun preservedOriginIsOurs() {
+        assertTrue(
+            com.xanyme.app.data.SourceOrigin.isOurs(
+                com.xanyme.app.data.SourceOrigin.PRESERVED
+            )
+        )
+        assertTrue(
+            com.xanyme.app.data.SourceOrigin.isOurs(
+                com.xanyme.app.data.SourceOrigin.PACK
+            )
+        )
+        assertTrue(
+            !com.xanyme.app.data.SourceOrigin.isOurs(
+                com.xanyme.app.data.SourceOrigin.REPO
+            )
+        )
+    }
 }

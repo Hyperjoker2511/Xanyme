@@ -60,6 +60,22 @@ object StreamWalkPolicy {
     const val BRIDGE_BACKGROUND_MS = 27_000L
     const val PLAYER_VIDEO_ATTEMPT_MS = 36_000L
     const val REMAINING_HOSTER_MS = 12_500L
+    // 1.22.45 nested budgets: post-processing (track
+    // recovery / strip / auto expansion) lives INSIDE
+    // the candidate budget — extraction leaves this
+    // reserve for it instead of stacking ~3.5s+3.5s+6s
+    // past the budget the walk promised.
+    const val POST_PROCESS_RESERVE_MS = 2_500L
+    // Quality drain total bound (was 12.5s x pending,
+    // unbounded, running on after the panel closed).
+    const val DRAIN_TOTAL_MS = 30_000L
+    const val DRAIN_MAX_HOSTERS = 6
+    // Whole-resolve deadline across sources (title
+    // match + videos per source used to stack with no
+    // total cap): manual / background.
+    const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
+    const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
+    const val TITLE_MATCH_MS = 20_000L
 
     /** Stated stream type of a server/video name, or ""
      *  when the name states none. Ordering + non-crossing
@@ -85,7 +101,18 @@ object StreamWalkPolicy {
         "tamil", "malayalam", "kannada", "bengali",
         "marathi", "punjabi", "urdu", "gujarati",
         "japanese", "korean", "chinese", "spanish",
-        "portuguese", "french", "german", "arabic"
+        "portuguese", "french", "german", "arabic",
+        // 1.22.45: quality / mirror / generic words are
+        // not a server family — FHD/HD/SD, Server 1/2 and
+        // mirror names split one road into many groups.
+        "fhd", "hd", "sd", "uhd", "4k", "2k", "mirror",
+        "mirrors", "backup", "alt", "alternate", "main",
+        "primary", "secondary", "cdn", "embed", "multi",
+        "all", "best", "fast", "vip", "premium", "free",
+        "link", "links", "host", "hoster", "online",
+        "eng", "hin", "jpn", "kor", "chi", "spa", "por",
+        "fra", "deu", "ara", "tel", "tam", "mal", "kan",
+        "ben", "mar", "pan", "urd", "guj"
     )
 
     /** Server-family tokens of a hoster name: what is
@@ -94,9 +121,13 @@ object StreamWalkPolicy {
         hosterName.lowercase()
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotBlank() }
+            // "server1" / "yameii2" / "mirror3": the
+            // trailing number is a copy index, not a
+            // different road.
+            .map { it.trimEnd { c -> c.isDigit() } }
+            .filter { it.isNotBlank() }
             .filter { it !in FAMILY_DROP }
             .filter { !Regex("""\d{3,4}p?""").matches(it) }
-            .filter { it !in setOf("360", "480", "720", "1080", "2160") }
             .joinToString("-")
 
     /** Host of a URL as grouping evidence, or "" when the
@@ -130,12 +161,46 @@ object StreamWalkPolicy {
                 }.orEmpty()
             }
         val family = serverFamily(hosterName)
+        val root = hostRoot(host)
         return when {
-            host.isNotBlank() && family.isNotBlank() ->
-                "$host|$family"
-            host.isNotBlank() -> host
+            root.isNotBlank() && family.isNotBlank() ->
+                "$root|$family"
+            // Generic name (family empty: "Server 1",
+            // "1080p", "FHD"): the site host alone used
+            // to group EVERY generic server, so one
+            // domain failure skipped a working sibling.
+            // Generic servers key by their own stated
+            // name — distinct names may try (one extra
+            // bounded attempt), identical names group.
+            root.isNotBlank() ->
+                "$root|generic:" + hosterName.lowercase()
+                    .split(Regex("[^a-z0-9]+"))
+                    .filter { it.isNotBlank() }
+                    .joinToString("-")
             family.isNotBlank() -> "src$sourceId|$family"
             else -> "src$sourceId|${hosterName.lowercase().trim()}"
+        }
+    }
+
+    /** Registrable-ish host root: cdn./embed./www.
+     *  subdomains of one site are one road, not many
+     *  groups. Last two labels (three for co.uk-style
+     *  second levels). Honest limit: two different
+     *  services under one root with one family name
+     *  still group — the sibling stays pending/manual. */
+    fun hostRoot(host: String): String {
+        if (host.isBlank()) return ""
+        val labels = host.split('.').filter { it.isNotBlank() }
+        if (labels.size <= 2) return host
+        val secondLevel = setOf(
+            "co", "com", "org", "net", "ac", "gov", "edu"
+        )
+        return if (labels[labels.size - 2] in secondLevel &&
+            labels.last().length == 2
+        ) {
+            labels.takeLast(3).joinToString(".")
+        } else {
+            labels.takeLast(2).joinToString(".")
         }
     }
 
@@ -160,25 +225,12 @@ object StreamWalkPolicy {
     ): FailureKind {
         val name = errorName.lowercase()
         val msg = message.lowercase()
-        // Item evidence first: a plain 404 on one quality
-        // must not poison its siblings.
-        if (httpCode == 404 || httpCode == 410) {
-            return FailureKind.ITEM
-        }
-        if (msg.contains("no videos") ||
-            msg.contains("no playable") ||
-            msg.contains("gave no servers") ||
-            msg.contains("resolvevideo returned nothing") ||
-            msg.contains("resolved to a blank") ||
-            msg.contains("could not resolve") ||
-            msg.contains("not found") ||
-            msg.contains("no stream")
-        ) {
-            return FailureKind.ITEM
-        }
-        // Domain evidence.
+        // Domain evidence FIRST (1.22.45): a challenge /
+        // 429 / timeout page whose body also says
+        // "not found" is a domain failure — item words
+        // inside it must not stack sibling tries.
         if (httpCode == 429 || httpCode == 403 ||
-            httpCode == 419 || httpCode == 503 ||
+            httpCode == 419 ||
             (httpCode != null && httpCode in 500..599)
         ) {
             return FailureKind.DOMAIN
@@ -196,6 +248,7 @@ object StreamWalkPolicy {
             msg.contains("took too long") ||
             msg.contains("rate-limit") ||
             msg.contains("rate limit") ||
+            msg.contains("too many requests") ||
             msg.contains("cloudflare") ||
             msg.contains("cf-mitigated") ||
             msg.contains("challenge") ||
@@ -206,6 +259,23 @@ object StreamWalkPolicy {
         ) {
             return FailureKind.DOMAIN
         }
+        // Item evidence: a plain 404 on one quality
+        // must not poison its siblings.
+        if (httpCode == 404 || httpCode == 410) {
+            return FailureKind.ITEM
+        }
+        if (msg.contains("no videos") ||
+            msg.contains("no playable") ||
+            msg.contains("gave no servers") ||
+            msg.contains("resolvevideo returned nothing") ||
+            msg.contains("resolved to a blank") ||
+            msg.contains("could not resolve") ||
+            msg.contains("not found") ||
+            msg.contains("no stream")
+        ) {
+            return FailureKind.ITEM
+        }
+        // Unknown: DOMAIN (fail-fast, documented above).
         return FailureKind.DOMAIN
     }
 
@@ -297,8 +367,114 @@ object StreamWalkPolicy {
 
     fun stageRateLimited(waitSeconds: Long?): String =
         if (waitSeconds != null && waitSeconds > 0) {
-            "Rate-limited — waiting about $waitSeconds seconds…"
+            "Rate-limited — the app is waiting about $waitSeconds seconds…"
         } else {
-            "Rate-limited — waiting before trying again…"
+            "Rate-limited — the app is waiting before trying again…"
         }
+
+    /** Sub side (hard/soft/generic sub) vs Dub side.
+     *  Crossing means sub<->dub, never hard<->soft. */
+    fun sideOf(type: String): String = when (type) {
+        "dub" -> "dub"
+        "hard", "soft" -> "sub"
+        else -> ""
+    }
+
+    /** Auto failover type gate (1.22.45): a source whose
+     *  videos ALL state the other side is skipped in
+     *  auto failover; unstated or same-side videos may
+     *  serve. A manual pick never consults this. */
+    fun failoverTypeAllowed(
+        preferredType: String?,
+        statedTypes: List<String>
+    ): Boolean {
+        val want = sideOf(preferredType.orEmpty())
+        if (want.isBlank()) return true
+        if (statedTypes.isEmpty()) return true
+        return statedTypes.any {
+            val side = sideOf(it)
+            side.isBlank() || side == want
+        }
+    }
+
+    enum class DrainDecision {
+        TRY, RETAIN_FAILED_DOMAIN, STOP_BUDGET, STOP_COUNT
+    }
+
+    /** Quality-drain gate: total time + count bound,
+     *  failed-domain siblings are RETAINED pending
+     *  (never popped permanently), same-side servers
+     *  drain before other-side ones (order applied by
+     *  the caller while the panel is open — Quality is
+     *  the viewer's manual pick surface, so other-side
+     *  rows still arrive there for a hand pick; no
+     *  auto road plays them). */
+    fun drainDecision(
+        domainKey: String,
+        failedDomains: Set<String>,
+        elapsedMs: Long,
+        extracted: Int
+    ): DrainDecision = when {
+        elapsedMs >= DRAIN_TOTAL_MS ->
+            DrainDecision.STOP_BUDGET
+        extracted >= DRAIN_MAX_HOSTERS ->
+            DrainDecision.STOP_COUNT
+        domainKey in failedDomains ->
+            DrainDecision.RETAIN_FAILED_DOMAIN
+        else -> DrainDecision.TRY
+    }
+
+    /** Late-result guard for abandoned blocking calls:
+     *  a result is accepted only while its generation
+     *  is still the live one. Timeout / panel close /
+     *  a newer attempt invalidates it, so a late answer
+     *  can never resurrect or double-play. */
+    class GenerationGuard {
+        private val live = java.util.concurrent.atomic
+            .AtomicLong(0L)
+        fun begin(): Long = live.incrementAndGet()
+        fun invalidate() { live.incrementAndGet() }
+        fun accept(generation: Long): Boolean =
+            generation != 0L && generation == live.get()
+    }
+
+    /** Breaker persistence shape (pure): one line per
+     *  source+road, "id|road|untilMs|strikes". Expired
+     *  lines decode to nothing. */
+    fun encodeBreaker(
+        sourceId: Long, road: String,
+        untilMs: Long, strikes: Int
+    ): String = "$sourceId|$road|$untilMs|$strikes"
+
+    fun decodeBreaker(
+        line: String, nowMs: Long
+    ): List<Any>? {
+        val parts = line.split('|')
+        if (parts.size != 4) return null
+        val id = parts[0].toLongOrNull() ?: return null
+        val until = parts[2].toLongOrNull() ?: return null
+        val strikes = parts[3].toIntOrNull() ?: return null
+        if (until <= nowMs && strikes <= 0) return null
+        return listOf(id, parts[1], until, strikes)
+    }
+
+    /** Honest rate-limit words: our wait is named as
+     *  ours; only a site-stated wait is the site's. */
+    fun rateLimitedWords(
+        waitSeconds: Long?,
+        statedBySite: Boolean
+    ): String = when {
+        waitSeconds != null && waitSeconds > 0 &&
+            statedBySite ->
+            "The site is rate-limiting the app " +
+                "(HTTP 429) — it asked to wait about " +
+                "$waitSeconds seconds"
+        waitSeconds != null && waitSeconds > 0 ->
+            "The site rate-limited the app (HTTP 429) " +
+                "— the app is waiting about " +
+                "$waitSeconds seconds before trying again"
+        else ->
+            "The site is rate-limiting the app " +
+                "(HTTP 429) — try again in a little while"
+    }
 }
