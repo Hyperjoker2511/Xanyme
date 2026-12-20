@@ -41,8 +41,41 @@ object SourceDomain {
     // base rides along so a base PATH is stripped
     // before the mirror path joins (Patch 4 reviewer:
     // host-only registry doubled the path).
-    private val rewrites =
-        ConcurrentHashMap<String, Pair<String, String>>()
+    // Live profiles + rewrites as ONE immutable
+    // snapshot swapped atomically (final review P2):
+    // reload() used clear()+putAll() on both maps, so
+    // a request landing mid-reload saw an EMPTY table,
+    // rewrote nothing, and called the removed old
+    // host as-is. Readers now see the whole old table
+    // or the whole new one, never the gap.
+    private data class LiveState(
+        val profiles: Map<Long, Profile>,
+        val rewrites: Map<String, Pair<String, String>>
+    )
+
+    @Volatile
+    private var live = LiveState(emptyMap(), emptyMap())
+    private val liveLock = Any()
+    private val profiles: Map<Long, Profile>
+        get() = live.profiles
+    private val rewrites: Map<String, Pair<String, String>>
+        get() = live.rewrites
+
+    private fun putLiveProfile(id: Long, profile: Profile) {
+        synchronized(liveLock) {
+            live = live.copy(
+                profiles = live.profiles + (id to profile)
+            )
+        }
+    }
+
+    private fun removeLiveProfile(id: Long) {
+        synchronized(liveLock) {
+            live = live.copy(
+                profiles = live.profiles - id
+            )
+        }
+    }
 
     /** Validate + normalize a typed mirror. Returns the
      *  canonical "https://host[:port][/path]" or null.
@@ -287,8 +320,7 @@ object SourceDomain {
     fun reload(context: Context) {
         appContext = context.applicationContext
         val all = prefs(context).all
-        profiles.clear()
-        profiles.putAll(profilesFromStored(all))
+        val nextProfiles = profilesFromStored(all)
         // host -> set of (original, main) claims
         val claims =
             HashMap<String, MutableSet<Pair<String, String>>>()
@@ -300,7 +332,7 @@ object SourceDomain {
                 mutableSetOf()
             }.add(original to m)
         }
-        for ((_, profile) in profiles) {
+        for ((_, profile) in nextProfiles) {
             claim(profile.declaredBase, profile.mainBase)
         }
         val next = HashMap<String, Pair<String, String>>()
@@ -314,8 +346,10 @@ object SourceDomain {
             next[host] = entry
             next["www.$host"] = entry
         }
-        rewrites.clear()
-        rewrites.putAll(next)
+        // One atomic swap of profiles+rewrites.
+        synchronized(liveLock) {
+            live = LiveState(nextProfiles, next)
+        }
     }
 
     /** Interceptor road: rewrite one request URL when its
@@ -324,9 +358,10 @@ object SourceDomain {
         // Signed/token URLs are never rewritten on ANY
         // road, /api/ included (reviewer fix).
         if (looksSigned(url)) return url
-        if (rewrites.isEmpty()) return url
+        val table = rewrites
+        if (table.isEmpty()) return url
         val host = hostOf(url) ?: return url
-        val (original, mirror) = rewrites[host] ?: return url
+        val (original, mirror) = table[host] ?: return url
         return rewriteUrl(url, original, mirror)
     }
 
@@ -458,8 +493,6 @@ object SourceDomain {
         )
     }
 
-    private val profiles =
-        ConcurrentHashMap<Long, Profile>()
     private val testProfiles =
         ConcurrentHashMap<Long, Profile>()
     @Volatile
@@ -474,7 +507,7 @@ object SourceDomain {
                 .getString("profile_$sourceId", null)
         )
         if (stored != null) {
-            profiles[sourceId] = stored
+            putLiveProfile(sourceId, stored)
             return stored
         }
         // Legacy one-mirror migration: it was main
@@ -485,7 +518,7 @@ object SourceDomain {
             Profile(
                 declaredBase = original,
                 mainBase = legacy, mode = Mode.MAIN
-            ).also { profiles[sourceId] = it }
+            ).also { putLiveProfile(sourceId, it) }
         } else {
             Profile(declaredBase = original)
         }
@@ -516,7 +549,7 @@ object SourceDomain {
             )
         }
         editor.apply()
-        profiles[sourceId] = profile
+        putLiveProfile(sourceId, profile)
         reload(context)
     }
 
@@ -525,7 +558,7 @@ object SourceDomain {
             .remove("profile_$sourceId")
             .remove("mirror_$sourceId")
             .remove("original_$sourceId").apply()
-        profiles.remove(sourceId)
+        removeLiveProfile(sourceId)
         reload(context)
     }
 
