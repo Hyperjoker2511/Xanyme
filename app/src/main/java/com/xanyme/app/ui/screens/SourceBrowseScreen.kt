@@ -700,9 +700,9 @@ fun SourceBrowseScreen(
                             // One plain line (row 329):
                             // long explanatory text
                             // reads as a problem.
-                            "Search above — this source " +
-                                "has no Popular or " +
-                                "Latest list."
+                            "Search above — AniList " +
+                                "posters/details, no " +
+                                "Popular/Latest list."
                         } else {
                             "This source returned " +
                                 "nothing here."
