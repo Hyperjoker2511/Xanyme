@@ -261,4 +261,73 @@ class NavLagGhostingTest {
         assertEquals(1, ran.get())
         SelfTestPacing.resetForTest()
     }
+
+    @Test
+    fun patch6BackgroundBatchNeverStrandsChecking() {
+        // P1: background batches must not pre-set
+        // Testing, and must not live in a screen scope
+        // whose cancellation strands queued rows in
+        // Checking… forever.
+        val sources = mainSource("ui/screens/SourcesScreen.kt")
+        assertFalse(sources.contains("runSelfTestsBounded"))
+        assertFalse(
+            sources.contains("set(it.id, SourceStatus.Testing)")
+        )
+        assertEquals(
+            3,
+            Regex("launchSelfTests\\([\\s\\S]{0,120}?manual = false")
+                .findAll(sources).count()
+        )
+        assertEquals(
+            1,
+            Regex("launchSelfTests\\([\\s\\S]{0,120}?manual = true")
+                .findAll(sources).count()
+        )
+
+        // The batch itself: app-scoped, manual pre-sets
+        // Testing + parallel, background sequential
+        // paced with no pre-set, cancellation resets an
+        // orphaned Testing.
+        val health = mainSource("data/SourceHealth.kt")
+        assertTrue(health.contains("SupervisorJob() + Dispatchers.IO"))
+        assertTrue(health.contains("fun launchSelfTests("))
+        assertTrue(health.contains("beginManualTesting(it.id)"))
+        assertTrue(health.contains("resetTestingIfOrphaned"))
+        val launch = health.substringAfter("fun launchSelfTests(")
+        val manualBranch = launch.substringAfter("if (manual) {")
+            .substringBefore("} else {")
+        assertTrue(manualBranch.contains("async {"))
+        val backgroundBranch = launch
+            .substringAfter("for (source in distinct)")
+        assertTrue(
+            backgroundBranch.contains("manual = false")
+        )
+        assertFalse(
+            backgroundBranch.contains("beginManualTesting")
+        )
+
+        // Manual Check all is parallel again, manual
+        // only: no 1-wide semaphore on that road.
+        val installed = mainSource(
+            "ui/screens/InstalledSourcesScreen.kt"
+        )
+        assertTrue(installed.contains("launchSelfTests("))
+        assertTrue(installed.contains("manual = true"))
+        assertFalse(installed.contains("Semaphore(1)"))
+
+        // Startup sweep: app-scoped background batch,
+        // no sweep timeout cancelling queued sources.
+        val main = source(
+            "src/main/java/com/xanyme/app/MainActivity.kt"
+        )
+        assertTrue(main.contains("launchSelfTests("))
+        assertFalse(main.contains("withTimeoutOrNull(90_000L)"))
+
+        // Scan: total deadline + cancellable (patch6 P2).
+        val pack = mainSource("data/SourcePackImport.kt")
+        assertTrue(pack.contains("suspend fun listTvCandidates("))
+        assertTrue(pack.contains("TV_SCAN_TOTAL_MS"))
+        assertTrue(pack.contains("shouldContinue"))
+        assertTrue(sources.contains("tvCandidatesJob?.cancel()"))
+    }
 }

@@ -34,14 +34,25 @@ package com.xanyme.app.data
  *    even if clearing it lags or misses a domain spelling.
  *    Only a clearance value CHANGED this session — freshly
  *    earned — counts, judged name by name.
- *  - A fresh clearance must then stay present on a loaded
- *    non-check page for [STABLE_MS] before the session may
- *    finish by itself. A check page reappearing (the
- *    verification loop) or the fresh clearance vanishing
- *    restarts that stability window. Its value ROTATING
- *    does not: rotation is the site re-issuing what was
- *    already earned, capture reads the current value, and
- *    clearing the earned window for it only re-waits.
+ *  - WHICH name must be fresh (patch6 reviewer P2): if
+ *    cf_clearance was present before the session OR is
+ *    present now, this is a Cloudflare gate and only a
+ *    FRESH cf_clearance counts — a fresh DDoS-Guard
+ *    cookie beside a still-stale cf_clearance must not
+ *    auto-pass into another catalog 403. Only when no
+ *    cf_clearance has ever been seen (a pure
+ *    DDoS-Guard-style gate) does any fresh clearance
+ *    name count.
+ *  - A fresh clearance must then stay present, with the
+ *    same value, on a loaded non-check page for
+ *    [STABLE_MS] before the session may finish by
+ *    itself. A check page reappearing (the verification
+ *    loop), the fresh clearance vanishing, or its value
+ *    ROTATING restarts that stability clock (patch6:
+ *    a value seen for an instant has not held). A site
+ *    that keeps rotating on a settled page still passes
+ *    after [CONFIRMING_CAP_MS] of continuous confirming,
+ *    so rotation can delay the pass, never deny it.
  *  - No clearance ever appears (a gate with no known
  *    cookie, or a site that never challenges the WebView):
  *    the gate never auto-passes. After [TIMEOUT_MS] it
@@ -66,8 +77,10 @@ class UnlockGate(
 
     enum class DoneDecision { WARN, FINISH, FINISH_ANYWAY }
 
-    private var stableNames: Set<String> = emptySet()
+    private var stableFingerprints: Map<String, Set<Int>> =
+        emptyMap()
     private var stableSinceMs: Long? = null
+    private var confirmingSinceMs: Long? = null
     private var passed = false
     private var warned = false
 
@@ -99,34 +112,53 @@ class UnlockGate(
     ): Phase {
         if (passed) return Phase.PASSED
         if (elapsedMs >= TIMEOUT_MS) timedOut = true
-        val freshNames = clearanceFingerprints.entries
-            .filter { (name, values) ->
-                values.any { it !in staleFingerprints[name].orEmpty() }
+        // Fresh values per name (stale twins beside a
+        // fresh value do not count, and their coming or
+        // going is not a rotation).
+        val freshFingerprints = clearanceFingerprints
+            .mapValues { (name, values) ->
+                values - staleFingerprints[name].orEmpty()
             }
-            .map { it.key }
-            .toSet()
-        if (freshNames.isNotEmpty() && !challengePage && pageLoaded) {
-            // Rotation keeps the earned window: as long as
-            // a name that was fresh stays fresh (whatever
-            // value it now carries), the window that name
-            // started keeps running.
+            .filterValues { it.isNotEmpty() }
+        // Cloudflare gate? cf_clearance seen stale or
+        // current means only a fresh cf_clearance counts.
+        val cfSeen = CF_CLEARANCE in staleFingerprints ||
+            CF_CLEARANCE in clearanceFingerprints
+        val eligible = if (cfSeen) {
+            CF_CLEARANCE in freshFingerprints
+        } else {
+            freshFingerprints.isNotEmpty()
+        }
+        if (eligible && !challengePage && pageLoaded) {
+            if (confirmingSinceMs == null) {
+                confirmingSinceMs = elapsedMs
+            }
+            // Rotation restarts the stability clock: the
+            // fresh fingerprint set must hold unchanged.
             if (stableSinceMs == null ||
-                freshNames.intersect(stableNames).isEmpty()
+                freshFingerprints != stableFingerprints
             ) {
                 stableSinceMs = elapsedMs
+                stableFingerprints = freshFingerprints
             }
-            stableNames = freshNames
             confirming = true
-            if (elapsedMs - (stableSinceMs ?: elapsedMs) >= STABLE_MS) {
+            val stableFor = elapsedMs - (stableSinceMs ?: elapsedMs)
+            val confirmingFor =
+                elapsedMs - (confirmingSinceMs ?: elapsedMs)
+            if (stableFor >= STABLE_MS ||
+                confirmingFor >= CONFIRMING_CAP_MS
+            ) {
                 passed = true
                 return Phase.PASSED
             }
         } else {
             // Check page back (verification loop), fresh
-            // clearance gone or stale-only, or page still
-            // loading: whatever looked settled is not settled.
-            stableNames = emptySet()
+            // clearance gone, stale-only, the wrong name
+            // fresh on a Cloudflare gate, or page still
+            // loading: whatever looked settled is not.
+            stableFingerprints = emptyMap()
             stableSinceMs = null
+            confirmingSinceMs = null
             confirming = false
         }
         return if (timedOut) Phase.TIMED_OUT else Phase.VERIFYING
@@ -147,8 +179,9 @@ class UnlockGate(
      *  or the stale set. */
     fun resetStability() {
         if (passed) return
-        stableNames = emptySet()
+        stableFingerprints = emptyMap()
         stableSinceMs = null
+        confirmingSinceMs = null
         confirming = false
     }
 
@@ -156,6 +189,14 @@ class UnlockGate(
         /** Fresh clearance must hold this long on a loaded
          *  non-check page before auto-finish. */
         const val STABLE_MS = 5_000L
+
+        /** Continuous confirming cap: fresh clearance on
+         *  a loaded non-check page for this long passes
+         *  even if its value kept rotating and the
+         *  stability clock kept restarting. */
+        const val CONFIRMING_CAP_MS = 20_000L
+
+        private const val CF_CLEARANCE = "cf_clearance"
 
         /** Bounded generous wait for a looping check
          *  (owner's browser loop ran ~40 s): past this the

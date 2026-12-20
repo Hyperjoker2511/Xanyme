@@ -91,9 +91,6 @@ import com.xanyme.app.ui.theme.SurfaceDark
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -708,38 +705,15 @@ private fun SourcesScreenBody(
     }
     val updatePkgs = installed.mapNotNull { row -> updateRepoFor(row)?.let { row.pkg } }.toSet()
 
-    // Bounded self-tests (reviewer P1): a pack install
-    // lands up to 8 sources; checking them all at once
-    // (each a four-leg network probe) bursts strict
-    // sources and the 2 GB box. Row 307: 1 at a time on
-    // phone AND TV (2-wide phone probes fought navigation
-    // right after install), and a background batch first
-    // notes the install so pacing gives the viewer a
-    // quiet window; manual taps stay unpaced.
-    suspend fun runSelfTestsBounded(
-        sources: List<eu.kanade.tachiyomi.animesource.AnimeCatalogueSource>,
-        manual: Boolean = false
-    ) {
-        if (sources.isEmpty()) return
-        if (!manual) {
-            com.xanyme.app.data.SelfTestPacing.noteInstall()
-        }
-        val gate = kotlinx.coroutines.sync.Semaphore(1)
-        coroutineScope {
-            sources.map { src ->
-                async(Dispatchers.IO) {
-                    gate.acquire()
-                    try {
-                        runCatching {
-                            SourceHealth.selfTest(src, db, manual)
-                        }
-                    } finally {
-                        gate.release()
-                    }
-                }
-            }.awaitAll()
-        }
-    }
+    // Self-test batches are launched through
+    // SourceHealth.launchSelfTests (patch6 reviewer P1):
+    // app-scoped, so leaving this screen cannot cancel a
+    // queued batch and strand Checking…; background
+    // batches never pre-set Testing (a paced/queued
+    // source keeps its last verdict until its probe
+    // actually starts) and run 1-wide paced (row 307);
+    // a manual tap pre-sets Testing at once and runs
+    // parallel, unpaced.
 
     // Heal stranded extensions (next-patch fix, 1.4.0 box
     // proof): an extension installed while the record was
@@ -1031,14 +1005,14 @@ private fun SourcesScreenBody(
                     // record above is already the new version,
                     // so the row stops saying Updating… now
                     // (finally below) and the four-leg check
-                    // runs behind it — Testing… on the row,
-                    // verdict when it lands. Same selfTest API.
-                    loaded.forEach {
-                        SourceHealth.set(it.id, SourceStatus.Testing)
-                    }
-                    scope.launch {
-                        runSelfTestsBounded(loaded)
-                    }
+                    // runs behind it, app-scoped (patch6):
+                    // no Testing pre-set — the row keeps its
+                    // last verdict until the paced probe
+                    // actually starts, then Testing… ->
+                    // verdict when it lands.
+                    SourceHealth.launchSelfTests(
+                        loaded, db, manual = false
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1249,6 +1223,9 @@ private fun SourcesScreenBody(
     var needsStorageAccess by remember { mutableStateOf(false) }
     var storageFocusEpoch by remember { mutableStateOf(0) }
     var tvCandidatesGeneration by remember { mutableStateOf(0) }
+    var tvCandidatesJob by remember {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
     val removePackGate = remember { FocusGate() }
     var removePackArmedPressDownTime by remember {
         mutableStateOf(-1L)
@@ -1259,6 +1236,9 @@ private fun SourcesScreenBody(
     var addFilesArmedPressDownTime by remember { mutableStateOf(-1L) }
     fun closeImport() {
         importGeneration++
+        tvCandidatesGeneration++
+        tvCandidatesJob?.cancel()
+        tvCandidatesJob = null
         importJob?.cancel()
         importJob = null
         importStopRequested = false
@@ -1366,7 +1346,11 @@ private fun SourcesScreenBody(
             !com.xanyme.app.data.SourcePackImport
                 .hasAllFilesAccess()
         val generation = ++tvCandidatesGeneration
-        scope.launch {
+        // Patch6: a fresher rescan cancels the older
+        // scan outright (the generation guard below
+        // still stops a late finisher overwriting).
+        tvCandidatesJob?.cancel()
+        tvCandidatesJob = scope.launch {
             val found = withContext(Dispatchers.IO) {
                 com.xanyme.app.data.SourcePackImport
                     .listTvCandidates(context)
@@ -1520,16 +1504,14 @@ private fun SourcesScreenBody(
                     db.source().all().first()
                 )
                 // Background check behind the result, same
-                // road as a repo install: Testing… on the
-                // row, verdict when it lands.
+                // road as a repo install, app-scoped
+                // (patch6): no Testing pre-set, verdict
+                // when the paced probe lands.
                 val loaded = results.flatMap { it.loaded }
-                loaded.forEach {
-                    SourceHealth.set(it.id, SourceStatus.Testing)
-                }
                 if (loaded.isNotEmpty()) {
-                    scope.launch {
-                        runSelfTestsBounded(loaded)
-                    }
+                    SourceHealth.launchSelfTests(
+                        loaded, db, manual = false
+                    )
                 }
                 importPhase = ImportPhase.Result
             } catch (e: CancellationException) {
@@ -2763,14 +2745,15 @@ private fun SourcesScreenBody(
                             listOfNotNull(loadedSource)
                         }
                         if (toTest.isNotEmpty()) {
-                            scope.launch {
-                                // Bounded (reviewer P1),
-                                // manual: the viewer's own
-                                // tap, never gated.
-                                runSelfTestsBounded(
-                                    toTest, manual = true
-                                )
-                            }
+                            // Manual: the viewer's own tap,
+                            // never gated — Testing… at once
+                            // on every section, checks in
+                            // parallel, app-scoped so leaving
+                            // the screen strands nothing
+                            // (patch6).
+                            SourceHealth.launchSelfTests(
+                                toTest, db, manual = true
+                            )
                         }
                     },
                     onUnlock = loadedSource
@@ -3080,8 +3063,9 @@ private fun SourcesScreenBody(
                                         // FIRST and the Installing…
                                         // state clears at once; the
                                         // check then runs behind
-                                        // the installed row as
-                                        // Testing… -> verdict. The
+                                        // the installed row (patch6:
+                                        // Testing… only once its
+                                        // paced probe starts). The
                                         // record is written whether
                                         // or not the check passes
                                         // (1.4.0 box proof: a failed
@@ -3169,22 +3153,19 @@ private fun SourcesScreenBody(
                                                         .claim(1_000L)
                                             }
                                         }
-                                        // Background check: Testing…
-                                        // on the installed row at
-                                        // once, verdict when it
-                                        // lands. Same selfTest API;
-                                        // a failure shows on that
+                                        // Background check,
+                                        // app-scoped (patch6): no
+                                        // Testing pre-set — the
+                                        // row keeps its last
+                                        // verdict until the paced
+                                        // probe actually starts,
+                                        // then Testing… -> verdict.
+                                        // A failure shows on that
                                         // row, never as a stale
                                         // install error here.
-                                        loaded.forEach {
-                                            SourceHealth.set(
-                                                it.id,
-                                                SourceStatus.Testing
-                                            )
-                                        }
-                                        scope.launch {
-                                            runSelfTestsBounded(loaded)
-                                        }
+                                        SourceHealth.launchSelfTests(
+                                            loaded, db, manual = false
+                                        )
                                     }
                                 } catch (e: CancellationException) {
                                     throw e

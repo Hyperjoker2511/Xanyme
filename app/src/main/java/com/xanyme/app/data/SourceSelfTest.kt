@@ -121,6 +121,14 @@ object SourceSelfTest {
     private fun isCurrentRun(sourceId: Long, generation: Long): Boolean =
         runGenerations[sourceId] == generation
 
+    /** True while a probe for [sourceId] is actually in
+     *  flight in [checkScope] (patch6): a Testing status
+     *  with no probe behind it is an orphan a cancelled
+     *  batch left behind and may be reset; a Testing a
+     *  live probe owns ends with that probe's verdict. */
+    internal fun isRunning(sourceId: Long): Boolean =
+        inFlight[sourceId]?.isActive == true
+
     /** Test-visible read of one source's current failure streak. */
     internal fun consecutiveFailureCount(sourceId: Long): Int =
         consecutiveFailures[sourceId] ?: 0
@@ -234,9 +242,13 @@ object SourceSelfTest {
     ): SourceTestResult {
         val generation = generationCounter.incrementAndGet()
         runGenerations[source.id] = generation
-        val previous = SourceHealth.statusOf(source.id)
-            .takeUnless { it is SourceStatus.Testing }
-            ?: SourceStatus.Unknown
+        // A manual batch pre-sets Testing for instant
+        // feedback (patch6); the verdict underneath it
+        // is remembered by SourceHealth, so the grace /
+        // cancel restore below returns to THAT, never to
+        // a mistaken Unknown.
+        val previous =
+            SourceHealth.previousBeforeTesting(source.id)
         // 1.18.4: the failure streak used to live only in
         // memory, so a source that fails once per launch NEVER
         // reached Failed — every cold start looped

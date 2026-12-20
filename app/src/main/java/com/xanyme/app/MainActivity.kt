@@ -39,9 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -607,21 +604,21 @@ class MainActivity : ComponentActivity() {
                     .firstOrNull() ?: emptyList()
                 com.xanyme.app.data.LoadedExtensions.applyEnabledStates(rows)
             }
-            // Round 1: the startup checks run IN PARALLEL, one
-            // coroutine per source — sequentially, one slow or
-            // hanging source held every later source in
-            // "Checking…" behind it (and the whole sweep could
-            // run for minutes). Each check also carries its own
-            // hard timeout inside SourceSelfTest, so the sweep
-            // always ends and every source lands on an honest
-            // result of its own.
+            // Startup checks are BACKGROUND (row 307 +
+            // patch6): 1-wide, paced behind navigation
+            // idle, app-scoped, and never pre-set to
+            // Testing — a queued source keeps its stored
+            // verdict words until its probe actually
+            // starts, so no row sits in "Checking…"
+            // behind a slow source, and no sweep timeout
+            // can strand one there. Each check carries
+            // its own hard timeout inside SourceSelfTest.
             // 1.18.4: don't re-test sources whose stored
             // verdict is fresh (< 6 h) on every cold start —
             // the full sweep every launch was the visible
             // "testing non stop" and burst strict sources
             // into rate limiting. Manual "Test again" /
             // "Check all" / install still force a check.
-            // The sweep as a whole is also bounded.
             val freshCutoff = System.currentTimeMillis() - 6 * 60 * 60_000L
             val toTest = com.xanyme.app.data.LoadedExtensions.enabled()
                 .filter { source ->
@@ -649,21 +646,14 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             }
-            kotlinx.coroutines.withTimeoutOrNull(90_000L) {
-                // Row 307: 1-wide on phone too (the central
-                // SelfTestPacing gate also serialises across
-                // callers); 2-wide probes fought navigation.
-                val gate = kotlinx.coroutines.sync.Semaphore(1)
-                coroutineScope {
-                    toTest.map { source ->
-                        async {
-                            gate.acquire()
-                            try { runCatching { com.xanyme.app.data.SourceHealth.selfTest(source, db) } }
-                            finally { gate.release() }
-                        }
-                    }.awaitAll()
-                }
-            }
+            // App-scoped background batch (patch6): the
+            // startup coroutine does not hold the sweep,
+            // and nothing here can be cancelled out from
+            // under a queued source.
+            com.xanyme.app.data.SourceHealth.launchSelfTests(
+                toTest, db, manual = false,
+                installQuiet = false
+            )
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 runCatching { com.xanyme.app.data.Diagnostics.record(db, "startup", "startup", "Loading sources at startup", "Sources could not load at startup", t.toString()) }

@@ -10,7 +10,9 @@ import com.google.gson.JsonParser
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -388,7 +390,12 @@ fun scanApkFiles(
     roots: List<ApkScanRoot>,
     maxDirs: Int = 6_000,
     maxFound: Int = 400,
-    deadlineMs: Long = System.currentTimeMillis() + 9_000L
+    deadlineMs: Long = System.currentTimeMillis() + 9_000L,
+    // Patch6: the caller can cancel the walk (sheet
+    // closed / a fresher rescan started). Checked
+    // between folders — one blocking listFiles() on a
+    // slow USB stick still finishes that one folder.
+    shouldContinue: () -> Boolean = { true }
 ): List<SourcePackImport.ImportFileCandidate> {
     val found = mutableListOf<SourcePackImport.ImportFileCandidate>()
     val visited = mutableSetOf<String>()
@@ -397,6 +404,7 @@ fun scanApkFiles(
     for (root in roots) queue.addLast(Triple(root.dir, root, 0))
     var dirsListed = 0
     while (queue.isNotEmpty()) {
+        if (!shouldContinue()) break
         if (dirsListed >= maxDirs || found.size >= maxFound) break
         if (System.currentTimeMillis() > deadlineMs) break
         val (dir, root, depth) = queue.removeFirst()
@@ -1448,16 +1456,42 @@ object SourcePackImport {
      * USB/storage volume the box exposes. Deduplicated.
      * An empty list is honest: the sheet then offers the
      * all-files settings road and the system picker.
+     *
+     * Patch6: ONE total deadline covers MediaStore AND
+     * the file walk together (the walk's 9 s used to
+     * start only after unbounded MediaStore queries),
+     * and the scan is cancellable — closing the sheet
+     * or starting a fresher rescan stops it between
+     * collections/folders/rows instead of leaving a
+     * zombie walk competing with the new one. A single
+     * blocking query/listFiles still finishes that one
+     * call; nothing here can interrupt inside it.
      */
-    fun listTvCandidates(context: Context): List<ImportFileCandidate> {
+    suspend fun listTvCandidates(
+        context: Context
+    ): List<ImportFileCandidate> {
+        val deadlineMs = System.currentTimeMillis() +
+            TV_SCAN_TOTAL_MS
+        val job = currentCoroutineContext()[Job]
         val found = mutableListOf<ImportFileCandidate>()
-        found += mediaStoreCandidates(context)
-        found += scanApkFiles(scanRoots(context))
+        found += mediaStoreCandidates(context, deadlineMs)
+        currentCoroutineContext().ensureActive()
+        if (System.currentTimeMillis() <= deadlineMs) {
+            found += scanApkFiles(
+                scanRoots(context),
+                deadlineMs = deadlineMs,
+                shouldContinue = { job?.isActive != false }
+            )
+        }
         return dedupeAndSortApkCandidates(found)
     }
 
-    private fun mediaStoreCandidates(
-        context: Context
+    /** Total TV scan budget, MediaStore + walk. */
+    private const val TV_SCAN_TOTAL_MS = 12_000L
+
+    private suspend fun mediaStoreCandidates(
+        context: Context,
+        deadlineMs: Long
     ): List<ImportFileCandidate> {
         val out = mutableListOf<ImportFileCandidate>()
         // (collection, fallback place) per volume: the
@@ -1498,7 +1532,14 @@ object SourcePackImport {
                     "Storage"
             }
         }
+        val job = currentCoroutineContext()[Job]
         for ((collection, fallbackPlace) in collections) {
+            // Total-deadline + cancellation gate between
+            // collections (patch6); ensureActive sits
+            // OUTSIDE runCatching so cancellation is
+            // never swallowed as a query failure.
+            currentCoroutineContext().ensureActive()
+            if (System.currentTimeMillis() > deadlineMs) break
             runCatching {
                 val projection = mutableListOf(
                     MediaStore.MediaColumns._ID,
@@ -1545,6 +1586,14 @@ object SourcePackImport {
                     }
                     var rows = 0
                     while (c.moveToNext() && rows < 200) {
+                        // Deadline/cancel inside a long
+                        // cursor too (patch6).
+                        if (job?.isActive == false ||
+                            System.currentTimeMillis() >
+                            deadlineMs
+                        ) {
+                            break
+                        }
                         rows++
                         val name = c.getString(nameAt) ?: continue
                         if (!isApkFileName(name)) continue

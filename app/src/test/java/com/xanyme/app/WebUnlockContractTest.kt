@@ -157,7 +157,8 @@ class WebUnlockContractTest {
             )
         }
         assertFalse(gate.confirming)
-        // A genuinely new value for either name is fresh.
+        // A genuinely new cf value is fresh (patch6:
+        // on a Cloudflare gate only cf counts).
         gate.observe(40_000, cf(999), challengePage = false, pageLoaded = true)
         assertTrue(gate.confirming)
         assertEquals(
@@ -239,16 +240,36 @@ class WebUnlockContractTest {
     }
 
     @Test
-    fun clearanceRotationKeepsEarnedWindowLossRestarts() {
-        // Patch5 reviewer: value rotation is the site
-        // re-issuing what was earned — it must not clear
-        // the earned stability window. Loss still does.
+    fun clearanceRotationRestartsClockCapStillPasses() {
+        // Patch6 reviewer P2: a rotated value has not
+        // HELD yet — rotation restarts the stability
+        // clock (the old keep-the-window rule passed on
+        // a value seen for an instant). Continuous
+        // confirming still passes at the cap, so a site
+        // that keeps rotating cannot deny the pass.
         val gate = UnlockGate()
         gate.observe(0, cf(222), challengePage = false, pageLoaded = true)
         gate.observe(4_000, cf(333), challengePage = false, pageLoaded = true)
         assertEquals(
-            UnlockGate.Phase.PASSED,
+            UnlockGate.Phase.VERIFYING,
             gate.observe(5_000, cf(333), challengePage = false, pageLoaded = true)
+        )
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(9_000, cf(333), challengePage = false, pageLoaded = true)
+        )
+
+        val rotating = UnlockGate()
+        var value = 100
+        for (t in 0L..16_000L step 4_000L) {
+            assertEquals(
+                UnlockGate.Phase.VERIFYING,
+                rotating.observe(t, cf(value++), challengePage = false, pageLoaded = true)
+            )
+        }
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            rotating.observe(20_000, cf(value), challengePage = false, pageLoaded = true)
         )
 
         val lost = UnlockGate()
@@ -263,6 +284,122 @@ class WebUnlockContractTest {
             UnlockGate.Phase.PASSED,
             lost.observe(15_000, cf(222), challengePage = false, pageLoaded = true)
         )
+    }
+
+    @Test
+    fun cloudflareGateRequiresFreshCfClearance() {
+        // Patch6 reviewer P2: cf_clearance was there
+        // before the session, so this is a Cloudflare
+        // gate — a fresh DDoS-Guard cookie beside the
+        // still-stale (or absent) cf must never pass.
+        val stale = mapOf(
+            "cf_clearance" to setOf(111),
+            "__ddg1_" to setOf(222)
+        )
+        val gate = UnlockGate(staleFingerprints = stale)
+        val ddgFreshCfStale = mapOf(
+            "cf_clearance" to setOf(111),
+            "__ddg1_" to setOf(999)
+        )
+        for (t in 0L..30_000L step 5_000L) {
+            assertEquals(
+                UnlockGate.Phase.VERIFYING,
+                gate.observe(t, ddgFreshCfStale, challengePage = false, pageLoaded = true)
+            )
+        }
+        assertFalse(gate.confirming)
+        // cf absent now but stale before: still required.
+        val absent = UnlockGate(staleFingerprints = stale)
+        assertEquals(
+            UnlockGate.Phase.VERIFYING,
+            absent.observe(
+                10_000, mapOf("__ddg1_" to setOf(999)),
+                challengePage = false, pageLoaded = true
+            )
+        )
+        assertFalse(absent.confirming)
+        // Fresh cf beside the fresh ddg passes normally.
+        gate.observe(
+            40_000,
+            mapOf(
+                "cf_clearance" to setOf(777),
+                "__ddg1_" to setOf(999)
+            ),
+            challengePage = false, pageLoaded = true
+        )
+        assertTrue(gate.confirming)
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(
+                45_000,
+                mapOf(
+                    "cf_clearance" to setOf(777),
+                    "__ddg1_" to setOf(999)
+                ),
+                challengePage = false, pageLoaded = true
+            )
+        )
+    }
+
+    @Test
+    fun pureDdgGatePassesOnAnyFreshName() {
+        // No cf_clearance ever seen: any fresh clearance
+        // name is the gate's own pass cookie.
+        val gate = UnlockGate(
+            staleFingerprints = mapOf("__ddg1_" to setOf(222))
+        )
+        gate.observe(
+            0, mapOf("__ddg1_" to setOf(999)),
+            challengePage = false, pageLoaded = true
+        )
+        assertTrue(gate.confirming)
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(
+                5_000, mapOf("__ddg1_" to setOf(999)),
+                challengePage = false, pageLoaded = true
+            )
+        )
+    }
+
+    @Test
+    fun cookieCaptureCountDedupesAcrossSpellings() {
+        // Patch6 reviewer P2: the same Domain cookie
+        // answers on www and bare probes — counted and
+        // imported once; a changed value re-imports
+        // without inflating the count; a different
+        // domain is a different cookie.
+        val seen = mutableMapOf<String, String>()
+        val (first, firstNew) = SourceWebUnlock
+            .freshCookiePairs(
+                "example.com",
+                "cf_clearance=abc; session=x",
+                seen
+            )
+        assertEquals(2, first.size)
+        assertEquals(2, firstNew)
+        val (twin, twinNew) = SourceWebUnlock
+            .freshCookiePairs(
+                "example.com",
+                "session=x; cf_clearance=abc",
+                seen
+            )
+        assertTrue(twin.isEmpty())
+        assertEquals(0, twinNew)
+        val (rotated, rotatedNew) = SourceWebUnlock
+            .freshCookiePairs(
+                "example.com", "cf_clearance=def", seen
+            )
+        assertEquals(
+            listOf("cf_clearance" to "def"), rotated
+        )
+        assertEquals(0, rotatedNew)
+        val (other, otherNew) = SourceWebUnlock
+            .freshCookiePairs(
+                "api.example.com", "session=x", seen
+            )
+        assertEquals(1, other.size)
+        assertEquals(1, otherNew)
     }
 
     @Test

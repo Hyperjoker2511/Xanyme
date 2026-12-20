@@ -413,6 +413,49 @@ object SourceWebUnlock {
     }
 
     /**
+     * Cookie-count dedupe (patch6 reviewer P2): capture
+     * probes every visited URL plus its www/bare twin,
+     * and a Domain cookie answers on both spellings —
+     * importing and counting it per probe inflated
+     * "Saved N cookies" and rewrote the same jar entry.
+     * Given the identities already captured this capture
+     * ([seen]: import-domain|name -> value), returns the
+     * pairs still worth importing for [domain] (new
+     * identities, plus a changed value under a known
+     * identity) and how many of them are NEW identities
+     * — the honest addition to the saved count. [seen]
+     * is updated in place.
+     */
+    internal fun freshCookiePairs(
+        domain: String,
+        header: String?,
+        seen: MutableMap<String, String>
+    ): Pair<List<Pair<String, String>>, Int> {
+        if (header.isNullOrBlank()) return emptyList<Pair<String, String>>() to 0
+        val pairs = mutableListOf<Pair<String, String>>()
+        var newIdentities = 0
+        for (part in header.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (name.isEmpty() ||
+                name.any { it.isWhitespace() }
+            ) {
+                continue
+            }
+            val identity = domain.lowercase() + "|" +
+                name.lowercase()
+            val previous = seen[identity]
+            if (previous == value) continue
+            if (previous == null) newIdentities++
+            seen[identity] = value
+            pairs += name to value
+        }
+        return pairs to newIdentities
+    }
+
+    /**
      * Capture the WebView's cookies for every URL in [urls]
      * (plus each one's www/bare twin) into the shared
      * extension cookie jar. Returns the total stored.
@@ -428,6 +471,9 @@ object SourceWebUnlock {
         val manager = runCatching { CookieManager.getInstance() }
             .getOrNull() ?: return 0
         var stored = 0
+        // One count per real cookie identity across every
+        // probe spelling (patch6 dedupe, above).
+        val seenCookies = mutableMapOf<String, String>()
         val probes = LinkedHashSet<String>()
         for (url in urls) {
             probes += url
@@ -453,7 +499,23 @@ object SourceWebUnlock {
                     .joinToString("; ")
                     .ifBlank { null }
             }
-            stored += jar.importCookieHeader(parsed, header)
+            val (pairs, newIdentities) = freshCookiePairs(
+                eu.kanade.tachiyomi.network.AndroidCookieJar
+                    .importDomainFor(parsed.host),
+                header,
+                seenCookies
+            )
+            if (pairs.isNotEmpty()) {
+                val imported = jar.importCookieHeader(
+                    parsed,
+                    pairs.joinToString("; ") {
+                        "${it.first}=${it.second}"
+                    }
+                )
+                // Changed-value re-imports refresh the jar
+                // entry but are not new cookies saved.
+                stored += minOf(imported, newIdentities)
+            }
         }
         runCatching { manager.flush() }
         return stored

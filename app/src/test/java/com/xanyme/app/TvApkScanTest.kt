@@ -120,6 +120,14 @@ class TvApkScanTest {
                 deadlineMs = System.currentTimeMillis() - 1
             )
             assertTrue(expired.isEmpty())
+            // Patch6: a cancelled scan stops the walk
+            // (sheet closed / fresher rescan) instead of
+            // finishing every folder.
+            val cancelled = scanApkFiles(
+                listOf(ApkScanRoot(root, "Storage", 6)),
+                shouldContinue = { false }
+            )
+            assertTrue(cancelled.isEmpty())
         } finally {
             root.deleteRecursively()
         }

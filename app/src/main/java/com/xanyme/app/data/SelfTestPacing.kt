@@ -36,11 +36,11 @@ import kotlinx.coroutines.sync.Mutex
  *    sources / settings) are where checks belong and never
  *    pause them.
  *
- * The wait is cancellable (a timed-out startup sweep simply
- * leaves the source for the next launch; nothing is left in
- * "Testing" by pacing itself — that state is set by the
- * probe when it actually starts, or by the install caller
- * whose launch is not timed out).
+ * The wait is cancellable; nothing is left in "Testing"
+ * by pacing itself — that state is set by the probe when
+ * it actually starts, and background callers never
+ * pre-set it (patch6: a pre-set queued row stranded in
+ * Checking… when its screen scope was cancelled).
  */
 object SelfTestPacing {
 

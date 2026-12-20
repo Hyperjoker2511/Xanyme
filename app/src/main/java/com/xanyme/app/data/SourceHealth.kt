@@ -1,7 +1,16 @@
 package com.xanyme.app.data
 
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -102,6 +111,7 @@ object SourceHealth {
     /** Forget one source's status entirely (used on uninstall, so
      *  nothing keeps reporting the state of a removed source). */
     fun remove(sourceId: Long) {
+        testingPrevious.remove(sourceId)
         _statuses.update { it - sourceId }
         _streamStatuses.update { it - sourceId }
         persistStream()
@@ -251,6 +261,53 @@ object SourceHealth {
         }
     }
 
+    // Patch6 reviewer P1: what a source said before a
+    // MANUAL batch pre-set Testing for instant feedback,
+    // so a cancelled check (or a first-failure grace
+    // restore inside SourceSelfTest) returns to that
+    // verdict instead of Unknown. Background batches
+    // never pre-set Testing at all (below).
+    private val testingPrevious =
+        java.util.concurrent.ConcurrentHashMap<Long, SourceStatus>()
+
+    /** Manual tap feedback: Testing NOW, remembering the
+     *  verdict underneath it. Only for the viewer's own
+     *  tap — a background queue must never claim a check
+     *  is running while it is still paced/queued. */
+    fun beginManualTesting(sourceId: Long) {
+        val current = statusOf(sourceId)
+        if (current !is SourceStatus.Testing) {
+            testingPrevious[sourceId] = current
+            set(sourceId, SourceStatus.Testing)
+        }
+    }
+
+    /** The verdict under a Testing state, consumed once:
+     *  SourceSelfTest's grace/cancel restore reads this
+     *  instead of mistaking a manual pre-set for Unknown. */
+    internal fun previousBeforeTesting(
+        sourceId: Long
+    ): SourceStatus =
+        testingPrevious.remove(sourceId)
+            ?: statusOf(sourceId)
+                .takeUnless { it is SourceStatus.Testing }
+            ?: SourceStatus.Unknown
+
+    /** Cancellation must never strand Checking… (patch6
+     *  reviewer P1): if Testing is showing but no probe
+     *  actually owns it (the batch was cancelled while
+     *  queued/paced, before SourceSelfTest started),
+     *  restore the verdict underneath. A probe still
+     *  running in SourceSelfTest's own scope keeps its
+     *  Testing — it will publish its verdict itself. */
+    internal fun resetTestingIfOrphaned(sourceId: Long) {
+        if (statusOf(sourceId) is SourceStatus.Testing &&
+            !SourceSelfTest.isRunning(sourceId)
+        ) {
+            set(sourceId, previousBeforeTesting(sourceId))
+        }
+    }
+
     suspend fun selfTest(
         source: AnimeCatalogueSource,
         db: AppDatabase? = null,
@@ -261,13 +318,101 @@ object SourceHealth {
         // idle, run 1-wide on phone and TV, and never
         // start while a drill-in or the player is in
         // front. A manual tap runs at once, unpaced.
-        if (manual) {
-            SourceSelfTest.run(source, db, manual = true)
-        } else {
-            SelfTestPacing.runBackground {
-                SourceSelfTest.run(source, db, manual = false)
+        try {
+            if (manual) {
+                SourceSelfTest.run(source, db, manual = true)
+            } else {
+                SelfTestPacing.runBackground {
+                    SourceSelfTest.run(source, db, manual = false)
+                }
             }
+        } catch (e: CancellationException) {
+            // Cancelled while paced/queued (or while
+            // awaiting a probe that lives on in its own
+            // scope): never leave Checking… stranded.
+            resetTestingIfOrphaned(source.id)
+            throw e
         }
         return statusOf(source.id)
+    }
+
+    // Patch6 reviewer P1: batches live in an APP scope,
+    // never a screen's rememberCoroutineScope. Leaving
+    // Sources (or the sheet closing) used to cancel the
+    // batch mid-queue while every queued row had been
+    // pre-set to Testing — Checking… stranded forever,
+    // because SourceSelfTest never started for them.
+    private val appScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Launch a batch of self-tests app-scoped.
+     *
+     * Background ([manual] false — startup / install /
+     * pack / update): NO Testing pre-set. A queued or
+     * paced source keeps showing its last verdict;
+     * Testing appears only when its probe actually
+     * starts (SourceSelfTest sets it), and the batch
+     * runs sequentially under the pacing gate, so
+     * leaving the screen neither cancels it nor strands
+     * a row.
+     *
+     * Manual ([manual] true — the viewer's own Test
+     * again / Check all tap): Testing is pre-set at
+     * once for immediate feedback, and the checks run
+     * in PARALLEL again (the Round 1 shape row 307's
+     * 1-wide pacing wrongly took from manual taps;
+     * background stays 1-wide paced). Cancellation of
+     * the returned job resets any Testing no probe owns.
+     */
+    fun launchSelfTests(
+        sources: List<AnimeCatalogueSource>,
+        db: AppDatabase? = null,
+        manual: Boolean = false,
+        // Install/update/pack batches earn the pacing
+        // quiet window; the startup sweep already had
+        // the process-start one and must not re-arm it.
+        installQuiet: Boolean = !manual
+    ): Job {
+        val distinct = sources.distinctBy { it.id }
+        if (manual) {
+            distinct.forEach { beginManualTesting(it.id) }
+        } else if (installQuiet && distinct.isNotEmpty()) {
+            SelfTestPacing.noteInstall()
+        }
+        return appScope.launch {
+            try {
+                if (manual) {
+                    coroutineScope {
+                        distinct.map { source ->
+                            async {
+                                try {
+                                    selfTest(source, db, manual = true)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    // One source's failure is
+                                    // its row's verdict, never
+                                    // the batch's crash.
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                } else {
+                    for (source in distinct) {
+                        try {
+                            selfTest(source, db, manual = false)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            // As above: per-source verdict.
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                distinct.forEach { resetTestingIfOrphaned(it.id) }
+                throw e
+            }
+        }
     }
 }

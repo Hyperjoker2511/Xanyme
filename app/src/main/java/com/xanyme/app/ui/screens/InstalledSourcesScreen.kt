@@ -64,9 +64,6 @@ import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.theme.SurfaceDark
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -491,37 +488,19 @@ fun InstalledSourcesScreen(
                         ) {
                             return@OutlinedButton
                         }
-                        // Re-run the four-leg check on every source.
-                        scope.launch {
-                            // Round 1: every source checks in
-                            // parallel, each with its own hard
-                            // timeout (SourceSelfTest) — "Check
-                            // all" ends when the slowest source
-                            // ends, not after all of them in a row.
-                            // Bounded (reviewer P1): 1 at a
-                            // time on TV, 2 on phone — a
-                            // full parallel sweep bursts
-                            // strict sources and the box.
-                            // Row 307: 1-wide on phone too —
-                            // parallel probes fought navigation.
-                            val gate = kotlinx.coroutines.sync
-                                .Semaphore(1)
-                            coroutineScope {
-                                LoadedExtensions.all().map { source ->
-                                    async(Dispatchers.IO) {
-                                        gate.acquire()
-                                        try {
-                                            // "Check all" is the viewer's tap: manual.
-                                            runCatching {
-                                                SourceHealth.selfTest(source, db, manual = true)
-                                            }
-                                        } finally {
-                                            gate.release()
-                                        }
-                                    }
-                                }.awaitAll()
-                            }
-                        }
+                        // Re-run the four-leg check on every
+                        // source. "Check all" is the viewer's
+                        // own tap: manual (patch6) — Testing…
+                        // on every row at once, checks in
+                        // PARALLEL again (Round 1 shape; row
+                        // 307's 1-wide pacing is for
+                        // BACKGROUND checks only), each with
+                        // its own hard timeout, app-scoped so
+                        // leaving this page strands nothing.
+                        SourceHealth.launchSelfTests(
+                            LoadedExtensions.all(), db,
+                            manual = true
+                        )
                     },
                     // Round 1: while any check runs the button
                     // says so and waits; checking visibly ends
