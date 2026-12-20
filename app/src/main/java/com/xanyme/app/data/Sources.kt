@@ -178,7 +178,8 @@ val V1_SHORTLIST = listOf(
  * may be transient, so that repo stays saved.
  */
 enum class RepoFormat {
-    Aniyomi, CloudStream, Seanime, Unsupported, NotJson;
+    Aniyomi, CloudStream, Seanime, Mangayomi, Kototoro,
+    Unsupported, NotJson;
 
     /** Definitive format verdicts: re-checking the
      *  same link will never turn it into an Aniyomi
@@ -200,10 +201,14 @@ object RepoIndex {
             val obj = root.asJsonObject
             // CloudStream repo.json: { name, description,
             // manifestVersion, pluginLists: [...] }.
-            return if (obj.has("pluginLists")) {
-                RepoFormat.CloudStream
-            } else {
-                RepoFormat.Unsupported
+            // Kototoro/Kotatsu hub: { sites: [...] }.
+            return when {
+                obj.has("pluginLists") ->
+                    RepoFormat.CloudStream
+                obj.has("sites") &&
+                    obj.get("sites")?.isJsonArray == true ->
+                    RepoFormat.Kototoro
+                else -> RepoFormat.Unsupported
             }
         }
         if (!root.isJsonArray) return RepoFormat.Unsupported
@@ -227,6 +232,11 @@ object RepoIndex {
                         }?.asString?.contains(
                             ".cs3", ignoreCase = true
                         ) == true) -> cloudStream = true
+                // Mangayomi/Anymex JS extension entry.
+                obj.has("sourceCodeUrl") ||
+                    (obj.has("lang") && obj.has("baseUrl") &&
+                        obj.has("typeSource")) ->
+                    return RepoFormat.Mangayomi
                 // Seanime marketplace entry.
                 obj.has("manifestURI") ||
                     obj.get("type")?.takeIf {
@@ -257,6 +267,12 @@ object RepoIndex {
         RepoFormat.Seanime ->
             "That's a Seanime list — turn Seanime on " +
                 "in Repositories instead."
+        RepoFormat.Mangayomi ->
+            "Mangayomi format not supported yet — " +
+                "planned for a future update."
+        RepoFormat.Kototoro ->
+            "Kototoro format not supported yet — " +
+                "planned for a future update."
         RepoFormat.Unsupported ->
             "That link isn't an Aniyomi repo list, " +
                 "so its sources can't install here."
