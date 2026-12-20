@@ -542,6 +542,73 @@ class DomainProfileContractTest {
     }
 
     @Test
+    fun unknownOldHostCapsVerdict() {
+        // Final review P1: Seanime/no-website source,
+        // declaredBase blank at Test start, old host
+        // never learned — servers answering is NOT
+        // "Works through the new domain".
+        val v = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = false,
+            oldHostKnown = false
+        )
+        assertFalse(v.contains("Works through"))
+        assertTrue(
+            v.contains(
+                "old domain not stated — cannot " +
+                    "prove new domain alone works"
+            )
+        )
+        // Learned mid-Test: old API in the audit is
+        // still-old once the learned host is known.
+        assertTrue(
+            SourceDomain.stillCallsOld(
+                setOf("new.example", "api.old.example"),
+                "old.example", "new.example"
+            )
+        )
+        assertTrue(
+            SourceDomain.stillCallsOld(
+                setOf("www.old.example"),
+                "old.example", "new.example"
+            )
+        )
+        assertFalse(
+            SourceDomain.stillCallsOld(
+                setOf("new.example", "api.new.example"),
+                "old.example", "new.example"
+            )
+        )
+        // Unknown old host alone never flags still-old;
+        // the cap above is its honest verdict.
+        assertFalse(
+            SourceDomain.stillCallsOld(
+                setOf("api.old.example"),
+                null, "new.example"
+            )
+        )
+    }
+
+    @Test
+    fun diagnosticsScrubJsonForm() {
+        // Final review P2: JSON secret form.
+        val report = Diagnostics.copyableReport(
+            "1.22.52", "AniChan", "catalog",
+            """{"token":"jsonsecret123","ok":true}""",
+            """{'session': 'jsonsession456'} """ +
+                """"api_key": "jsonkey789" """ +
+                """"authorization":"Bearer jsonbearer000""""
+        )
+        assertFalse(report.contains("jsonsecret123"))
+        assertFalse(report.contains("jsonsession456"))
+        assertFalse(report.contains("jsonkey789"))
+        assertFalse(report.contains("jsonbearer000"))
+    }
+
+    @Test
     fun catalogCloudflareVerdictGuidance() {
         val v = SourceDomain.stagedVerdict(
             siteAnswered = true, catalogOk = false,
