@@ -1178,9 +1178,14 @@ object SourceRateGate {
          *  (Aniyomi shape restored). */
         var catalogUntil = 0L
         var catalogStrikes = 0
+        var catalogLastStrikeAt = 0L
         var streamUntil = 0L
         var streamStrikes = 0
-        var lastStrikeKey = 0
+        var streamLastStrikeAt = 0L
+        // 1.22.46 dedupe by throwable IDENTITY (object
+        // reference), never an identity hash code two
+        // different failures could collide on.
+        var lastStrikeThrowable: Throwable? = null
         var lastStrikeAt = 0L
         var lastStrikeRoad: Road? = null
     }
@@ -1207,12 +1212,21 @@ object SourceRateGate {
                 decoded[0] as Long
             ) { Gate() }
             synchronized(gate) {
+                // Strikes decay across restart too
+                // (1.22.46): a day-old strike count no
+                // longer escalates today's cooldown.
+                val lastMs = decoded[4] as Long
+                val strikes = StreamWalkPolicy.decayedStrikes(
+                    decoded[3] as Int, lastMs, now
+                )
                 if (decoded[1] == "stream") {
                     gate.streamUntil = decoded[2] as Long
-                    gate.streamStrikes = decoded[3] as Int
+                    gate.streamStrikes = strikes
+                    gate.streamLastStrikeAt = lastMs
                 } else {
                     gate.catalogUntil = decoded[2] as Long
-                    gate.catalogStrikes = decoded[3] as Int
+                    gate.catalogStrikes = strikes
+                    gate.catalogLastStrikeAt = lastMs
                 }
             }
         }
@@ -1226,20 +1240,27 @@ object SourceRateGate {
                 if (gate.streamStrikes > 0) {
                     lines += StreamWalkPolicy.encodeBreaker(
                         id, "stream", gate.streamUntil,
-                        gate.streamStrikes
+                        gate.streamStrikes,
+                        gate.streamLastStrikeAt
                     )
                 }
                 if (gate.catalogStrikes > 0) {
                     lines += StreamWalkPolicy.encodeBreaker(
                         id, "catalog", gate.catalogUntil,
-                        gate.catalogStrikes
+                        gate.catalogStrikes,
+                        gate.catalogLastStrikeAt
                     )
                 }
             }
         }
         context.getSharedPreferences(
             "source_rate_gate", Context.MODE_PRIVATE
-        ).edit().putStringSet("breakers", lines).apply()
+        // commit(), not apply() (1.22.46): a strike
+        // or clear must survive process death right
+        // after it — apply()'s async write could be
+        // lost and a restart would silently forgive
+        // the cooldown. Infrequent, tiny write.
+        ).edit().putStringSet("breakers", lines).commit()
     }
 
     private val gates = ConcurrentHashMap<Long, Gate>()
@@ -1319,13 +1340,20 @@ object SourceRateGate {
      *  line via PlainWords — 403 refused, 404 gone, 5xx). */
     private fun classify(
         gate: Gate, t: Throwable,
-        sourceId: Long, road: Road
+        sourceId: Long, road: Road,
+        // 1.22.46 epoch guard: a superseded/abandoned
+        // child's late 429 must not strike the breaker.
+        strikeAllowed: Boolean = true
     ): Throwable? {
         cloudflareCode(t)?.let { return SourceCloudflareChallengeException(it) }
         // cf-mitigated signal with no status anywhere: still a
         // Cloudflare check; PlainWords names it without a code
         // rather than inventing 403 (rethrown as-is here).
-        if (isRateLimited(t)) return onRateLimited(gate, t, sourceId, road)
+        if (isRateLimited(t)) {
+            return onRateLimited(
+                gate, t, sourceId, road, strikeAllowed
+            )
+        }
         return null
     }
 
@@ -1394,6 +1422,12 @@ object SourceRateGate {
         Regex(
             """(?:try again|wait|retry)\s+(?:in|after)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?)""",
             RegexOption.IGNORE_CASE
+        ),
+        // "Wait about N seconds" (AnimePahe's wording
+        // class) states a wait too (1.22.46).
+        Regex(
+            """wait\s+about\s+(\d+)\s*(seconds?|secs?|minutes?|mins?)""",
+            RegexOption.IGNORE_CASE
         )
     )
 
@@ -1420,55 +1454,98 @@ object SourceRateGate {
 
     private fun onRateLimited(
         gate: Gate, t: Throwable,
-        sourceId: Long, road: Road
+        sourceId: Long, road: Road,
+        strikeAllowed: Boolean = true
     ): SourceRateLimitedException {
         val stated = serverWaitSeconds(t)
         val now = System.currentTimeMillis()
-        val key = System.identityHashCode(rateLimitRoot(t))
-        val cooldown = synchronized(gate) {
-            val duplicate = key == gate.lastStrikeKey &&
-                road == gate.lastStrikeRoad &&
-                now - gate.lastStrikeAt < 10_000L
-            if (!duplicate) {
-                gate.lastStrikeKey = key
-                gate.lastStrikeAt = now
-                gate.lastStrikeRoad = road
+        if (!strikeAllowed) {
+            // Superseded epoch (1.22.46): shape the
+            // plain error, change NO breaker state.
+            val strikes = synchronized(gate) {
                 if (road == Road.STREAM) {
-                    gate.streamStrikes++
+                    gate.streamStrikes
                 } else {
-                    gate.catalogStrikes++
+                    gate.catalogStrikes
                 }
             }
-            val strikes = if (road == Road.STREAM) {
-                gate.streamStrikes
-            } else {
-                gate.catalogStrikes
-            }
-            val cd = StreamWalkPolicy.breakerCooldownSeconds(
-                stated, strikes
+            return SourceRateLimitedException(
+                StreamWalkPolicy.breakerCooldownSeconds(
+                    stated, strikes + 1
+                ),
+                statedBySite = stated != null
             )
-            if (road == Road.STREAM) {
-                gate.streamUntil = maxOf(
-                    gate.streamUntil, now + cd * 1000
-                )
-            } else {
-                gate.catalogUntil = maxOf(
-                    gate.catalogUntil, now + cd * 1000
-                )
-            }
-            gate.bgQuietUntil = maxOf(
-                gate.bgQuietUntil, now + BG_QUIET_AFTER_429_MS
-            )
-            if (stated != null) {
-                gate.serverWaitUntil = maxOf(
-                    gate.serverWaitUntil, now + stated * 1000
-                )
-            }
-            cd
         }
-        persist()
+        val root = rateLimitRoot(t)
+        var duplicateRemaining: Long? = null
+        val cooldown = synchronized(gate) {
+            val duplicate = StreamWalkPolicy
+                .isDuplicateStrike(
+                    sameThrowable =
+                        gate.lastStrikeThrowable === root,
+                    sameRoad = gate.lastStrikeRoad == road,
+                    elapsedMs = now - gate.lastStrikeAt
+                )
+            if (duplicate) {
+                // One real 429 seen twice: no second
+                // strike, no cooldown extension.
+                val until = if (road == Road.STREAM) {
+                    gate.streamUntil
+                } else {
+                    gate.catalogUntil
+                }
+                duplicateRemaining =
+                    ((until - now) / 1000).coerceAtLeast(1L)
+                duplicateRemaining!!
+            } else {
+                gate.lastStrikeThrowable = root
+                gate.lastStrikeAt = now
+                gate.lastStrikeRoad = road
+                val strikes = if (road == Road.STREAM) {
+                    gate.streamStrikes = StreamWalkPolicy
+                        .decayedStrikes(
+                            gate.streamStrikes,
+                            gate.streamLastStrikeAt, now
+                        ) + 1
+                    gate.streamLastStrikeAt = now
+                    gate.streamStrikes
+                } else {
+                    gate.catalogStrikes = StreamWalkPolicy
+                        .decayedStrikes(
+                            gate.catalogStrikes,
+                            gate.catalogLastStrikeAt, now
+                        ) + 1
+                    gate.catalogLastStrikeAt = now
+                    gate.catalogStrikes
+                }
+                val cd = StreamWalkPolicy
+                    .breakerCooldownSeconds(stated, strikes)
+                if (road == Road.STREAM) {
+                    gate.streamUntil = maxOf(
+                        gate.streamUntil, now + cd * 1000
+                    )
+                } else {
+                    gate.catalogUntil = maxOf(
+                        gate.catalogUntil, now + cd * 1000
+                    )
+                }
+                gate.bgQuietUntil = maxOf(
+                    gate.bgQuietUntil,
+                    now + BG_QUIET_AFTER_429_MS
+                )
+                if (stated != null) {
+                    gate.serverWaitUntil = maxOf(
+                        gate.serverWaitUntil,
+                        now + stated * 1000
+                    )
+                }
+                cd
+            }
+        }
+        if (duplicateRemaining == null) persist()
         return SourceRateLimitedException(
-            cooldown, statedBySite = stated != null
+            cooldown, statedBySite = stated != null &&
+                duplicateRemaining == null
         )
     }
 
@@ -1492,8 +1569,12 @@ object SourceRateGate {
      *  once (dedupe in onRateLimited). */
     fun notePossibleRateLimit(
         source: AnimeCatalogueSource,
-        errors: List<Throwable>
+        errors: List<Throwable>,
+        // Epoch guard (1.22.46): superseded children
+        // never strike.
+        guard: () -> Boolean = { true }
     ): Long? {
+        if (!guard()) return null
         val hit = errors.firstOrNull { isRateLimited(it) }
             ?: return null
         val gate = gates.computeIfAbsent(source.id) { Gate() }
@@ -1503,7 +1584,14 @@ object SourceRateGate {
 
     /** Stream success clears only the stream breaker;
      *  catalog success only the catalog one. */
-    fun noteStreamSuccess(source: AnimeCatalogueSource) {
+    fun noteStreamSuccess(
+        source: AnimeCatalogueSource,
+        guard: () -> Boolean = { true }
+    ) {
+        // Epoch guard (1.22.46): a superseded child's
+        // late success never clears the breaker a
+        // newer resolve is living under.
+        if (!guard()) return
         val gate = gates[source.id] ?: return
         clearBreaker(gate, Road.STREAM)
     }
@@ -1527,9 +1615,11 @@ object SourceRateGate {
             if (road == Road.STREAM) {
                 gate.streamUntil = 0L
                 gate.streamStrikes = 0
+                gate.streamLastStrikeAt = 0L
             } else {
                 gate.catalogUntil = 0L
                 gate.catalogStrikes = 0
+                gate.catalogLastStrikeAt = 0L
                 gate.bgQuietUntil = 0L
                 gate.serverWaitUntil = 0L
             }
@@ -1546,6 +1636,9 @@ object SourceRateGate {
         // because no exception escaped — they clear
         // explicitly on a real playable answer.
         clearOnSuccess: Boolean = true,
+        // Epoch guard (1.22.46): breaker clear/strike
+        // side-effects apply only while live.
+        sideEffectGuard: () -> Boolean = { true },
         block: suspend () -> T
     ): T {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
@@ -1562,13 +1655,17 @@ object SourceRateGate {
             }
             try {
                 val result = block()
-                if (clearOnSuccess) clearBreaker(gate, road)
+                if (clearOnSuccess && sideEffectGuard()) {
+                    clearBreaker(gate, road)
+                }
                 return result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                classify(gate, t, source.id, road)
-                    ?.let { throw it }
+                classify(
+                    gate, t, source.id, road,
+                    strikeAllowed = sideEffectGuard()
+                )?.let { throw it }
                 throw t
             } finally {
                 synchronized(gate) { gate.manualActive-- }
@@ -1609,13 +1706,17 @@ object SourceRateGate {
             synchronized(gate) { gate.lastStartAt = System.currentTimeMillis() }
             try {
                 val result = block()
-                if (clearOnSuccess) clearBreaker(gate, road)
+                if (clearOnSuccess && sideEffectGuard()) {
+                    clearBreaker(gate, road)
+                }
                 result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                classify(gate, t, source.id, road)
-                    ?.let { throw it }
+                classify(
+                    gate, t, source.id, road,
+                    strikeAllowed = sideEffectGuard()
+                )?.let { throw it }
                 throw t
             }
         }
@@ -1683,20 +1784,35 @@ object ExtensionBridge {
     // the blocking thread itself may linger until its
     // own socket timeout — capped per source below so
     // lingering threads cannot pile up unbounded.
-    private val abandonedBySource =
-        ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicInteger>()
-    private const val MAX_ABANDONED_PER_SOURCE = 2
+    // 1.22.46: admission counts in-flight +
+    // abandoned-lingering in ONE atomic decision
+    // (AbandonCap) — concurrent starts can no
+    // longer all pass a check-then-abandon count
+    // and linger past the cap together.
+    private val abandonCaps =
+        ConcurrentHashMap<Long, StreamWalkPolicy.AbandonCap>()
+
+    // Resolve epochs (1.22.46 P1-E): keyed by
+    // source+episode; a newer resolve or an
+    // abandonment supersedes the old epoch and its
+    // late side-effects are rejected at each site.
+    private val resolveEpochs =
+        StreamWalkPolicy.KeyedEpochs()
+
+    private fun epochLive(key: String, epoch: Long): Boolean =
+        resolveEpochs.accept(key, epoch)
 
     private suspend fun <T> abandonable(
         sourceId: Long,
         budgetMs: Long,
         what: String,
+        onAbandon: () -> Unit = {},
         block: suspend () -> T
     ): T {
-        val counter = abandonedBySource.computeIfAbsent(
-            sourceId
-        ) { java.util.concurrent.atomic.AtomicInteger(0) }
-        if (counter.get() >= MAX_ABANDONED_PER_SOURCE) {
+        val cap = abandonCaps.computeIfAbsent(sourceId) {
+            StreamWalkPolicy.AbandonCap()
+        }
+        if (!cap.tryReserve()) {
             throw java.util.concurrent.TimeoutException(
                 "$what timed out (earlier calls inside " +
                     "this source are still running; not " +
@@ -1705,16 +1821,27 @@ object ExtensionBridge {
         }
         val guard = StreamWalkPolicy.GenerationGuard()
         val generation = guard.begin()
+        val abandoned =
+            java.util.concurrent.atomic.AtomicBoolean(false)
         val child = CoroutineScope(
             SupervisorJob() + Dispatchers.IO
         ).async { block() }
+        child.invokeOnCompletion {
+            cap.onComplete(abandoned.get())
+        }
         fun abandon() {
-            guard.invalidate()
-            child.cancel()
-            counter.incrementAndGet()
-            child.invokeOnCompletion {
-                counter.decrementAndGet()
+            if (child.isCompleted) return
+            if (!abandoned.compareAndSet(false, true)) {
+                return
             }
+            guard.invalidate()
+            // Supersede the resolve epoch BEFORE the
+            // child can finish late: its pending
+            // store / health / breaker side-effects
+            // then fail their epoch checks.
+            onAbandon()
+            cap.onAbandon()
+            child.cancel()
         }
         try {
             val result = withTimeoutOrNull(
@@ -1760,11 +1887,13 @@ object ExtensionBridge {
         manualMs: Long = 60_000L,
         backgroundMs: Long = 45_000L,
         sourceId: Long = 0L,
+        onAbandon: () -> Unit = {},
         block: suspend () -> T
     ): T = abandonable(
         sourceId,
         if (manual) manualMs else backgroundMs,
-        "source stage"
+        "source stage",
+        onAbandon
     ) { block() }
 
     /** Search a loaded source by title. Returns the matching shows. */
@@ -2101,22 +2230,25 @@ object ExtensionBridge {
         val atMs: Long,
         val primaryType: String = ""
     ) {
-        private val queue = hosters.toMutableList()
+        private val queue =
+            StreamWalkPolicy.PendingQueue(hosters)
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
 
-        @Synchronized
-        fun pop(): Hoster? =
-            if (queue.isEmpty()) null else queue.removeAt(0)
+        fun pop(): Hoster? = queue.pop()
 
-        @Synchronized
         fun remove(hoster: Hoster): Boolean =
             queue.remove(hoster)
 
-        @Synchronized
-        fun snapshot(): List<Hoster> = queue.toList()
+        /** Cancel-before-outcome restore (1.22.46):
+         *  the in-flight server goes back pending,
+         *  never lost; extracted/dropped servers are
+         *  consumed and never restored. */
+        fun restoreFront(hoster: Hoster) =
+            queue.restoreFront(hoster)
 
-        @Synchronized
+        fun snapshot(): List<Hoster> = queue.snapshot()
+
         fun isEmpty(): Boolean = queue.isEmpty()
     }
 
@@ -2225,12 +2357,21 @@ object ExtensionBridge {
                 // inside the same bound — no auto road
                 // plays them.
                 val startedAt = System.currentTimeMillis()
+                // Epoch at drain start (1.22.46): a
+                // newer resolve for this episode
+                // supersedes this drain — its late
+                // park/breaker side-effects are then
+                // rejected and the drain stops.
+                val epoch = resolveEpochs.current(key)
+                fun live(): Boolean =
+                    epoch == 0L || epochLive(key, epoch)
                 val wantSide = StreamWalkPolicy.sideOf(
                     preferredType ?: pending.primaryType
                 )
                 val failedDomains = mutableSetOf<String>()
                 var extracted = 0
                 while (true) {
+                    if (!live()) break
                     val elapsed =
                         System.currentTimeMillis() - startedAt
                     val ordered = pending.snapshot()
@@ -2256,21 +2397,36 @@ object ExtensionBridge {
                         REMAINING_HOSTER_BUDGET_MS,
                         StreamWalkPolicy.DRAIN_TOTAL_MS - elapsed
                     ).coerceAtLeast(1_000L)
-                    val outcome = SourceRateGate.run(
-                        pending.source, manual = true,
-                        road = SourceRateGate.Road.STREAM,
-                        clearOnSuccess = false
-                    ) {
-                        fetchHosterGuarded(
-                            pending.source, next, budget,
-                            expandAuto = true
-                        )
+                    // Restore-on-cancel (1.22.46 P1-D):
+                    // the in-flight server was removed
+                    // above; if the drain is cancelled
+                    // (Quality closed) or the gate
+                    // throws before an outcome exists,
+                    // it goes BACK pending — the old
+                    // shape lost it for good. An
+                    // outcome (extracted or dropped
+                    // for cause) consumes it.
+                    val outcome = try {
+                        SourceRateGate.run(
+                            pending.source, manual = true,
+                            road = SourceRateGate.Road.STREAM,
+                            clearOnSuccess = false,
+                            sideEffectGuard = { live() }
+                        ) {
+                            fetchHosterGuarded(
+                                pending.source, next, budget,
+                                expandAuto = true
+                            )
+                        }
+                    } catch (t: Throwable) {
+                        pending.restoreFront(next)
+                        throw t
                     }
                     extracted++
                     if (outcome.videos.isNotEmpty()) {
                         SourceRateGate.noteStreamSuccess(
                             pending.source
-                        )
+                        ) { live() }
                     } else if (
                         failureKindOf(outcome.errors) ==
                         StreamWalkPolicy.FailureKind.DOMAIN
@@ -2280,10 +2436,13 @@ object ExtensionBridge {
                     }
                     SourceRateGate.notePossibleRateLimit(
                         pending.source, outcome.errors
-                    )
-                    parkLate(
-                        key, pending.source, pending.episode, outcome
-                    )
+                    ) { live() }
+                    if (live()) {
+                        parkLate(
+                            key, pending.source,
+                            pending.episode, outcome
+                        )
+                    }
                     if (SourceRateGate.breakerRemainingSeconds(
                             pending.source
                         ) > 0
@@ -2343,24 +2502,38 @@ object ExtensionBridge {
                     it, statedBySite = false
                 )
             }
-        val outcome = SourceRateGate.run(
-            source, manual,
-            road = SourceRateGate.Road.STREAM,
-            clearOnSuccess = false
-        ) {
-            val hoster = pending.pop() ?: return@run null
-            withContext(Dispatchers.IO) {
-                fetchHosterGuarded(source, hoster, budgetMs)
+        val epoch = resolveEpochs.current(key)
+        fun live(): Boolean =
+            epoch == 0L || epochLive(key, epoch)
+        // Restore-on-cancel (1.22.46 P1-D): pop is
+        // not consumption until an outcome exists.
+        var taken: Hoster? = null
+        val outcome = try {
+            SourceRateGate.run(
+                source, manual,
+                road = SourceRateGate.Road.STREAM,
+                clearOnSuccess = false,
+                sideEffectGuard = { live() }
+            ) {
+                val hoster = pending.pop()
+                    ?: return@run null
+                taken = hoster
+                withContext(Dispatchers.IO) {
+                    fetchHosterGuarded(source, hoster, budgetMs)
+                }
             }
+        } catch (t: Throwable) {
+            taken?.let { pending.restoreFront(it) }
+            throw t
         } ?: run {
             pendingByKey.remove(key, pending)
             return null
         }
         SourceRateGate.notePossibleRateLimit(
             source, outcome.errors
-        )
+        ) { live() }
         if (outcome.videos.isNotEmpty()) {
-            SourceRateGate.noteStreamSuccess(source)
+            SourceRateGate.noteStreamSuccess(source) { live() }
         }
         val rewritten = if (outcome.videos.isEmpty()) {
             outcome.videos
@@ -2372,13 +2545,15 @@ object ExtensionBridge {
                 videos = outcome.videos
             )
         }
-        parkLate(
-            key, source, episode,
-            HosterOutcome(
-                outcome.hosterName, rewritten,
-                outcome.dropped, outcome.errors
+        if (live()) {
+            parkLate(
+                key, source, episode,
+                HosterOutcome(
+                    outcome.hosterName, rewritten,
+                    outcome.dropped, outcome.errors
+                )
             )
-        )
+        }
         if (pending.isEmpty()) pendingByKey.remove(key, pending)
         return rewritten
     }
@@ -2419,12 +2594,27 @@ object ExtensionBridge {
         // Self-test probe: a short total budget for the
         // first walk; untried servers stay pending for
         // fetchNextPending's one-at-a-time continuation.
-        probeBudgetMs: Long? = null
-    ): List<Video> =
+        probeBudgetMs: Long? = null,
+        // Auto-failover type gate (1.22.46): when true
+        // and every hoster states the other Sub/Dub
+        // side, extraction is skipped BEFORE any
+        // server is tried (hoster-name evidence, not
+        // only extracted video titles). Manual
+        // exclusive picks pass false — hand pick
+        // always works.
+        autoTypeGate: Boolean = false
+    ): List<Video> {
+        // Resolve epoch (1.22.46 P1-E): this resolve
+        // supersedes any earlier one for the same
+        // source+episode; abandonment supersedes
+        // this one. Late side-effects check it.
+        val epochKey = droppedKey(source, episode)
+        val epoch = resolveEpochs.begin(epochKey)
+        fun live(): Boolean = epochLive(epochKey, epoch)
         // Manual by default (the viewer's Play tap goes
         // straight through); prefetch, the self-test and
         // downloads pass manual = false and yield.
-        bounded(
+        return bounded(
             manual,
             // 1.22.44 budgets fit: walk 32s < bridge 35s
             // < player attempt 36s; probe keeps its own
@@ -2437,7 +2627,8 @@ object ExtensionBridge {
                 } else {
                     StreamWalkPolicy.BRIDGE_BACKGROUND_MS
                 },
-            sourceId = source.id
+            sourceId = source.id,
+            onAbandon = { resolveEpochs.invalidate(epochKey) }
         ) {
         try {
         SourceRateGate.breakerRemainingSeconds(source)
@@ -2450,15 +2641,23 @@ object ExtensionBridge {
             }
         SourceRateGate.run(
             source, manual,
-            road = SourceRateGate.Road.STREAM
+            road = SourceRateGate.Road.STREAM,
+            // Breaker clear is explicit below, only
+            // on a playable answer from a live epoch
+            // (an empty result must not clear it, and
+            // a superseded child must not either).
+            clearOnSuccess = false,
+            sideEffectGuard = { live() }
         ) {
             val result = withContext(Dispatchers.IO) {
                 videosOnIo(
                     source, episode, manual, extendedBudget,
-                    preferredType, preferredLanguage, probeBudgetMs
+                    preferredType, preferredLanguage,
+                    probeBudgetMs, epochKey, epoch,
+                    autoTypeGate
                 )
             }
-            val key = droppedKey(source, episode)
+            val key = epochKey
             // Merge anything an earlier Quality drain parked —
             // only inside its 5-minute life.
             pruneLate()
@@ -2484,7 +2683,13 @@ object ExtensionBridge {
                 .distinctBy { it.hosterName + "|" + it.detail }
             // Record BEFORE any throw, so the all-failed path's
             // caller can still name every hoster that died.
-            if (allDropped.isNotEmpty()) {
+            // Epoch-guarded (1.22.46): a superseded
+            // child's dropped/returned/health writes
+            // never overwrite the newer resolve's.
+            if (!live()) {
+                // fall through to throw/return below
+                // with no side-effects applied
+            } else if (allDropped.isNotEmpty()) {
                 // Cap: callers that never consume (downloads,
                 // self-test) must not grow this without bound.
                 if (droppedByKey.size > 32) droppedByKey.clear()
@@ -2496,11 +2701,16 @@ object ExtensionBridge {
                 // Stream health separate from catalog
                 // (1.22.44): extraction failing marks the
                 // stream road, never the catalog verdict.
-                SourceHealth.markStreamFailing(
-                    source.id,
-                    result.failure?.let { plainReason(it) }
-                        ?: "no playable videos"
-                )
+                // A type-gate skip is not a stream
+                // failure, and a superseded epoch marks
+                // nothing (1.22.46).
+                if (live() && !result.typeSkip) {
+                    SourceHealth.markStreamFailing(
+                        source.id,
+                        result.failure?.let { plainReason(it) }
+                            ?: "no playable videos"
+                    )
+                }
                 result.failure?.let { throw it }
                 throw IllegalStateException(
                     "This source gave no playable videos for this episode"
@@ -2527,9 +2737,18 @@ object ExtensionBridge {
             // What this resolve handed out: a hoster landing
             // a breath later must not park/publish a copy of
             // it as if it were new (reviewer P1).
-            returnedByKey[key] =
-                rewritten.map { videoDedupeKey(it) }.toSet() to
-                    System.currentTimeMillis()
+            if (live()) {
+                returnedByKey[key] =
+                    rewritten.map { videoDedupeKey(it) }
+                        .toSet() to
+                        System.currentTimeMillis()
+                // Playable answer from the live epoch
+                // clears the stream breaker (explicit,
+                // epoch-guarded).
+                SourceRateGate.noteStreamSuccess(source) {
+                    live()
+                }
+            }
             rewritten
         }
         } finally {
@@ -2537,11 +2756,14 @@ object ExtensionBridge {
             clearResolveStage(manual)
         }
         }
+    }
 
     private class VideosResult(
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
-        val failure: Throwable?
+        val failure: Throwable?,
+        // Auto type-gate skip: not a stream failure.
+        val typeSkip: Boolean = false
     )
 
     private class HosterOutcome(
@@ -2557,11 +2779,12 @@ object ExtensionBridge {
     private fun typeOfText(text: String): String =
         StreamWalkPolicy.statedType(text)
 
+    // Hoster-name type wins; mixed carried titles
+    // read unstated (1.22.46, policy statedTypeOf).
     private fun statedTypeOf(hoster: Hoster): String =
-        typeOfText(
-            hoster.hosterName + " " +
-                hoster.videoList.orEmpty()
-                    .joinToString(" ") { it.videoTitle }
+        StreamWalkPolicy.statedTypeOf(
+            hoster.hosterName,
+            hoster.videoList.orEmpty().map { it.videoTitle }
         )
 
     private fun domainKeyOf(
@@ -2633,12 +2856,8 @@ object ExtensionBridge {
         val pref = preferredType?.lowercase()
             ?.takeIf { it in setOf("hard", "soft", "dub") }
             ?: return hosters
-        fun statedType(hoster: Hoster): String {
-            val hay = hoster.hosterName + " " +
-                hoster.videoList.orEmpty()
-                    .joinToString(" ") { it.videoTitle }
-            return typeOfText(hay)
-        }
+        fun statedType(hoster: Hoster): String =
+            statedTypeOf(hoster)
         val types = hosters.map { statedType(it) }
         if (types.filter { it.isNotEmpty() }
                 .distinct().size < 2
@@ -2689,7 +2908,7 @@ object ExtensionBridge {
                 hoster.videoList.orEmpty()
                     .joinToString(" ") { it.videoTitle }
             val kind = languageOfText(hay)
-                ?: typeOfText(hay).ifBlank { "other" }
+                ?: statedTypeOf(hoster).ifBlank { "other" }
             groups.getOrPut(kind) { ArrayDeque() } += hoster
         }
         if (groups.size < 2) return hosters
@@ -2714,8 +2933,13 @@ object ExtensionBridge {
         extendedBudget: Boolean = manual,
         preferredType: String? = null,
         preferredLanguage: String? = null,
-        probeBudgetMs: Long? = null
+        probeBudgetMs: Long? = null,
+        epochKey: String = "",
+        epoch: Long = 0L,
+        autoTypeGate: Boolean = false
     ): VideosResult {
+        fun live(): Boolean =
+            epoch == 0L || epochLive(epochKey, epoch)
         val startedAt = System.currentTimeMillis()
         val extended = manual || extendedBudget
         // Serial deadline: the walk stops at the first
@@ -2757,14 +2981,24 @@ object ExtensionBridge {
         } catch (t: Throwable) {
             // No fresh server list: a previous resolve's
             // pending set must not drain as if current.
-            pendingByKey.remove(droppedKey(source, episode))
+            // Epoch-guarded (1.22.46): a superseded
+            // child removes/notes nothing.
+            if (live()) {
+                pendingByKey.remove(
+                    droppedKey(source, episode)
+                )
+            }
             SourceRateGate.notePossibleRateLimit(
                 source, listOf(t)
-            )
+            ) { live() }
             return VideosResult(emptyList(), emptyList(), t)
         }
         if (hosters.isEmpty()) {
-            pendingByKey.remove(droppedKey(source, episode))
+            if (live()) {
+                pendingByKey.remove(
+                    droppedKey(source, episode)
+                )
+            }
             return VideosResult(
                 emptyList(), emptyList(),
                 IllegalStateException(
@@ -2775,6 +3009,44 @@ object ExtensionBridge {
         val ordered = orderHosters(
             hosters, preferredType, preferredLanguage
         )
+        // Pre-extraction failover type gate (1.22.46
+        // P1-C): type known from HOSTER NAMES (not
+        // only extracted video titles) — an auto
+        // failover source stating only the other
+        // Sub/Dub side is skipped before any server
+        // is tried, plainly named, servers left
+        // pending for a manual pick. Manual
+        // exclusive picks never set autoTypeGate.
+        if (autoTypeGate &&
+            !StreamWalkPolicy.failoverTypeAllowed(
+                preferredType,
+                ordered.map { statedTypeOf(it) }
+            )
+        ) {
+            if (live()) {
+                storePending(
+                    source, episode, ordered,
+                    ordered.firstOrNull()
+                        ?.let { statedTypeOf(it) }
+                        .orEmpty()
+                )
+            }
+            val side = if (
+                StreamWalkPolicy.sideOf(
+                    preferredType.orEmpty()
+                ) == "dub"
+            ) "Sub" else "Dub"
+            return VideosResult(
+                emptyList(), emptyList(),
+                IllegalStateException(
+                    "${source.name} only has the $side " +
+                        "side for this episode — not " +
+                        "auto-played; pick that source " +
+                        "yourself to watch it"
+                ),
+                typeSkip = true
+            )
+        }
 
         /** Per-server budget in the serial walk: the
          *  first/preferred/only server keeps the proven-
@@ -2787,8 +3059,9 @@ object ExtensionBridge {
             // Fail-fast budgets (1.22.34): first server
             // ~15 s, later servers ~10 s, ~40 s total.
             // The self-test probe keeps its own short shape.
-            // First candidate ~12.5s inside the host
-            // limit (1.22.44); later candidates 8s. The
+            // First candidate 12.5s; later candidates
+            // 11s (1.22.46, fits a 9.5s source bound
+            // on a later/manual leg too). The
             // preferred hoster is first after ordering,
             // so extraction tries it first, no fan-out:
             // one candidate at a time, serially.
@@ -2857,7 +3130,7 @@ object ExtensionBridge {
             // drain retries this source during cooldown.
             SourceRateGate.notePossibleRateLimit(
                 source, outcome.errors
-            )
+            ) { live() }
             untried = ordered.drop(index + 1)
         }
         if (outcomes.none { it.videos.isNotEmpty() }) {
@@ -2871,7 +3144,14 @@ object ExtensionBridge {
         // a success for Quality-on-open, after a deadline
         // cut for the self-test's next-server walk. Never
         // extracted upfront, never silently dropped.
-        storePending(source, episode, untried, gate.primaryType)
+        // Epoch-guarded (1.22.46 P1-E): an abandoned
+        // child's late pending store must never
+        // overwrite a newer resolve's pending set.
+        if (live()) {
+            storePending(
+                source, episode, untried, gate.primaryType
+            )
+        }
 
         val videos = outcomes.flatMap { it.videos }
         val dropped = outcomes.flatMap { it.dropped }
@@ -2963,11 +3243,18 @@ object ExtensionBridge {
             // generation-discarded. Extraction leaves
             // the post-processing reserve inside the
             // same candidate budget.
+            // Reserve only when post-processing will
+            // run (1.22.46 P1-B): drain auto-expansion
+            // always; a lazy walk extraction gets the
+            // whole candidate leg (12.5s first / 11s
+            // later, both >= a 9.5s source bound) and
+            // post-processing uses what remains under
+            // its shared deadline, skipping when spent.
             abandonable(
                 source.id,
-                (remainingMs() -
-                    StreamWalkPolicy.POST_PROCESS_RESERVE_MS)
-                    .coerceAtLeast(1_000L),
+                StreamWalkPolicy.extractionLegMs(
+                    remainingMs(), expandAuto
+                ),
                 "server ${hoster.hosterName}"
             ) {
                 source.getVideoList(hoster)
@@ -3020,6 +3307,11 @@ object ExtensionBridge {
             // Resolver cap lower (1.22.34): 8 s per video.
             // A resolve that cannot answer in 8 s keeps
             // the original link below instead of dying.
+            // Carried videos always have a post leg
+            // to check (missing track -> recovery,
+            // separate audio -> strip verify), so the
+            // resolve share leaves the reserve; the
+            // drain expansion road does too.
             val share = minOf(
                 StreamWalkPolicy.RESOLVE_SHARE_MS,
                 remainingMs() -
