@@ -788,6 +788,116 @@ var CryptoJS = {
     }
   }
 };
+
+// Row 334 harness completeness: globals providers
+// commonly touch. All inside the isolate; eval stays
+// isolate-only, no host/file/token access added.
+function AbortController() {
+  this.signal = { aborted: false, reason: undefined,
+    addEventListener: function () {},
+    removeEventListener: function () {} };
+}
+AbortController.prototype.abort = function (reason) {
+  this.signal.aborted = true; this.signal.reason = reason;
+};
+function TextDecoder() {}
+TextDecoder.prototype.decode = function (bytes) {
+  if (!bytes) return "";
+  var arr = bytes instanceof Uint8Array ? bytes
+    : new Uint8Array(bytes.buffer || bytes);
+  var out = "";
+  for (var i = 0; i < arr.length; i++) {
+    out += String.fromCharCode(arr[i]);
+  }
+  try { return decodeURIComponent(escape(out)); }
+  catch (e) { return out; }
+};
+function Headers(init) {
+  this._map = {};
+  if (init) {
+    if (typeof init.forEach === "function") {
+      var self = this;
+      init.forEach(function (v, k) { self.set(k, v); });
+    } else {
+      for (var k in init) this.set(k, init[k]);
+    }
+  }
+}
+Headers.prototype.get = function (k) {
+  var v = this._map[String(k).toLowerCase()];
+  return v === undefined ? null : v;
+};
+Headers.prototype.set = function (k, v) {
+  this._map[String(k).toLowerCase()] = String(v);
+};
+Headers.prototype.append = function (k, v) {
+  var old = this.get(k);
+  this.set(k, old ? old + ", " + v : v);
+};
+Headers.prototype.has = function (k) {
+  return this.get(k) !== null;
+};
+Headers.prototype.delete = function (k) {
+  delete this._map[String(k).toLowerCase()];
+};
+Headers.prototype.forEach = function (cb) {
+  for (var k in this._map) cb(this._map[k], k, this);
+};
+Headers.prototype.entries = function () {
+  var pairs = [];
+  for (var k in this._map) pairs.push([k, this._map[k]]);
+  var i = 0;
+  return { next: function () {
+    return i < pairs.length
+      ? { value: pairs[i++], done: false }
+      : { value: undefined, done: true };
+  } };
+};
+function Blob(parts, opts) {
+  this._parts = parts || [];
+  this.type = (opts && opts.type) || "";
+  this.size = this._parts.join("").length;
+}
+Blob.prototype.text = function () {
+  return __SyncPromise.resolve(this._parts.join(""));
+};
+function FormData() { this._map = {}; }
+FormData.prototype.append = function (k, v) {
+  this._map[String(k)] = String(v);
+};
+FormData.prototype.set = FormData.prototype.append;
+FormData.prototype.get = function (k) {
+  var v = this._map[String(k)];
+  return v === undefined ? null : v;
+};
+var performance = { now: function () { return Date.now(); } };
+var navigator = {
+  userAgent: "Mozilla/5.0 (Linux; Android 10; K) " +
+    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+    "Chrome/135.0.0.0 Mobile Safari/537.36",
+  language: "en"
+};
+var crypto = {
+  getRandomValues: function (arr) {
+    for (var i = 0; i < arr.length; i++) {
+      arr[i] = Math.floor(Math.random() * 256);
+    }
+    return arr;
+  },
+  randomUUID: function () {
+    return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
+      .replace(/[xy]/g, function (c) {
+        var r = Math.random() * 16 | 0;
+        return (c === "x" ? r : (r & 0x3 | 0x8))
+          .toString(16);
+      });
+  }
+};
+function structuredClone(value) {
+  return value === undefined ? undefined
+    : JSON.parse(JSON.stringify(value));
+}
+
 // Explicit globals: later evaluate() calls must
 // find these whatever the engine's script
 // scoping does with top-level declarations.
@@ -806,5 +916,20 @@ globalThis.§sleep = §sleep;
 globalThis.§habari = §habari;
 globalThis.ChromeDP = ChromeDP;
 globalThis.__xanymeCall = __xanymeCall;
+globalThis.AbortController = AbortController;
+globalThis.TextDecoder = TextDecoder;
+globalThis.TextEncoder = TextEncoder;
+globalThis.Headers = Headers;
+globalThis.Blob = Blob;
+globalThis.FormData = FormData;
+globalThis.performance = performance;
+globalThis.navigator = navigator;
+globalThis.crypto = crypto;
+globalThis.structuredClone = structuredClone;
+globalThis.URL = URL;
+globalThis.URLSearchParams = URLSearchParams;
+globalThis.atob = atob;
+globalThis.btoa = btoa;
+globalThis.queueMicrotask = queueMicrotask;
 
 """

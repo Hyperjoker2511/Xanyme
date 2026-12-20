@@ -187,10 +187,33 @@ class SeanimeSource(
         settingsCache = null
     }
 
+    /** Row 334: stall/stack eviction + retry ONCE on a
+     *  fresh isolate. A wedged session is closed, never
+     *  reused; second failure is plain, no loop. */
+    private fun callProvider(
+        method: String,
+        argJson: String?,
+        secondArgJson: String? = null
+    ): com.google.gson.JsonElement? {
+        return try {
+            session().call(method, argJson, secondArgJson)
+        } catch (t: Throwable) {
+            val msg = t.message.orEmpty()
+            if (msg.contains("stack overflow", true) ||
+                msg.contains("ran in circles", true)
+            ) {
+                closeSession()
+                session().call(method, argJson, secondArgJson)
+            } else {
+                throw t
+            }
+        }
+    }
+
     private fun settings(): Pair<List<String>, Boolean> {
         settingsCache?.let { return it }
         val result = try {
-            val value = session().call("getSettings", null)
+            val value = callProvider("getSettings", null)
             val obj = value?.takeIf { it.isJsonObject }
                 ?.asJsonObject
             val servers = obj?.getAsJsonArray("episodeServers")
@@ -233,7 +256,11 @@ class SeanimeSource(
         }
         val media = SeanimeMediaHint.consume(id)
         val results = mutableListOf<SAnime>()
-        val seen = mutableSetOf<String>()
+        // Row 334 identity join: same provider id is
+        // ONE row. Sub + Dub + both arrivals merge to
+        // subOrDub=both instead of duplicate rows
+        // (Anikoto duplicate English rows).
+        val indexById = mutableMapOf<String, Int>()
         fun collect(dub: Boolean) {
             val opts = JsonObject()
             opts.add("media", mediaJson(media, query))
@@ -242,7 +269,7 @@ class SeanimeSource(
             opts.addProperty(
                 "year", media?.seasonYear ?: 0
             )
-            val value = session().call(
+            val value = callProvider(
                 "search", Gson().toJson(opts)
             )
             val array = value?.takeIf { it.isJsonArray }
@@ -257,11 +284,28 @@ class SeanimeSource(
                 }
                 val subOrDub = obj.s("subOrDub")
                     .ifBlank { if (dub) "dub" else "sub" }
-                if (!seen.add(
-                        resultId + "|" +
-                            subOrDub.lowercase()
-                    )
-                ) {
+                val existingIdx = indexById[resultId]
+                if (existingIdx != null) {
+                    val existing = results[existingIdx]
+                    val oldRef = decodeRef(existing.url)
+                    val oldSide = oldRef?.s("subOrDub")
+                        ?.lowercase().orEmpty()
+                    val newSide = subOrDub.lowercase()
+                    if (oldSide != newSide &&
+                        oldSide != "both" &&
+                        newSide != "both"
+                    ) {
+                        oldRef?.addProperty(
+                            "subOrDub", "both"
+                        )
+                        if (oldRef != null) {
+                            existing.url = encodeRef(oldRef)
+                        }
+                        existing.description =
+                            seanimeSubOrDubWords("both")
+                                .takeIf { it.isNotBlank() }
+                                ?.let { "$it · $name" }
+                    }
                     continue
                 }
                 val poster = statedPoster(obj)
@@ -274,6 +318,7 @@ class SeanimeSource(
                     ref.addProperty("image", poster)
                 }
                 learnBaseUrl(obj.s("url"))
+                indexById[resultId] = results.size
                 results += SAnime.create().apply {
                     url = encodeRef(ref)
                     this.title = title
@@ -556,7 +601,7 @@ class SeanimeSource(
                 "$name could not open this show " +
                     "(its saved link is not a $name link)"
             )
-        val value = session().call(
+        val value = callProvider(
             "findEpisodes",
             Gson().toJson(ref.s("id"))
         )
@@ -639,7 +684,7 @@ class SeanimeSource(
         }
         val server = hoster.internalData
             .ifBlank { "Default" }
-        val value = session().call(
+        val value = callProvider(
             "findEpisodeServer",
             Gson().toJson(episodeObj),
             Gson().toJson(server)

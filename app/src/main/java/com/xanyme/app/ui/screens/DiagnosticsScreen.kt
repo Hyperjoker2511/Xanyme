@@ -278,6 +278,18 @@ fun DiagnosticsScreen(
                     modifier = Modifier.padding(top = 2.dp)
                 )
                 Text(
+                    com.xanyme.app.data.Diagnostics
+                        .plainVerdict(
+                            entry.stage, entry.summary,
+                            entry.detail
+                        ),
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                Text(
                     entry.summary,
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
@@ -291,6 +303,57 @@ fun DiagnosticsScreen(
                     modifier = Modifier.padding(top = 8.dp)
                 )
                 if (expanded) {
+                    val clipboard =
+                        androidx.compose.ui.platform
+                            .LocalClipboardManager.current
+                    var copied by remember(entry.id) {
+                        mutableStateOf(false)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(
+                                androidx.compose.ui.text
+                                    .AnnotatedString(
+                                        com.xanyme.app.data
+                                            .Diagnostics
+                                            .copyableReport(
+                                                appVersion =
+                                                    com.xanyme
+                                                        .app
+                                                        .BuildConfig
+                                                        .VERSION_NAME,
+                                                sourceName =
+                                                    entry
+                                                        .sourceName,
+                                                stage =
+                                                    entry.stage,
+                                                summary =
+                                                    entry
+                                                        .summary,
+                                                detail =
+                                                    entry.detail
+                                            )
+                                    )
+                            )
+                            copied = true
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .padding(top = 8.dp)
+                            .tvFocus(
+                                isTv,
+                                RoundedCornerShape(12.dp)
+                            )
+                    ) {
+                        Text(
+                            if (copied) {
+                                "Copied — paste in GitHub " +
+                                    "issue / Telegram"
+                            } else {
+                                "Copy report"
+                            }
+                        )
+                    }
                     SelectionContainer {
                         Text(
                             entry.detail,

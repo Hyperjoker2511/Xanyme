@@ -52,6 +52,66 @@ object Diagnostics {
         }
     }
 
+    /** Row 334 plain one-line verdict per failure
+     *  class. Host + stage named, never tokens/query. */
+    fun plainVerdict(
+        stage: String, summary: String, detail: String
+    ): String {
+        val text = (summary + " " + detail).lowercase()
+        return when {
+            "429" in text || "rate limit" in text ->
+                "Rate limited — wait, not Unlock"
+            "cf-mitigated" in text ||
+                "cloudflare" in text ||
+                "browser check" in text ||
+                "watch session" in text ||
+                "session" in text && "unlock" in text ->
+                "Needs Unlock on this site"
+            "not supported" in text ||
+                "cannot run" in text ||
+                "chromedp" in text ->
+                "Not supported in Xanyme yet"
+            "domain" in text && "moved" in text ->
+                "Domain may have moved — try Source " +
+                    "settings domain Test"
+            "stream failing" in text ||
+                stage.contains("stream", true) ||
+                stage.contains("playing", true) ->
+                "Stream failing at the source"
+            "timeout" in text || "timed out" in text ->
+                "Site too slow / timed out"
+            else -> "Source problem — details below"
+        }
+    }
+
+    /** Copyable report for GitHub issue / Telegram.
+     *  URLs reduced to hosts; query/token never copied. */
+    fun copyableReport(
+        appVersion: String,
+        sourceName: String,
+        stage: String,
+        summary: String,
+        detail: String
+    ): String {
+        fun scrub(text: String): String =
+            text.replace(
+                Regex("https?://([^/\s?#]+)[^\s]*"),
+                "https://$1/…"
+            ).take(2000)
+        return buildString {
+            appendLine("Xanyme $appVersion report")
+            appendLine("Source: $sourceName")
+            appendLine("Stage: $stage")
+            appendLine(
+                "Verdict: " +
+                    plainVerdict(stage, summary, detail)
+            )
+            appendLine("Summary: ${scrub(summary)}")
+            appendLine("Details:")
+            append(scrub(detail))
+        }
+    }
+
     suspend fun record(
         db: AppDatabase,
         sourceName: String,

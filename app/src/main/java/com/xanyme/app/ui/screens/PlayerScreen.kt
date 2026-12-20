@@ -5911,6 +5911,12 @@ private fun PlayerCore(
     // preferring retry per link set; reset whenever the link set
     // changes (Stage 2 / cross-source failover).
     var softwareRetryUsed by remember { mutableStateOf(false) }
+    // Row 334: signed stream URL 401/403 re-extracts
+    // ONCE (fresh extraction, same source/episode);
+    // signed CDN URL itself is never rewritten.
+    var signedReextractUsed by remember {
+        mutableStateOf(false)
+    }
     // Resolve-stage failover (1.17.1, Defect 5): one automatic
     // next-source attempt when the loader itself fails, per
     // load — Stage 2 resets it beside softwareRetryUsed.
@@ -10928,6 +10934,26 @@ private fun PlayerCore(
                         exoPlayer = newPlayer
                         prepare(failedLink, resumePos, resumePlay)
                         oldPlayer.release()
+                    }
+                    // Row 334 signed-URL expiry: HTTP
+                    // 401/403 on a signed-looking link
+                    // re-extracts once through the same
+                    // source (force re-resolve) before
+                    // failover. Never rewrites the CDN URL.
+                    !signedReextractUsed &&
+                        failedLink != null &&
+                        com.xanyme.app.data.SourceDomain
+                            .looksSigned(failedLink.url) &&
+                        (chain.contains("401") ||
+                            chain.contains("403")) &&
+                        activeSourceKeyState != null -> {
+                        signedReextractUsed = true
+                        playerNote = "Stream link expired " +
+                            "— re-extracting once…"
+                        switchSource(
+                            activeSourceKeyState!!,
+                            force = true
+                        )
                     }
                     // This link is dead; untried links remain —
                     // walk them (forward, then wrapping to the
