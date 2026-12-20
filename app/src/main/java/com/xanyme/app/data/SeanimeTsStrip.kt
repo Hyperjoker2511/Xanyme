@@ -52,8 +52,11 @@ object SeanimeTsStrip {
      *  (async/await flattening applies to both). */
     fun strip(source: String): String {
         val toks = tokenize(source)
+        stripDecorators(toks)
         stripDeclarations(toks)
+        stripParameterProperties(toks)
         stripAnnotationsAndCasts(toks)
+        stripSignatures(toks)
         stripModifiersAndAsync(toks)
         val out = StringBuilder(source.length)
         var prev: Tok? = null
@@ -349,6 +352,282 @@ object SeanimeTsStrip {
         }
     }
 
+    /** Index just past a statement starting at [from]:
+     *  its semicolon at depth 0, its string literal
+     *  (import/export-from with no semicolon), or the
+     *  next declaration starting a new line (ASI). */
+    private fun statementEnd(
+        toks: List<Tok>,
+        from: Int,
+        stopAtString: Boolean = false
+    ): Int {
+        var j = from
+        var depth = 0
+        while (j < toks.size) {
+            val t = toks[j]
+            val x = t.text
+            if (depth == 0 && j > from && t.newlineBefore &&
+                x in DECL_STARTERS + STATEMENT_STARTERS +
+                setOf("async", "abstract", "declare", "namespace")
+            ) {
+                break
+            }
+            when (x) {
+                "(", "{", "[" -> depth++
+                ")", "}", "]" -> depth--
+            }
+            j++
+            if (depth <= 0 && x == ";") break
+            if (stopAtString && depth <= 0 &&
+                t.kind == Kind.STRING
+            ) {
+                val semi = nextSig(toks, j)
+                if (toks.getOrNull(semi)?.text == ";") {
+                    j = semi + 1
+                }
+                break
+            }
+        }
+        return j
+    }
+
+    /** Decorators (`@name(args)` before a class or
+     *  member) have no QuickJS road; dropping the
+     *  decorator keeps the declaration itself runnable
+     *  instead of failing the whole provider. A bare
+     *  `@` outside a string is never valid plain JS,
+     *  so this cannot eat real code. */
+    private fun stripDecorators(toks: MutableList<Tok>) {
+        var i = 0
+        while (i < toks.size) {
+            if (toks[i].text != "@" || toks[i].drop) {
+                i++
+                continue
+            }
+            var j = nextSig(toks, i + 1)
+            // Qualified name: Name (. Name)*
+            while (j < toks.size &&
+                (toks[j].isWord || toks[j].text == ".")
+            ) {
+                j = nextSig(toks, j + 1)
+            }
+            if (toks.getOrNull(j)?.text == "(") {
+                j = matchBracket(toks, j)
+            }
+            dropRange(toks, i, j)
+            i = j
+        }
+    }
+
+    /**
+     * Constructor parameter properties
+     * (`constructor(private x: string)`) declare AND
+     * assign a field in TS. The modifier is stripped
+     * later, so the assignment is injected here as
+     * the constructor body's first statement (after
+     * a `super(...)` call, which must stay first in
+     * a derived class). Only constructors that really
+     * use the form are touched.
+     */
+    private fun stripParameterProperties(
+        toks: MutableList<Tok>
+    ) {
+        val insertions = mutableListOf<Pair<Int, String>>()
+        var i = 0
+        while (i < toks.size) {
+            val t = toks[i]
+            if (t.drop || t.text != "constructor") {
+                i++
+                continue
+            }
+            val open = nextSig(toks, i + 1)
+            if (toks.getOrNull(open)?.text != "(") {
+                i++
+                continue
+            }
+            val close = matchBracket(toks, open)
+            val body = nextSig(toks, close)
+            if (toks.getOrNull(body)?.text != "{") {
+                i++
+                continue
+            }
+            // Split parameters on top-level commas.
+            // Annotation generics may split a segment
+            // (`Map<string` / `number>`); the name and
+            // its modifier sit in the first segment,
+            // which is all this pass needs.
+            val names = mutableListOf<String>()
+            var segStart = open + 1
+            var depth = 0
+            fun segment(from: Int, until: Int) {
+                var k = nextSig(toks, from)
+                var sawModifier = false
+                while (k < until && toks[k].isWord &&
+                    toks[k].text in MODIFIERS +
+                    setOf("override")
+                ) {
+                    sawModifier = true
+                    k = nextSig(toks, k + 1)
+                }
+                if (sawModifier && k < until &&
+                    toks[k].isWord
+                ) {
+                    names += toks[k].text
+                }
+            }
+            var j = open + 1
+            while (j < close - 1) {
+                val x = toks[j].text
+                when (x) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth--
+                    "," -> if (depth == 0) {
+                        segment(segStart, j)
+                        segStart = j + 1
+                    }
+                }
+                j++
+            }
+            segment(segStart, close - 1)
+            if (names.isNotEmpty()) {
+                var insertAt = body + 1
+                val first = nextSig(toks, insertAt)
+                if (toks.getOrNull(first)?.text == "super" &&
+                    toks.getOrNull(nextSig(toks, first + 1))
+                        ?.text == "("
+                ) {
+                    insertAt = matchBracket(
+                        toks, nextSig(toks, first + 1)
+                    )
+                    val semi = nextSig(toks, insertAt)
+                    if (toks.getOrNull(semi)?.text == ";") {
+                        insertAt = semi + 1
+                    }
+                }
+                insertions += insertAt to names.joinToString("") {
+                    "this.$it=$it;"
+                }
+            }
+            i = close
+        }
+        for ((at, text) in insertions.asReversed()) {
+            toks.add(at, Tok(Kind.WORD, text))
+        }
+    }
+
+    /**
+     * Signature-only members have no body and no JS
+     * form: method/constructor overloads, abstract
+     * methods, top-level function overloads and
+     * class index signatures. Left in, each is a
+     * syntax error that fails the whole provider at
+     * install. Runs after annotations, so a signature
+     * reads `name(params);` by the time it gets here.
+     */
+    private fun stripSignatures(toks: MutableList<Tok>) {
+        val (braceAt, parenAt) = contexts(toks)
+        val memberStarters = setOf(
+            "{", "}", ";", "static", "async", "get", "set",
+            "abstract", "declare", "override", "*"
+        ) + MODIFIERS
+        var i = 0
+        while (i < toks.size) {
+            val t = toks[i]
+            if (t.drop) {
+                i++
+                continue
+            }
+            // Class index signature: [key: string]: T;
+            if (t.text == "[" &&
+                braceAt[i] == BraceKind.CLASS &&
+                parenAt[i] == null
+            ) {
+                val prev = prevSig(toks, i - 1)
+                val prevText = toks.getOrNull(prev)?.text
+                val close = matchBracket(toks, i)
+                val inside = toks.subList(
+                    i + 1, maxOf(i + 1, close - 1)
+                )
+                if ((prev < 0 || prevText in memberStarters) &&
+                    inside.any { it.text == ":" } &&
+                    toks.getOrNull(nextSig(toks, close))
+                        ?.text == ":"
+                ) {
+                    val end = statementEnd(toks, i)
+                    dropRange(toks, i, end)
+                    i = end
+                    continue
+                }
+            }
+            if (!t.isWord) {
+                i++
+                continue
+            }
+            val prev = prevSig(toks, i - 1)
+            val prevText = toks.getOrNull(prev)?.text
+            // Function overload signature.
+            if (t.text == "function" && prevText != ".") {
+                var name = nextSig(toks, i + 1)
+                if (toks.getOrNull(name)?.text == "*") {
+                    name = nextSig(toks, name + 1)
+                }
+                val open = if (toks.getOrNull(name)?.isWord ==
+                    true
+                ) {
+                    nextSig(toks, name + 1)
+                } else {
+                    name
+                }
+                if (toks.getOrNull(open)?.text == "(") {
+                    val close = matchBracket(toks, open)
+                    val after = nextSig(toks, close)
+                    if (toks.getOrNull(after)?.text == ";") {
+                        val from = if (prevText == "async") {
+                            prev
+                        } else {
+                            i
+                        }
+                        dropRange(toks, from, after + 1)
+                        i = after + 1
+                        continue
+                    }
+                }
+            }
+            // Class member signature.
+            if (braceAt[i] == BraceKind.CLASS &&
+                parenAt[i] == null &&
+                (prev < 0 || prevText in memberStarters ||
+                    prevText == "#")
+            ) {
+                val open = nextSig(toks, i + 1)
+                if (toks.getOrNull(open)?.text == "(") {
+                    val close = matchBracket(toks, open)
+                    val after = nextSig(toks, close)
+                    if (toks.getOrNull(after)?.text == ";") {
+                        var from = i
+                        while (true) {
+                            val p = prevSig(toks, from - 1)
+                            val pText = toks.getOrNull(p)?.text
+                            if (p >= 0 &&
+                                (pText in memberStarters ||
+                                    pText == "#") &&
+                                pText !in setOf("{", "}", ";")
+                            ) {
+                                from = p
+                            } else {
+                                break
+                            }
+                        }
+                        dropRange(toks, from, after + 1)
+                        i = after + 1
+                        continue
+                    }
+                }
+            }
+            i++
+        }
+    }
+
     // ---- Pass 1: type-only declarations ----
 
     private fun stripDeclarations(toks: MutableList<Tok>) {
@@ -394,8 +673,12 @@ object SeanimeTsStrip {
                             val after = nextSig(toks, next + 1)
                             val afterText =
                                 toks.getOrNull(after)?.text
-                            if (afterText == "class" ||
-                                afterText == "function"
+                            if (afterText in setOf(
+                                    "class", "function",
+                                    "abstract", "async",
+                                    "interface", "type",
+                                    "enum", "declare"
+                                )
                             ) {
                                 // export default class X
                                 // -> class X
@@ -449,17 +732,62 @@ object SeanimeTsStrip {
                             i = j
                             continue
                         }
-                        "interface", "type", "enum",
+                        "interface", "enum",
                         "declare", "abstract" -> {
                             // Handled by those words next
                             // round; drop only `export`.
                             t.drop = true
                         }
+                        "type" -> {
+                            // export type { X } [from "…"]
+                            // is type-only; export type
+                            // X = … is an alias the type
+                            // branch below drops.
+                            val after = nextSig(toks, next + 1)
+                            val afterText =
+                                toks.getOrNull(after)?.text
+                            if (afterText == "{" ||
+                                afterText == "*"
+                            ) {
+                                val end = statementEnd(
+                                    toks, i,
+                                    stopAtString = true
+                                )
+                                dropRange(toks, i, end)
+                                i = end
+                                continue
+                            }
+                            t.drop = true
+                        }
+                        "=", "*" -> {
+                            // export = X; / export * [as
+                            // ns] from "…"; — module
+                            // plumbing with no JS form
+                            // here; the declaration it
+                            // named stays in scope.
+                            val end = statementEnd(
+                                toks, i,
+                                stopAtString = nextText == "*"
+                            )
+                            dropRange(toks, i, end)
+                            i = end
+                            continue
+                        }
                         else -> t.drop = true
                     }
                 }
                 "interface" -> {
-                    if (prevText != ".") {
+                    // A variable NAMED interface
+                    // (`const interface = …`) is code,
+                    // not a declaration.
+                    if (prevText != "." &&
+                        prevText !in setOf(
+                            "const", "let", "var", "=",
+                            "(", ",", "return", ":"
+                        ) &&
+                        toks.getOrNull(nextSig(toks, i + 1))
+                            ?.isWord == true
+                    ) {
                         // interface X extends Y { ... }
                         var j = nextSig(toks, i + 1)
                         while (j < toks.size &&
@@ -490,6 +818,11 @@ object SeanimeTsStrip {
                         }
                     }
                     if (prevText != "." &&
+                        prevText !in setOf(
+                            "const", "let", "var"
+                        ) &&
+                        toks.getOrNull(nameIdx)?.isWord ==
+                        true &&
                         toks.getOrNull(j)?.text == "="
                     ) {
                         var k = j + 1
@@ -543,8 +876,16 @@ object SeanimeTsStrip {
                     val nameIdx = nextSig(toks, i + 1)
                     val brace = nextSig(toks, nameIdx + 1)
                     if (prevText != "." &&
+                        toks.getOrNull(nameIdx)?.isWord ==
+                        true &&
                         toks.getOrNull(brace)?.text == "{"
                     ) {
+                        // const enum X -> const X = {…}
+                        // (the replacement carries its
+                        // own const).
+                        if (prevText == "const" && prev >= 0) {
+                            toks[prev].drop = true
+                        }
                         val end = matchBracket(toks, brace)
                         val members = mutableListOf<String>()
                         var value = 0
@@ -602,34 +943,123 @@ object SeanimeTsStrip {
                     }
                 }
                 "declare" -> {
-                    // declare const/function/class/...:
-                    // ambient — drop the statement, or
-                    // just the word before a real body.
-                    val next = nextSig(toks, i + 1)
-                    val nextText = toks.getOrNull(next)?.text
-                    if (nextText == "module" ||
-                        nextText == "namespace" ||
-                        nextText == "global"
-                    ) {
-                        var j = next
-                        while (j < toks.size &&
-                            toks[j].text != "{" &&
-                            toks[j].text != ";"
-                        ) {
-                            j++
-                        }
-                        val end = if (toks.getOrNull(j)
-                                ?.text == "{"
-                        ) {
-                            matchBracket(toks, j)
-                        } else {
-                            j + 1
-                        }
-                        dropRange(toks, i, end)
-                        i = end
-                        continue
+                    // Ambient declarations describe code
+                    // the host provides; they have no
+                    // runtime form. Dropping only the
+                    // word left `const console: {…}`
+                    // behind — the exact line that made
+                    // a real TypeScript provider fail
+                    // its install check. Drop the whole
+                    // ambient declaration; a `declare`
+                    // misused before a real body keeps
+                    // the body (drop only the word).
+                    var next = nextSig(toks, i + 1)
+                    var nextText = toks.getOrNull(next)?.text
+                    if (nextText == "export") {
+                        toks[next].drop = true
+                        next = nextSig(toks, next + 1)
+                        nextText = toks.getOrNull(next)?.text
                     }
-                    t.drop = true
+                    when (nextText) {
+                        "module", "namespace", "global" -> {
+                            var j = next
+                            while (j < toks.size &&
+                                toks[j].text != "{" &&
+                                toks[j].text != ";"
+                            ) {
+                                j++
+                            }
+                            val end = if (toks.getOrNull(j)
+                                    ?.text == "{"
+                            ) {
+                                matchBracket(toks, j)
+                            } else {
+                                j + 1
+                            }
+                            dropRange(toks, i, end)
+                            i = end
+                            continue
+                        }
+                        "const", "let", "var" -> {
+                            // declare const x: T; — but
+                            // declare const enum is the
+                            // enum branch's to lower.
+                            val after = nextSig(toks, next + 1)
+                            if (toks.getOrNull(after)?.text ==
+                                "enum"
+                            ) {
+                                t.drop = true
+                                toks[next].drop = true
+                            } else {
+                                val end = statementEnd(toks, i)
+                                dropRange(toks, i, end)
+                                i = end
+                                continue
+                            }
+                        }
+                        "function", "async" -> {
+                            var open = next
+                            while (open < toks.size &&
+                                toks[open].text != "(" &&
+                                toks[open].text != ";" &&
+                                toks[open].text != "{"
+                            ) {
+                                open++
+                            }
+                            if (toks.getOrNull(open)?.text ==
+                                "("
+                            ) {
+                                val close = matchBracket(
+                                    toks, open
+                                )
+                                val after = nextSig(toks, close)
+                                if (toks.getOrNull(after)
+                                        ?.text == "{"
+                                ) {
+                                    // Real body: keep it.
+                                    t.drop = true
+                                } else {
+                                    val end = statementEnd(
+                                        toks, i
+                                    )
+                                    dropRange(toks, i, end)
+                                    i = end
+                                    continue
+                                }
+                            } else {
+                                t.drop = true
+                            }
+                        }
+                        "class", "abstract" -> {
+                            var j = next
+                            var depth = 0
+                            while (j < toks.size) {
+                                val x = toks[j].text
+                                if (x == "(" || x == "[") depth++
+                                if (x == ")" || x == "]") depth--
+                                if (depth == 0 &&
+                                    (x == "{" || x == ";")
+                                ) {
+                                    break
+                                }
+                                j++
+                            }
+                            val end = if (toks.getOrNull(j)
+                                    ?.text == "{"
+                            ) {
+                                matchBracket(toks, j)
+                            } else {
+                                j + 1
+                            }
+                            dropRange(toks, i, end)
+                            i = end
+                            continue
+                        }
+                        // declare interface/type/enum:
+                        // those branches drop/lower
+                        // them next round.
+                        else -> t.drop = true
+                    }
                 }
             }
             i++
@@ -831,6 +1261,41 @@ object SeanimeTsStrip {
         if (toks.getOrNull(after)?.text == "=>") {
             return ParenKind.PARAMS
         }
+        // (...): T => — a return annotation between
+        // the params and the arrow. Scan the type
+        // (lookahead only) for the arrow at depth 0;
+        // a body brace, semicolon or comma first
+        // means this was never an arrow.
+        if (toks.getOrNull(after)?.text == ":") {
+            var j = after + 1
+            var depth = 0
+            var prevX = ":"
+            while (j < toks.size) {
+                val x = toks[j].text
+                if (depth == 0 && x == "=>") {
+                    return ParenKind.PARAMS
+                }
+                // An object type may open the return
+                // type (`(): {a: string} =>`); a body
+                // brace after a named type may not.
+                val objectType = x == "{" && prevX in setOf(
+                    ":", "|", "&", "(", ",", "?"
+                )
+                if (depth == 0 && !objectType && x in setOf(
+                        "{", ";", ",", ")", "]", "}", "="
+                    )
+                ) {
+                    break
+                }
+                when (x) {
+                    "(", "[", "<", "{" -> depth++
+                    ")", "]", ">", "}" -> depth--
+                    ">>" -> depth -= 2
+                }
+                prevX = x
+                j++
+            }
+        }
         // Method definition: name( in a class body
         // (previous member may have no semicolon, so
         // what precedes the name varies — what
@@ -874,6 +1339,37 @@ object SeanimeTsStrip {
                 continue
             }
             when {
+                // `this: Type` parameter: type-only,
+                // and `this` is not a legal JS
+                // parameter name — drop it with its
+                // annotation and one comma.
+                t.isWord && t.text == "this" &&
+                    parenAt[i] == ParenKind.PARAMS -> {
+                    val next = nextSig(toks, i + 1)
+                    if (toks.getOrNull(next)?.text == ":") {
+                        t.drop = true
+                        toks[next].drop = true
+                        val stop = dropType(
+                            toks, nextSig(toks, next + 1),
+                            setOf(",", ")")
+                        )
+                        if (toks.getOrNull(stop)?.text ==
+                            ","
+                        ) {
+                            toks[stop].drop = true
+                            i = stop + 1
+                        } else {
+                            val prev = prevSig(toks, i - 1)
+                            if (toks.getOrNull(prev)?.text ==
+                                ","
+                            ) {
+                                toks[prev].drop = true
+                            }
+                            i = stop
+                        }
+                        continue
+                    }
+                }
                 // `as Type` / `satisfies Type` casts.
                 t.isWord && (t.text == "as" ||
                     t.text == "satisfies") -> {
@@ -899,35 +1395,63 @@ object SeanimeTsStrip {
                         continue
                     }
                 }
-                // Non-null assertion: expr!. / expr!) …
+                // Non-null assertion: a `!` directly
+                // after a value is always the TS
+                // assertion (logical NOT is a prefix;
+                // `!=`/`!==` tokenize as one token).
+                // Covers expr!. / expr!() / expr![0] /
+                // expr! + x / a bare `return expr!`
+                // ending a line — the last shape left
+                // a stray `!` that failed a real
+                // provider. Prefix positions (after
+                // an operator or a keyword) keep it.
                 t.text == "!" -> {
-                    val next = nextSig(toks, i + 1)
-                    val nextText = toks.getOrNull(next)?.text
                     val prev = prevSig(toks, i - 1)
                     val prevTok = toks.getOrNull(prev)
-                    if (nextText in setOf(
-                            ".", "?.", ")", ",", ";", "]",
-                            "}", "&&", "||", "??"
-                        ) && prevTok != null &&
-                        (prevTok.isWord ||
-                            prevTok.text in setOf(")", "]"))
-                    ) {
+                    val valueBefore = prevTok != null &&
+                        ((prevTok.isWord && prevTok.text !in
+                            setOf(
+                                "return", "typeof", "case",
+                                "in", "of", "new", "delete",
+                                "void", "instanceof", "else",
+                                "do", "yield", "await"
+                            )) ||
+                            prevTok.kind in setOf(
+                                Kind.NUMBER, Kind.STRING,
+                                Kind.TEMPLATE, Kind.REGEX
+                            ) ||
+                            prevTok.text in setOf(
+                                ")", "]", "++", "--"
+                            ))
+                    if (valueBefore) {
                         t.drop = true
                     }
                 }
                 // Generics: Name<Type, ...>( / new Name<T>(
-                // / Name<T>.member — only when the
-                // bracket content looks like types and
-                // what follows is a call/member.
+                // / Name<T>.member / class X<T> extends
+                // Y<T> { / generic arrow <T>(x: T) => x
+                // — only when the bracket content looks
+                // like types and what follows fits.
                 t.text == "<" -> {
                     val prev = prevSig(toks, i - 1)
                     val prevTok = toks.getOrNull(prev)
-                    if (prevTok != null && prevTok.isWord &&
-                        prevTok.text !in setOf(
+                    val prevText = prevTok?.text
+                    val namedGeneric = prevTok != null &&
+                        prevTok.isWord &&
+                        prevText !in setOf(
                             "if", "while", "for", "return",
                             "typeof", "case"
                         )
-                    ) {
+                    // Generic arrow: the `<` opens an
+                    // expression, so what precedes it
+                    // is an operator/keyword, never a
+                    // value a comparison could use.
+                    val arrowGeneric = prevText in setOf(
+                        "=", "(", ",", "return", ":", "?",
+                        "&&", "||", "!", "=>", "async",
+                        "case", "[", ";", "{", "}"
+                    ) || prev < 0
+                    if (namedGeneric || arrowGeneric) {
                         val end = matchBracket(toks, i)
                         val after = nextSig(toks, end)
                         val afterText =
@@ -944,7 +1468,7 @@ object SeanimeTsStrip {
                                         "[", "]", "<", ">",
                                         ">>", "?", ":", "{",
                                         "}", "(", ")", "=>",
-                                        "...", "-"
+                                        "...", "-", "="
                                     ) ||
                                     it.kind == Kind.NUMBER
                             } && inner.any {
@@ -959,8 +1483,23 @@ object SeanimeTsStrip {
                                         "this"
                                     )
                             }
-                        if (typeLike &&
-                            afterText in setOf("(", ".", "?.")
+                        val arrowFits = arrowGeneric &&
+                            afterText == "(" && run {
+                                val close = matchBracket(
+                                    toks, after
+                                )
+                                val past = nextSig(
+                                    toks, close
+                                )
+                                toks.getOrNull(past)?.text in
+                                    setOf("=>", ":")
+                            }
+                        if (typeLike && (arrowFits ||
+                                (namedGeneric && afterText in
+                                    setOf(
+                                        "(", ".", "?.", "{",
+                                        "extends", "implements"
+                                    )))
                         ) {
                             dropRange(toks, i, end)
                             i = end
@@ -1018,11 +1557,17 @@ object SeanimeTsStrip {
                                 ?.isWord == true &&
                             (inParams || inClass) -> true
                         prevTok.isWord -> when {
+                            // catch (e: any) annotation.
+                            beforeText == "(" &&
+                                toks.getOrNull(
+                                    prevSig(toks, beforePrev - 1)
+                                )?.text == "catch" -> true
                             // Parameter annotation.
                             inParams && beforeText in setOf(
                                 "(", ",", "...", "private",
                                 "public", "protected",
-                                "readonly", "override"
+                                "readonly", "override",
+                                "declare"
                             ) -> true
                             // Class field annotation.
                             inClass && beforeText in setOf(
@@ -1097,17 +1642,50 @@ object SeanimeTsStrip {
             val nextTok = toks.getOrNull(next)
             when {
                 t.text in MODIFIERS && prevText != "." &&
-                    nextTok?.text != ":" &&
-                    nextTok?.text != "(" -> {
+                    nextTok?.text !in setOf(
+                        ":", "(", "=", ",", ";", "}", ")"
+                    ) -> {
                     // Only in declaration position: after
-                    // { } ; ( , or another modifier, or
-                    // before a member name.
+                    // { } ; ( , , another modifier, or
+                    // a chain word (`static private
+                    // readonly x`, `export abstract
+                    // class`) — chains the old rule
+                    // left half-stripped and broken.
                     if (prevText in setOf(
-                            "{", "}", ";", "(", ","
+                            "{", "}", ";", "(", ",",
+                            "static", "export", "default",
+                            "async"
                         ) || prev < 0 ||
                         toks.getOrNull(prev)?.text in MODIFIERS
                     ) {
                         t.drop = true
+                    }
+                }
+                // accessor x = 1 -> x = 1 (a field or
+                // method NAMED accessor keeps its name:
+                // next token = or ( means name).
+                t.text == "accessor" && prevText != "." &&
+                    nextTok != null &&
+                    (nextTok.isWord || nextTok.text == "#" ||
+                        nextTok.text == "[") &&
+                    prevText in setOf(
+                        "{", "}", ";", "static"
+                    ) + MODIFIERS -> {
+                    t.drop = true
+                }
+                // using x = … / await using x = … ->
+                // const x = … (no disposal road in
+                // the sandbox; the binding still works).
+                t.text == "using" && prevText != "." &&
+                    nextTok?.isWord == true &&
+                    toks.getOrNull(nextSig(toks, next + 1))
+                        ?.text in setOf("=", ":") &&
+                    (prev < 0 || prevText in setOf(
+                        "{", "}", ";", "(", "await",
+                        "export"
+                    )) -> {
+                    toks[i] = Tok(Kind.WORD, "const").also {
+                        it.newlineBefore = t.newlineBefore
                     }
                 }
                 // implements X, Y { -> {
@@ -1134,13 +1712,25 @@ object SeanimeTsStrip {
                     nextTok.text != "," &&
                     nextTok.text != ")" &&
                     nextTok.text != ";" -> {
-                    t.drop = true
+                    // A method NAMED async (`async() {}`)
+                    // keeps its name; async (x) => and
+                    // async name() lose the keyword.
+                    val namedMethod = nextTok.text == "(" &&
+                        run {
+                            val close = matchBracket(toks, next)
+                            toks.getOrNull(
+                                nextSig(toks, close)
+                            )?.text in setOf("{", ":", ";")
+                        }
+                    if (!namedMethod) t.drop = true
                 }
                 // await expr -> expr (host answers are
-                // already values). Property/key named
-                // await stays.
+                // already values). Property/key/variable
+                // named await stays.
                 t.text == "await" && prevText != "." &&
-                    nextTok?.text != ":" -> {
+                    nextTok?.text !in setOf(
+                        ":", "=", ";", ",", ")", "]", "}"
+                    ) -> {
                     t.drop = true
                 }
             }

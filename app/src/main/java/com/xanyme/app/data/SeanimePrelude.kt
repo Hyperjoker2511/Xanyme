@@ -22,6 +22,82 @@ var self = globalThis;
 var window = globalThis;
 var navigator = { userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36" };
 
+// Job trampoline: timer callbacks and promise
+// reactions run from this queue, drained
+// iteratively. Running them inline (the old shim)
+// made a provider that reschedules itself — or a
+// long .then chain — recurse until the stack
+// overflowed. The queue is bounded: a provider
+// that keeps rescheduling forever is stopped with
+// a plain error instead.
+var __jobQueue = [];
+var __jobHead = 0;
+var __jobDraining = false;
+var __timerSleepTotal = 0;
+function __enqueueJob(fn) {
+  __jobQueue.push(fn);
+  __drainJobs();
+}
+function __drainJobs() {
+  if (__jobDraining) return;
+  __jobDraining = true;
+  __timerSleepTotal = 0;
+  var ran = 0;
+  try {
+    while (__jobHead < __jobQueue.length) {
+      if (++ran > 5000) {
+        throw new Error("Provider kept rescheduling work and was stopped");
+      }
+      var job = __jobQueue[__jobHead++];
+      job();
+    }
+  } finally {
+    __jobQueue.length = 0;
+    __jobHead = 0;
+    __jobDraining = false;
+  }
+}
+
+// Provider results cross to the host as JSON.
+// Circular or pathologically nested data would
+// overflow the engine's own stringify recursion;
+// walk it iteratively first and refuse plainly.
+function __checkResultShape(value) {
+  // Ancestors only: an object shared between two
+  // branches (a headers object reused per source)
+  // is fine JSON; only a true cycle is refused.
+  var ancestors = [];
+  var stack = [[value, 0, false]];
+  var nodes = 0;
+  while (stack.length) {
+    var item = stack.pop();
+    var v = item[0], depth = item[1], exiting = item[2];
+    if (!v || typeof v !== "object") continue;
+    if (exiting) {
+      ancestors.pop();
+      continue;
+    }
+    if (depth > 64) {
+      throw new Error("Provider returned data nested too deep to use");
+    }
+    if (ancestors.indexOf(v) !== -1) {
+      throw new Error("Provider returned circular data");
+    }
+    if (++nodes > 20000) {
+      throw new Error("Provider returned too much data at once");
+    }
+    ancestors.push(v);
+    stack.push([v, depth, true]);
+    if (Array.isArray(v)) {
+      for (var i = 0; i < v.length; i++) {
+        stack.push([v[i], depth + 1, false]);
+      }
+    } else {
+      for (var k in v) stack.push([v[k], depth + 1, false]);
+    }
+  }
+}
+
 function __xanymeCall(method, arg, arg2) {
   try {
     var fn = __provider[method];
@@ -41,47 +117,84 @@ function __xanymeCall(method, arg, arg2) {
       if (failed !== undefined) throw failed;
       value = settled;
     }
+    __checkResultShape(value);
     return JSON.stringify({ ok: true, value: value === undefined ? null : value });
   } catch (e) {
     var msg = (e && e.message) ? e.message : String(e);
+    if (/maximum call stack|stack overflow|too much recursion|call stack size exceeded/i.test(msg)) {
+      msg = "Provider ran in circles and was stopped (stack overflow)";
+    }
     return JSON.stringify({ ok: false, error: msg });
   }
 }
 
 // Synchronous Promise shim: explicit Promise use in
-// provider code settles immediately on sync host
-// answers. Native async functions are stripped to
-// plain functions before evaluation.
-function __SyncPromise(executor) {
-  this._state = "pending"; this._value = undefined; this._error = undefined;
-  var selfP = this;
-  function resolve(v) {
-    if (selfP._state !== "pending") return;
-    if (v && typeof v.then === "function" && v !== selfP) {
-      v.then(resolve, reject); return;
+// provider code settles on sync host answers, but
+// reactions run through the job trampoline above —
+// a long .then chain or a self-rescheduling
+// provider iterates instead of recursing into a
+// stack overflow. Native async functions are
+// stripped to plain functions before evaluation.
+function __newSyncPromise() {
+  var p = Object.create(__SyncPromise.prototype);
+  p._state = "pending"; p._value = undefined;
+  p._error = undefined; p._reactions = [];
+  return p;
+}
+function __settlePromise(p, state, value) {
+  if (p._state !== "pending") return;
+  if (state === "fulfilled" && value &&
+      typeof value.then === "function" && value !== p) {
+    // Adopting a thenable is a queued job, never a
+    // recursive then() call.
+    __enqueueJob(function () {
+      value.then(
+        function (v) { __settlePromise(p, "fulfilled", v); },
+        function (e) { __settlePromise(p, "rejected", e); });
+    });
+    return;
+  }
+  p._state = state;
+  if (state === "fulfilled") p._value = value;
+  else p._error = value;
+  var reactions = p._reactions;
+  p._reactions = [];
+  reactions.forEach(function (r) {
+    __enqueueJob(function () { __runReaction(p, r); });
+  });
+}
+function __runReaction(p, r) {
+  try {
+    if (p._state === "fulfilled") {
+      __settlePromise(r.child, "fulfilled",
+        typeof r.onOk === "function" ? r.onOk(p._value) : p._value);
+    } else if (typeof r.onErr === "function") {
+      __settlePromise(r.child, "fulfilled", r.onErr(p._error));
+    } else {
+      __settlePromise(r.child, "rejected", p._error);
     }
-    selfP._state = "fulfilled"; selfP._value = v;
+  } catch (e) {
+    __settlePromise(r.child, "rejected", e);
   }
-  function reject(e) {
-    if (selfP._state !== "pending") return;
-    selfP._state = "rejected"; selfP._error = e;
-  }
+}
+function __SyncPromise(executor) {
+  this._state = "pending"; this._value = undefined;
+  this._error = undefined; this._reactions = [];
+  var selfP = this;
+  function resolve(v) { __settlePromise(selfP, "fulfilled", v); }
+  function reject(e) { __settlePromise(selfP, "rejected", e); }
   try { executor(resolve, reject); } catch (e) { reject(e); }
 }
 __SyncPromise.prototype.then = function (onOk, onErr) {
-  var selfP = this;
-  return new __SyncPromise(function (resolve, reject) {
-    try {
-      if (selfP._state === "fulfilled") {
-        resolve(typeof onOk === "function" ? onOk(selfP._value) : selfP._value);
-      } else if (selfP._state === "rejected") {
-        if (typeof onErr === "function") resolve(onErr(selfP._error));
-        else reject(selfP._error);
-      } else {
-        reject(new Error("Promise did not settle in the sandbox"));
-      }
-    } catch (e) { reject(e); }
-  });
+  var child = __newSyncPromise();
+  var reaction = { onOk: onOk, onErr: onErr, child: child };
+  if (this._state === "pending") {
+    this._reactions.push(reaction);
+  } else {
+    var selfP = this;
+    __enqueueJob(function () { __runReaction(selfP, reaction); });
+  }
+  return child;
 };
 __SyncPromise.prototype.catch = function (onErr) { return this.then(null, onErr); };
 __SyncPromise.prototype.finally = function (cb) {
@@ -89,7 +202,7 @@ __SyncPromise.prototype.finally = function (cb) {
                    function (e) { if (cb) cb(); throw e; });
 };
 __SyncPromise.resolve = function (v) {
-  if (v && typeof v.then === "function") return v;
+  if (v instanceof __SyncPromise) return v;
   return new __SyncPromise(function (r) { r(v); });
 };
 __SyncPromise.reject = function (e) {
@@ -98,40 +211,80 @@ __SyncPromise.reject = function (e) {
 __SyncPromise.all = function (items) {
   var out = [];
   for (var i = 0; i < items.length; i++) {
-    var v = items[i], got = false, err = undefined;
-    __SyncPromise.resolve(v).then(function (x) { out.push(x); got = true; },
-                                  function (e) { err = e; });
-    if (err !== undefined) return __SyncPromise.reject(err);
-    if (!got) return __SyncPromise.reject(new Error("Promise.all did not settle"));
+    var p = __SyncPromise.resolve(items[i]);
+    if (p._state === "rejected") return __SyncPromise.reject(p._error);
+    if (p._state !== "fulfilled") {
+      return __SyncPromise.reject(new Error("Promise.all did not settle"));
+    }
+    out.push(p._value);
   }
   return __SyncPromise.resolve(out);
 };
 __SyncPromise.race = function (items) {
   if (!items.length) return __SyncPromise.reject(new Error("Promise.race with nothing"));
+  for (var i = 0; i < items.length; i++) {
+    var p = __SyncPromise.resolve(items[i]);
+    if (p._state !== "pending") return p;
+  }
   return __SyncPromise.resolve(items[0]);
 };
 __SyncPromise.allSettled = function (items) {
   var out = [];
   for (var i = 0; i < items.length; i++) {
-    __SyncPromise.resolve(items[i]).then(
-      function (v) { out.push({ status: "fulfilled", value: v }); },
-      function (e) { out.push({ status: "rejected", reason: e }); });
+    var p = __SyncPromise.resolve(items[i]);
+    if (p._state === "fulfilled") {
+      out.push({ status: "fulfilled", value: p._value });
+    } else if (p._state === "rejected") {
+      out.push({ status: "rejected", reason: p._error });
+    } else {
+      out.push({ status: "rejected",
+                 reason: new Error("Promise did not settle in the sandbox") });
+    }
   }
   return __SyncPromise.resolve(out);
 };
 var Promise = __SyncPromise;
 
+// Timers ride the same trampoline: a callback that
+// schedules itself again iterates (bounded by the
+// job cap and a total sleep budget per drain)
+// instead of recursing into a stack overflow.
+// clearTimeout really cancels a queued callback.
+var __timerSeq = 0;
+var __timers = {};
 function setTimeout(cb, ms) {
-  if (typeof cb === "function") {
-    if (ms && ms > 0) __xanymeHost.sleepMs(Math.min(ms, 10000));
-    cb();
-  }
-  return 1;
+  var id = ++__timerSeq;
+  if (typeof cb !== "function") return id;
+  var timer = { cancelled: false };
+  __timers[id] = timer;
+  __enqueueJob(function () {
+    delete __timers[id];
+    if (timer.cancelled) return;
+    if (ms && ms > 0 && __timerSleepTotal < 10000) {
+      var wait = Math.min(ms, 10000 - __timerSleepTotal);
+      __timerSleepTotal += wait;
+      __xanymeHost.sleepMs(wait);
+    }
+    if (!timer.cancelled) cb();
+  });
+  return id;
 }
-function clearTimeout(id) {}
-function setInterval(cb, ms) { return 0; }
-function clearInterval(id) {}
-function queueMicrotask(cb) { if (cb) cb(); }
+function clearTimeout(id) {
+  if (__timers[id]) __timers[id].cancelled = true;
+  delete __timers[id];
+}
+// An interval can never finish in a synchronous
+// sandbox, so it is registered and never run —
+// the same honest limit as before, with a real id.
+function setInterval(cb, ms) {
+  var id = ++__timerSeq;
+  __timers[id] = { cancelled: false };
+  return id;
+}
+function clearInterval(id) { clearTimeout(id); }
+function queueMicrotask(cb) {
+  if (typeof cb === "function") __enqueueJob(cb);
+}
 
 var console = {
   log: function () { __xanymeHost.log("log", Array.prototype.join.call(arguments, " ")); },
@@ -176,12 +329,29 @@ function fetch(url, opts) {
   var rawHeaders = opts.headers || {};
   if (rawHeaders && typeof rawHeaders.forEach === "function") {
     rawHeaders.forEach(function (v, k) { headers[k] = v; });
+  } else if (rawHeaders && typeof rawHeaders.entries === "function") {
+    var entries = rawHeaders.entries();
+    for (var pair = entries.next(); !pair.done; pair = entries.next()) {
+      headers[pair.value[0]] = String(pair.value[1]);
+    }
   } else {
     for (var k in rawHeaders) headers[k] = String(rawHeaders[k]);
   }
   var body = null;
   if (opts.body !== undefined && opts.body !== null) {
-    body = (typeof opts.body === "string") ? opts.body : JSON.stringify(opts.body);
+    if (typeof opts.body === "string") {
+      body = opts.body;
+    } else if (opts.body instanceof URLSearchParams) {
+      body = String(opts.body);
+      var hasContentType = Object.keys(headers).some(function (name) {
+        return name.toLowerCase() === "content-type";
+      });
+      if (!hasContentType) {
+        headers["Content-Type"] = "application/x-www-form-urlencoded";
+      }
+    } else {
+      body = JSON.stringify(opts.body);
+    }
   }
   var res = JSON.parse(__xanymeHost.fetch(JSON.stringify({
     url: String(url),

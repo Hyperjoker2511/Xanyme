@@ -89,6 +89,13 @@ class SeanimeSession(
     private var quickJs: QuickJs? = null
     private var closed = false
 
+    /** True once this isolate is gone (closed, or
+     *  poisoned by a stack overflow). The source
+     *  replaces a closed session instead of reusing
+     *  an isolate whose state cannot be trusted. */
+    val isClosed: Boolean
+        get() = closed
+
     init {
         val qjs = QuickJs.create()
         quickJs = qjs
@@ -139,13 +146,30 @@ class SeanimeSession(
             }
         }
 
+        /** A stack overflow, in whichever words the
+         *  engine or the JVM states it. */
+        fun isStackOverflow(t: Throwable): Boolean =
+            t is StackOverflowError ||
+                isStackOverflowMessage(t.message.orEmpty())
+
+        fun isStackOverflowMessage(msg: String): Boolean =
+            msg.contains("Maximum call stack", true) ||
+                msg.contains("stack overflow", true) ||
+                msg.contains("too much recursion", true) ||
+                msg.contains("call stack size exceeded", true)
+
         fun plainJsError(t: Throwable, name: String): String {
             val msg = t.message.orEmpty()
             return when {
+                isStackOverflow(t) ->
+                    "$name ran in circles and was " +
+                        "stopped (stack overflow) — " +
+                        "try another server or source"
                 msg.contains("ChromeDP") ->
                     "$name needs ChromeDP (a desktop " +
-                        "browser) — not supported on " +
-                        "Android"
+                        "browser) — the app " +
+                        SEANIME_CANNOT_RUN_YET +
+                        " it on Android"
                 msg.contains("Provider is not defined") ||
                     msg.contains("'Provider'") ->
                     "$name does not expose a Provider " +
@@ -185,6 +209,11 @@ class SeanimeSession(
             val raw = try {
                 quickJs!!.evaluate(script, "xanyme-call.js")
             } catch (t: Throwable) {
+                // A stack overflow leaves the isolate
+                // in a state nothing can vouch for:
+                // close it; the source builds a fresh
+                // one for the next call.
+                if (isStackOverflow(t)) close()
                 throw SeanimeProviderException(
                     plainJsError(t, manifest.name)
                 )
@@ -193,15 +222,35 @@ class SeanimeSession(
                 ?: throw SeanimeProviderException(
                     manifest.name + " returned nothing usable"
                 )
-            val envelope = runCatching {
+            val envelope = try {
                 JsonParser.parseString(text).asJsonObject
-            }.getOrNull() ?: throw SeanimeProviderException(
+            } catch (t: StackOverflowError) {
+                // Pathologically nested provider data
+                // (the prelude bounds depth first;
+                // this is the second net).
+                close()
+                throw SeanimeProviderException(
+                    manifest.name + " returned data " +
+                        "nested too deep to use"
+                )
+            } catch (t: Throwable) {
+                null
+            } ?: throw SeanimeProviderException(
                 manifest.name + " returned nothing usable"
             )
             if (envelope.get("ok")?.asBoolean != true) {
                 val error = envelope.get("error")
                     ?.takeIf { it.isJsonPrimitive }
                     ?.asString.orEmpty()
+                if (isStackOverflowMessage(error)) {
+                    close()
+                    throw SeanimeProviderException(
+                        manifest.name + " ran in " +
+                            "circles and was stopped " +
+                            "(stack overflow) — try " +
+                            "another server or source"
+                    )
+                }
                 if (error.startsWith("XANYME_CF:")) {
                     val code = error.removePrefix("XANYME_CF:")
                         .toIntOrNull() ?: 403
@@ -350,18 +399,35 @@ class SeanimeSession(
                 )
                 return gson.toJson(out)
             }
-            for (el in elements.take(SEANIME_DOC_MAX_ELEMENTS)) {
-                val obj = JsonObject()
-                obj.addProperty("tag", el.tagName())
-                obj.addProperty("text", el.text())
-                obj.addProperty("html", el.html())
-                obj.addProperty("outer", el.outerHtml())
-                val attrs = JsonObject()
-                for (attr in el.attributes()) {
-                    attrs.addProperty(attr.key, attr.value)
+            try {
+                for (el in elements.take(
+                    SEANIME_DOC_MAX_ELEMENTS
+                )) {
+                    val obj = JsonObject()
+                    obj.addProperty("tag", el.tagName())
+                    obj.addProperty("text", el.text())
+                    obj.addProperty("html", el.html())
+                    obj.addProperty("outer", el.outerHtml())
+                    val attrs = JsonObject()
+                    for (attr in el.attributes()) {
+                        attrs.addProperty(
+                            attr.key, attr.value
+                        )
+                    }
+                    obj.add("attrs", attrs)
+                    out.add(obj)
                 }
-                obj.add("attrs", attrs)
-                out.add(obj)
+            } catch (t: StackOverflowError) {
+                // A pathologically nested page: the
+                // provider gets no matches, plainly
+                // logged, instead of an overflow
+                // taking the call down.
+                log(
+                    "warn",
+                    "LoadDoc page nested too deep: " +
+                        selector
+                )
+                return gson.toJson(JsonArray())
             }
             return gson.toJson(out)
         }

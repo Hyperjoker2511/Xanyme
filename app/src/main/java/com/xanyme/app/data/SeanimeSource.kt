@@ -68,6 +68,41 @@ object SeanimeMediaHint {
     }
 }
 
+/** AniList poster candidates per search query,
+ *  ten minutes — re-searching the same words on
+ *  Sub and Dub (or back-and-forth) never re-asks
+ *  AniList. Bounded; a full cache simply clears. */
+private object SeanimePosterCache {
+    private const val TTL_MS = 10 * 60_000L
+    private val cache = ConcurrentHashMap<
+        String,
+        Pair<Long, List<Pair<List<String>, String>>>
+    >()
+
+    fun get(
+        query: String
+    ): List<Pair<List<String>, String>>? {
+        val key = seanimeTitleNorm(query)
+        val hit = cache[key] ?: return null
+        if (System.currentTimeMillis() - hit.first >
+            TTL_MS
+        ) {
+            cache.remove(key)
+            return null
+        }
+        return hit.second
+    }
+
+    fun put(
+        query: String,
+        candidates: List<Pair<List<String>, String>>
+    ) {
+        if (cache.size > 64) cache.clear()
+        cache[seanimeTitleNorm(query)] =
+            System.currentTimeMillis() to candidates
+    }
+}
+
 private const val SEANIME_REF_PREFIX = "seanime-ref:"
 
 private fun encodeRef(obj: JsonObject): String =
@@ -119,7 +154,10 @@ class SeanimeSource(
 
     @Synchronized
     private fun session(): SeanimeSession {
-        session?.let { return it }
+        // A session that died (stack overflow poisoned
+        // its isolate) is replaced, never reused.
+        session?.takeIf { !it.isClosed }?.let { return it }
+        session = null
         val stripped = SeanimeTsStrip.strip(payload)
         val created = SeanimeSession(
             context, manifest, id, stripped
@@ -212,15 +250,37 @@ class SeanimeSource(
                 ) {
                     continue
                 }
+                val poster = statedPoster(obj)
                 val ref = JsonObject()
                 ref.addProperty("id", resultId)
                 ref.addProperty("title", title)
                 ref.addProperty("url", obj.s("url"))
                 ref.addProperty("subOrDub", subOrDub)
+                if (!poster.isNullOrBlank()) {
+                    ref.addProperty("image", poster)
+                }
                 learnBaseUrl(obj.s("url"))
                 results += SAnime.create().apply {
                     url = encodeRef(ref)
                     this.title = title
+                    // Poster: the provider's own art
+                    // when it states any, else the
+                    // AniList art of the show being
+                    // matched (Details road) when this
+                    // result really is that show by
+                    // name. The plain-query road
+                    // enriches from AniList below — a
+                    // blank card is only for art truly
+                    // missing, never a wrong poster.
+                    thumbnail_url = poster
+                        ?: media?.coverUrl()?.let { cover ->
+                            seanimePosterMatch(
+                                title,
+                                listOf(
+                                    mediaNames(media) to cover
+                                )
+                            )
+                        }
                     description =
                         seanimeSubOrDubWords(subOrDub)
                             .takeIf { it.isNotBlank() }
@@ -239,7 +299,120 @@ class SeanimeSource(
                     if (results.isEmpty()) throw it
                 }
         }
+        enrichPosters(results, query, media)
         return AnimesPage(results, false)
+    }
+
+    private fun mediaNames(media: Media): List<String> =
+        listOfNotNull(
+            media.title?.english,
+            media.title?.romaji,
+            media.title?.native
+        ) + media.synonyms.orEmpty()
+
+    /** Poster art the provider itself stated, under
+     *  any of the field names providers use. The
+     *  documented contract carries no image field, so
+     *  most providers state none — AniList art below
+     *  is the normal road, this is the bonus. */
+    private fun statedPoster(obj: JsonObject): String? {
+        val resultUrl = obj.s("url")
+        for (key in listOf(
+            "image", "imageUrl", "poster", "posterUrl",
+            "thumbnail", "thumbnailUrl", "cover",
+            "coverUrl", "img", "picture"
+        )) {
+            seanimePosterUrl(obj.s(key), resultUrl)
+                ?.let { return it }
+            val nested = runCatching {
+                obj.getAsJsonObject(key)
+            }.getOrNull() ?: continue
+            for (inner in listOf("url", "src", "large")) {
+                seanimePosterUrl(nested.s(inner), resultUrl)
+                    ?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Fill blank search posters from AniList art:
+     * one AniList search for the query (cached ten
+     * minutes), matched to each result by name —
+     * never a per-row fetch storm, never a guessed
+     * poster. Best-effort: AniList unreachable leaves
+     * the cards as they were, search itself stands.
+     */
+    private suspend fun enrichPosters(
+        results: List<SAnime>,
+        query: String,
+        media: Media?
+    ) {
+        val blanks = results.filter {
+            it.thumbnail_url.isNullOrBlank()
+        }
+        if (blanks.isEmpty()) return
+        // Details road: the matched show's art for
+        // results that are that show by name; any
+        // other candidate still enriches below.
+        media?.coverUrl()?.let { cover ->
+            val candidate = listOf(
+                mediaNames(media) to cover
+            )
+            blanks.forEach { anime ->
+                seanimePosterMatch(anime.title, candidate)
+                    ?.let { anime.thumbnail_url = it }
+            }
+            if (blanks.all {
+                    !it.thumbnail_url.isNullOrBlank()
+                }
+            ) {
+                return
+            }
+        }
+        // Details matching is not a poster grid:
+        // no extra AniList search on that road.
+        if (media != null) return
+        val candidates = SeanimePosterCache.get(query)
+            ?: try {
+                val (found, _) = AniListApi.search(
+                    query, 1, 24
+                )
+                val mapped = found.mapNotNull { m ->
+                    val cover = m.coverUrl()
+                        ?: return@mapNotNull null
+                    mediaNames(m) to cover
+                }
+                SeanimePosterCache.put(query, mapped)
+                mapped
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                return
+            }
+        if (candidates.isEmpty()) return
+        for (anime in blanks) {
+            seanimePosterMatch(anime.title, candidates)
+                ?.let { anime.thumbnail_url = it }
+        }
+        // One show found under a name AniList files
+        // differently: when the query itself matches
+        // a candidate exactly and every result is
+        // that one show, its art is the poster's.
+        val stillBlank = blanks.filter {
+            it.thumbnail_url.isNullOrBlank()
+        }
+        if (stillBlank.isNotEmpty() &&
+            results.map { seanimeTitleNorm(it.title) }
+                .distinct().size == 1
+        ) {
+            seanimePosterMatch(query, candidates)?.let {
+                cover ->
+                stillBlank.forEach {
+                    it.thumbnail_url = cover
+                }
+            }
+        }
     }
 
     private fun mediaJson(
@@ -299,8 +472,15 @@ class SeanimeSource(
     override suspend fun getAnimeDetails(
         anime: SAnime
     ): SAnime {
-        // No poster/description in this contract:
-        // AniList art and details carry the page.
+        // No description in this contract: AniList
+        // details carry the page. The poster found
+        // at search time (provider art or AniList
+        // art) is kept, never blanked here.
+        if (anime.thumbnail_url.isNullOrBlank()) {
+            decodeRef(anime.url)?.s("image")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { anime.thumbnail_url = it }
+        }
         anime.initialized = true
         return anime
     }
@@ -438,33 +618,56 @@ class SeanimeSource(
             }
             val quality = src.s("quality")
             val label = src.s("label")
-            val subs = mutableListOf<Track>()
+            // Subtitles live on the video source in
+            // the contract; some providers state them
+            // once on the server object instead. Both
+            // roads read, per-source first.
             val subArray = src.getAsJsonArray("subtitles")
+                ?: obj.getAsJsonArray("subtitles")
+            val subs = mutableListOf<Track>()
             if (subArray != null) {
                 val parsed = subArray.mapNotNull { subEl ->
                     val sub = subEl.takeIf { it.isJsonObject }
                         ?.asJsonObject
                         ?: return@mapNotNull null
+                    // Contract shape url/language; the
+                    // file/label shape some providers
+                    // leak from their track API reads
+                    // the same, so a stated subtitle
+                    // is never dropped on a field name.
                     val subUrl = sub.s("url").trim()
+                        .ifBlank { sub.s("file").trim() }
                     if (!subUrl.startsWith("https://", true) &&
                         !subUrl.startsWith("http://", true)
                     ) {
                         return@mapNotNull null
                     }
                     val language = sub.s("language")
-                        .trim().ifBlank { "Subtitles" }
+                        .trim()
+                        .ifBlank { sub.s("label").trim() }
+                        .ifBlank { sub.s("lang").trim() }
+                        .ifBlank { "Subtitles" }
                     val isDefault = runCatching {
                         sub.get("isDefault")?.asBoolean
+                    }.getOrNull() ?: runCatching {
+                        sub.get("default")?.asBoolean
                     }.getOrNull() ?: false
                     Track(subUrl, language) to isDefault
                 }
-                subs += parsed.sortedByDescending { it.second }
+                subs += parsed
+                    .distinctBy { it.first.url + "|" + it.first.lang }
+                    .sortedByDescending { it.second }
                     .map { it.first }
             }
             Video(
                 videoUrl = url,
+                // Subtitle truth in the title words:
+                // Sub with tracks is Soft sub, Sub
+                // with none is Hard sub (built into
+                // the picture), never "none".
                 videoTitle = seanimeVideoTitle(
-                    subOrDub, quality, label
+                    subOrDub, quality, label,
+                    hasSubtitleTracks = subs.isNotEmpty()
                 ),
                 resolution = seanimeResolutionOf(
                     quality + " " + label
@@ -712,10 +915,15 @@ object SeanimeStore {
             )
         }
         if (seanimeUsesChromeDp(payload)) {
+            // Deterministic refusal, worded with the
+            // cannot-run-yet marker: retrying the
+            // same payload can only repeat it, so
+            // the row offers no Retry for this.
             throw SeanimeProviderException(
                 manifest.name + " needs ChromeDP (a " +
-                    "desktop browser) — not supported " +
-                    "on Android"
+                    "desktop browser) — the app " +
+                    SEANIME_CANNOT_RUN_YET +
+                    " it on Android"
             )
         }
         val stripped = SeanimeTsStrip.strip(payload)
@@ -726,10 +934,14 @@ object SeanimeStore {
             throw SeanimeProviderException(
                 if (manifest.isTypeScript) {
                     manifest.name + " is a TypeScript " +
-                        "provider the app cannot run " +
-                        "yet: " + compileError
+                        "provider the app " +
+                        SEANIME_CANNOT_RUN_YET +
+                        ": " + compileError
                 } else {
-                    compileError
+                    manifest.name + " is a provider " +
+                        "the app " +
+                        SEANIME_CANNOT_RUN_YET +
+                        ": " + compileError
                 }
             )
         }

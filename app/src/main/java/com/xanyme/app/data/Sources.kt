@@ -161,8 +161,113 @@ val V1_SHORTLIST = listOf(
     SourceInfo("watchanimeworld", "WatchAnimeWorld", "hi", "14.25", REPO_SALMAN, implemented = false)
 )
 
+/**
+ * What shape a pasted repo link actually returned
+ * (Patch 1): only [Aniyomi] lists install here today.
+ * A CloudStream repo.json is an OBJECT carrying
+ * `pluginLists` (its plugins.json is an array of
+ * .cs3 entries) — that shape used to die in the array
+ * parser and surface as a generic "couldn't load",
+ * which told the viewer nothing. It is named plainly
+ * now: CloudStream support is future work, banked
+ * beside Kototoro/Hayase, not built here. A Seanime
+ * marketplace list pasted as a repo is named too (it
+ * has its own switch in Repositories). Any other
+ * JSON shape is [Unsupported]; a body that is not
+ * JSON at all (an HTML/error page) is [NotJson] and
+ * may be transient, so that repo stays saved.
+ */
+enum class RepoFormat {
+    Aniyomi, CloudStream, Seanime, Unsupported, NotJson;
+
+    /** Definitive format verdicts: re-checking the
+     *  same link will never turn it into an Aniyomi
+     *  list, so Add Repo does not keep it saved. */
+    val definitive: Boolean
+        get() = this == CloudStream ||
+            this == Seanime || this == Unsupported
+}
+
 object RepoIndex {
     private val gson = Gson()
+
+    /** Classify one repo body by shape alone. Pure. */
+    fun detectRepoFormat(body: String): RepoFormat {
+        val root = runCatching {
+            JsonParser.parseString(body)
+        }.getOrNull() ?: return RepoFormat.NotJson
+        if (root.isJsonObject) {
+            val obj = root.asJsonObject
+            // CloudStream repo.json: { name, description,
+            // manifestVersion, pluginLists: [...] }.
+            return if (obj.has("pluginLists")) {
+                RepoFormat.CloudStream
+            } else {
+                RepoFormat.Unsupported
+            }
+        }
+        if (!root.isJsonArray) return RepoFormat.Unsupported
+        val arr = root.asJsonArray
+        if (arr.size() == 0) return RepoFormat.Aniyomi
+        var aniyomi = false
+        var cloudStream = false
+        var seanime = false
+        for (el in arr) {
+            val obj = runCatching { el.asJsonObject }
+                .getOrNull() ?: continue
+            when {
+                // Aniyomi extension entry.
+                obj.has("pkg") && obj.has("apk") &&
+                    obj.has("sources") -> aniyomi = true
+                // CloudStream plugins.json entry (.cs3).
+                obj.has("internalName") &&
+                    (obj.has("apiVersion") ||
+                        obj.get("url")?.takeIf {
+                            it.isJsonPrimitive
+                        }?.asString?.contains(
+                            ".cs3", ignoreCase = true
+                        ) == true) -> cloudStream = true
+                // Seanime marketplace entry.
+                obj.has("manifestURI") ||
+                    obj.get("type")?.takeIf {
+                        it.isJsonPrimitive
+                    }?.asString?.equals(
+                        "onlinestream-provider", true
+                    ) == true -> seanime = true
+            }
+        }
+        return when {
+            aniyomi -> RepoFormat.Aniyomi
+            cloudStream -> RepoFormat.CloudStream
+            seanime -> RepoFormat.Seanime
+            else -> RepoFormat.Unsupported
+        }
+    }
+
+    /** Short plain words for a non-Aniyomi repo, shared
+     *  by Add Repo and every refresh error so the same
+     *  link never reads as a generic load failure. */
+    fun unsupportedRepoMessage(
+        format: RepoFormat,
+        repoName: String
+    ): String = when (format) {
+        RepoFormat.CloudStream ->
+            "CloudStream format not supported yet — " +
+                "planned for a future update."
+        RepoFormat.Seanime ->
+            "That's a Seanime list — turn Seanime on " +
+                "in Repositories instead."
+        RepoFormat.Unsupported ->
+            "That link isn't an Aniyomi repo list, " +
+                "so its sources can't install here."
+        RepoFormat.NotJson ->
+            "That link didn't return a repo list — " +
+                "check the link and try again."
+        RepoFormat.Aniyomi ->
+            "Couldn't load the $repoName repo — " +
+                "check the link and connection, " +
+                "then tap Refresh."
+    }
     // Repo fetches resolve through the same DNS-over-HTTPS resolver
     // as everything else (1.1.4) — the repos are source traffic too.
     private val client: OkHttpClient by lazy {
@@ -187,23 +292,44 @@ object RepoIndex {
      *  exactly like a complete one). HTTPS only — a repo
      *  index is executable-code metadata and must never
      *  arrive over cleartext (2026-12-11 review). */
-    fun fetch(url: String): List<RepoExtension>? {
-        if (!url.startsWith("https://", ignoreCase = true)) return null
+    fun fetch(url: String): List<RepoExtension>? =
+        fetchWithFormat(url).extensions
+
+    /** One repo fetch with its shape verdict: a
+     *  non-Aniyomi body answers with [format] set and
+     *  no extensions, never as a bare failure. */
+    data class FetchResult(
+        val extensions: List<RepoExtension>?,
+        val format: RepoFormat? = null
+    )
+
+    fun fetchWithFormat(url: String): FetchResult {
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            return FetchResult(null)
+        }
         return try {
             val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
             client.newCall(req).execute().use { res ->
                 // A non-2xx response is a repo that didn't
                 // answer, not a body we try (and fail) to
                 // parse as JSON.
-                if (!res.isSuccessful) return null
-                val body = res.body?.string() ?: return null
-                val arr = JsonParser.parseString(body).asJsonArray
-                arr.mapNotNull { el ->
-                    runCatching { gson.fromJson(el, RepoExtension::class.java) }.getOrNull()
+                if (!res.isSuccessful) return FetchResult(null)
+                val body = res.body?.string()
+                    ?: return FetchResult(null)
+                val format = detectRepoFormat(body)
+                if (format != RepoFormat.Aniyomi) {
+                    return FetchResult(null, format)
                 }
+                val arr = JsonParser.parseString(body).asJsonArray
+                FetchResult(
+                    arr.mapNotNull { el ->
+                        runCatching { gson.fromJson(el, RepoExtension::class.java) }.getOrNull()
+                    },
+                    format
+                )
             }
         } catch (e: Exception) {
-            null
+            FetchResult(null)
         }
     }
 
@@ -224,7 +350,13 @@ object RepoIndex {
         // cross-repo merge hid them from its tab).
         val answeredRepoUrls: List<String> = emptyList(),
         val failedRepoUrls: List<String> = emptyList(),
-        val allRows: List<SourceInfo> = rows
+        val allRows: List<SourceInfo> = rows,
+        // Patch 1: repos that answered in a shape this
+        // app cannot install (CloudStream repo.json
+        // above all), by URL — refresh/Add Repo name
+        // the format plainly instead of "couldn't load".
+        val unsupportedRepoFormats:
+            Map<String, RepoFormat> = emptyMap()
     )
 
     /** No built-in rows any more (1.22.45): the app
@@ -313,6 +445,8 @@ object RepoIndex {
         var answered = 0
         val answeredUrls = mutableListOf<String>()
         val failedUrls = mutableListOf<String>()
+        val unsupportedFormats =
+            mutableMapOf<String, RepoFormat>()
         val repos = (listOf(REPO_YUZONO, REPO_SALMAN) + extraRepos).distinct()
         for (repo in repos) {
             // The index's `apk` field is just a filename; the
@@ -320,9 +454,13 @@ object RepoIndex {
             // for index.min.json AND index.json shapes,
             // with or without a query on the index link.
             val apkBase = apkBaseFor(repo)
-            val extensions = fetch(repo)
+            val fetchedRepo = fetchWithFormat(repo)
+            val extensions = fetchedRepo.extensions
             if (extensions == null) {
                 failedUrls += repo
+                fetchedRepo.format
+                    ?.takeIf { it != RepoFormat.Aniyomi }
+                    ?.let { unsupportedFormats[repo] = it }
                 continue
             }
             answered++
@@ -330,7 +468,7 @@ object RepoIndex {
             for (ext in extensions) {
                 // No APK filename means this extension can never be
                 // installed — don't emit dead rows for it.
-                if (ext.apk.isBlank()) continue
+                if (ext.apk.isNullOrBlank()) continue
                 // Usually `apk` is just a filename under <repo-base>/apk/.
                 // A full URL is honoured only over HTTPS — an http://
                 // APK URL from an index is refused outright, and the
@@ -342,7 +480,7 @@ object RepoIndex {
                     ext.apk.contains("://") -> continue
                     else -> apkBase + ext.apk
                 }
-                for (src in ext.sources) {
+                for (src in ext.sources.orEmpty()) {
                     // Gson nulls (reviewer P1): a JSON
                     // null name/id lands in a non-null
                     // Kotlin field — blank-title rows
@@ -392,7 +530,8 @@ object RepoIndex {
             totalRepos = repos.size,
             answeredRepoUrls = answeredUrls,
             failedRepoUrls = failedUrls,
-            allRows = network + builtins
+            allRows = network + builtins,
+            unsupportedRepoFormats = unsupportedFormats
         )
     }
 }

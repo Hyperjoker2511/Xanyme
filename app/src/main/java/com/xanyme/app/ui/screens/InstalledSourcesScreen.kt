@@ -199,8 +199,20 @@ fun InstalledSourcesScreen(
                 emptyList()
             }
             val fetched = outcome.rows + seanimeRows
+            // Patch 1: a CloudStream (or other
+            // non-Aniyomi) repo is named plainly here
+            // too, never as a generic check failure.
+            val formatNotice =
+                outcome.unsupportedRepoFormats.entries
+                    .firstOrNull()?.let { (url, format) ->
+                        com.xanyme.app.data.RepoIndex
+                            .unsupportedRepoMessage(
+                                format, repoDisplayName(url)
+                            )
+                    }
             pullStatus = if (fetched.isEmpty()) {
-                "Couldn't check for updates — check the connection and pull down again"
+                formatNotice
+                    ?: "Couldn't check for updates — check the connection and pull down again"
             } else {
                 val repoByPkg = fetched.filter { it.pkg.isNotBlank() }
                     .groupBy { it.pkg }
@@ -229,6 +241,7 @@ fun InstalledSourcesScreen(
                         "$updates source update" +
                             (if (updates == 1) "" else "s") +
                             " available — open Manage sources to update"
+                    formatNotice != null -> formatNotice
                     // One repo down: never claim up-to-date
                     // on half a check (1.22.9 fresh review).
                     !outcome.complete ->

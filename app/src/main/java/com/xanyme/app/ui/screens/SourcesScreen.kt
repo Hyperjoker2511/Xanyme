@@ -264,7 +264,7 @@ internal fun ManagePill(
                 }
             )
             .clickable { reclaim = true; onClick() }
-            .padding(horizontal = if (isTv) 12.dp else ad.dp(12f)),
+            .padding(horizontal = if (isTv) 12.dp else ad.dp(14f)),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -275,7 +275,7 @@ internal fun ManagePill(
                 } else {
                     MaterialTheme.colorScheme.onBackground
                 },
-                fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
+                fontSize = if (isTv) 12.5.sp else ad.sp(14.5f),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 softWrap = false
@@ -947,7 +947,16 @@ private fun SourcesScreenBody(
             pendingRepoCheck?.let { repoUrl ->
                 pendingRepoCheck = null
                 val name = repoDisplayName(repoUrl)
+                // Patch 1: a CloudStream (or other
+                // non-Aniyomi) shape is named plainly,
+                // never as a generic load failure.
+                val badFormat =
+                    outcome.unsupportedRepoFormats[repoUrl]
                 repoNotice = when {
+                    badFormat != null ->
+                        RepoIndex.unsupportedRepoMessage(
+                            badFormat, name
+                        )
                     repoUrl in outcome.failedRepoUrls ->
                         "Couldn't load the $name repo — " +
                             "check the link and connection, " +
@@ -969,6 +978,16 @@ private fun SourcesScreenBody(
             }
             healStranded(available)
             lastChecked = when {
+                // Patch 1 refresh error: name the format
+                // (CloudStream above all) instead of a
+                // generic couldn't-load line.
+                outcome.unsupportedRepoFormats.isNotEmpty() ->
+                    outcome.unsupportedRepoFormats.entries
+                        .first().let { (url, format) ->
+                            RepoIndex.unsupportedRepoMessage(
+                                format, repoDisplayName(url)
+                            )
+                        }
                 fetched.isEmpty() && outcome.complete &&
                     seanimeAnswered ->
                     "Check failed — repos returned no sources"
@@ -1299,9 +1318,23 @@ private fun SourcesScreenBody(
     // Add Repo button's gate, never nowhere.
     val addRepoGate = remember { FocusGate() }
     var addRepoArmedPressDownTime by remember { mutableStateOf(-1L) }
+    // Patch 1 Add Repo format check: the link is
+    // fetched once before it is saved, so a CloudStream
+    // repo.json (or any non-Aniyomi shape) is refused
+    // plainly in the dialog and never saved as a dead
+    // repo that fails every refresh. Cancelling the
+    // dialog cancels the check — nothing is added
+    // behind the viewer's back.
+    var addRepoChecking by remember { mutableStateOf(false) }
+    var addRepoCheckJob by remember {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
     fun openAddRepo() { showAddRepo = true }
     fun closeAddRepo() {
         showAddRepo = false
+        addRepoChecking = false
+        addRepoCheckJob?.cancel()
+        addRepoCheckJob = null
         addRepoArmedPressDownTime = -1L
         if (isTv) {
             // Framework focus return usually lands here
@@ -1751,6 +1784,17 @@ private fun SourcesScreenBody(
     val selectedRepoUrl = selectedRepo?.takeIf { url -> repoSections.any { it.first == url } }
         ?: repoSections.firstOrNull { it.first == REPO_YUZONO }?.first
         ?: repoSections.firstOrNull()?.first
+    // Patch 1 mobile tabs are explicit doors (All /
+    // Installed / From storage / Yuzono / Salman /
+    // Seanime / added repos): tapping Seanime while it
+    // is off must open the Seanime tab and say so, not
+    // silently fall back to Yuzono's list. Phone uses
+    // the tapped repo as-is; TV keeps its fallback.
+    val effectiveRepoUrl = if (isTv) {
+        selectedRepoUrl
+    } else {
+        selectedRepo ?: selectedRepoUrl
+    }
     // While searching, the catalogue list is the matches across
     // BOTH repos (the repo tabs step aside); otherwise it's the
     // selected repo's sources, as before.
@@ -1815,12 +1859,12 @@ private fun SourcesScreenBody(
         searching -> availableShown.filter {
             it.name.contains(query.trim(), ignoreCase = true) &&
                 when (manageFilter) {
-                    ManageFilter.Repo -> it.repoUrl == selectedRepoUrl
+                    ManageFilter.Repo -> it.repoUrl == effectiveRepoUrl
                     else -> true
                 }
         }
         manageFilter == ManageFilter.Repo ->
-            repoSections.firstOrNull { it.first == selectedRepoUrl }
+            repoSections.firstOrNull { it.first == effectiveRepoUrl }
                 ?.second ?: emptyList()
         else -> repoSections.flatMap { it.second }
     })
@@ -1833,7 +1877,15 @@ private fun SourcesScreenBody(
             // installed from a file in storage.
             (manageFilter != ManageFilter.Storage ||
                 it.origin ==
-                com.xanyme.app.data.SourceOrigin.FILE)
+                com.xanyme.app.data.SourceOrigin.FILE) &&
+            // Patch 1 phone: a repo tab shows that
+            // repo's installed sources above its
+            // available list, never every installed
+            // source under every tab. TV unchanged.
+            (isTv || manageFilter != ManageFilter.Repo ||
+                it.repoUrl.equals(
+                    effectiveRepoUrl, ignoreCase = true
+                ))
     }.distinctBy {
         // One installed source, one card: a drifted-id twin
         // record for the same package + name is a duplicate
@@ -1988,6 +2040,7 @@ private fun SourcesScreenBody(
     // label, never cut. There
     // is no second repo row under it.
     val manageFilterRow: @Composable () -> Unit = {
+        if (isTv) {
         LazyRow(
             // TV breathing (1.22.34): pills/rows were
             // cramped on the box; phone spacing untouched.
@@ -2051,6 +2104,142 @@ private fun SourcesScreenBody(
                 }
             }
         }
+            } else {
+        // Patch 1 phone tabs, in the owner's order and
+        // always present as doors: All / Installed /
+        // From storage / Yuzono / Salman / Seanime,
+        // then any added repo by name. Comfortable
+        // 44dp pills, sideways scroll, never cut.
+        val storageCount = installed.count {
+            it.origin ==
+                com.xanyme.app.data.SourceOrigin.FILE
+        }
+        val namedRepos = listOf(
+            REPO_YUZONO, REPO_SALMAN,
+            com.xanyme.app.data.REPO_SEANIME
+        )
+        val extraRepos = customRepos.filter { url ->
+            namedRepos.none { it.equals(url, true) }
+        }
+        LazyRow(
+            horizontalArrangement =
+                Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+                .padding(top = 10.dp, bottom = 4.dp)
+        ) {
+            item(key = "filter-all") {
+                ManagePill(
+                    "All",
+                    dedupeSources(availableShown).size +
+                        installed.size,
+                    manageFilter == ManageFilter.All,
+                    isTv = false, heightDp = 44
+                ) { manageFilter = ManageFilter.All }
+            }
+            item(key = "filter-installed") {
+                ManagePill(
+                    "Installed", installed.size,
+                    manageFilter ==
+                        ManageFilter.Installed,
+                    isTv = false, heightDp = 44
+                ) {
+                    manageFilter = ManageFilter.Installed
+                }
+            }
+            item(key = "filter-storage") {
+                ManagePill(
+                    "From storage", storageCount,
+                    manageFilter == ManageFilter.Storage,
+                    isTv = false, heightDp = 44
+                ) { manageFilter = ManageFilter.Storage }
+            }
+            for (repoUrl in namedRepos + extraRepos) {
+                item(key = "filter-repo-$repoUrl") {
+                    val availableCount = repoSections
+                        .firstOrNull { it.first == repoUrl }
+                        ?.second?.size ?: 0
+                    val installedCount = installed.count {
+                        it.repoUrl.equals(
+                            repoUrl, ignoreCase = true
+                        ) && RepoSettings.isRowVisible(
+                            context, it
+                        )
+                    }
+                    val total =
+                        availableCount + installedCount
+                    ManagePill(
+                        label = repoDisplayName(repoUrl),
+                        count = total.takeIf { it > 0 },
+                        selected = manageFilter ==
+                            ManageFilter.Repo &&
+                            repoUrl.equals(
+                                effectiveRepoUrl, true
+                            ),
+                        isTv = false, heightDp = 44
+                    ) {
+                        selectedRepo = repoUrl
+                        repoPrefs.edit()
+                            .putString(
+                                "sources_last_repo", repoUrl
+                            )
+                            .apply()
+                        manageFilter = ManageFilter.Repo
+                        // Enabled but never fetched this
+                        // visit (Seanime just switched
+                        // on): load it now instead of an
+                        // empty tab until manual Refresh.
+                        val named =
+                            RepoSettings.repoOfUrl(repoUrl)
+                        val repoEnabled = when {
+                            named != null ->
+                                RepoSettings.isEnabled(
+                                    context, named
+                                )
+                            else ->
+                                RepoSettings
+                                    .isCustomEnabled(
+                                        context, repoUrl
+                                    )
+                        }
+                        if (repoEnabled && !loading &&
+                            repoSections.none {
+                                it.first == repoUrl
+                            }
+                        ) {
+                            refresh()
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+    // Plain empty words for a phone repo tab: an off
+    // repo (Seanime by default) says so and where the
+    // switch lives, never a bare empty list.
+    fun repoEmptyText(repoUrl: String?): String {
+        val name = repoUrl?.let { repoDisplayName(it) }
+            ?: "This repo"
+        val named = RepoSettings.repoOfUrl(repoUrl)
+        return when {
+            named != null && !RepoSettings.isEnabled(
+                context, named
+            ) ->
+                "$name is off — turn it on in " +
+                    "Repositories above."
+            repoUrl != null && customRepos.any {
+                it.equals(repoUrl, true)
+            } && !RepoSettings.isCustomEnabled(
+                context, repoUrl
+            ) ->
+                "$name is off — turn it on in " +
+                    "Repositories above."
+            installedShown.isNotEmpty() ->
+                "No more sources to install from $name."
+            else ->
+                "No sources from $name right now — " +
+                    "tap Refresh."
+        }
     }
     PhonePullToRefresh(
         isTv = isTv,
@@ -2071,23 +2260,10 @@ private fun SourcesScreenBody(
     } else {
         0.dp
     }
-    Column(
-        // Opaque page background, painted BEFORE the padding
-        // so the side gutters are the page colour too — no
-        // white/transparent break at the edges while the
-        // list scrolls under the fixed header (owner,
-        // 1.22.27). Same colour the shell paints behind us.
-        modifier = Modifier.fillMaxSize()
-            .background(
-                if (isTv) {
-                    com.xanyme.app.ui.tv.TvColors.Bg
-                } else {
-                    com.xanyme.app.ui.components.Pack.Bg
-                }
-            )
-            .padding(horizontal = sidePad)
-            .padding(top = manageTopPad)
-    ) {
+    // Patch 1: header as one block — fixed above the
+    // list on TV (unchanged), first scrolling item
+    // on phone (whole page scrolls, no fixed top).
+    val manageHeader: @Composable () -> Unit = {
             if (isTv) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -2214,11 +2390,33 @@ private fun SourcesScreenBody(
                 // side by side, equal weight, plain labels.
                 // (Both pills beside the 30sp title squeezed
                 // it into ellipsis on a phone width.)
-                com.xanyme.app.ui.components.MobileHeader(
-                    title = "Manage Sources",
-                    subtitle = "Browse source lists and install",
-                    chip = if (installedOrNull == null) "Loading sources…" else "${installed.size} installed"
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = ad.dp(12f), bottom = ad.dp(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Manage Sources",
+                        color = MaterialTheme.colorScheme
+                            .onBackground,
+                        fontSize = ad.sp(26f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (installedOrNull == null) {
+                            "Loading…"
+                        } else {
+                            "${installed.size} installed"
+                        },
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = ad.sp(13.5f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, softWrap = false
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .padding(bottom = 8.dp),
@@ -2226,7 +2424,7 @@ private fun SourcesScreenBody(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.weight(1f).height(ad.dp(44f))
+                        modifier = Modifier.weight(1f).height(ad.dp(48f))
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.primary)
                             .clickable { openAddRepo() }
@@ -2236,12 +2434,12 @@ private fun SourcesScreenBody(
                         Text(
                             "+ Add Repo",
                             color = MaterialTheme.colorScheme.onPrimary,
-                            fontSize = ad.sp(14f), fontWeight = FontWeight.Bold,
+                            fontSize = ad.sp(15f), fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false
                         )
                     }
                     Box(
-                        modifier = Modifier.weight(1f).height(ad.dp(44f))
+                        modifier = Modifier.weight(1f).height(ad.dp(48f))
                             .focusGate(refreshGate)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
@@ -2255,7 +2453,7 @@ private fun SourcesScreenBody(
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",
                             color = MaterialTheme.colorScheme.onPrimary,
-                            fontSize = ad.sp(14f), fontWeight = FontWeight.Bold,
+                            fontSize = ad.sp(15f), fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false
                         )
                     }
@@ -2277,26 +2475,19 @@ private fun SourcesScreenBody(
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Add source from files",
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = ad.sp(14.5f),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            "A sources pack or one source APK",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = ad.sp(12f),
-                            maxLines = 1
-                        )
-                    }
+                    Text(
+                        "Add source from files",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontSize = ad.sp(15f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f)
+                    )
                     Text(
                         "Pick ›",
                         color = MaterialTheme.colorScheme.primary,
-                        fontSize = ad.sp(13.5f),
+                        fontSize = ad.sp(14f),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
@@ -2319,21 +2510,23 @@ private fun SourcesScreenBody(
                         Text(
                             "Repositories",
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = if (isTv) 15.sp else ad.sp(14.5f),
+                            fontSize = if (isTv) 15.sp else ad.sp(15f),
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, softWrap = false
                         )
-                        Text(
-                            "Yuzono · Salman · Seanime — turn a whole list on or off",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = if (isTv) 12.5.sp else ad.sp(12f),
-                            maxLines = 1
-                        )
+                        if (isTv) {
+                            Text(
+                                "Yuzono · Salman · Seanime — turn a whole list on or off",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.5.sp,
+                                maxLines = 1
+                            )
+                        }
                     }
                     Text(
                         "Open \u203a",
                         color = MaterialTheme.colorScheme.primary,
-                        fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                        fontSize = if (isTv) 13.5.sp else ad.sp(14f),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1, softWrap = false
                     )
@@ -2343,8 +2536,11 @@ private fun SourcesScreenBody(
                 Text(
                     notice,
                     color = MaterialTheme.colorScheme.onBackground,
-                    fontSize = 13.5.sp,
+                    fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = if (isTv) Int.MAX_VALUE else 2,
+                    overflow = androidx.compose.ui.text
+                        .style.TextOverflow.Ellipsis,
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
             }
@@ -2352,25 +2548,57 @@ private fun SourcesScreenBody(
             // waiting / up to date / failed — never silent.
             Text(
                 when {
-                    loading -> "Checking for source updates…"
+                    // Patch 1 format verdict stands alone,
+                    // never under an up-to-date line.
+                    lastChecked.contains(
+                        "not supported yet"
+                    ) || lastChecked.contains(
+                        "isn't an Aniyomi"
+                    ) || lastChecked.contains(
+                        "didn't return a repo list"
+                    ) || lastChecked.contains(
+                        "Seanime list"
+                    ) -> lastChecked
+                    loading -> if (isTv) {
+                        "Checking for source updates…"
+                    } else {
+                        "Checking…"
+                    }
                     lastChecked.startsWith("Check failed") ->
-                        "Couldn't check for updates — check the " +
-                            "connection and tap Refresh"
+                        if (isTv) {
+                            "Couldn't check for updates — check the " +
+                                "connection and tap Refresh"
+                        } else {
+                            "Couldn't check — tap Refresh"
+                        }
                     lastChecked.startsWith("One repo") -> lastChecked
                     updatePkgs.isNotEmpty() ->
-                        "${updatePkgs.size} source update" +
-                            (if (updatePkgs.size == 1) "" else "s") +
-                            " available — tap Update on the row"
+                        if (isTv) {
+                            "${updatePkgs.size} source update" +
+                                (if (updatePkgs.size == 1) "" else "s") +
+                                " available — tap Update on the row"
+                        } else {
+                            "${updatePkgs.size} update" +
+                                (if (updatePkgs.size == 1) "" else "s") +
+                                " available"
+                        }
                     installed.isNotEmpty() ->
-                        "All sources up to date · $lastChecked"
+                        if (isTv) {
+                            "All sources up to date · $lastChecked"
+                        } else {
+                            "Up to date"
+                        }
                     else -> lastChecked
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.5.sp,
+                fontSize = if (isTv) 12.5.sp else ad.sp(12.5f),
                 fontWeight = FontWeight.Medium,
+                maxLines = if (isTv) Int.MAX_VALUE else 2,
+                overflow = androidx.compose.ui.text
+                    .style.TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 2.dp)
             )
-            if (customRepos.isNotEmpty()) {
+            if (customRepos.isNotEmpty() && isTv) {
                 Text(
                     "${customRepos.size} added repo" +
                         (if (customRepos.size == 1) "" else "s") +
@@ -2417,11 +2645,18 @@ private fun SourcesScreenBody(
                     text = {
                         Column {
                             Text(
-                                "Paste the repo link (https://). Its " +
-                                    "sources appear in a new repo tab " +
-                                    "below, ready to install — same as " +
-                                    "the built-in lists. A folder link " +
-                                    "works too; the index name is added.",
+                                if (isTv) {
+                                    "Paste the repo link (https://). Its " +
+                                        "sources appear in a new repo tab " +
+                                        "below, ready to install — same as " +
+                                        "the built-in lists. A folder link " +
+                                        "works too; the index name is added."
+                                } else {
+                                    "Paste an Aniyomi repo link " +
+                                        "(https://…/index.min.json). " +
+                                        "CloudStream repos aren't " +
+                                        "supported yet."
+                                },
                                 fontSize = 14.sp
                             )
                             Spacer(modifier = Modifier.height(10.dp))
@@ -2502,9 +2737,24 @@ private fun SourcesScreenBody(
                             modifier = Modifier.height(48.dp)
                                 .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary),
                             onClick = {
-                            val added =
-                                com.xanyme.app.data.CustomRepos.add(context, repoLink)
-                            if (added == null) {
+                            // Patch 1: check the link's shape
+                            // BEFORE saving it. A CloudStream
+                            // repo.json (object with
+                            // pluginLists), a Seanime list or
+                            // any other non-Aniyomi shape is
+                            // refused plainly here and never
+                            // saved; a link that simply does
+                            // not answer still saves and the
+                            // refresh verdict speaks (it may
+                            // be a passing connection fault).
+                            val normalized =
+                                com.xanyme.app.data.CustomRepos
+                                    .normalize(repoLink)
+                            if (addRepoChecking) {
+                                // One check at a time; the
+                                // button stays focusable
+                                // (the TV rule), taps guard.
+                            } else if (normalized == null) {
                                 repoError =
                                     "That link doesn't look like " +
                                         "a repo link. Paste the " +
@@ -2512,19 +2762,103 @@ private fun SourcesScreenBody(
                                         "repo's index.min.json " +
                                         "(or its folder)."
                             } else {
-                                customRepos =
-                                    com.xanyme.app.data.CustomRepos.list(context)
-                                selectedRepo = added
-                                manageFilter = ManageFilter.Repo
-                                pendingRepoCheck = added
-                                repoNotice =
-                                    "Loading " +
-                                        repoDisplayName(added) +
-                                        " repo…"
-                                closeAddRepo()
-                                refresh()
+                                addRepoChecking = true
+                                repoError = null
+                                addRepoCheckJob = scope.launch {
+                                    val format = if (
+                                        normalized.equals(
+                                            REPO_YUZONO, true
+                                        ) || normalized.equals(
+                                            REPO_SALMAN, true
+                                        )
+                                    ) {
+                                        null
+                                    } else {
+                                        withContext(
+                                            Dispatchers.IO
+                                        ) {
+                                            RepoIndex
+                                                .fetchWithFormat(
+                                                    normalized
+                                                ).format
+                                        }
+                                    }
+                                    addRepoChecking = false
+                                    addRepoCheckJob = null
+                                    if (format != null &&
+                                        format.definitive
+                                    ) {
+                                        // Definitive wrong shape:
+                                        // drop any earlier saved
+                                        // copy too, so refresh
+                                        // stops failing on it.
+                                        com.xanyme.app.data
+                                            .CustomRepos.remove(
+                                                context, normalized
+                                            )
+                                        customRepos =
+                                            com.xanyme.app.data
+                                                .CustomRepos
+                                                .list(context)
+                                        if (selectedRepo ==
+                                            normalized
+                                        ) {
+                                            selectedRepo = null
+                                            manageFilter =
+                                                ManageFilter.All
+                                        }
+                                        repoError = RepoIndex
+                                            .unsupportedRepoMessage(
+                                                format,
+                                                repoDisplayName(
+                                                    normalized
+                                                )
+                                            ) + " Not added."
+                                    } else if (format ==
+                                        com.xanyme.app.data
+                                            .RepoFormat.NotJson
+                                    ) {
+                                        repoError = RepoIndex
+                                            .unsupportedRepoMessage(
+                                                format,
+                                                repoDisplayName(
+                                                    normalized
+                                                )
+                                            ) + " Not added."
+                                    } else {
+                                        val added =
+                                            com.xanyme.app.data
+                                                .CustomRepos.add(
+                                                    context, normalized
+                                                ) ?: normalized
+                                        customRepos =
+                                            com.xanyme.app.data
+                                                .CustomRepos
+                                                .list(context)
+                                        selectedRepo = added
+                                        manageFilter =
+                                            ManageFilter.Repo
+                                        pendingRepoCheck = added
+                                        repoNotice =
+                                            "Loading " +
+                                                repoDisplayName(
+                                                    added
+                                                ) + " repo…"
+                                        closeAddRepo()
+                                        refresh()
+                                    }
+                                }
                             }
-                        }) { Text("Add Repo", fontWeight = FontWeight.Bold) }
+                        }) {
+                            Text(
+                                if (addRepoChecking) {
+                                    "Checking…"
+                                } else {
+                                    "Add Repo"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     },
                     dismissButton = {
                         OutlinedButton(shape = RoundedCornerShape(12.dp), 
@@ -2599,6 +2933,30 @@ private fun SourcesScreenBody(
                         up = refreshGate.requester
                     }
             )
+            if (!isTv) {
+                manageFilterRow()
+            }
+    }
+    Column(
+        // Opaque page background, painted BEFORE the padding
+        // so the side gutters are the page colour too — no
+        // white/transparent break at the edges while the
+        // list scrolls under the fixed header (owner,
+        // 1.22.27). Same colour the shell paints behind us.
+        modifier = Modifier.fillMaxSize()
+            .background(
+                if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.components.Pack.Bg
+                }
+            )
+            .padding(horizontal = sidePad)
+            .padding(top = manageTopPad)
+    ) {
+            if (isTv) {
+                manageHeader()
+            }
     LazyColumn(
         state = listState,
         modifier = Modifier.weight(1f).fillMaxWidth()
@@ -2617,16 +2975,36 @@ private fun SourcesScreenBody(
             if (isTv) 14.dp else 0.dp
         )
     ) {
+        // Patch 1 phone: the whole page is ONE scroll —
+        // title, actions, status, search and tabs are
+        // this first item and scroll away with the
+        // list; nothing is fixed on top. TV keeps the
+        // header fixed above the list, exactly as
+        // before (focus entry chain untouched).
+        if (!isTv) {
+            item(key = "mobile-header") {
+                Column { manageHeader() }
+            }
+        }
         // Sources that are on disk but failed to load at startup.
         if (loadErrors.isNotEmpty()) {
             item(key = "load-errors") {
                 val first = loadErrors.entries.first()
                 val more = loadErrors.size - 1
                 Text(
-                    "Some installed sources couldn't load — ${first.key}: ${first.value}" +
-                        if (more > 0) " (+$more more)" else "",
+                    if (isTv) {
+                        "Some installed sources couldn't load — ${first.key}: ${first.value}" +
+                            if (more > 0) " (+$more more)" else ""
+                    } else {
+                        "Some sources couldn't load — " +
+                            first.key +
+                            if (more > 0) " (+$more more)" else ""
+                    },
                     color = MaterialTheme.colorScheme.error,
-                    fontSize = if (isTv) 12.sp else ad.sp(13f),
+                    fontSize = if (isTv) 12.sp else ad.sp(13.5f),
+                    maxLines = if (isTv) Int.MAX_VALUE else 2,
+                    overflow = androidx.compose.ui.text
+                        .style.TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
@@ -2634,7 +3012,9 @@ private fun SourcesScreenBody(
         // Start-here guidance: what a source is, in plain words, and
         // what to do first. Shown when zero sources are installed,
         // and highlighted when routed here from a failed play.
-        if (guidanceVisible) {
+        if (guidanceVisible &&
+            (isTv || manageFilter == ManageFilter.All)
+        ) {
             item(key = "guidance") {
                 Column(
                     modifier = Modifier
@@ -2688,7 +3068,10 @@ private fun SourcesScreenBody(
         // how many of its sources are installed, and the
         // one Remove pack door. Per-source disable/remove
         // stays on each row below.
-        if (packRowVisible) {
+        if (packRowVisible &&
+            (isTv || manageFilter == ManageFilter.All ||
+                manageFilter == ManageFilter.Installed)
+        ) {
             item(key = "pack-record") {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -2799,6 +3182,15 @@ private fun SourcesScreenBody(
                 }
             }
         }
+        // Patch 1 phone: each tab is one clean list —
+        // a repo tab with nothing installed from it
+        // shows only that repo's available sources.
+        val showInstalledSection = isTv ||
+            manageFilter == ManageFilter.All ||
+            manageFilter == ManageFilter.Installed ||
+            manageFilter == ManageFilter.Storage ||
+            installedShown.isNotEmpty()
+        if (showInstalledSection) {
         item(key = "installed-head") {
             Text(
                 if (installedOrNull == null) {
@@ -2810,12 +3202,20 @@ private fun SourcesScreenBody(
                     )
                 },
                 color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 15.5.sp,
+                fontSize = if (isTv) 15.5.sp else ad.sp(16.5f),
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+                modifier = Modifier.padding(
+                    top = if (isTv) 8.dp else 10.dp,
+                    bottom = 4.dp
+                )
             )
         }
-        if (updatePkgs.isNotEmpty()) {
+        }
+        if (updatePkgs.isNotEmpty() &&
+            (isTv || installedShown.any {
+                it.pkg in updatePkgs
+            })
+        ) {
             item(key = "update-head") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2859,19 +3259,28 @@ private fun SourcesScreenBody(
                 }
             }
         }
-        if (installedShown.isEmpty()) {
+        if (installedShown.isEmpty() &&
+            showInstalledSection
+        ) {
             item(key = "installed-empty") {
                 Text(
                     when {
                         installedOrNull == null -> "Loading your sources…"
                         searching -> "No installed source matches '$query'."
-                        loadedCount > 0 ->
+                        !isTv && manageFilter ==
+                            ManageFilter.Storage ->
+                            "No sources from storage yet — " +
+                                "use Add source from files above."
+                        loadedCount > 0 && isTv ->
                             "Your sources are loaded — their records are still being restored."
+                        !isTv && manageFilter ==
+                            ManageFilter.Installed ->
+                            "No sources installed yet."
                         else ->
                             "No sources installed yet. Pick one below to start watching."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
+                    fontSize = if (isTv) 14.sp else ad.sp(14.5f),
                     modifier = Modifier.padding(bottom = 16.dp)
                 )
             }
@@ -2965,6 +3374,9 @@ private fun SourcesScreenBody(
                     updateError = updateErrors[src.pkg],
                     enabled = src.enabled,
                     isTv = isTv,
+                    // Patch 1 phone: same neat row as
+                    // browse, tap opens the actions.
+                    compactTapActions = !isTv,
                     claimGate = neighbourFocus.gateFor(src.id),
                     onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
                     onUpdate = { doUpdate(src.pkg) },
@@ -3057,7 +3469,7 @@ private fun SourcesScreenBody(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 16.dp, top = 3.dp, bottom = 3.dp)
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = if (isTv) 48.dp else ad.dp(56f))
                                 .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
@@ -3075,7 +3487,7 @@ private fun SourcesScreenBody(
                                 Text(
                                     "${src.name}  •  ${languageName(section.lang)}",
                                     color = MaterialTheme.colorScheme.onBackground,
-                                    fontSize = 14.sp,
+                                    fontSize = if (isTv) 14.sp else ad.sp(15f),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 2
                                 )
@@ -3114,6 +3526,12 @@ private fun SourcesScreenBody(
             }
         }
         // Available — the one filter row's list.
+        // Patch 1 phone: Installed / From storage tabs
+        // are installed-only, no browse list under them.
+        val showBrowse = isTv ||
+            manageFilter == ManageFilter.All ||
+            manageFilter == ManageFilter.Repo
+        if (showBrowse) {
         if (loading && available.isEmpty()) {
             item(key = "catalogue-loading") {
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -3121,13 +3539,24 @@ private fun SourcesScreenBody(
                 }
             }
         } else if (repoSections.isEmpty() &&
-            manageFilter != ManageFilter.Installed
+            manageFilter != ManageFilter.Installed &&
+            (isTv || manageFilter != ManageFilter.Storage)
         ) {
             item(key = "catalogue-empty") {
                 Text(
-                    "No sources available right now. Check the connection and tap Refresh.",
+                    if (isTv) {
+                        "No sources available right now. Check the connection and tap Refresh."
+                    } else if (manageFilter ==
+                        ManageFilter.Repo
+                    ) {
+                        repoEmptyText(effectiveRepoUrl)
+                    } else if (installed.isNotEmpty()) {
+                        "Everything here is already installed."
+                    } else {
+                        "No sources right now — tap Refresh."
+                    },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
+                    fontSize = if (isTv) 14.sp else ad.sp(14.5f),
                     modifier = Modifier.padding(top = 16.dp, bottom = 10.dp)
                 )
             }
@@ -3145,7 +3574,9 @@ private fun SourcesScreenBody(
                                 .height(1.dp)
                                 .background(DividerDark)
                         )
-                        manageFilterRow()
+                        if (isTv) {
+                            manageFilterRow()
+                        }
                         Text(
                             if (manageFilter ==
                                 ManageFilter.Installed
@@ -3163,7 +3594,7 @@ private fun SourcesScreenBody(
                         )
                     }
                 }
-            } else {
+            } else if (isTv) {
             item(key = "repo-tabs") {
                 Column(modifier = Modifier.padding(top = 10.dp)) {
                     // Installed filter: the installed section
@@ -3189,6 +3620,33 @@ private fun SourcesScreenBody(
                 }
             }
             }
+            if (!isTv && !searching &&
+                visibleRepoSources.isEmpty() && !loading
+            ) {
+                item(key = "browse-empty") {
+                    Text(
+                        when {
+                            manageFilter ==
+                                ManageFilter.Repo ->
+                                repoEmptyText(
+                                    effectiveRepoUrl
+                                )
+                            installed.isNotEmpty() ->
+                                "Everything here is " +
+                                    "already installed."
+                            else ->
+                                "No sources right now — " +
+                                    "tap Refresh."
+                        },
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = ad.sp(14.5f),
+                        modifier = Modifier.padding(
+                            top = 14.dp, bottom = 10.dp
+                        )
+                    )
+                }
+            }
             // Language grouping within the filtered list —
             // English first, then A–Z.
             val byLanguage = visibleRepoSources.groupBy { it.language.lowercase() }
@@ -3208,9 +3666,12 @@ private fun SourcesScreenBody(
                         Text(
                             "${languageName(lang)}  •  ${langSources.size}",
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = 15.sp,
+                            fontSize = if (isTv) 15.sp else ad.sp(16f),
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                            modifier = Modifier.padding(
+                                top = if (isTv) 10.dp else 14.dp,
+                                bottom = if (isTv) 2.dp else 4.dp
+                            )
                         )
                     }
                     // Key without repoUrl: the same card
@@ -3548,6 +4009,11 @@ private fun SourcesScreenBody(
                                         // A failure shows on that
                                         // row, never as a stale
                                         // install error here.
+                                        // Off-repo install
+                                        // stays vanished:
+                                        // apply switches
+                                        // incl. the new row
+                                        // before any probe.
                                         LoadedExtensions
                                             .applyEnabledStates(
                                                 installed +
@@ -3592,7 +4058,7 @@ private fun SourcesScreenBody(
                             ) {
                                 Box(
                                     modifier = Modifier.size(
-                                            if (isTv) 32.dp else ad.dp(32f)
+                                            if (isTv) 32.dp else ad.dp(40f)
                                         )
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
@@ -3606,7 +4072,7 @@ private fun SourcesScreenBody(
                                         src.name.take(1).uppercase(),
                                         color = MaterialTheme.colorScheme
                                             .onBackground,
-                                        fontSize = if (isTv) 15.sp else ad.sp(15f),
+                                        fontSize = if (isTv) 15.sp else ad.sp(17f),
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -3624,7 +4090,7 @@ private fun SourcesScreenBody(
                                             src.name,
                                             color = MaterialTheme
                                                 .colorScheme.onBackground,
-                                            fontSize = if (isTv) 13.5.sp else ad.sp(14.5f),
+                                            fontSize = if (isTv) 13.5.sp else ad.sp(16f),
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 2,
                                             modifier = Modifier
@@ -3673,7 +4139,7 @@ private fun SourcesScreenBody(
                                             },
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
-                                        fontSize = if (isTv) 11.5.sp else ad.sp(11.5f),
+                                        fontSize = if (isTv) 11.5.sp else ad.sp(12.5f),
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text
                                             .style.TextOverflow.Ellipsis
@@ -3693,6 +4159,19 @@ private fun SourcesScreenBody(
                                 }
                             }
                         }
+                        // A Seanime provider the app cannot
+                        // run yet failed deterministically:
+                        // retrying the same payload repeats
+                        // the same refusal, so the phone
+                        // row says Not supported instead of
+                        // offering a meaningless Retry.
+                        // Transient failures keep Retry;
+                        // the TV row is unchanged.
+                        val rowUnsupported = !isTv &&
+                            rowError?.contains(
+                                com.xanyme.app.data
+                                    .SEANIME_CANNOT_RUN_YET
+                            ) == true
                         val installButton: @Composable () -> Unit = {
                             // Install is the row's ONE focus stop and
                             // its big primary action: a solid violet
@@ -3709,6 +4188,7 @@ private fun SourcesScreenBody(
                                 enabled = true,
                                 onClick = {
                                     if (!rowInstalling &&
+                                        !rowUnsupported &&
                                         src.apkUrl.isNotBlank()
                                     ) {
                                         doInstall()
@@ -3718,6 +4198,7 @@ private fun SourcesScreenBody(
                                     containerColor = MaterialTheme
                                         .colorScheme.primary.copy(
                                             alpha = if (rowInstalling ||
+                                                rowUnsupported ||
                                                 src.apkUrl.isBlank()
                                             ) {
                                                 0.45f
@@ -3738,7 +4219,7 @@ private fun SourcesScreenBody(
                                         ),
                                 modifier = Modifier
                                     .height(
-                                        if (isTv) 30.dp else ad.dp(36f)
+                                        if (isTv) 30.dp else ad.dp(44f)
                                     )
                                     .focusGate(availGate)
                                     .onFocusChanged { state ->
@@ -3764,7 +4245,7 @@ private fun SourcesScreenBody(
                                     Text(
                                         "Installing…",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
+                                        fontSize = if (isTv) 12.5.sp else ad.sp(14.5f),
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(start = 6.dp)
@@ -3773,11 +4254,12 @@ private fun SourcesScreenBody(
                                     Text(
                                         when {
                                             src.apkUrl.isBlank() -> "Unavailable"
+                                            rowUnsupported -> "Not supported"
                                             rowError != null -> "Retry"
                                             else -> "Install"
                                         },
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = if (isTv) 12.5.sp else ad.sp(13.5f),
+                                        fontSize = if (isTv) 12.5.sp else ad.sp(14.5f),
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -3793,14 +4275,14 @@ private fun SourcesScreenBody(
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
                                 .heightIn(
-                                    min = if (isTv) 48.dp else ad.dp(56f)
+                                    min = if (isTv) 48.dp else ad.dp(64f)
                                 )
                                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(manageCardColor(isOur))
                                 .padding(
-                                    horizontal = if (isTv) 12.dp else ad.dp(12f),
-                                    vertical = if (isTv) 6.dp else ad.dp(8f)
+                                    horizontal = if (isTv) 12.dp else ad.dp(14f),
+                                    vertical = if (isTv) 6.dp else ad.dp(10f)
                                 ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -3810,7 +4292,10 @@ private fun SourcesScreenBody(
                     }
             }
         }
-        // Repo info footer
+        } // showBrowse
+        // Repo info footer (TV; phone status + Refresh
+        // live in the scrolling header above)
+        if (isTv) {
         item(key = "repo-footer") {
             Column(modifier = Modifier.padding(top = 10.dp, bottom = if (isTv) 24.dp else 8.dp)) {
                 Text(lastChecked, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
@@ -3820,8 +4305,9 @@ private fun SourcesScreenBody(
                 ) { Text("Check for source updates", color = MaterialTheme.colorScheme.onBackground) }
             }
         }
+        }
     }
-    } // fixed-header Column
+    } // page Column (TV fixed header / phone one scroll)
     } // PhonePullToRefresh
 
     // Add source from files sheets (1.22.43).
@@ -4194,6 +4680,13 @@ fun InstalledSourceRow(
     isTv: Boolean,
     // Pack sources show like any other source.
     isOurSource: Boolean = false,
+    // Patch 1 phone Manage: one neat row like the
+    // browse rows; tapping it opens an actions sheet
+    // (Test again / Unlock site / enable switch /
+    // Uninstall) instead of buttons cluttering the
+    // row. Default off — TV and any other caller keep
+    // the row exactly as before.
+    compactTapActions: Boolean = false,
     // Neighbour focus (1.17.9): the claim target for this
     // row's primary stop (the name column) — see
     // InstalledSourcesScreen's copy of the same wiring.
@@ -4210,6 +4703,7 @@ fun InstalledSourceRow(
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val testing = health is SourceStatus.Testing
+    var showActions by remember { mutableStateOf(false) }
     // Clean row (owner, 1.22.27: previous style).
     // Health dot + verdict merge INTO the meta line — one
     // reserved line, always present, so the row height
@@ -4228,7 +4722,11 @@ fun InstalledSourceRow(
             healthColor = MaterialTheme.colorScheme.primary
         }
         is SourceStatus.Failed -> {
-            healthText = "Couldn't check — tap to try it"
+            healthText = if (compactTapActions) {
+                "Couldn't check"
+            } else {
+                "Couldn't check — tap to try it"
+            }
             healthColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
         SourceStatus.Unknown -> {
@@ -4244,7 +4742,9 @@ fun InstalledSourceRow(
         Column(
             modifier = blockModifier
                 .then(
-                    if (onOpen != null) {
+                    if (onOpen != null &&
+                        !compactTapActions
+                    ) {
                         Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .then(
@@ -4264,7 +4764,7 @@ fun InstalledSourceRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier.size(
-                            if (isTv) 32.dp else ad.dp(32f)
+                            if (isTv) 32.dp else ad.dp(40f)
                         )
                         .clip(RoundedCornerShape(10.dp))
                         .background(
@@ -4276,7 +4776,7 @@ fun InstalledSourceRow(
                     Text(
                         name.take(1).uppercase(),
                         color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = if (isTv) 15.sp else ad.sp(15f),
+                        fontSize = if (isTv) 15.sp else ad.sp(17f),
                         fontWeight = FontWeight.ExtraBold
                     )
                 }
@@ -4290,7 +4790,7 @@ fun InstalledSourceRow(
                         Text(
                             name,
                             color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = if (isTv) 13.5.sp else ad.sp(14.5f),
+                            fontSize = if (isTv) 13.5.sp else ad.sp(16f),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
                             modifier = Modifier.weight(1f, fill = false)
@@ -4355,7 +4855,7 @@ fun InstalledSourceRow(
                                     "● $healthText"
                                 },
                                 color = healthColor,
-                                fontSize = ad.sp(11.5f),
+                                fontSize = ad.sp(12.5f),
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text
@@ -4367,7 +4867,7 @@ fun InstalledSourceRow(
                                     if (enabled) "" else "  •  Disabled",
                                 color = MaterialTheme.colorScheme
                                     .onSurfaceVariant,
-                                fontSize = ad.sp(11.5f),
+                                fontSize = ad.sp(12.5f),
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text
                                     .style.TextOverflow.Ellipsis,
@@ -4377,27 +4877,35 @@ fun InstalledSourceRow(
                     }
                 }
             }
-            if (updateLine != null && !updating) {
+            if (updateLine != null && !updating &&
+                !compactTapActions
+            ) {
                 Text(
                     updateLine,
                     color = MaterialTheme.colorScheme.primary,
-                    fontSize = 12.sp,
+                    fontSize = if (isTv) 12.sp else ad.sp(12.5f),
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = androidx.compose.ui.text
                         .style.TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 42.dp, top = 2.dp)
+                    modifier = Modifier.padding(
+                        start = if (isTv) 42.dp else ad.dp(50f),
+                        top = 2.dp
+                    )
                 )
             }
             updateError?.let { err ->
                 Text(
                     err,
                     color = MaterialTheme.colorScheme.error,
-                    fontSize = 12.sp,
+                    fontSize = if (isTv) 12.sp else ad.sp(12.5f),
                     maxLines = 2,
                     overflow = androidx.compose.ui.text
                         .style.TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 42.dp, top = 2.dp)
+                    modifier = Modifier.padding(
+                        start = if (isTv) 42.dp else ad.dp(50f),
+                        top = 2.dp
+                    )
                 )
             }
         }
@@ -4566,6 +5074,59 @@ fun InstalledSourceRow(
             textBlock(Modifier.weight(1f))
             actions()
         }
+    } else if (compactTapActions) {
+        // Patch 1 phone Manage row: same neat row as a
+        // browse row (avatar, name, one meta/health
+        // line, chevron; an Update pill when one waits).
+        // Tap opens the actions sheet below — no
+        // buttons cluttering the row.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 3.dp)
+                .heightIn(min = ad.dp(64f))
+                .clip(RoundedCornerShape(14.dp))
+                .background(manageCardColor(isOurSource))
+                .clickable { showActions = true }
+                .padding(
+                    horizontal = ad.dp(14f),
+                    vertical = ad.dp(10f)
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            textBlock(Modifier.weight(1f))
+            if (updateLine != null && !updating) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            MaterialTheme.colorScheme.primary
+                        )
+                        .padding(
+                            horizontal = 12.dp, vertical = 8.dp
+                        )
+                ) {
+                    Text(
+                        "Update",
+                        color = MaterialTheme.colorScheme
+                            .onPrimary,
+                        fontSize = ad.sp(13.5f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+            } else {
+                Text(
+                    "›",
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = ad.sp(22f),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+        }
     } else {
         // Phone: text line, actions under
         // it — about half the old card, nothing buried.
@@ -4590,5 +5151,197 @@ fun InstalledSourceRow(
                 actions()
             }
         }
+    }
+    if (compactTapActions && showActions) {
+        // Actions sheet: every row action in one clean
+        // place, big one-line rows. Nothing is lost
+        // from the old button row — Open / Update /
+        // Source settings ride along when they exist.
+        val actionRow: @Composable (
+            String, Color, Boolean, () -> Unit
+        ) -> Unit = { label, color, active, onTap ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ad.dp(52f))
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SurfaceVariantDark)
+                    .clickable { if (active) onTap() }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    label,
+                    color = if (active) {
+                        color
+                    } else {
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    },
+                    fontSize = ad.sp(15.5f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showActions = false },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    name,
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = ad.sp(19f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .heightIn(max = ad.dp(520f))
+                        .verticalScroll(
+                            rememberScrollState()
+                        )
+                ) {
+                    Text(
+                        "● $healthText  •  $metaLine" +
+                            (updateLine?.let { "\n$it" }
+                                ?: "") +
+                            (updateError?.let { "\n$it" }
+                                ?: ""),
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = ad.sp(13f)
+                    )
+                    if (onOpen != null) {
+                        actionRow(
+                            "Open source",
+                            MaterialTheme.colorScheme
+                                .onBackground,
+                            true
+                        ) {
+                            showActions = false
+                            onOpen()
+                        }
+                    }
+                    if (updateLine != null) {
+                        actionRow(
+                            if (updating) {
+                                "Updating…"
+                            } else {
+                                "Update"
+                            },
+                            MaterialTheme.colorScheme.primary,
+                            !anyBusy
+                        ) {
+                            showActions = false
+                            onUpdate()
+                        }
+                    }
+                    actionRow(
+                        if (testing) {
+                            "Testing…"
+                        } else {
+                            "Test again"
+                        },
+                        MaterialTheme.colorScheme
+                            .onBackground,
+                        loaded && !testing
+                    ) {
+                        showActions = false
+                        onTest()
+                    }
+                    if (onUnlock != null) {
+                        actionRow(
+                            "Unlock site",
+                            MaterialTheme.colorScheme
+                                .onBackground,
+                            loaded
+                        ) {
+                            showActions = false
+                            onUnlock()
+                        }
+                    }
+                    if (onSourceSettings != null) {
+                        actionRow(
+                            "Source settings",
+                            MaterialTheme.colorScheme
+                                .onBackground,
+                            true
+                        ) {
+                            showActions = false
+                            onSourceSettings()
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = ad.dp(52f))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(SurfaceVariantDark)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Enabled",
+                            color = MaterialTheme.colorScheme
+                                .onBackground,
+                            fontSize = ad.sp(15.5f),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = onToggleEnabled,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor =
+                                    MaterialTheme.colorScheme
+                                        .onPrimary,
+                                checkedTrackColor =
+                                    MaterialTheme.colorScheme
+                                        .primary,
+                                checkedBorderColor =
+                                    MaterialTheme.colorScheme
+                                        .primary,
+                                uncheckedThumbColor =
+                                    MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                uncheckedTrackColor =
+                                    MaterialTheme.colorScheme
+                                        .surfaceVariant,
+                                uncheckedBorderColor =
+                                    MaterialTheme.colorScheme
+                                        .outline
+                            )
+                        )
+                    }
+                    actionRow(
+                        "Uninstall",
+                        MaterialTheme.colorScheme.error,
+                        uninstallEnabled
+                    ) {
+                        showActions = false
+                        onUninstall()
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showActions = false },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        "Close",
+                        fontSize = ad.sp(15f),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        )
     }
 }

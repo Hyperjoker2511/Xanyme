@@ -10,6 +10,8 @@ import com.xanyme.app.data.SeanimeTsStrip
 import com.xanyme.app.data.SourceOrigin
 import com.xanyme.app.data.parseSeanimeManifest
 import com.xanyme.app.data.parseSeanimeMarketplace
+import com.xanyme.app.data.seanimePosterMatch
+import com.xanyme.app.data.seanimePosterUrl
 import com.xanyme.app.data.seanimeHostIsPrivate
 import com.xanyme.app.data.seanimeIsNsfw
 import com.xanyme.app.data.seanimePkg
@@ -77,7 +79,10 @@ class SeanimeContractTest {
         )
         val salt = entries.first { it.id == "animesalt" }
         assertTrue(salt.isTypeScript)
-        assertEquals("TypeScript", salt.note)
+        // Named plainly before the install tap.
+        assertEquals(
+            "TypeScript · checked at install", salt.note
+        )
         val italian = entries.first { it.id == "italian-one" }
         assertEquals(
             "JavaScript · reported broken", italian.note
@@ -454,5 +459,208 @@ class SeanimeContractTest {
         assertFalse(out.contains("async"))
         assertFalse(out.contains("await"))
         assertTrue(out.contains("return res.json()"))
+    }
+
+    // ---- Patch 2: owner video/photo fixes ----
+
+    @Test
+    fun subtitleTruthInVideoTitle() {
+        // Sub with tracks is Soft sub; Sub with no
+        // tracks is Hard sub (built into the picture),
+        // never a "none" claim. Dub with no tracks
+        // stays Dub; unstated with no tracks says
+        // nothing about subtitles.
+        assertEquals(
+            "Soft sub · 1080p",
+            seanimeVideoTitle(
+                "sub", "1080p", "",
+                hasSubtitleTracks = true
+            )
+        )
+        assertEquals(
+            "Hard sub · 1080p",
+            seanimeVideoTitle(
+                "sub", "1080p", "",
+                hasSubtitleTracks = false
+            )
+        )
+        assertEquals(
+            "Dub · 1080p",
+            seanimeVideoTitle(
+                "dub", "1080p", "",
+                hasSubtitleTracks = false
+            )
+        )
+        assertEquals(
+            "1080p",
+            seanimeVideoTitle(
+                "", "1080p", "",
+                hasSubtitleTracks = false
+            )
+        )
+        assertEquals(
+            "Soft sub · 1080p",
+            seanimeVideoTitle(
+                "", "1080p", "",
+                hasSubtitleTracks = true
+            )
+        )
+        assertEquals(
+            "Hard sub/Dub · 1080p",
+            seanimeVideoTitle(
+                "both", "1080p", "",
+                hasSubtitleTracks = false
+            )
+        )
+        // The provider's own hard-sub label is never
+        // contradicted or doubled.
+        assertEquals(
+            "1080p · Hardsub",
+            seanimeVideoTitle(
+                "sub", "1080p", "Hardsub",
+                hasSubtitleTracks = true
+            )
+        )
+    }
+
+    @Test
+    fun posterMatchExactThenContainedNeverGuessed() {
+        val candidates = listOf(
+            listOf(
+                "Frieren: Beyond Journey's End",
+                "Sousou no Frieren"
+            ) to "https://cdn.example/frieren.jpg",
+            listOf("One Piece") to
+                "https://cdn.example/op.jpg"
+        )
+        assertEquals(
+            "https://cdn.example/frieren.jpg",
+            seanimePosterMatch(
+                "Sousou no Frieren", candidates
+            )
+        )
+        assertEquals(
+            "https://cdn.example/op.jpg",
+            seanimePosterMatch(
+                "One Piece (2023)", candidates
+            )
+        )
+        assertNull(
+            seanimePosterMatch(
+                "Naruto", candidates
+            )
+        )
+        assertEquals(
+            "https://site.example/img/a.jpg",
+            seanimePosterUrl(
+                "/img/a.jpg",
+                "https://site.example/series/x"
+            )
+        )
+        assertEquals(
+            "https://cdn.example/a.jpg",
+            seanimePosterUrl(
+                "//cdn.example/a.jpg",
+                "https://site.example/series/x"
+            )
+        )
+        assertNull(seanimePosterUrl("", "https://e.com/x"))
+        assertNull(
+            seanimePosterUrl(
+                "javascript:alert(1)", "https://e.com/x"
+            )
+        )
+    }
+
+    @Test
+    fun stripAmbientDeclarationsWhole() {
+        // The exact shape that made a real TypeScript
+        // provider fail its install check: an ambient
+        // console declaration with no semicolon.
+        val out = SeanimeTsStrip.strip(
+            """
+            declare const console: { log(...args: any[]): void; warn(...args: any[]): void }
+            declare function helper(x: string): void;
+            declare class HostThing { run(): void }
+            type Mode = "sub" | "dub"
+            class Provider {
+                search() { return [] }
+            }
+            """.trimIndent()
+        )
+        assertFalse(out.contains("declare"))
+        assertFalse(out.contains("console:"))
+        assertFalse(out.contains("helper"))
+        assertFalse(out.contains("HostThing"))
+        assertTrue(out.contains("class Provider"))
+    }
+
+    @Test
+    fun stripNonNullArrowReturnAndOverloads() {
+        val out = SeanimeTsStrip.strip(
+            """
+            class Provider {
+                private split(id: string) {
+                    const m = /x/.exec(id)!
+                    return m[1]
+                }
+                find(x: string): void;
+                find(x: number): void;
+                find(x: unknown) { return x }
+                pick = (s: string): string[] => [s]
+                call() { return this.pick("a") }
+            }
+            """.trimIndent()
+        )
+        assertFalse(out.contains("exec(id)!"))
+        assertTrue(out.contains("exec(id)"))
+        assertFalse(out.contains("find(x);"))
+        assertTrue(out.contains("find(x) { return x }"))
+        assertTrue(out.contains("pick = (s) => [s]"))
+    }
+
+    @Test
+    fun stripClassGenericsModifierChainsAndExports() {
+        val out = SeanimeTsStrip.strip(
+            """
+            const enum Quality { Low, High = 1080 }
+            abstract class Base<T> {
+                abstract run(): void;
+            }
+            export default class Provider extends Base<string> {
+                static private readonly seen = new Set<string>()
+                private baseUrl: string
+                constructor(private store: string) {
+                    this.baseUrl = store
+                }
+                getSettings() { return { q: Quality.High } }
+            }
+            export = Provider;
+            """.trimIndent()
+        )
+        assertTrue(out.contains("const Quality = {"))
+        assertFalse(out.contains("const const"))
+        assertFalse(out.contains("abstract"))
+        assertFalse(out.contains("Base<string>"))
+        assertFalse(out.contains("static private"))
+        assertFalse(out.contains("readonly"))
+        assertTrue(out.contains("this.store=store;"))
+        assertFalse(out.contains("export"))
+    }
+
+    @Test
+    fun stripThisParamGenericArrowAndDecorator() {
+        val out = SeanimeTsStrip.strip(
+            """
+            @sealed
+            class Provider {
+                label(this: Provider, x: string) { return x }
+                id = <T,>(v: T): T => v
+            }
+            """.trimIndent()
+        )
+        assertFalse(out.contains("@sealed"))
+        assertTrue(out.contains("label(x)"))
+        assertTrue(out.contains("id = (v) => v"))
     }
 }

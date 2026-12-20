@@ -97,12 +97,20 @@ data class SeanimeEntry(
         get() = language.equals("typescript", true)
 
     /** Plain catalogue note: payload kind always named
-     *  (TypeScript providers run through the type
-     *  stripper — never a silent surprise), plus the
-     *  marketplace's own broken/deprecated tags. */
+     *  before the install tap (TypeScript providers
+     *  run through the type stripper and are checked
+     *  before anything installs — never a silent
+     *  surprise), plus the marketplace's own
+     *  broken/deprecated tags. */
     val note: String
         get() = buildString {
-            append(if (isTypeScript) "TypeScript" else "JavaScript")
+            append(
+                if (isTypeScript) {
+                    "TypeScript · checked at install"
+                } else {
+                    "JavaScript"
+                }
+            )
             if (broken) append(" · reported broken")
             if (deprecated) append(" · deprecated")
         }
@@ -419,14 +427,34 @@ fun seanimeServerName(
     return if (side.isBlank()) clean else "$side · $clean"
 }
 
+/** Marker in a deterministic install refusal: the
+ *  payload itself cannot run, so an immediate Retry
+ *  would only repeat the same answer. The install
+ *  row reads this to offer no meaningless Retry. */
+const val SEANIME_CANNOT_RUN_YET = "cannot run yet"
+
 /** Video row title: side + quality/label as the
- *  provider stated them, plain. */
+ *  provider stated them, plain.
+ *
+ *  Subtitle truth rides in the side words, because
+ *  the player's Quality/Subtitles labels read them:
+ *  a Sub stream WITH subtitle tracks is Soft sub; a
+ *  Sub stream with NO tracks can only be watched
+ *  with the subtitles in the picture, so it says
+ *  Hard sub — never "Subtitles: none" for a stream
+ *  whose subtitles are built in. A Dub with no
+ *  tracks stays Dub (the player then says subtitles
+ *  are not stated, or none only when it actually
+ *  knows). An unstated side with no tracks says
+ *  nothing about subtitles at all. Explicit hard/
+ *  soft/dub words in the provider's own label are
+ *  never contradicted or doubled. */
 fun seanimeVideoTitle(
     subOrDub: String,
     quality: String,
-    label: String
+    label: String,
+    hasSubtitleTracks: Boolean? = null
 ): String {
-    val side = seanimeSubOrDubWords(subOrDub)
     val q = quality.trim()
     val l = label.trim()
     val main = when {
@@ -436,7 +464,122 @@ fun seanimeVideoTitle(
         l.isNotBlank() -> l
         else -> "Default"
     }
-    return if (side.isBlank()) main else "$side · $main"
+    val side = when (subOrDub.trim().lowercase()) {
+        "sub" -> when (hasSubtitleTracks) {
+            true -> "Soft sub"
+            false -> "Hard sub"
+            null -> "Sub"
+        }
+        "dub" -> "Dub"
+        "both" -> when (hasSubtitleTracks) {
+            false -> "Hard sub/Dub"
+            else -> "Sub/Dub"
+        }
+        else -> if (hasSubtitleTracks == true) {
+            "Soft sub"
+        } else {
+            ""
+        }
+    }
+    val mainLower = main.lowercase()
+    val mainSaysHard = Regex(
+        """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burn(ed|t)[- ]?in)\b"""
+    ).containsMatchIn(mainLower)
+    val mainSaysSoft = Regex(
+        """\b(soft|multi)\s?-?sub(bed|s)?\b"""
+    ).containsMatchIn(mainLower)
+    val mainSaysDub = Regex("""\bdub(bed|bing)?\b""")
+        .containsMatchIn(mainLower)
+    val cleanSide = when {
+        side.isBlank() -> ""
+        // The provider's own label already states
+        // the subtitle kind; only a Dub side it
+        // didn't mention still adds information.
+        mainSaysHard || mainSaysSoft ->
+            if (side.contains("Dub") && !mainSaysDub) {
+                "Dub"
+            } else {
+                ""
+            }
+        mainSaysDub && side == "Dub" -> ""
+        mainSaysDub && side == "Hard sub/Dub" ->
+            "Hard sub"
+        mainSaysDub && side == "Sub/Dub" -> "Sub"
+        else -> side
+    }
+    return if (cleanSide.isBlank()) {
+        main
+    } else {
+        "$cleanSide · $main"
+    }
+}
+
+/** Normalised title for poster matching: case,
+ *  punctuation and spacing never decide. */
+fun seanimeTitleNorm(title: String): String =
+    title.lowercase()
+        .replace(Regex("""[^a-z0-9]+"""), " ")
+        .trim()
+        .replace(Regex("""\s+"""), " ")
+
+/**
+ * Poster for one search result from AniList
+ * candidates (each: its name set to its cover URL).
+ * Exact normalised name match first; then a result
+ * title that contains a candidate name (or the
+ * reverse) when the shorter side is substantial —
+ * a wrong poster is worse than a blank one, so
+ * loose similarity never guesses. Pure.
+ */
+fun seanimePosterMatch(
+    resultTitle: String,
+    candidates: List<Pair<List<String>, String>>
+): String? {
+    val norm = seanimeTitleNorm(resultTitle)
+    if (norm.isBlank()) return null
+    for ((names, cover) in candidates) {
+        if (cover.isBlank()) continue
+        if (names.any { seanimeTitleNorm(it) == norm }) {
+            return cover
+        }
+    }
+    for ((names, cover) in candidates) {
+        if (cover.isBlank()) continue
+        val hit = names.any { name ->
+            val n = seanimeTitleNorm(name)
+            n.length >= 8 &&
+                (norm.contains(n) || n.contains(norm))
+        }
+        if (hit) return cover
+    }
+    return null
+}
+
+/** A provider-stated poster URL, cleaned: web URLs
+ *  only, protocol-relative and site-relative forms
+ *  resolved against the result's own address.
+ *  Null when nothing usable was stated. Pure. */
+fun seanimePosterUrl(
+    stated: String,
+    resultUrl: String
+): String? {
+    val clean = stated.trim()
+    if (clean.isBlank()) return null
+    if (clean.startsWith("https://", true) ||
+        clean.startsWith("http://", true)
+    ) {
+        return clean
+    }
+    val origin = Regex(
+        """^(https?://[^/]+)""", RegexOption.IGNORE_CASE
+    ).find(resultUrl.trim())?.groupValues?.get(1)
+        ?: return null
+    return when {
+        clean.startsWith("//") ->
+            origin.substringBefore("://") + ":" + clean
+        clean.startsWith("/") -> origin + clean
+        else -> null
+    }
 }
 
 /** Resolution number from a quality/label string
