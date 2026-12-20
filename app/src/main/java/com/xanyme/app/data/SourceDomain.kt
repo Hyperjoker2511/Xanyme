@@ -270,7 +270,7 @@ object SourceDomain {
             if (!key.startsWith("mirror_")) continue
             val id = key.removePrefix("mirror_")
                 .toLongOrNull() ?: continue
-            if (id in profiles) continue
+            if (profiles.containsKey(id)) continue
             claim(
                 all["original_$id"] as? String,
                 value as? String

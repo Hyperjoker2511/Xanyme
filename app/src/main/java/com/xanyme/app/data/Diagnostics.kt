@@ -73,10 +73,10 @@ object Diagnostics {
      *  number is not an auth failure). Pure. */
     fun isHttpAuthFailureText(text: String): Boolean =
         Regex(
-            """\\bhttp(?:\\s+error)?\\s*[:=]?\\s*(?:401|403)(?!\\d)"""
+            """\bhttp(?:\s+error)?\s*[:=]?\s*(?:401|403)(?!\d)"""
         ).containsMatchIn(text.lowercase()) ||
             Regex(
-                """\\b(?:401|403)\\s+(?:unauthorized|forbidden)\\b"""
+                """\b(?:401|403)\s+(?:unauthorized|forbidden)\b"""
             ).containsMatchIn(text.lowercase())
 
     /** Row 334 plain one-line verdict per failure
