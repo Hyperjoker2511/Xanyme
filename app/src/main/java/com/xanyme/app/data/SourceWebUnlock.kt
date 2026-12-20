@@ -40,13 +40,21 @@ object SourceWebUnlock {
     data class UnlockRequest(
         val sourceId: Long,
         val sourceName: String,
-        /** Page the WebView opens — the source's home/base. */
+        /** Page the WebView opens — the source's home/base,
+         *  or a video server's root for a second-domain
+         *  unlock ([videoServerHost] set). */
         val url: String,
         val host: String,
         /** Session identity: a new unlock of the same
          *  source is a new session (fresh panel state),
          *  while rotation keeps this same request. */
-        val session: Long = 0L
+        val session: Long = 0L,
+        /** Second-domain unlock: the video-server host
+         *  whose own verification this panel passes,
+         *  named by the source's stream-failure marker
+         *  ([UnlockHostMarker]). Null is the ordinary
+         *  Unlock site road for the source's own site. */
+        val videoServerHost: String? = null
     )
 
     /** A finished unlock: which source, how many cookies
@@ -60,8 +68,64 @@ object SourceWebUnlock {
         /** A known clearance cookie was captured
          *  (yes/no only — never a value). */
         val clearance: Boolean = false,
-        val host: String = ""
+        val host: String = "",
+        /** Set when this was a second-domain video-server
+         *  unlock, so catalog screens do not retry as if
+         *  the source's own site was unlocked, and the
+         *  player can retry the same episode/source. */
+        val videoServerHost: String? = null
     )
+
+    /**
+     * A video-server Unlock door a stream failure earned:
+     * which source failed, the second-domain host its
+     * marker named, and the episode it failed on. The
+     * bridge records it (manual roads only); the player
+     * offers it as a non-blocking action — failover to
+     * another source still plays for a viewer who ignores
+     * it, and the door stays reachable beside playback.
+     */
+    data class VideoServerDoor(
+        val sourceId: Long,
+        val sourceName: String,
+        val host: String,
+        val episodeNumber: Int,
+        val nonce: Long
+    )
+
+    private val _videoServerDoor =
+        MutableStateFlow<VideoServerDoor?>(null)
+    val videoServerDoor: StateFlow<VideoServerDoor?> =
+        _videoServerDoor.asStateFlow()
+
+    /**
+     * Record a door from one stream failure's [evidence]
+     * when it carries a valid marker host and is not a
+     * rate limit ([UnlockHostMarker.doorHost] decides;
+     * [rateLimited] is the caller's typed 429 evidence).
+     * Returns true when a door was recorded. Recording
+     * never opens anything by itself — the viewer taps
+     * the door, so a repeated failure can re-offer it
+     * without ever looping or hammering.
+     */
+    fun noteVideoServerDoor(
+        source: AnimeCatalogueSource,
+        episodeNumber: Int,
+        evidence: String?,
+        rateLimited: Boolean = false
+    ): Boolean {
+        val host = UnlockHostMarker.doorHost(
+            evidence, rateLimited
+        ) ?: return false
+        _videoServerDoor.value = VideoServerDoor(
+            sourceId = source.id,
+            sourceName = source.name,
+            host = host,
+            episodeNumber = episodeNumber,
+            nonce = ++nonce
+        )
+        return true
+    }
 
     private val _pending = MutableStateFlow<UnlockRequest?>(null)
     val pending: StateFlow<UnlockRequest?> = _pending.asStateFlow()
@@ -109,9 +173,43 @@ object SourceWebUnlock {
     /** Ask for the unlock overlay for [source]. Returns
      *  false when the source has no web address to open
      *  (not an HTTP source, or a blank/garbled base URL) —
-     *  the caller then simply does not offer the door. */
-    fun request(source: AnimeCatalogueSource): Boolean {
-        val url = unlockUrlFor(source) ?: return false
+     *  the caller then simply does not offer the door.
+     *
+     *  [urlOverride] is the second-domain road: an
+     *  explicit page instead of the source's own site,
+     *  accepted ONLY as `https://<host>/` — root of a
+     *  canonical marker host ([UnlockHostMarker]), no
+     *  path, query, port or userinfo can ride in. The
+     *  same panel and true-pass gate then run on that
+     *  host: stale clearance cleared first, fresh
+     *  clearance held stable on a non-check page inside
+     *  the gate's bound, capture into the shared jar —
+     *  and the earned clearance stays readable in the
+     *  WebView CookieManager, where the source seeds
+     *  from it on the retry. */
+    fun request(
+        source: AnimeCatalogueSource,
+        urlOverride: String? = null
+    ): Boolean {
+        val overrideHost = urlOverride?.let { override ->
+            val prefix = "https://"
+            if (!override.startsWith(prefix) ||
+                !override.endsWith("/") ||
+                override.length <= prefix.length + 1
+            ) {
+                return false
+            }
+            UnlockHostMarker.validHost(
+                override.substring(
+                    prefix.length, override.length - 1
+                )
+            ) ?: return false
+        }
+        val url = if (overrideHost != null) {
+            "https://$overrideHost/"
+        } else {
+            unlockUrlFor(source) ?: return false
+        }
         val parsed = url.toHttpUrlOrNull() ?: return false
         val continuing = _pending.value?.takeIf {
             it.sourceId == source.id && it.url == url
@@ -122,9 +220,23 @@ object SourceWebUnlock {
             sourceName = source.name,
             url = url,
             host = parsed.host,
-            session = continuing?.session ?: ++nonce
+            session = continuing?.session ?: ++nonce,
+            videoServerHost = overrideHost
         )
         return true
+    }
+
+    /** Ask for the second-domain overlay for [host] (a
+     *  marker host from a stream failure). The host is
+     *  re-validated here — untrusted source input is
+     *  never opened on the caller's word alone. */
+    fun requestVideoServer(
+        source: AnimeCatalogueSource,
+        host: String
+    ): Boolean {
+        val valid = UnlockHostMarker.validHost(host)
+            ?: return false
+        return request(source, "https://$valid/")
     }
 
     /** Close the overlay without marking an unlock done
@@ -150,7 +262,8 @@ object SourceWebUnlock {
             cookieCount = cookieCount,
             nonce = nonce,
             clearance = clearanceFor(request.url),
-            host = request.host
+            host = request.host,
+            videoServerHost = request.videoServerHost
         )
         if (_pending.value == request) _pending.value = null
         endSession()

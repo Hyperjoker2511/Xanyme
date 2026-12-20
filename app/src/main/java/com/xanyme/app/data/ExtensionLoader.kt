@@ -2454,6 +2454,31 @@ object ExtensionBridge {
                     SourceRateGate.notePossibleRateLimit(
                         pending.source, outcome.errors
                     ) { live() }
+                    // Quality-drain door: a pending server
+                    // (the Dub side a viewer came to pick)
+                    // failing on a second domain's check
+                    // records the same Unlock video server
+                    // door as the play road; it surfaces
+                    // when the panel closes, beside the
+                    // still-playing picture. 429 = no door.
+                    if (live()) {
+                        for (error in outcome.errors) {
+                            if (SourceWebUnlock
+                                    .noteVideoServerDoor(
+                                        pending.source,
+                                        pending.episode
+                                            .episode_number
+                                            .toInt(),
+                                        UnlockHostMarker
+                                            .evidenceOf(error),
+                                        SourceRateGate
+                                            .isRateLimited(error)
+                                    )
+                            ) {
+                                break
+                            }
+                        }
+                    }
                     if (live()) {
                         parkLate(
                             key, pending.source,
@@ -2698,6 +2723,41 @@ object ExtensionBridge {
                 )
             val allDropped = (result.dropped + lateDropped)
                 .distinctBy { it.hosterName + "|" + it.detail }
+            // Second-domain Unlock door: a stream failure
+            // whose evidence carries a valid marker host
+            // (and is not a 429) records a non-blocking
+            // "Unlock video server" door for the player.
+            // This is the one choke point every manual
+            // play road resolves through, so the door
+            // survives the domain short-circuit and the
+            // failover to the next source that follow —
+            // neither is changed by recording it. A
+            // dropped server beside a playing one counts
+            // too. Manual roads only (prefetch/background
+            // never surfaces a door), epoch-guarded like
+            // every other side effect here.
+            if (manual && live() && !result.typeSkip) {
+                val episodeNumber =
+                    episode.episode_number.toInt()
+                val noted = result.failure?.let { failure ->
+                    SourceWebUnlock.noteVideoServerDoor(
+                        source, episodeNumber,
+                        UnlockHostMarker.evidenceOf(failure),
+                        SourceRateGate.isRateLimited(failure)
+                    )
+                } ?: false
+                if (!noted) {
+                    for (dropped in allDropped) {
+                        if (SourceWebUnlock.noteVideoServerDoor(
+                                source, episodeNumber,
+                                dropped.detail
+                            )
+                        ) {
+                            break
+                        }
+                    }
+                }
+            }
             // Record BEFORE any throw, so the all-failed path's
             // caller can still name every hoster that died.
             // Epoch-guarded (1.22.46): a superseded

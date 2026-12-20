@@ -22,7 +22,13 @@ fun plainReason(t: Throwable): String {
     var fallbackMsg: String? = null
     while (cur != null && seen.add(cur)) {
         val name = cur::class.simpleName ?: ""
-        val msg = cur.message?.trim().orEmpty()
+        // The second-domain unlock marker is machinery
+        // for the app's door, never viewer words: strip
+        // it before any sentence is built from this
+        // message (the door label names the host).
+        val msg = UnlockHostMarker.stripMarker(
+            cur.message?.trim().orEmpty()
+        )
         // 1.22.4: our own named-cause exceptions already carry
         // the exact plain sentence (real 429 + server wait,
         // Cloudflare check, our background pause). Pass them

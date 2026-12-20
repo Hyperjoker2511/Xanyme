@@ -153,11 +153,22 @@ private fun WebUnlockPanel(
             visitedUrls(), includeClearance = true
         )
         val clearance = SourceWebUnlock.clearanceFor(request.url)
+        // A second-domain unlock retries the same
+        // episode on the same source; the catalog road
+        // retries the source's own pages. Same capture
+        // either way — clearance stays in CookieManager
+        // for the source to seed from, and rides into
+        // the shared jar beside it.
+        val retryWords = if (request.videoServerHost != null) {
+            "Retrying the same episode…"
+        } else {
+            "Retrying this source…"
+        }
         status = when {
             verified ->
                 "Check passed — saved $count cookies " +
                     "(clearance: ${if (clearance) "yes" else "no"}). " +
-                    "Retrying this source…"
+                    retryWords
             clearance ->
                 "Saved $count cookies (clearance: yes), but " +
                     "the check had not fully passed — the " +
@@ -351,7 +362,15 @@ private fun WebUnlockPanel(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Unlock ${request.sourceName}",
+                    // Second-domain road names the door the
+                    // viewer tapped; the host under it is
+                    // the marker's host, never a hardcoded
+                    // site. Catalog road keeps its title.
+                    if (request.videoServerHost != null) {
+                        "Unlock video server"
+                    } else {
+                        "Unlock ${request.sourceName}"
+                    },
                     color = MaterialTheme.colorScheme.onBackground,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,

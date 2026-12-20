@@ -4916,7 +4916,13 @@ private fun PlayerErrorView(
     onRetry: (() -> Unit)?,
     onBack: () -> Unit,
     onOpenSources: (() -> Unit)? = null,
-    onOpenDiagnostics: (() -> Unit)? = null
+    onOpenDiagnostics: (() -> Unit)? = null,
+    // Second-domain Unlock door, when the stream
+    // failure named a video-server host: the plain
+    // label carries that host, and passing it retries
+    // the same episode on the same source.
+    unlockDoorLabel: String? = null,
+    onUnlockDoor: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isTvLocal = remember { context.isTv() }
@@ -4965,7 +4971,36 @@ private fun PlayerErrorView(
                         .verticalScroll(rememberScrollState())
                 )
             }
-            Row(modifier = Modifier.padding(top = 24.dp)) {
+            if (unlockDoorLabel != null && onUnlockDoor != null) {
+                // The door on its own row: a long host label
+                // must never squeeze Back/Retry off a phone
+                // or a TV safe margin. It takes first focus
+                // — it is the recovery this failure named.
+                Row(modifier = Modifier.padding(top = 24.dp)) {
+                    Button(
+                        onClick = onUnlockDoor,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .tvClaimFocusUntilDelivered(isTvLocal)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                    ) {
+                        Text(
+                            unlockDoorLabel,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.padding(
+                    top = if (unlockDoorLabel != null) 12.dp else 24.dp
+                )
+            ) {
                 TextButton(
                     onClick = onBack,
                     modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
@@ -4980,11 +5015,15 @@ private fun PlayerErrorView(
                         // remote user no landing spot at all).
                         modifier = Modifier
                             .then(
-                                if (onOpenSources == null || !sourceRelated) {
+                                if (unlockDoorLabel == null &&
+                                    (onOpenSources == null || !sourceRelated)
+                                ) {
                                     // 1.17.1 (Defect 5): claim
                                     // until DELIVERED — a single
                                     // shot left this screen's
                                     // buttons dead on the box.
+                                    // The Unlock door above
+                                    // claims first when present.
                                     Modifier.tvClaimFocusUntilDelivered(isTvLocal)
                                 } else {
                                     Modifier
@@ -5002,7 +5041,13 @@ private fun PlayerErrorView(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
-                            .tvClaimFocusUntilDelivered(isTvLocal)
+                            .then(
+                                if (unlockDoorLabel == null) {
+                                    Modifier.tvClaimFocusUntilDelivered(isTvLocal)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
@@ -5389,6 +5434,20 @@ private fun PlayerCore(
     // transient note over the picture says what it did.
     var mergeFallbackUsed by remember { mutableStateOf(false) }
     var playerNote by remember { mutableStateOf<String?>(null) }
+    // Second-domain Unlock door for THIS episode: set
+    // when a stream failure's marker named a video-server
+    // host (the bridge records it; an effect below adopts
+    // it). Non-blocking by design — failover playback
+    // continues beside it, the error views carry it as a
+    // button, and ignoring it costs nothing. Cleared
+    // when its unlock finishes and the same-source retry
+    // starts; a fresh marker failure records a fresh
+    // door, but the panel never reopens by itself.
+    var unlockDoor by remember {
+        mutableStateOf<
+            com.xanyme.app.data.SourceWebUnlock.VideoServerDoor?
+        >(null)
+    }
     // Brief seek note (1.22.12, row 107): hidden-controls
     // Left/Right seek shows "-10s  12:34" for ~1.4 s while
     // the controls stay hidden. Tick-keyed so repeat
@@ -7480,7 +7539,22 @@ private fun PlayerCore(
      * playback autoplays iff it was playing. On Failure the
      * plain reason becomes the note and playback is untouched.
      */
-    fun switchSource(key: String) {
+    fun switchSource(
+        key: String,
+        // Force: re-resolve even the source already
+        // playing (the Unlock video server retry — a
+        // dropped server on the playing source, or the
+        // failover source now playing, must not make the
+        // retry a no-op).
+        force: Boolean = false,
+        // The one automatic retry after a video-server
+        // unlock: its failure lands on the plain error
+        // view (door re-offered if the marker returns)
+        // instead of re-running the whole first load,
+        // which would extract the same road again and
+        // could loop the viewer through failover.
+        fromUnlockRetry: Boolean = false
+    ) {
         val loaderFn = switchLoader ?: return
         // 1.22.6: a manual source change NEVER opens settings
         // and never leaves the player. The old panel row
@@ -7495,12 +7569,14 @@ private fun PlayerCore(
         // while loading) made the Source door unreachable
         // exactly when the viewer wanted it. Each pick is
         // a new generation; only the latest applies.
-        if (key == activeSourceKeyState && !sourceSwitching &&
-            !loading
+        if (!force && key == activeSourceKeyState &&
+            !sourceSwitching && !loading
         ) {
             return
         }
-        if (key == activeSourceKeyState && sourceSwitching) {
+        if (!force && key == activeSourceKeyState &&
+            sourceSwitching
+        ) {
             // Re-picking the playing source cancels the
             // switch in flight: bump the generation so its
             // result is dropped, keep playing here. The
@@ -7592,7 +7668,20 @@ private fun PlayerCore(
                         // still playing underneath.
                         loading = false
                         controlsVisible = true
-                        if (videos.isEmpty() && !localMode) {
+                        if (videos.isEmpty() && !localMode &&
+                            fromUnlockRetry
+                        ) {
+                            // The unlock retry is spent: say
+                            // so plainly, door re-offered
+                            // above if the marker returned.
+                            loadError = StageException(
+                                "Loading videos",
+                                "No playable videos came " +
+                                    "back from that source " +
+                                    "after unlocking the " +
+                                    "video server."
+                            )
+                        } else if (videos.isEmpty() && !localMode) {
                             playerNote = "No playable videos " +
                                 "came back from that source. " +
                                 "Trying the first source again."
@@ -7713,7 +7802,20 @@ private fun PlayerCore(
                     sourceSwitching = false
                     loading = false
                     controlsVisible = true
-                    if (videos.isEmpty() && !localMode) {
+                    if (videos.isEmpty() && !localMode &&
+                        fromUnlockRetry
+                    ) {
+                        // Unlock retry spent, nothing
+                        // playing: the plain reason on the
+                        // error view, with the door again
+                        // if this failure carried the
+                        // marker — never an auto-reopen,
+                        // never a first-load loop.
+                        loadError = StageException(
+                            "Loading videos",
+                            outcome.plainReason
+                        )
+                    } else if (videos.isEmpty() && !localMode) {
                         // The pick beat the first load and
                         // failed, and the stale first load
                         // was dropped by generation: nothing
@@ -7730,6 +7832,36 @@ private fun PlayerCore(
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Open the second-domain Unlock panel for the door
+     * this episode earned. Playback pauses first — the
+     * verification can take a minute, and the failover
+     * picture must not play on unseen behind the panel.
+     * Cancelling leaves the door standing and the place
+     * kept; finishing retries the same episode on the
+     * same source (the completion effect below), ranked
+     * by the viewer's Quality intent exactly as a manual
+     * source pick is — same hoster/quality selection,
+     * never a restart from the catalog.
+     */
+    fun openUnlockDoor() {
+        val door = unlockDoor ?: return
+        val source = LoadedExtensions.byId(door.sourceId)
+        if (source == null) {
+            playerNote = "That source is not available " +
+                "right now."
+            return
+        }
+        runCatching { exoPlayer.pause() }
+        controlsVisible = true
+        if (!com.xanyme.app.data.SourceWebUnlock
+                .requestVideoServer(source, door.host)
+        ) {
+            playerNote = "That video server can't be " +
+                "unlocked from here."
         }
     }
 
@@ -10804,6 +10936,81 @@ private fun PlayerCore(
         }
     }
 
+    // Second-domain Unlock door adoption: the bridge
+    // records a door when a manual stream failure carries
+    // a valid marker host. Only a door recorded while
+    // THIS core lives, for THIS episode, is adopted — a
+    // stale door from an earlier play, a download tap or
+    // a source test never surfaces here. Adoption only
+    // shows the door and says why; failover playback (or
+    // the error view) carries on exactly as before.
+    val recordedDoor by com.xanyme.app.data.SourceWebUnlock
+        .videoServerDoor.collectAsState()
+    var handledDoorNonce by remember {
+        mutableStateOf(recordedDoor?.nonce ?: 0L)
+    }
+    LaunchedEffect(recordedDoor) {
+        val door = recordedDoor ?: return@LaunchedEffect
+        if (door.nonce == handledDoorNonce) {
+            return@LaunchedEffect
+        }
+        handledDoorNonce = door.nonce
+        if (localMode || door.episodeNumber != episodeNumber) {
+            return@LaunchedEffect
+        }
+        unlockDoor = door
+        playerNote = "The video server needs " +
+            "verification — tap " +
+            com.xanyme.app.data.UnlockHostMarker
+                .doorLabel(door.host)
+    }
+
+    // Unlock finished: when it was THIS door's
+    // video-server unlock, retry the same episode on the
+    // same source automatically ONCE (forced switch, so
+    // it runs even beside failover playback; Quality
+    // intent ranks the links, so the same hoster/quality
+    // selection leads). A catalog Unlock site finish, or
+    // another source's, never touches playback. If the
+    // retry fails with the marker again a fresh door is
+    // recorded and shown — the panel is never reopened
+    // by itself, so there is no loop to hammer with.
+    val unlockDone by com.xanyme.app.data.SourceWebUnlock
+        .completed.collectAsState()
+    var handledUnlockNonce by remember {
+        mutableStateOf(unlockDone?.nonce ?: 0L)
+    }
+    LaunchedEffect(unlockDone) {
+        val done = unlockDone ?: return@LaunchedEffect
+        val door = unlockDoor
+        val retry = door != null &&
+            com.xanyme.app.data.UnlockHostMarker
+                .shouldRetrySameSource(
+                    doorSourceId = door.sourceId,
+                    doorHost = door.host,
+                    doneSourceId = done.sourceId,
+                    doneVideoServerHost = done.videoServerHost,
+                    doneNonce = done.nonce,
+                    handledNonce = handledUnlockNonce
+                )
+        handledUnlockNonce = done.nonce
+        if (!retry || door == null) return@LaunchedEffect
+        unlockDoor = null
+        loadError = null
+        streamError = null
+        showSourceOffer = false
+        playerNote = "Retrying ${door.sourceName}…"
+        if (switchLoader != null) {
+            switchSource(
+                door.sourceId.toString(),
+                force = true,
+                fromUnlockRetry = true
+            )
+        } else {
+            retryTick++
+        }
+    }
+
     // Menus hide at 15 s (spec §3.7): an open panel left alone
     // closes itself; the episodes panel rides the same rule.
     LaunchedEffect(
@@ -11910,7 +12117,16 @@ private fun PlayerCore(
             onRetry = { retryTick++ },
             onBack = onBack,
             onOpenSources = onOpenSources,
-            onOpenDiagnostics = onOpenDiagnostics
+            onOpenDiagnostics = onOpenDiagnostics,
+            unlockDoorLabel = unlockDoor?.let { door ->
+                com.xanyme.app.data.UnlockHostMarker
+                    .doorLabel(door.host)
+            },
+            onUnlockDoor = if (unlockDoor != null) {
+                { openUnlockDoor() }
+            } else {
+                null
+            }
         )
         return
     }
@@ -12171,7 +12387,36 @@ private fun PlayerCore(
                     fontSize = 14.sp,
                     modifier = Modifier.padding(top = 8.dp)
                 )
-                Row(modifier = Modifier.padding(top = 24.dp)) {
+                unlockDoor?.let { door ->
+                    // Same door, own row, first focus —
+                    // as on the load-error view.
+                    Row(modifier = Modifier.padding(top = 24.dp)) {
+                        Button(
+                            onClick = { openUnlockDoor() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .tvClaimFocusUntilDelivered(isTv)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                        ) {
+                            Text(
+                                com.xanyme.app.data
+                                    .UnlockHostMarker
+                                    .doorLabel(door.host),
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(
+                        top = if (unlockDoor != null) 12.dp else 24.dp
+                    )
+                ) {
                     TextButton(
                         onClick = onBack,
                         modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
@@ -12195,9 +12440,13 @@ private fun PlayerCore(
                         // initial focus at all).
                         modifier = Modifier
                             .then(
-                                if (!showSourceOffer) {
+                                if (!showSourceOffer &&
+                                    unlockDoor == null
+                                ) {
                                     // 1.17.1 (Defect 5): claim until
                                     // delivered, as in PlayerErrorView.
+                                    // The Unlock door claims
+                                    // first when present.
                                     Modifier.tvClaimFocusUntilDelivered(isTv)
                                 } else {
                                     Modifier
@@ -12214,7 +12463,13 @@ private fun PlayerCore(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
-                                .tvClaimFocusUntilDelivered(isTv)
+                                .then(
+                                    if (unlockDoor == null) {
+                                        Modifier.tvClaimFocusUntilDelivered(isTv)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
@@ -13499,6 +13754,56 @@ private fun PlayerCore(
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Text(note, color = Color.White, fontSize = 15.sp)
+                }
+            }
+        }
+        // Second-domain Unlock door beside playback: when
+        // the first source died on its video server's
+        // check and failover is playing (or still
+        // resolving), the door stands as one plain button
+        // under the note line — reachable by touch and by
+        // D-pad (tvFocus) whenever the controls are up,
+        // gone with them when they hide, never stealing
+        // focus from the playing picture and never
+        // covering subtitles at the bottom. Panels and
+        // external dialogs suppress it like the note;
+        // the error views carry their own door button.
+        unlockDoor?.let { door ->
+            if (!screenLocked && !inPip &&
+                streamError == null && resumePrompt == null &&
+                !settingsOpen && !sourcesOpen && !episodesOpen &&
+                !externalAskOpen && !externalReturnAskOpen &&
+                !externalBounceOpen && externalMessage == null &&
+                externalPickerChoices == null &&
+                (controlsVisible || loading || sourceSwitching)
+            ) {
+                Button(
+                    onClick = { openUnlockDoor() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(
+                            start = 20.dp, end = 20.dp,
+                            top = if (isTv) du(124f) else 120.dp
+                        )
+                        .tvFocus(
+                            isTv,
+                            RoundedCornerShape(20.dp),
+                            ringColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                ) {
+                    Text(
+                        com.xanyme.app.data.UnlockHostMarker
+                            .doorLabel(door.host),
+                        fontWeight = androidx.compose.ui.text
+                            .font.FontWeight.Bold,
+                        fontSize = if (isTv) su(15f) else 15.sp,
+                        maxLines = 1, softWrap = false
+                    )
                 }
             }
         }

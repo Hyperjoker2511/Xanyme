@@ -558,7 +558,11 @@ fun SourceBrowseScreen(
     }
     LaunchedEffect(unlockDone) {
         val done = unlockDone ?: return@LaunchedEffect
-        if (done.sourceId == source.id &&
+        // A second-domain video-server unlock is not a
+        // catalog unlock: it must not retry this page or
+        // record itself as one. The player owns its retry.
+        if (done.videoServerHost == null &&
+            done.sourceId == source.id &&
             done.nonce != handledUnlockNonce
         ) {
             handledUnlockNonce = done.nonce
