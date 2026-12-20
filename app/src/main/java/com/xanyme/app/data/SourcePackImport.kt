@@ -94,6 +94,25 @@ object SourceOrigin {
     fun isOurs(origin: String?): Boolean =
         origin == BUILTIN || origin == PRESERVED ||
             origin == PACK
+
+    /** 1.22.45 built-in removal migration (pure):
+     *  the origin a row must gain, or null to leave it.
+     *  Only our formerly-bundled packages whose row
+     *  still says builtin (or says nothing / the old
+     *  builtin repo) convert to PRESERVED — the APK
+     *  already extracted in private storage keeps
+     *  loading, id-keyed picks/pairings/health survive
+     *  untouched. Pack/file/repo rows never convert. */
+    fun migratedOrigin(
+        pkg: String?, origin: String?, repoUrl: String?
+    ): String? = when {
+        pkg == null ||
+            pkg !in ExtensionLoader.BUILTIN_EXTENSION_PACKAGES ->
+            null
+        origin == BUILTIN || origin.isNullOrBlank() ||
+            repoUrl == REPO_BUILTIN -> PRESERVED
+        else -> null
+    }
 }
 
 /** One source inside the pack index (assets/pack.json). */
@@ -902,7 +921,7 @@ object SourcePackImport {
             it.pkg in selectedPkgs && it.damagedReason.isBlank()
         }
         val results = mutableListOf<ImportResult>()
-        val origin = if (preview.kind == Kind.Pack) {
+        val baseOrigin = if (preview.kind == Kind.Pack) {
             SourceOrigin.PACK
         } else {
             SourceOrigin.FILE
@@ -916,6 +935,19 @@ object SourcePackImport {
             currentCoroutineContext().ensureActive()
             onProgress(index, chosen.size, item)
             val wasInstalled = ExtensionLoader.isInstalled(context, item.pkg)
+            // A single-source file carrying one of OUR
+            // packages passed the pinned-signer check in
+            // installFromFile: it is ours (PRESERVED —
+            // ours, never pack-owned), not a generic
+            // file plugin.
+            val origin = if (
+                baseOrigin == SourceOrigin.FILE &&
+                ExtensionLoader.isOurExtensionPackage(item.pkg)
+            ) {
+                SourceOrigin.PRESERVED
+            } else {
+                baseOrigin
+            }
             try {
                 val twinPkg = ExtensionLoader.builtinTwinOf(item.pkg)
                 val twinOrigin = if (twinPkg == null) {
@@ -925,7 +957,7 @@ object SourcePackImport {
                         .firstOrNull { it.pkg == twinPkg }?.origin
                 }
                 val apk = ExtensionLoader.installFromFile(
-                    context, item.pkg, item.stagedFile, origin,
+                    context, item.pkg, item.stagedFile, baseOrigin,
                     twinOrigin = twinOrigin
                 )
                 val loaded = ExtensionLoader.loadApk(context, apk)
@@ -955,7 +987,7 @@ object SourcePackImport {
                 // verdict, which ours must earn itself.
                 var twinDisabledNames = emptySet<String>()
                 if (ExtensionLoader.isOurExtensionPackage(item.pkg) &&
-                    origin == SourceOrigin.PACK
+                    origin != SourceOrigin.FILE
                 ) {
                     twinDisabledNames = retireRepoTwins(
                         context, db, item.pkg,
@@ -1163,7 +1195,11 @@ object SourcePackImport {
     ) {
         val existing = db.source().all().first()
             .filter { it.pkg == item.pkg }
-        val repoUrl = if (origin == SourceOrigin.PACK) REPO_PACK else REPO_FILE
+        val repoUrl = when (origin) {
+            SourceOrigin.PACK -> REPO_PACK
+            SourceOrigin.PRESERVED -> REPO_PACK
+            else -> REPO_FILE
+        }
         val apkUrl = "$repoUrl/${item.pkg}"
         val usedRowIds = mutableSetOf<String>()
         for (source in loaded) {

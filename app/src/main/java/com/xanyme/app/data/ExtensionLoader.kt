@@ -53,8 +53,14 @@ import java.lang.reflect.Modifier
  * a parent-first retry if child-first loading hits a LinkageError.
  */
 object ExtensionLoader {
-    /** Private built-in packages (keep in step with the
-     *  bundled index + SourcesScreen BUILTIN_PACKAGES). */
+    /** Our source packages. 1.22.45: NO built-ins ship
+     *  in the app any more (owner: "remove our sources
+     *  we have source APK") — these packages arrive via
+     *  the sources pack / single-source file, or are
+     *  already-extracted preserved copies. The list
+     *  remains for twin ownership, the Ours mark and
+     *  the preserved migration. Keep in step with
+     *  SourcesScreen BUILTIN_PACKAGES. */
     internal val BUILTIN_EXTENSION_PACKAGES = setOf(
         "eu.kanade.tachiyomi.animeextension.all.animetadka",
         "eu.kanade.tachiyomi.animeextension.all.anihub",
@@ -106,11 +112,11 @@ object ExtensionLoader {
         return code in 1..maxOurCode
     }
 
-    /** True when [pkg] is one of our built-ins in a
-     *  build that actually carries them. */
+    /** No build carries built-ins any more (1.22.45):
+     *  zero bundled sources, public-clean by
+     *  construction, no strip mode. */
     internal fun isBuiltinPackage(pkg: String?): Boolean =
-        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
-            pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES
+        false
 
     /** True when [pkg] is one of OUR source packages in
      *  any build (1.22.43): the same packages arrive via
@@ -133,16 +139,19 @@ object ExtensionLoader {
         pkg: String?,
         origin: String?
     ): Boolean =
-        !com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
-            pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES &&
-            origin != SourceOrigin.PACK &&
-            origin != SourceOrigin.FILE &&
-            origin != SourceOrigin.REPO
+        // Only an explicit legacy builtin-origin row
+        // that migration has not converted yet
+        // quarantines. Preserved/pack/file/repo copies
+        // load; an unknown-origin extracted APK is a
+        // preserved copy awaiting its healed row and
+        // loads too (it must not strand its twin).
+        pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES &&
+            origin == SourceOrigin.BUILTIN
 
     /** True when our copy with this origin will actually
      *  load in this build, so it may own the twin slot. */
     internal fun ourCopyWillLoad(origin: String?): Boolean =
-        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED ||
+        origin == SourceOrigin.PRESERVED ||
             origin == SourceOrigin.PACK ||
             origin == SourceOrigin.FILE ||
             origin == SourceOrigin.REPO
@@ -405,71 +414,11 @@ object ExtensionLoader {
         }.toSet()
     }.getOrDefault(emptySet())
 
-    /** apkUrl scheme for the built-in repo (assets/builtin-repo):
-     *  `asset://builtin-repo/apk/<file>.apk.enc`. Only RepoIndex's
-     *  built-in rows produce it — a network index can never mint
-     *  one (its apk field is forced under the repo's https base
-     *  or refused), and the path is allowlist-checked below. */
+    /** Legacy asset scheme of the removed built-in
+     *  repo. Kept only so a stale row/catalogue entry
+     *  naming it is refused plainly instead of being
+     *  fetched; no bundled APKs exist in the app. */
     const val ASSET_APK_PREFIX = "asset://"
-
-    private val BUNDLED_APK_PATH =
-        Regex("^builtin-repo/apk/[A-Za-z0-9._-]+\\.apk(\\.enc)?$")
-
-    // ---- Built-in bundle encryption (1.22.26) ----
-    // The built-in extensions are the owner's private builds.
-    // The app source must be pushed to a PUBLIC repo for CI, so
-    // the bundle ships as AES-256-GCM ciphertext (.apk.enc:
-    // 12-byte IV prepended, GCM tag appended) instead of plain
-    // APK files anyone browsing the repo could download and
-    // install. HONESTY: this is casual protection only. The
-    // key material below is split and masked so it is not a
-    // copy-paste string, but it IS in the app — anyone who
-    // decompiles the APK (or reads this public source) can
-    // reassemble it and decrypt the bundle. The point is only
-    // that the private APKs are not published in plain form;
-    // the bundle must still be removed before any public
-    // release while these extensions stay private-only.
-    private val bundledPartA = intArrayOf(0xA4, 0x47, 0x8A, 0x77, 0x71, 0xD6, 0x45, 0xF2)
-    private val bundledPartB = intArrayOf(0x4F, 0x66, 0xDD, 0x86, 0x77, 0x4C, 0x96, 0xE1)
-    private val bundledPartC = intArrayOf(0x64, 0x57, 0xCC, 0xB1, 0xC9, 0x1D, 0x18, 0xFF)
-    private val bundledPartD = intArrayOf(0x98, 0x04, 0xCC, 0x8C, 0x44, 0xB9, 0xE6, 0x88)
-    private val bundledMasks = intArrayOf(0x5A, 0xC3, 0x3F, 0x96)
-
-    private fun bundledKey(): ByteArray {
-        val parts = arrayOf(bundledPartA, bundledPartB, bundledPartC, bundledPartD)
-        val key = ByteArray(32)
-        for (p in parts.indices) {
-            for (i in parts[p].indices) {
-                key[p * 8 + i] = (parts[p][i] xor bundledMasks[p]).toByte()
-            }
-        }
-        return key
-    }
-
-    /** Decrypt one bundled .apk.enc blob (IV prepended, GCM tag
-     *  appended) back to the plain APK bytes. A tampered or
-     *  truncated blob fails the GCM tag check here, before any
-     *  of it reaches the manifest verification. */
-    private fun decryptBundled(blob: ByteArray): ByteArray {
-        if (blob.size <= 12 + 16) {
-            throw java.io.IOException("Bundled extension file is damaged")
-        }
-        val iv = blob.copyOfRange(0, 12)
-        val key = bundledKey()
-        try {
-            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(
-                javax.crypto.Cipher.DECRYPT_MODE,
-                javax.crypto.spec.SecretKeySpec(key, "AES"),
-                javax.crypto.spec.GCMParameterSpec(128, iv)
-            )
-            return cipher.doFinal(blob, 12, blob.size - 12)
-        } catch (e: java.security.GeneralSecurityException) {
-            throw java.io.IOException("Bundled extension file is damaged", e)
-        } finally {
-            key.fill(0)
-        }
-    }
 
     /**
      * Install one extension APK from wherever its row points:
@@ -507,17 +456,21 @@ object ExtensionLoader {
                 !isQuarantinedBuiltin(twinBuiltin, twinOrigin)
             ) {
                 throw java.io.IOException(
-                    "The built-in version of this source " +
-                        "is already installed, so the " +
-                        "repo copy is not installed."
+                    "Our version of this source is " +
+                        "already installed, so the repo " +
+                        "copy is not installed."
                 )
             }
         }
-        return if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
-            installBundledApk(context, pkg, apkUrl.removePrefix(ASSET_APK_PREFIX))
-        } else {
-            downloadApk(context, pkg, apkUrl)
+        if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
+            throw java.io.IOException(
+                "Built-in sources are no longer included " +
+                    "in Xanyme. Install our sources pack " +
+                    "from Manage sources, Add source " +
+                    "from files."
+            )
         }
+        return downloadApk(context, pkg, apkUrl)
     }
 
     /**
@@ -607,80 +560,6 @@ object ExtensionLoader {
         } catch (t: Throwable) {
             runCatching { tmp.setWritable(true); tmp.delete() }
             throw t
-        }
-    }
-
-    /** Decrypt a bundled extension APK out of assets into
-     *  private storage (DexClassLoader needs a real file, never
-     *  an asset stream), verified exactly like a download: same
-     *  staging file, same size cap, same manifest-package check
-     *  in [verifyAndReplace] before it replaces anything. */
-    suspend fun installBundledApk(
-        context: Context,
-        pkg: String,
-        assetPath: String
-    ): File = withContext(Dispatchers.IO) {
-        // Public release build (owner order 2026-12-18): the
-        // private bundle is stripped from the APK and bundled
-        // installs are refused outright, so a stale catalogue
-        // row or installed record carried over from a proof
-        // build can never resurrect a built-in source. Proof
-        // builds carry the flag true and install as before.
-        if (!com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
-            throw java.io.IOException(
-                "Built-in sources are not included in this build"
-            )
-        }
-        val file = apkFileFor(context, pkg)
-            ?: throw java.io.IOException("Invalid extension package name: $pkg")
-        if (!BUNDLED_APK_PATH.matches(assetPath) || assetPath.contains("..")) {
-            throw java.io.IOException("Invalid bundled extension path")
-        }
-        // Rows installed before 1.22.26 stored the plain
-        // `...apk` asset path in the database; the bundle is
-        // encrypted now, so a legacy path maps to its .enc twin
-        // instead of failing a reinstall/update.
-        val encPath = if (assetPath.endsWith(".enc")) assetPath else "$assetPath.enc"
-        val tmp = File(
-            file.parentFile,
-            "$pkg.apk.${System.nanoTime()}.tmp"
-        )
-        var plain: ByteArray? = null
-        try {
-            // The whole blob is read (bundled extensions are
-            // well under a MB) because GCM authentication must
-            // pass over the complete ciphertext before any
-            // plaintext is staged. The cap is the APK cap plus
-            // IV/tag overhead, enforced while reading.
-            val blob = java.io.ByteArrayOutputStream()
-            context.assets.open(encPath).use { input ->
-                val buffer = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_APK_BYTES + 12 + 16) {
-                        throw java.io.IOException("Extension APK too large")
-                    }
-                    blob.write(buffer, 0, read)
-                }
-            }
-            val decrypted = decryptBundled(blob.toByteArray())
-            plain = decrypted
-            if (decrypted.size > MAX_APK_BYTES) {
-                throw java.io.IOException("Extension APK too large")
-            }
-            tmp.outputStream().use { out ->
-                out.write(decrypted)
-                out.flush()
-            }
-            verifyAndReplace(context, pkg, tmp, file)
-        } catch (t: Throwable) {
-            runCatching { tmp.setWritable(true); tmp.delete() }
-            throw t
-        } finally {
-            plain?.fill(0)
         }
     }
 
@@ -860,8 +739,8 @@ object ExtensionLoader {
             if (isQuarantinedBuiltin(pkg, originsByPkg[pkg])) {
                 LoadedExtensions.recordLoadError(
                     pkg,
-                    "Built-in source not included in this build",
-                    "Private built-in quarantined in public build."
+                    "Source needs its update to finish",
+                    "Legacy built-in row awaiting migration."
                 )
                 return@mapNotNull null
             }
@@ -880,12 +759,11 @@ object ExtensionLoader {
             ) {
                 LoadedExtensions.recordLoadError(
                     pkg,
-                    "Replaced by the built-in version",
-                    "The built-in version of this source " +
-                        "is installed, so the repo copy " +
-                        "does not load. Uninstalling the " +
-                        "built-in lets the repo copy be " +
-                        "installed again."
+                    "Replaced by our version",
+                    "Our version of this source is " +
+                        "installed, so the repo copy does " +
+                        "not load. Uninstalling ours lets " +
+                        "the repo copy be installed again."
                 )
                 return@mapNotNull null
             }

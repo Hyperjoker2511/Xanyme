@@ -151,8 +151,8 @@ fun repoDisplayName(repoUrl: String): String = when {
  *  installed under an earlier proof build simply lists as a
  *  normal installed source there. */
 internal fun isOurSourceRepo(repoUrl: String): Boolean =
-    com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
-        repoUrl == REPO_BUILTIN
+    // No built-in repo rows exist any more (1.22.45).
+    false
 
 /** Packages shipped in the built-in repo (assets/builtin-repo
  *  index). A healed installed row can carry repoUrl = ""
@@ -183,15 +183,14 @@ internal fun isOurSource(
     // viewer installed our pack themselves; the Ours mark
     // and filter must not vanish in a public build.
     com.xanyme.app.data.SourceOrigin.PACK -> true
-    com.xanyme.app.data.SourceOrigin.BUILTIN ->
-        com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED
+    com.xanyme.app.data.SourceOrigin.PRESERVED -> true
+    com.xanyme.app.data.SourceOrigin.BUILTIN -> true
     // A repo/file source reusing one of our package names
     // is not ours, whatever its package says.
     com.xanyme.app.data.SourceOrigin.REPO,
     com.xanyme.app.data.SourceOrigin.FILE -> false
-    else -> com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
-        ((repoUrl != null && isOurSourceRepo(repoUrl)) ||
-            (repoUrl.isNullOrBlank() && pkg in BUILTIN_PACKAGES))
+    else -> (repoUrl.isNullOrBlank() &&
+        pkg in BUILTIN_PACKAGES)
 }
 
 /** Opaque card fill for Manage rows (ghosting fix): the old
@@ -781,12 +780,7 @@ private fun SourcesScreenBody(
                         // Healed built-in with no catalogue
                         // match still records its real repo,
                         // never "" (reviewer P2).
-                        repoUrl = cat?.repoUrl
-                            ?: if (pkg in BUILTIN_PACKAGES) {
-                                REPO_BUILTIN
-                            } else {
-                                ""
-                            },
+                        repoUrl = cat?.repoUrl ?: "",
                         enabled = true,
                         pkg = pkg,
                         apkUrl = cat?.apkUrl ?: "",
@@ -811,11 +805,21 @@ private fun SourcesScreenBody(
                                             .PACK_SIGNER_SHA256
                                     ) ->
                                 com.xanyme.app.data.SourceOrigin.PACK
+                            pkg in BUILTIN_PACKAGES &&
+                                ExtensionLoader
+                                    .installedSignerDigests(
+                                        context, pkg
+                                    ) == setOf(
+                                        com.xanyme.app.data
+                                            .SourcePackImport
+                                            .PACK_SIGNER_SHA256
+                                    ) ->
+                                com.xanyme.app.data.SourceOrigin.PRESERVED
                             cat != null ->
                                 com.xanyme.app.data.SourceOrigin
                                     .derive(cat.repoUrl, pkg)
                             pkg in BUILTIN_PACKAGES ->
-                                com.xanyme.app.data.SourceOrigin.BUILTIN
+                                com.xanyme.app.data.SourceOrigin.PRESERVED
                             else ->
                                 com.xanyme.app.data.SourceOrigin.FILE
                         }
@@ -1192,6 +1196,9 @@ private fun SourcesScreenBody(
         .collectAsState(initial = null)
     val packInstalledCount = installed.count {
         it.origin == com.xanyme.app.data.SourceOrigin.PACK
+    }
+    val oursInstalledCount = installed.count {
+        isOurSource(it.repoUrl, it.pkg, it.origin)
     }
     var importPhase by remember { mutableStateOf<ImportPhase?>(null) }
     var importPreview by remember {
@@ -1768,9 +1775,7 @@ private fun SourcesScreenBody(
             // built-ins are not in that APK (owner order
             // 2026-12-18). A pack the viewer installed from
             // a file brings the pill back (1.22.43).
-            if (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED ||
-                packInstalledCount > 0
-            ) {
+            if (oursInstalledCount > 0) {
             item(key = "filter-ours") {
                 ManagePill(
                     "Ours",

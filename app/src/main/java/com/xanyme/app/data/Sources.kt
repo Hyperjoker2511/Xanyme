@@ -10,32 +10,13 @@ import java.util.concurrent.TimeUnit
 const val REPO_YUZONO = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
 const val REPO_SALMAN = "https://raw.githubusercontent.com/salmanbappi/extensions-repo/main/index.min.json"
 
-/** Built-in private repo (owner test extensions): the index and
- *  its APKs ship inside the app under assets/builtin-repo/, so
- *  Manage Sources lists and installs them with no hosting, no
- *  pasted link and no sideloading (the box cannot sideload).
- *  The scheme is never fetched over the network — RepoIndex
- *  reads the bundled index from assets and ExtensionLoader
- *  decrypts the bundled APK into private storage through the
- *  same verified install path as a download. The APKs ship
- *  AES-GCM-encrypted (.apk.enc, 1.22.26) so pushing this source
- *  to the public CI repo does not publish them in plain form —
- *  casual protection only (the key is in the app; see
- *  ExtensionLoader), so this tab must still not ride a public
- *  release while these extensions are private-only.
- *
- *  Owner order 2026-12-18 ("In release version ours sources
- *  in build should not be there it's for me private"): a
- *  public release build (-Pxanyme.publicRelease=true, see
- *  app/build.gradle.kts and xanyme-design/
- *  RELEASE-NO-BUILTINS.md) strips assets/builtin-repo/ from
- *  the APK entirely and sets
- *  BuildConfig.BUILTIN_SOURCES_INCLUDED=false, which makes
- *  [RepoIndex.builtinRows] return nothing — no Built-in tab
- *  entries in the public build. Proof builds (the CI
- *  default) keep the bundle and the tab. */
+/** Legacy built-in repo URL (removed 1.22.45: no
+ *  sources ship inside the app; ours arrive via the
+ *  sources pack / single-source file, already-
+ *  extracted copies are preserved). The constant
+ *  remains only to recognise and migrate rows written
+ *  by older builds. */
 const val REPO_BUILTIN = "builtin://xanyme/regional/index.min.json"
-const val BUILTIN_ASSET_DIR = "builtin-repo"
 
 /** Owner-added extension repos (paste-link, like Yuzono): the
  *  viewer pastes a repo index URL in Sources and its extensions
@@ -195,74 +176,11 @@ object RepoIndex {
         val totalRepos: Int
     )
 
-    /** The built-in repo's rows, parsed from the bundled index
-     *  with the same shape/validation as a network index. A
-     *  missing or unreadable bundle is an empty list (the tab
-     *  simply does not appear), never a crash. Each row's
-     *  apkUrl is an `asset://` path to the encrypted bundle
-     *  file ExtensionLoader decrypts from assets — no network
-     *  is involved, so these rows list and install even when
-     *  every network repo is down. */
-    fun builtinRows(context: android.content.Context): List<SourceInfo> {
-        // Public release build: the private bundle is not in
-        // the APK and must not list even if a stale cache or
-        // a leftover asset somehow exists (owner order
-        // 2026-12-18). Proof builds carry the flag true.
-        if (!com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED) {
-            return emptyList()
-        }
-        return try {
-            val body = context.assets
-                .open("$BUILTIN_ASSET_DIR/index.min.json")
-                .bufferedReader().use { it.readText() }
-            val arr = JsonParser.parseString(body).asJsonArray
-            val out = mutableListOf<SourceInfo>()
-            for (el in arr) {
-                val ext = runCatching {
-                    gson.fromJson(el, RepoExtension::class.java)
-                }.getOrNull() ?: continue
-                // Same rules as fetchAll: installable rows only,
-                // valid package, and the APK is a plain bundled
-                // filename — never a path or a URL. Bundled files
-                // are encrypted (.apk.enc); a plain .apk name is
-                // refused so an unencrypted bundle can never
-                // quietly come back.
-                if (ext.apk.isBlank() || ext.apk.contains('/') ||
-                    ext.apk.contains("..") ||
-                    !ext.apk.endsWith(".apk.enc", ignoreCase = true)
-                ) continue
-                if (!ExtensionLoader.isValidPackageName(ext.pkg)) continue
-                for (src in ext.sources) {
-                    // Gson nulls (reviewer P1): a JSON
-                    // null name/id lands in a non-null
-                    // Kotlin field — blank-title rows
-                    // are skipped, a null id falls back
-                    // to package+name, never a crash or
-                    // a shared blank identity.
-                    val srcName: String? = src.name
-                    if (srcName.isNullOrBlank()) continue
-                    val srcId: String? = src.id
-                    val srcLang: String? = src.lang
-                    out += SourceInfo(
-                        id = srcId?.takeIf { it.isNotBlank() }
-                            ?: (ext.pkg + "|" + srcName),
-                        name = srcName,
-                        language = srcLang.orEmpty(),
-                        version = ext.version,
-                        repoUrl = REPO_BUILTIN,
-                        implemented = true,
-                        pkg = ext.pkg,
-                        apkUrl = ExtensionLoader.ASSET_APK_PREFIX +
-                            "$BUILTIN_ASSET_DIR/apk/${ext.apk}",
-                        versionCode = ext.code
-                    )
-                }
-            }
-            out.sortedBy { it.name }
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
+    /** No built-in rows any more (1.22.45): the app
+     *  ships zero sources. Kept as an always-empty
+     *  road so catalogue merging stays one shape. */
+    fun builtinRows(context: android.content.Context): List<SourceInfo> =
+        emptyList()
 
     /** All sources from both repos, as SourceInfo rows for the
      *  Sources screen. When [context] is given, the built-in
@@ -433,9 +351,9 @@ fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>)
         // in a proof build, or sources pack in any
         // build), suppresses the repo twin card.
         it.origin == SourceOrigin.PACK ||
-            (com.xanyme.app.BuildConfig.BUILTIN_SOURCES_INCLUDED &&
-                (it.repoUrl == REPO_BUILTIN ||
-                    it.origin == SourceOrigin.BUILTIN))
+            it.origin == SourceOrigin.PRESERVED ||
+            it.origin == SourceOrigin.BUILTIN ||
+            it.repoUrl == REPO_BUILTIN
     }.map {
         it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
             "|" + it.language.lowercase()

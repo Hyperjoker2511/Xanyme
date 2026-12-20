@@ -363,4 +363,41 @@ class StreamWalkPolicyTest {
             )
         )
     }
+
+    @Test
+    fun builtinRemovalMigration() {
+        val o = com.xanyme.app.data.SourceOrigin
+        val ours =
+            "eu.kanade.tachiyomi.animeextension.all.animepahe"
+        // Legacy builtin row converts to preserved.
+        assertEquals(
+            o.PRESERVED,
+            o.migratedOrigin(ours, o.BUILTIN, "builtin://x")
+        )
+        assertEquals(
+            o.PRESERVED, o.migratedOrigin(ours, null, "")
+        )
+        assertEquals(
+            o.PRESERVED,
+            o.migratedOrigin(
+                ours, o.REPO,
+                "builtin://xanyme/regional/index.min.json"
+            )
+        )
+        // Pack/file/repo copies never convert.
+        assertEquals(null, o.migratedOrigin(ours, o.PACK, "pack://x"))
+        assertEquals(null, o.migratedOrigin(ours, o.FILE, "file://x"))
+        assertEquals(
+            null, o.migratedOrigin(ours, o.PRESERVED, "")
+        )
+        // Other packages never convert.
+        assertEquals(
+            null,
+            o.migratedOrigin(
+                "eu.kanade.tachiyomi.animeextension.en.other",
+                o.BUILTIN, "builtin://x"
+            )
+        )
+        assertEquals(null, o.migratedOrigin(null, o.BUILTIN, ""))
+    }
 }

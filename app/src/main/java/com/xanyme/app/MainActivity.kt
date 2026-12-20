@@ -384,6 +384,61 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             runCatching { db.diagnostics().trim() }
+            // Built-in removal migration (1.22.45): rows
+            // for our formerly-bundled sources convert
+            // to origin=preserved BEFORE loading — the
+            // APKs already extracted in private storage
+            // keep loading, picks/pairings/health keyed
+            // by source id are untouched, and a pack or
+            // single-source install updates them by
+            // signer/version. Fresh installs simply have
+            // zero sources until the viewer adds a repo,
+            // pack or file.
+            runCatching {
+                val rows = db.source().all()
+                    .firstOrNull() ?: emptyList()
+                var converted = 0
+                for (row in rows) {
+                    val migrated = com.xanyme.app.data
+                        .SourceOrigin.migratedOrigin(
+                            row.pkg, row.origin, row.repoUrl
+                        ) ?: continue
+                    db.source().upsert(
+                        row.copy(
+                            origin = migrated,
+                            repoUrl = if (
+                                row.repoUrl ==
+                                com.xanyme.app.data.REPO_BUILTIN
+                            ) {
+                                ""
+                            } else {
+                                row.repoUrl
+                            },
+                            apkUrl = if (
+                                row.apkUrl.startsWith("asset://")
+                            ) {
+                                ""
+                            } else {
+                                row.apkUrl
+                            }
+                        )
+                    )
+                    converted++
+                }
+                if (converted > 0) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, "Sources", "",
+                        "Built-in sources removed",
+                        "$converted installed source(s) kept",
+                        "Built-in sources no longer ship " +
+                            "in the app. Already-installed " +
+                            "copies were kept as preserved " +
+                            "sources; update them any time " +
+                            "with the sources pack from " +
+                            "Manage sources."
+                    )
+                }
+            }
             // Upgrade migration (1.22.40, reviewer P0s),
             // plainly recorded in Diagnostics:
             //  - a removed built-in (DesiDubAnime)
@@ -507,7 +562,10 @@ class MainActivity : ComponentActivity() {
                         pkgRows.firstOrNull {
                             it.origin ==
                                 com.xanyme.app.data
-                                    .SourceOrigin.PACK
+                                    .SourceOrigin.PACK ||
+                                it.origin ==
+                                com.xanyme.app.data
+                                    .SourceOrigin.PRESERVED
                         }?.origin ?: pkgRows.firstOrNull {
                             it.origin ==
                                 com.xanyme.app.data

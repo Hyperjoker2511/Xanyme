@@ -8,41 +8,26 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
-// ---- Private built-in sources: proof vs public release ----
-// Owner order 2026-12-18: "In release version ours sources in
-// build should not be there it's for me private." The five
-// bundled Built-in extensions (assets/builtin-repo/*.apk.enc)
-// are the owner's private builds: the proof APK he tests may
-// carry them, a public release APK must contain NONE of them
-// (no encrypted blobs, no index, no Built-in/Ours tab entries).
-//
-// CI (.github/workflows/build.yml) builds `assembleRelease`
-// for the owner's proof artifact, so the release BUILD TYPE
-// alone cannot be the separator — a flavour split would also
-// move the APK output path and break CI's artifact upload.
-// The separator is therefore an explicit Gradle property:
-//
-//   proof (default, CI unchanged):
-//     gradle assembleRelease
-//   public release (built-ins excluded + verified):
-//     gradle assembleRelease -Pxanyme.publicRelease=true
-//
-// The env var XANYME_PUBLIC_RELEASE=true is honoured as the
-// same switch, so a future workflow_dispatch input can set it
-// without changing the Gradle command line. Anything other
-// than "true" (case-insensitive) means proof.
+// ---- No built-in sources (1.22.45) ----
+// Owner: "remove our sources we have source APK".
+// Zero sources ship inside the app in EVERY build —
+// proof and public alike, public-clean by
+// construction, no strip mode. Our sources arrive via
+// the sources pack / single-source file the viewer
+// installs from Manage sources; already-extracted
+// copies from older builds are preserved by migration.
+// The old proof/public flags are still accepted (CI
+// passes -Pxanyme.proofBuild=true) but neither mode
+// includes built-ins. The verification tasks below
+// are armed unconditionally: any builtin-repo asset
+// or .apk.enc reaching merged assets / the APK fails
+// the build.
 val publicRelease: Boolean =
     listOf(
         providers.gradleProperty("xanyme.publicRelease").orNull,
         providers.gradleProperty("publicRelease").orNull,
         System.getenv("XANYME_PUBLIC_RELEASE")
     ).any { it?.trim().equals("true", ignoreCase = true) }
-
-// Fail-closed (1.22.34): assembleRelease with NEITHER an
-// explicit public flag NOR an explicit proof flag refuses
-// to build — a release can never silently carry the
-// private built-ins because a flag was forgotten. CI
-// proof passes -Pxanyme.proofBuild=true explicitly.
 val proofBuild: Boolean =
     listOf(
         providers.gradleProperty("xanyme.proofBuild").orNull,
@@ -59,25 +44,16 @@ if (!publicRelease && !proofBuild &&
 ) {
     throw GradleException(
         "Refusing release build with no explicit mode: " +
-            "pass -Pxanyme.publicRelease=true for a public " +
-            "release (built-ins stripped) or " +
-            "-Pxanyme.proofBuild=true for the owner's " +
-            "private proof build."
+            "pass -Pxanyme.publicRelease=true or " +
+            "-Pxanyme.proofBuild=true (both ship zero " +
+            "built-in sources since 1.22.45)."
     )
 }
-
 println(
-    if (publicRelease) {
-        "Xanyme build mode: PUBLIC RELEASE — private built-in " +
-            "sources EXCLUDED (assets/builtin-repo stripped, " +
-            "BuildConfig.BUILTIN_SOURCES_INCLUDED=false, " +
-            "output verified by verifyNoBuiltinSourcesInApk)"
-    } else {
-        "Xanyme build mode: PROOF — private built-in sources " +
-            "INCLUDED. For a public release build with " +
-            "-Pxanyme.publicRelease=true (see " +
-            "xanyme-design/RELEASE-NO-BUILTINS.md)"
-    }
+    "Xanyme build mode: " +
+        (if (publicRelease) "PUBLIC" else "PROOF") +
+        " — zero built-in sources in the app " +
+        "(verified by verifyNoBuiltinSourcesInApk)"
 )
 
 // kotlin-stdlib comes from the Kotlin Gradle plugin itself (2.2.21;
@@ -114,8 +90,7 @@ android {
         // even if a stale catalogue cache or an installed
         // record from a proof build survives the upgrade.
         buildConfigField(
-            "boolean", "BUILTIN_SOURCES_INCLUDED",
-            if (publicRelease) "false" else "true"
+            "boolean", "BUILTIN_SOURCES_INCLUDED", "false"
         )
     }
 
@@ -509,9 +484,7 @@ val verifyNoBuiltinSourcesInApk = tasks.register("verifyNoBuiltinSourcesInApk") 
     }
 }
 
-if (publicRelease) {
-    tasks.matching { it.name == "packageRelease" || it.name == "bundleRelease" }
-        .configureEach { dependsOn(verifyNoBuiltinAssetsMerged) }
-    tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
-        .configureEach { finalizedBy(verifyNoBuiltinSourcesInApk) }
-}
+tasks.matching { it.name == "packageRelease" || it.name == "bundleRelease" }
+    .configureEach { dependsOn(verifyNoBuiltinAssetsMerged) }
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }
+    .configureEach { finalizedBy(verifyNoBuiltinSourcesInApk) }
