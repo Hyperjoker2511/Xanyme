@@ -5911,11 +5911,14 @@ private fun PlayerCore(
     // preferring retry per link set; reset whenever the link set
     // changes (Stage 2 / cross-source failover).
     var softwareRetryUsed by remember { mutableStateOf(false) }
-    // Row 334: signed stream URL 401/403 re-extracts
-    // ONCE (fresh extraction, same source/episode);
-    // signed CDN URL itself is never rewritten.
-    var signedReextractUsed by remember {
-        mutableStateOf(false)
+    // Row 334 reviewer-fixed: signed stream URL
+    // 401/403 re-extracts ONCE per episode+source
+    // (keyed, so a new episode or source gets its
+    // own once; the old bare boolean spent it for
+    // the whole player session). Signed CDN URL
+    // itself is never rewritten.
+    var signedReextractKey by remember {
+        mutableStateOf("")
     }
     // Resolve-stage failover (1.17.1, Defect 5): one automatic
     // next-source attempt when the loader itself fails, per
@@ -10935,24 +10938,41 @@ private fun PlayerCore(
                         prepare(failedLink, resumePos, resumePlay)
                         oldPlayer.release()
                     }
-                    // Row 334 signed-URL expiry: HTTP
-                    // 401/403 on a signed-looking link
-                    // re-extracts once through the same
-                    // source (force re-resolve) before
-                    // failover. Never rewrites the CDN URL.
-                    !signedReextractUsed &&
-                        failedLink != null &&
+                    // Row 334 signed-URL expiry: precise
+                    // HTTP 401/403 on a signed-looking
+                    // link re-extracts once per
+                    // episode+source through the same
+                    // source/server/quality first.
+                    // switchLoader null falls through to
+                    // failover — it must not consume
+                    // the error (reviewer fix). Never
+                    // rewrites the CDN URL.
+                    failedLink != null &&
+                        switchLoader != null &&
+                        activeSourceKeyState != null &&
+                        signedReextractKey !=
+                        "$mediaId:$episodeNumber:" +
+                        activeSourceKeyState &&
                         com.xanyme.app.data.SourceDomain
                             .looksSigned(failedLink.url) &&
-                        (chain.contains("401") ||
-                            chain.contains("403")) &&
-                        activeSourceKeyState != null -> {
-                        signedReextractUsed = true
+                        com.xanyme.app.data.Diagnostics
+                            .isHttpAuthFailureText(chain) -> {
+                        signedReextractKey =
+                            "$mediaId:$episodeNumber:" +
+                            activeSourceKeyState
                         playerNote = "Stream link expired " +
                             "— re-extracting once…"
                         switchSource(
                             activeSourceKeyState!!,
-                            force = true
+                            force = true,
+                            unlockPreferredType =
+                                effectiveTypeForLink(
+                                    failedLink
+                                ).takeIf {
+                                    it.isNotBlank()
+                                },
+                            unlockResolution =
+                                failedLink.resolution
                         )
                     }
                     // This link is dead; untried links remain —

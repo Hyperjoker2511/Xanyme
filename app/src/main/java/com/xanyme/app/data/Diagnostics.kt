@@ -68,6 +68,17 @@ object Diagnostics {
                 .containsMatchIn(t)
     }
 
+    /** Precise HTTP 401/403 evidence (status shape
+     *  only — "403" inside a byte count or episode
+     *  number is not an auth failure). Pure. */
+    fun isHttpAuthFailureText(text: String): Boolean =
+        Regex(
+            """\\bhttp(?:\\s+error)?\\s*[:=]?\\s*(?:401|403)(?!\\d)"""
+        ).containsMatchIn(text.lowercase()) ||
+            Regex(
+                """\\b(?:401|403)\\s+(?:unauthorized|forbidden)\\b"""
+            ).containsMatchIn(text.lowercase())
+
     /** Row 334 plain one-line verdict per failure
      *  class. Host + stage named, never tokens/query. */
     fun plainVerdict(

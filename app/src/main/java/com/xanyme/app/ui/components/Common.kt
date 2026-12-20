@@ -314,10 +314,10 @@ fun Modifier.cardGlowShadow(
  * On touch devices this is a no-op. Pair with a clickable/focusable
  * element — the focus state is read from the focusable child.
  *
- * Scale AND ring animate (spring in with a whisper of
- * overshoot, quick settle out — the TvMotion focus clock's
- * numbers, restated here because components must not depend
- * on the tv package). Both used to snap in one frame, which
+ * Scale AND ring animate (critically damped spring in,
+ * quick settle out — no overshoot, row 330; restated
+ * here because components must not depend on the tv
+ * package). Both used to snap in one frame, which
  * read as no animation anywhere this modifier is used
  * (Details, player chrome, dialogs).
  */
@@ -929,7 +929,7 @@ fun PosterCard(
         animationSpec = if (AppearanceStore.reduceAnimations) {
             androidx.compose.animation.core.snap()
         } else {
-            spring(dampingRatio = 0.9f, stiffness = 420f) // row 307
+            spring(dampingRatio = 1f, stiffness = 420f) // row 330: critically damped like tvFocus, no overshoot
         },
         label = "posterFocusScale"
     )

@@ -36,6 +36,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.launch
@@ -73,6 +74,7 @@ fun RepositoriesScreen(
     }
     val scope =
         androidx.compose.runtime.rememberCoroutineScope()
+    val shellFocus = LocalTvShellFocus.current
     // Row 331 (DIAG-TV-REPO-SWITCH): explicit Down walk
     // name -> switch -> next name for named AND custom
     // rows. Spatial search alone skipped the switch
@@ -163,11 +165,21 @@ fun RepositoriesScreen(
                                 .focusProperties {
                                     right = switchRequesters[repoIndex]
                                     down = switchRequesters[repoIndex]
+                                    // Edge: Cancel, never a
+                                    // self-trap requester.
                                     up = if (repoIndex > 0) {
                                         switchRequesters[repoIndex - 1]
                                     } else {
-                                        nameRequesters[repoIndex]
+                                        FocusRequester.Cancel
                                     }
+                                    // Left from the name
+                                    // goes to the rail
+                                    // explicitly (Sources
+                                    // door), not spatial luck.
+                                    left = shellFocus
+                                        ?.railGateFor("sources")
+                                        ?.requester
+                                        ?: FocusRequester.Cancel
                                 }
                                 .clickable {
                                     onOpenRepo(repo)
@@ -283,7 +295,7 @@ fun RepositoriesScreen(
                                         right = nameRequesters[repoIndex]
                                         up = nameRequesters[repoIndex]
                                         down = nameRequesters.getOrElse(repoIndex + 1) {
-                                            switchRequesters[repoIndex]
+                                            FocusRequester.Cancel
                                         }
                                     }
                             } else {
@@ -343,6 +355,10 @@ fun RepositoriesScreen(
                                     right = switchRequesters[repoIndex]
                                     down = switchRequesters[repoIndex]
                                     up = switchRequesters[repoIndex - 1]
+                                    left = shellFocus
+                                        ?.railGateFor("sources")
+                                        ?.requester
+                                        ?: FocusRequester.Cancel
                                 }
                                 .clickable {
                                     onOpenCustomRepo(url)
@@ -407,7 +423,7 @@ fun RepositoriesScreen(
                                         right = nameRequesters[repoIndex]
                                         up = nameRequesters[repoIndex]
                                         down = nameRequesters.getOrElse(repoIndex + 1) {
-                                            switchRequesters[repoIndex]
+                                            FocusRequester.Cancel
                                         }
                                     }
                             } else {
