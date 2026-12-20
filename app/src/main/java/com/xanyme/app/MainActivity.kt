@@ -276,6 +276,7 @@ class MainActivity : ComponentActivity() {
         // Persisted 429 breakers + stream-failing marks
         // restore before any source call (1.22.45).
         com.xanyme.app.data.SourceRateGate.init(this)
+        com.xanyme.app.data.SourceDomain.reload(this)
         com.xanyme.app.data.SourceHealth.init(this)
         intent?.data?.toString()?.let {
             com.xanyme.app.data.MalRedirectBus.publish(it)
@@ -626,7 +627,7 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val rows = db.source().all()
                     .firstOrNull() ?: emptyList()
-                com.xanyme.app.data.LoadedExtensions.applyEnabledStates(rows)
+                com.xanyme.app.data.LoadedExtensions.applyEnabledStates(rows, this@MainActivity)
             }
             // Startup checks are BACKGROUND (row 307 +
             // patch6): 1-wide, paced behind navigation
@@ -1410,16 +1411,29 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
                         onManageSources = { navController.navigate("sources") },
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        onOpenRepositories = { navController.navigate("repositories") }
                     )
                     }
                 }
                 composable(
-                    "sources?highlight={highlight}",
-                    arguments = listOf(navArgument("highlight") {
-                        type = NavType.BoolType
-                        defaultValue = false
-                    }),
+                    "sources?highlight={highlight}&repo={repo}&repoUrl={repoUrl}",
+                    arguments = listOf(
+                        navArgument("highlight") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        },
+                        navArgument("repo") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("repoUrl") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    ),
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
@@ -1429,7 +1443,48 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
                         highlightGuidance = entry.arguments?.getBoolean("highlight") ?: false,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        initialRepo = entry.arguments
+                            ?.getString("repo")
+                            ?.let { name ->
+                                com.xanyme.app.data.RepoId
+                                    .entries.firstOrNull {
+                                        it.name.equals(
+                                            name, true
+                                        )
+                                    }
+                            },
+                        onOpenRepositories = {
+                            navController.navigate(
+                                "repositories"
+                            )
+                        },
+                        initialRepoUrl = entry.arguments
+                            ?.getString("repoUrl")
+                    )
+                    }
+                }
+                composable(
+                    "repositories",
+                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                ) {
+                    PhoneAdaptiveScope(isTv) {
+                    com.xanyme.app.ui.screens.RepositoriesScreen(
+                        isTv = isTv,
+                        db = db,
+                        onOpenRepo = { repo ->
+                            navController.navigate(
+                                "sources?repo=" + repo.name
+                            )
+                        },
+                        onBack = { navController.popBackStack() },
+                        onOpenCustomRepo = { url ->
+                            navController.navigate(
+                                "sources?repoUrl=" +
+                                    android.net.Uri.encode(url)
+                            )
+                        }
                     )
                     }
                 }

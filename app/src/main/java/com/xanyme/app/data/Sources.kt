@@ -31,26 +31,57 @@ object CustomRepos {
         @Suppress("DEPRECATION")
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
 
+    /** Accept the shapes people actually paste (Patch 2
+     *  owner report: the exact Aniyomi raw link added and
+     *  nothing happened): raw.githubusercontent
+     *  index.min.json / index.json, either with a trailing
+     *  slash, query or fragment, a github.com blob link to
+     *  the index (converted to its raw form), a folder
+     *  link, or a bare repo path. HTTPS only. Pure. */
     fun normalize(raw: String): String? {
-        var url = raw.trim()
+        var url = raw.trim().trim('"', '\'', '<', '>')
         if (!url.startsWith("https://", ignoreCase = true)) return null
         if (url.any { it.isWhitespace() }) return null
-        // Canonical scheme; keep any query (a private repo
-        // link may carry one) AFTER the index filename.
         url = "https://" + url.substring(8)
-        val query = url.substringAfter('?', "")
-        val path = url.substringBefore('?').substringBefore('#')
-        val withIndex = when {
-            path.endsWith("index.min.json", ignoreCase = true) -> path
-            path.endsWith("/") -> path + "index.min.json"
-            path.endsWith(".json", ignoreCase = true) -> path
-            else -> path + "/index.min.json"
+        // Fragment never reaches a server; query is kept
+        // (a private repo link may carry one).
+        val noFragment = url.substringBefore('#')
+        val query = noFragment.substringAfter('?', "")
+        var path = noFragment.substringBefore('?')
+        // github.com/<owner>/<repo>/blob/<branch>/<path>
+        // is the page people copy; the index itself lives
+        // at raw.githubusercontent.com/<owner>/<repo>/
+        // <branch>/<path>.
+        val ghPrefix = "https://github.com/"
+        if (path.startsWith(ghPrefix, ignoreCase = true)) {
+            val parts = path.substring(ghPrefix.length)
+                .split('/').filter { it.isNotEmpty() }
+            if (parts.size >= 5 && parts[2] == "blob") {
+                path = "https://raw.githubusercontent.com/" +
+                    parts[0] + "/" + parts[1] + "/" +
+                    parts.drop(3).joinToString("/")
+            }
         }
-        // A bare host with no path is not a repo.
-        if (withIndex.removePrefix("https://").substringBefore('/')
-                .isBlank()
-        ) return null
-        return if (query.isBlank()) withIndex else "$withIndex?$query"
+        // Trailing slash after the index filename
+        // (…/index.min.json/) is the same index.
+        val trimmed = path.trimEnd('/')
+        val withIndex = when {
+            trimmed.endsWith(
+                "index.min.json", ignoreCase = true
+            ) -> trimmed
+            trimmed.endsWith(
+                "index.json", ignoreCase = true
+            ) -> trimmed
+            path.endsWith("/") -> trimmed + "/index.min.json"
+            trimmed.endsWith(".json", ignoreCase = true) ->
+                trimmed
+            else -> trimmed + "/index.min.json"
+        }
+        val host = withIndex.removePrefix("https://")
+            .substringBefore('/')
+        if (host.isBlank() || !host.contains('.')) return null
+        return if (query.isBlank()) withIndex
+        else "$withIndex?$query"
     }
 
     fun list(context: android.content.Context): List<String> =
@@ -173,7 +204,16 @@ object RepoIndex {
         val rows: List<SourceInfo>,
         val complete: Boolean,
         val answeredRepos: Int,
-        val totalRepos: Int
+        val totalRepos: Int,
+        // Patch 2 Add Repo: which repos answered/failed,
+        // by URL, so a failure is named plainly instead
+        // of silent nothing; and the UNMERGED rows, so an
+        // added repo's own list shows its sources even
+        // when another repo lists the same source (the
+        // cross-repo merge hid them from its tab).
+        val answeredRepoUrls: List<String> = emptyList(),
+        val failedRepoUrls: List<String> = emptyList(),
+        val allRows: List<SourceInfo> = rows
     )
 
     /** No built-in rows any more (1.22.45): the app
@@ -181,6 +221,72 @@ object RepoIndex {
      *  road so catalogue merging stays one shape. */
     fun builtinRows(context: android.content.Context): List<SourceInfo> =
         emptyList()
+
+    /** APK directory for one index URL, any index shape
+     *  (index.min.json / index.json, query kept off the
+     *  file road). Pure, contract-tested. */
+    fun apkBaseFor(repoUrl: String): String {
+        val clean = repoUrl.substringBefore('?')
+            .substringBefore('#').trimEnd('/')
+        val dir = clean.substringBeforeLast('/', clean)
+        return dir + "/apk/"
+    }
+
+    /** Parse one index body into installable rows for
+     *  [repoUrl] — the exact Aniyomi/Yuzono/Salman shape.
+     *  Null when the body is not a JSON array at all;
+     *  an answered empty index is an empty list. Pure
+     *  apart from Gson, contract-tested with the owner's
+     *  exact-link shape. */
+    fun parseIndexBody(
+        body: String,
+        repoUrl: String
+    ): List<SourceInfo>? {
+        val arr = runCatching {
+            JsonParser.parseString(body).asJsonArray
+        }.getOrNull() ?: return null
+        val extensions = arr.mapNotNull { el ->
+            runCatching {
+                gson.fromJson(el, RepoExtension::class.java)
+            }.getOrNull()
+        }
+        val apkBase = apkBaseFor(repoUrl)
+        val out = mutableListOf<SourceInfo>()
+        for (ext in extensions) {
+            if (ext.apk.isNullOrBlank()) continue
+            if (ext.pkg.isNullOrBlank() ||
+                !ExtensionLoader.isValidPackageName(ext.pkg)
+            ) {
+                continue
+            }
+            val apkUrl = when {
+                ext.apk.startsWith(
+                    "https://", ignoreCase = true
+                ) -> ext.apk
+                ext.apk.contains("://") -> continue
+                else -> apkBase + ext.apk
+            }
+            for (src in ext.sources.orEmpty()) {
+                val srcName: String? = src.name
+                if (srcName.isNullOrBlank()) continue
+                val srcId: String? = src.id
+                val srcLang: String? = src.lang
+                out += SourceInfo(
+                    id = srcId?.takeIf { it.isNotBlank() }
+                        ?: (ext.pkg + "|" + srcName),
+                    name = srcName,
+                    language = srcLang.orEmpty(),
+                    version = ext.version.orEmpty(),
+                    repoUrl = repoUrl,
+                    implemented = true,
+                    pkg = ext.pkg,
+                    apkUrl = apkUrl,
+                    versionCode = ext.code
+                )
+            }
+        }
+        return out
+    }
 
     /** All sources from both repos, as SourceInfo rows for the
      *  Sources screen. When [context] is given, the built-in
@@ -194,13 +300,22 @@ object RepoIndex {
     ): FetchOutcome {
         val out = mutableListOf<SourceInfo>()
         var answered = 0
+        val answeredUrls = mutableListOf<String>()
+        val failedUrls = mutableListOf<String>()
         val repos = (listOf(REPO_YUZONO, REPO_SALMAN) + extraRepos).distinct()
         for (repo in repos) {
-            // The index's `apk` field is just a filename; the real file
-            // lives under <repo-base>/apk/<filename> on both repos.
-            val apkBase = repo.substringBefore("index.min.json") + "apk/"
-            val extensions = fetch(repo) ?: continue
+            // The index's `apk` field is just a filename; the
+            // real file lives under <index-dir>/apk/<file>
+            // for index.min.json AND index.json shapes,
+            // with or without a query on the index link.
+            val apkBase = apkBaseFor(repo)
+            val extensions = fetch(repo)
+            if (extensions == null) {
+                failedUrls += repo
+                continue
+            }
             answered++
+            answeredUrls += repo
             for (ext in extensions) {
                 // No APK filename means this extension can never be
                 // installed — don't emit dead rows for it.
@@ -263,7 +378,10 @@ object RepoIndex {
             rows = mergeCatalogueRows(network) + builtins,
             complete = answered == repos.size,
             answeredRepos = answered,
-            totalRepos = repos.size
+            totalRepos = repos.size,
+            answeredRepoUrls = answeredUrls,
+            failedRepoUrls = failedUrls,
+            allRows = network + builtins
         )
     }
 }
@@ -371,3 +489,25 @@ fun SourceInfo.installedRecordIn(installed: List<InstalledSource>): InstalledSou
     return installed.firstOrNull { sourceIdentityKey(it.pkg, it.name) == key }
 }
 
+
+
+/**
+ * Partial catalogue merge (Patch 2 Add Repo root cause):
+ * when one repo fails, the old road kept the WHOLE old
+ * catalogue and silently discarded every row that DID
+ * answer — including a just-added repo's sources, so
+ * adding a repo looked like nothing happened. Now rows
+ * from answered repos replace their cached rows, rows
+ * from unanswered repos keep their cached copy, and a
+ * newly added repo's list appears immediately. Pure.
+ */
+fun mergePartialCatalogue(
+    cached: List<SourceInfo>,
+    fetched: List<SourceInfo>,
+    answeredRepoUrls: List<String>
+): List<SourceInfo> {
+    if (answeredRepoUrls.isEmpty()) return cached
+    val answered = answeredRepoUrls.toSet()
+    val kept = cached.filter { it.repoUrl !in answered }
+    return kept + fetched.filter { it.repoUrl in answered }
+}

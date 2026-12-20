@@ -1244,7 +1244,7 @@ fun DetailsScreen(
                 )
             )
             onPlaySession(token, cappedEp)
-        } else if (LoadedExtensions.all().isEmpty()) {
+        } else if (LoadedExtensions.enabled().isEmpty()) {
             // Nothing is installed at all: route to Sources with
             // the start-here guidance instead of ending on a bare
             // player error. (Pre-1.2.0 this branch also fired when
@@ -2462,7 +2462,7 @@ fun DetailsScreen(
                                     Column {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                if (LoadedExtensions.all().isEmpty()) {
+                                                if (LoadedExtensions.enabled().isEmpty()) {
                                                     "This anime isn't in your installed sources — no sources are installed yet."
                                                 } else {
                                                     "This anime isn't in your installed sources."
@@ -2477,7 +2477,7 @@ fun DetailsScreen(
                                                     .background(TvColors.Text.copy(alpha = 0.10f))
                                                     .tvBoxFocus(RoundedCornerShape(du(12f)))
                                                     .clickable {
-                                                        if (LoadedExtensions.all().isEmpty()) {
+                                                        if (LoadedExtensions.enabled().isEmpty()) {
                                                             onOpenSources()
                                                         } else {
                                                             focusPickerTick++
@@ -2486,7 +2486,7 @@ fun DetailsScreen(
                                                     .padding(horizontal = du(12f), vertical = du(5f))
                                             ) {
                                                 Text(
-                                                    if (LoadedExtensions.all().isEmpty()) {
+                                                    if (LoadedExtensions.enabled().isEmpty()) {
                                                         "Go to Sources"
                                                     } else {
                                                         "See sources"
@@ -2683,7 +2683,7 @@ fun DetailsScreen(
                         }
                     }
                     item {
-                        if (LoadedExtensions.all().isEmpty()) {
+                        if (LoadedExtensions.enabled().isEmpty()) {
                             Column {
                                 Text(
                                     "No sources are installed yet. Install a source from the Sources screen to play this anime.",
@@ -3787,7 +3787,7 @@ fun DetailsScreen(
                 modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
             )
         }
-        if (LoadedExtensions.all().isEmpty()) {
+        if (LoadedExtensions.enabled().isEmpty()) {
             item(key = "phone-sources-empty-${m.id}") {
                 Column(modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 4.dp)) {
                     Text(
@@ -4082,7 +4082,7 @@ fun DetailsScreen(
                         // header (owner): the Sources tab
                         // is where the source is named.
                         "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}"
-                    } else if (LoadedExtensions.all().isEmpty()) {
+                    } else if (LoadedExtensions.enabled().isEmpty()) {
                         "Episodes  •  ${anchoredEps.size} from AniList — install a source to watch"
                     } else {
                         "Episodes  •  ${anchoredEps.size} from AniList — no installed source has this anime"

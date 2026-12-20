@@ -115,7 +115,8 @@ fun InstalledSourcesScreen(
     db: AppDatabase,
     onOpenSourcePage: (Long) -> Unit,
     onManageSources: () -> Unit,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onOpenRepositories: (() -> Unit)? = null
 ) {
     // Own Back handling (1.17.11, audit B3): see
     // DiagnosticsScreen — full-screen routes carry their own
@@ -277,8 +278,16 @@ fun InstalledSourcesScreen(
     }
     // Installed DB row per loaded source, matched by name (the same
     // join the management screen uses) for version/language/icon.
+    // Patch 2: sources from a switched-off repository
+    // vanish from this page (data kept; Repositories
+    // turns them back on).
+    val enabledRepos = com.xanyme.app.data.RepoSettings
+        .enabledRepos(context)
     val rows = loaded.distinctBy { it.id }.map { source ->
         source to installed.firstOrNull { it.name.equals(source.name, ignoreCase = true) }
+    }.filter { (_, row) ->
+        row == null || com.xanyme.app.data.RepoSettings
+            .isRowVisible(context, row)
     }
     // One extension = ONE installed entry (1.3.0, owner addition:
     // "It should be one — why so many"). A multi-source extension
@@ -655,6 +664,43 @@ fun InstalledSourcesScreen(
                         } else {
                             Modifier
                         }
+                    )
+                }
+            }
+        }
+        if (onOpenRepositories != null) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = if (isTv) 14.dp else ad.dp(16f))
+                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(manageCardColor(false))
+                        .clickable { onOpenRepositories() }
+                        .padding(if (isTv) 14.dp else ad.dp(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Repositories",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = if (isTv) 17.sp else ad.sp(17f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Yuzono · Salman · Seanime — turn a whole list on or off",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
+                            maxLines = 2, minLines = 2,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = if (isTv) 14.sp else ad.sp(15f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, softWrap = false
                     )
                 }
             }

@@ -331,7 +331,38 @@ class NetworkHelper(context: Context) {
     }
 
     private val userAgentInterceptor = Interceptor { chain ->
-        val request = chain.request()
+        val originalRequest = chain.request()
+        // Patch 2 mirror host-rewrite: a source with no
+        // domain setting of its own gets its site-host
+        // requests sent to the saved mirror. Only the
+        // exact site host rewrites (SourceDomain rules);
+        // other hosts, and sources with their own HTTP
+        // client, are untouched — the Source settings
+        // copy says so plainly. Referer/Origin naming the
+        // old host are rewritten with it so the mirror
+        // does not refuse its own pages.
+        val rewrittenUrl = runCatching {
+            com.xanyme.app.data.SourceDomain
+                .rewriteRequestUrl(originalRequest.url.toString())
+        }.getOrDefault(originalRequest.url.toString())
+        val request = if (rewrittenUrl ==
+            originalRequest.url.toString()
+        ) {
+            originalRequest
+        } else {
+            val rb = originalRequest.newBuilder()
+                .url(rewrittenUrl)
+            for (name in listOf("Referer", "Origin")) {
+                originalRequest.header(name)?.let { value ->
+                    rb.header(
+                        name,
+                        com.xanyme.app.data.SourceDomain
+                            .rewriteRequestUrl(value)
+                    )
+                }
+            }
+            rb.build()
+        }
         var builder = request.newBuilder()
         if (request.header("User-Agent") == null) {
             builder = builder

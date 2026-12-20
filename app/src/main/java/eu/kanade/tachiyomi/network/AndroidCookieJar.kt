@@ -145,6 +145,49 @@ class AndroidCookieJar(context: Context) : CookieJar {
         return removed
     }
 
+    /** Remove EVERY cookie stored for [host] (Patch 2
+     *  domain/mirror change or reset): a clearance or
+     *  session earned on the old domain must never ride
+     *  to the mirror, and resetting must not leave stale
+     *  cookies behind. Parent-domain keys are swept only
+     *  for cookies whose own domain matches this site —
+     *  a sibling subdomain's cookies stay. Returns how
+     *  many were removed. */
+    fun clearForHost(host: String): Int {
+        val clean = host.trim().trim('.').lowercase()
+        if (clean.isEmpty()) return 0
+        val bare = clean.removePrefix("www.")
+        var removed = 0
+        synchronized(prefs) {
+            for (key in removalKeysFor(clean)) {
+                val stored = loadStored(key)
+                if (stored.isEmpty()) continue
+                val kept = stored.filter { cookie ->
+                    val d = cookie.domain.lowercase()
+                        .removePrefix("www.")
+                    d != bare && !bare.endsWith(".$d")
+                }
+                // Exact-host keys clear whole; parent keys
+                // keep cookies scoped to other subdomains.
+                val finalKept = if (key == clean ||
+                    key == bare || key == "www.$bare"
+                ) {
+                    kept.filter {
+                        it.domain.lowercase()
+                            .removePrefix("www.") != bare
+                    }
+                } else {
+                    kept
+                }
+                if (finalKept.size != stored.size) {
+                    removed += stored.size - finalKept.size
+                    persist(key, finalKept)
+                }
+            }
+        }
+        return removed
+    }
+
     private fun loadStored(key: String): List<Cookie> {
         val raw = prefs.getStringSet(key, emptySet()).orEmpty()
         if (raw.isEmpty()) return emptyList()

@@ -2081,7 +2081,10 @@ object ExternalPlayer {
      * the intent carries no usable place — the caller then
      * asks the viewer instead of guessing.
      */
-    fun parseReturned(data: Intent?): Returned? {
+    fun parseReturned(
+        data: Intent?,
+        playerPackage: String? = null
+    ): Returned? {
         val extras = data?.extras ?: return null
         fun number(vararg keys: String): Long? {
             for (key in keys) {
@@ -2095,17 +2098,40 @@ object ExternalPlayer {
             }
             return null
         }
-        val position = number(
-            // VLC reports extra_position/extra_duration;
-            // MX/mpv report position/duration.
-            "extra_position",
-            "position", "position_ms", "current_position",
-            "playback_position", "resume_position", "pos"
-        )?.takeIf { it >= 0L }
-        val duration = number(
-            "extra_duration",
-            "duration", "duration_ms", "total_duration", "length"
-        )?.takeIf { it > 0L }
+        // Per-player shapes (Patch 2): VLC reports ONLY
+        // extra_position/extra_duration and no completion
+        // word — completion is judged from the place
+        // (>=92%) in returnVerdict. MX Player reports
+        // position/duration + end_by. mpv/Just Player use
+        // position/duration. Keys are read in the launched
+        // player's own order first so a stray extra from
+        // another shape never wins over its real report.
+        val isVlc = playerPackage == VLC_PACKAGE
+        val isMx = playerPackage?.startsWith(
+            "com.mxtech.videoplayer"
+        ) == true
+        val positionKeys = when {
+            isVlc -> arrayOf("extra_position")
+            isMx -> arrayOf("position")
+            else -> arrayOf(
+                "extra_position",
+                "position", "position_ms", "current_position",
+                "playback_position", "resume_position", "pos"
+            )
+        }
+        val durationKeys = when {
+            isVlc -> arrayOf("extra_duration")
+            isMx -> arrayOf("duration")
+            else -> arrayOf(
+                "extra_duration",
+                "duration", "duration_ms", "total_duration",
+                "length"
+            )
+        }
+        val position = number(*positionKeys)
+            ?.takeIf { it >= 0L }
+        val duration = number(*durationKeys)
+            ?.takeIf { it > 0L }
         val endBy = try {
             extras.getString("end_by") ?: extras.getString("endBy")
         } catch (t: Throwable) {
@@ -2195,6 +2221,95 @@ object ExternalPlayer {
             else -> ReturnVerdict.ASK
         }
     }
+
+    /**
+     * Must the player picker show? (Patch 2, Ask = ONE
+     * ask.) Ask mode's single ask IS the picker — it
+     * lists every player plus "Watch in Xanyme" — so the
+     * old mode dialog in front of a forced picker is
+     * gone. External mode with a remembered player never
+     * asks; a first pick (nothing remembered), a scoped
+     * bounce failure, or an explicit "choose another"
+     * shows the picker once. Pure, contract-tested.
+     */
+    internal fun mustPickPlayer(
+        mode: String,
+        forcePicker: Boolean,
+        hasRemembered: Boolean,
+        rememberedFailed: Boolean
+    ): Boolean = forcePicker ||
+        mode == MODE_ASK ||
+        !hasRemembered || rememberedFailed
+
+    /**
+     * The place to park at after a return (Patch 2):
+     * a reported place wins only on a PLACE verdict;
+     * bounce, no-report (ASK) and finish never overwrite
+     * the handed-over place with a 0:04 / missing report.
+     * Pure, contract-tested.
+     */
+    internal fun returnParkMs(
+        verdict: ReturnVerdict,
+        reportedPosMs: Long?,
+        keptPlaceMs: Long,
+        durationMs: Long = 0L
+    ): Long = when (verdict) {
+        ReturnVerdict.PLACE -> {
+            val pos = reportedPosMs?.coerceAtLeast(0L)
+                ?: keptPlaceMs
+            if (durationMs > 1_000L) {
+                pos.coerceAtMost(durationMs - 1_000L)
+            } else {
+                pos
+            }
+        }
+        else -> keptPlaceMs.coerceAtLeast(0L)
+    }
+
+    /**
+     * Failover is NAMED, never silent (Patch 2): when
+     * the Details-selected source/server could not be
+     * handed over and another one is, the note says
+     * both names before the external player opens.
+     * Null when nothing changed. Pure.
+     */
+    internal fun externalFailoverNote(
+        fromSource: String?,
+        toSource: String?,
+        toServer: String? = null
+    ): String? {
+        val from = fromSource?.trim().orEmpty()
+        val to = toSource?.trim().orEmpty()
+        if (to.isEmpty() || from.equals(to, true)) {
+            return null
+        }
+        val server = toServer?.trim().orEmpty()
+        return if (from.isEmpty()) {
+            if (server.isEmpty()) {
+                "Opening $to in the other player"
+            } else {
+                "Opening $to · $server in the other player"
+            }
+        } else if (server.isEmpty()) {
+            "$from couldn't play — opening $to " +
+                "in the other player"
+        } else {
+            "$from couldn't play — opening $to · $server " +
+                "in the other player"
+        }
+    }
+
+    /** A manual pending-server pick goes straight to
+     *  the external player when this episode is already
+     *  on the external road (External mode, or External
+     *  was used and the viewer came back to change
+     *  server); in Our-player mode it plays here and the
+     *  External row remains the explicit door. Pure. */
+    internal fun pendingPickGoesExternal(
+        mode: String,
+        externalUsedThisEpisode: Boolean
+    ): Boolean = mode == MODE_EXTERNAL ||
+        externalUsedThisEpisode
 
     /** Chosen separate-audio entry for the handoff:
      *  exact index wins, -1 = original/embedded (no

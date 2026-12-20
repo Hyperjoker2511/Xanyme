@@ -5780,13 +5780,11 @@ private fun PlayerCore(
     var externalDecisionMade by rememberSaveable {
         mutableStateOf(false)
     }
-    var externalAskOpen by rememberSaveable { mutableStateOf(false) }
-    // External pre-launch choice (owner 2026-12-18): pick
-    // Hard/Soft/Dub + subtitle BEFORE VLC opens, never
-    // automatic. Step 1 type, step 2 subtitle language.
-    var externalTypeOpen by remember { mutableStateOf(false) }
-    var externalTypeStep by remember { mutableStateOf(1) }
-    var externalFromStart by remember { mutableStateOf(true) }
+    // Patch 2: Ask is ONE ask (the player picker, which
+    // also offers Watch in Xanyme) and the dead
+    // pre-launch Hard/Soft/Dub dialog is removed — it
+    // was never opened. External hands over the
+    // Details/Quality-selected stream directly.
     var externalReturnAskOpen by remember { mutableStateOf(false) }
     var externalMessage by remember { mutableStateOf<String?>(null) }
     var externalMessagePlaysInternal by remember {
@@ -6812,10 +6810,6 @@ private fun PlayerCore(
         // External-player dialogs carry their own BackHandlers
         // (registered later, so they win); these branches are
         // the same answers if focus/back routing lands here.
-        if (externalAskOpen) {
-            onBack()
-            return
-        }
         if (externalReturnAskOpen) {
             externalReturnAskOpen = false
             controlsVisible = true
@@ -7617,7 +7611,23 @@ private fun PlayerCore(
                 // dropped server is named in the Quality
                 // panel, never toasted; here just what is
                 // playing, or the source being tried.
-                playerNote = if (
+                // Failover named, never silent (Patch 2):
+                // when an external handoff is owed, the
+                // note names the failed selected source
+                // AND the source/server actually handed
+                // over, before the other player opens.
+                val externalOwed =
+                    (playerChoice !=
+                        ExternalPlayer.MODE_INTERNAL &&
+                        !externalDecisionMade) ||
+                        externalUsedThisEpisode
+                playerNote = if (externalOwed) {
+                    ExternalPlayer.externalFailoverNote(
+                        from, nextName,
+                        videoLinkLabel(ranked[0])
+                    ) ?: playingNote(ranked[0])
+                        ?: "Trying $nextName"
+                } else if (
                     next.dropped.isNotEmpty() ||
                     intentDivergenceNote(ranked, next.sourceName) != null
                 ) {
@@ -7650,22 +7660,23 @@ private fun PlayerCore(
                 // source failed at resolve, before any link
                 // existed to hand over): hold paused and owe
                 // the ask/launch, exactly as Stage 2 does.
+                // Owed first handoff, OR failover after the
+                // external decision (Patch 2): this episode
+                // is on the external road, so the failover
+                // source is handed over too — named in the
+                // note above, never a silent internal swap.
                 val holdForExternal =
-                    playerChoice != ExternalPlayer.MODE_INTERNAL &&
-                        !externalDecisionMade
+                    (playerChoice !=
+                        ExternalPlayer.MODE_INTERNAL &&
+                        !externalDecisionMade) ||
+                        (externalUsedThisEpisode &&
+                            !externalAwaitingReturn)
                 prepare(ranked[0], positionMs, !holdForExternal)
                 next.commit?.invoke()
-                // The failed source's proxy claim ends once the
-                // new source is prepared (never before — the old
-                // stream is what is on screen until then).
                 LocalProxyServers.releaseForLinks(replacedLinks)
                 if (holdForExternal) {
                     externalDecisionMade = true
-                    if (playerChoice == ExternalPlayer.MODE_ASK) {
-                        externalAskOpen = true
-                    } else {
-                        externalLaunchPending = true
-                    }
+                    externalLaunchPending = true
                 }
             } else {
                 finishResolve(generation)
@@ -8047,13 +8058,7 @@ private fun PlayerCore(
                         outcome.commit?.invoke()
                         if (holdForExternal) {
                             externalDecisionMade = true
-                            if (playerChoice ==
-                                ExternalPlayer.MODE_ASK
-                            ) {
-                                externalAskOpen = true
-                            } else {
-                                externalLaunchPending = true
-                            }
+                            externalLaunchPending = true
                         }
                         // The old source kept playing through
                         // the resolve; its proxy claim ends
@@ -9420,7 +9425,9 @@ private fun PlayerCore(
         }
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
             externalLaunchedAtMs
-        val returned = ExternalPlayer.parseReturned(data)
+        val returned = ExternalPlayer.parseReturned(
+            data, externalLaunchedPackage
+        )
         recordExternalDiag(
             "External return: " + when {
                 returned?.completed == true -> "finished"
@@ -9498,11 +9505,10 @@ private fun PlayerCore(
             }
             ExternalPlayer.ReturnVerdict.PLACE -> {
                 val pos = extPos
-                val parkMs = if (extDur > 1_000L) {
-                    pos.coerceAtMost(extDur - 1_000L)
-                } else {
-                    pos
-                }
+                val parkMs = ExternalPlayer.returnParkMs(
+                    verdict, returned?.positionMs,
+                    keptPlaceMs, extDur
+                )
                 // Back paused at the reported place.
                 parkInternalAt(parkMs)
                 carriedPlaceMs = parkMs
@@ -9873,8 +9879,7 @@ private fun PlayerCore(
     fun launchExternalPlayerInner(
         fromStart: Boolean,
         forcePicker: Boolean = false,
-        resumeOverrideMs: Long? = null,
-        typeConfirmed: Boolean = false
+        resumeOverrideMs: Long? = null
     ) {
         if (externalPreparing || externalPickerChoices != null) {
             // One tap = one launch (1.22.41): duplicate
@@ -10036,9 +10041,12 @@ private fun PlayerCore(
             ExternalPlayer.hasPlayerFailure(
                 prefs, remembered.packageName, sourceKey
             )
-        val mustPick = forcePicker ||
-            playerChoice == ExternalPlayer.MODE_ASK ||
-            remembered == null || rememberedFailed
+        val mustPick = ExternalPlayer.mustPickPlayer(
+            mode = playerChoice,
+            forcePicker = forcePicker,
+            hasRemembered = remembered != null,
+            rememberedFailed = rememberedFailed
+        )
         // A pick is remembered only when there is no live
         // remembered player to overwrite, and never in
         // Ask mode.
@@ -10085,13 +10093,12 @@ private fun PlayerCore(
     fun launchExternalPlayer(
         fromStart: Boolean,
         forcePicker: Boolean = false,
-        resumeOverrideMs: Long? = null,
-        typeConfirmed: Boolean = false
+        resumeOverrideMs: Long? = null
     ) {
         try {
             launchExternalPlayerInner(
                 fromStart, forcePicker,
-                resumeOverrideMs, typeConfirmed
+                resumeOverrideMs
             )
         } catch (t: Throwable) {
             if (externalPickerChoices == null) {
@@ -11149,11 +11156,7 @@ private fun PlayerCore(
             LocalProxyServers.releaseForLinks(replacedLinks)
             if (holdForExternal) {
                 externalDecisionMade = true
-                if (playerChoice == ExternalPlayer.MODE_ASK) {
-                    externalAskOpen = true
-                } else {
-                    launchExternalPlayer(fromStart = true)
-                }
+                launchExternalPlayer(fromStart = true)
             }
         } catch (e: StageException) {
             if (generation != sourceGeneration) {
@@ -12285,7 +12288,7 @@ private fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -12379,7 +12382,7 @@ private fun PlayerCore(
     val playerNoteAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (playerNote != null && !screenLocked &&
             !inPip && !loading && streamError == null &&
-            resumePrompt == null && !externalAskOpen &&
+            resumePrompt == null &&
             !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
             externalPickerChoices == null
         ) {
@@ -13075,160 +13078,6 @@ private fun PlayerCore(
             }
         }
 
-        // External pre-launch choice: Hard/Soft/Dub, then
-        // subtitle language, then the player opens.
-        if (externalTypeOpen) {
-            BackHandler {
-                externalTypeOpen = false
-                controlsVisible = true
-            }
-            Box(
-                modifier = Modifier.fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.82f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(32.dp)
-                ) {
-                    Text(
-                        if (externalTypeStep == 1) {
-                            "How do you want to watch?"
-                        } else {
-                            "Subtitles"
-                        },
-                        color = Color.White, fontSize = 20.sp,
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
-                    if (externalTypeStep == 1) {
-                        val typeRows = videos.withIndex()
-                            .groupBy { effectiveTypeForLink(it.value) }
-                        listOf("hard", "soft", "dub", "").forEach { type ->
-                            val rows = typeRows[type] ?: return@forEach
-                            Button(
-                                onClick = {
-                                    val pick = rows.first()
-                                    currentIndex = pick.index
-                                    applyServerAudioIntent(pick.value, null)
-                                    prepare(
-                                        pick.value,
-                                        exoPlayer.currentPosition
-                                            .coerceAtLeast(0L),
-                                        play = false
-                                    )
-                                    if (type == "hard" ||
-                                        pick.value.subtitleUrls.isEmpty()
-                                    ) {
-                                        externalTypeOpen = false
-                                        launchExternalPlayer(
-                                            fromStart = externalFromStart,
-                                            typeConfirmed = true
-                                        )
-                                    } else {
-                                        externalTypeStep = 2
-                                    }
-                                },
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(52.dp)
-                                    .fillMaxWidth(0.7f)
-                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                            ) {
-                                Text(
-                                    subTypeLabel(type) +
-                                        if (type == "hard") {
-                                            " — subtitles in video"
-                                        } else if (type == "dub") {
-                                            " — dubbed audio"
-                                        } else if (type == "soft") {
-                                            " — subtitle file"
-                                        } else {
-                                            ""
-                                        },
-                                    fontSize = 16.sp,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
-                    } else {
-                        val langs = videos.getOrNull(currentIndex)
-                            ?.subtitleUrls?.map { it.first }
-                            ?.distinct().orEmpty()
-                        (langs + "Off").forEach { lang ->
-                            Button(
-                                onClick = {
-                                    if (lang == "Off") {
-                                        selectSubtitleMode("off")
-                                    } else {
-                                        selectSubtitleMode(
-                                            "track:" + lang
-                                        )
-                                    }
-                                    externalTypeOpen = false
-                                    launchExternalPlayer(
-                                        fromStart = externalFromStart,
-                                        typeConfirmed = true
-                                    )
-                                },
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(52.dp)
-                                    .fillMaxWidth(0.7f)
-                                    .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                            ) {
-                                Text(
-                                    if (lang == "Off") {
-                                        "No subtitles"
-                                    } else {
-                                        cleanSubtitleLabel(lang)
-                                    },
-                                    fontSize = 16.sp,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
-                    }
-                    TextButton(shape = RoundedCornerShape(12.dp), onClick = {
-                        externalTypeOpen = false
-                        controlsVisible = true
-                    }) {
-                        Text("Back", color = Color.White, fontSize = 16.sp)
-                    }
-                }
-            }
-        }
-
-        // External player: ask every time. The internal
-        // player is prepared paused behind this; "Play in
-        // Xanyme" starts it, "Another player" hands the
-        // episode over with subtitles and the saved place.
-        if (externalAskOpen) {
-            ExternalPlayerDialog(
-                isTv = isTv,
-                title = if (title.isNotBlank()) {
-                    "$title — $episodeLabel"
-                } else {
-                    episodeLabel
-                },
-                message = "Where do you want to watch this " +
-                    "episode? An external player is given the " +
-                    "stream, subtitles and your place when it " +
-                    "accepts them.",
-                primaryLabel = "Play in Xanyme",
-                onPrimary = {
-                    externalAskOpen = false
-                    exoPlayer.play()
-                },
-                secondaryLabel = "External player",
-                onSecondary = {
-                    externalAskOpen = false
-                    launchExternalPlayer(fromStart = true)
-                },
-                onBack = onBack
-            )
-        }
-
         // External player: came back with no reported place
         // after a real watch. Ask — never guess watched.
         if (externalReturnAskOpen) {
@@ -13557,7 +13406,7 @@ private fun PlayerCore(
             // parked above where the bottom chrome sits.
             // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
-            if (!screenLocked && !externalAskOpen &&
+            if (!screenLocked &&
                 !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) seekNote?.let { note ->
@@ -13576,7 +13425,7 @@ private fun PlayerCore(
                     )
                 }
             }
-            if (!screenLocked && !externalAskOpen &&
+            if (!screenLocked &&
                 !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) playerNote?.let { note ->
@@ -14044,7 +13893,7 @@ private fun PlayerCore(
         // 1.22.27): Another player / Back stay uncovered.
         if (!isTv && !screenLocked && !inPip && !loading &&
             streamError == null && resumePrompt == null &&
-            !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen &&
+            !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&
             externalPickerChoices == null
         ) {
@@ -14083,7 +13932,7 @@ private fun PlayerCore(
             if (!screenLocked && !inPip &&
                 streamError == null && resumePrompt == null &&
                 !settingsOpen && !sourcesOpen && !episodesOpen &&
-                !externalAskOpen && !externalReturnAskOpen &&
+                !externalReturnAskOpen &&
                 !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null &&
                 (controlsVisible || loading || sourceSwitching)
@@ -14225,26 +14074,60 @@ private fun PlayerCore(
                                         link,
                                         effectiveTypeForLink(link)
                                     )
+                                    val pickResumeMs = maxOf(
+                                        exoPlayer
+                                            .currentPosition
+                                            .coerceAtLeast(0L),
+                                        if (pendingSeekMs >
+                                            exoPlayer
+                                                .currentPosition +
+                                            2_000L
+                                        ) {
+                                            pendingSeekMs
+                                        } else {
+                                            0L
+                                        }
+                                    )
+                                    // Manual pending pick
+                                    // straight external on
+                                    // the external road
+                                    // (Patch 2): prepare
+                                    // paused, then hand THIS
+                                    // picked server over —
+                                    // never play it here
+                                    // first or fail over
+                                    // silently. Our-player
+                                    // mode plays it here.
+                                    val goesExternal =
+                                        ExternalPlayer
+                                            .pendingPickGoesExternal(
+                                                playerChoice,
+                                                externalUsedThisEpisode
+                                            )
                                     prepare(
                                         link,
-                                        maxOf(
-                                            exoPlayer
-                                                .currentPosition
-                                                .coerceAtLeast(0L),
-                                            if (pendingSeekMs >
-                                                exoPlayer
-                                                    .currentPosition +
-                                                2_000L
-                                            ) {
-                                                pendingSeekMs
-                                            } else {
-                                                0L
-                                            }
-                                        ),
-                                        exoPlayer.playWhenReady
+                                        pickResumeMs,
+                                        if (goesExternal) {
+                                            false
+                                        } else {
+                                            exoPlayer.playWhenReady
+                                        }
                                     )
                                     played = true
-                                    playerNote = "Playing $name"
+                                    if (goesExternal) {
+                                        settingsOpen = false
+                                        playerNote =
+                                            "Opening $name in " +
+                                                "the other player"
+                                        launchExternalPlayer(
+                                            fromStart = false,
+                                            resumeOverrideMs =
+                                                pickResumeMs
+                                        )
+                                    } else {
+                                        playerNote =
+                                            "Playing $name"
+                                    }
                                 }
                             }
                         }
@@ -14735,7 +14618,7 @@ private fun PlayerCore(
                 (isTv && buffering)) &&
             !chromeWanted && (isTv || controlsVisible) &&
             streamError == null && resumePrompt == null &&
-            !externalAskOpen && !externalReturnAskOpen && !externalBounceOpen &&
+            !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&
             externalPickerChoices == null && !screenLocked && !inPip
         ) {
@@ -16616,6 +16499,32 @@ private fun PlayerSettingsPanel(
                     }
                 }
                 // ---------- SUBTITLES (look + timing) ----------
+                // External beside Quality/Audio/Subtitles
+                // (Patch 2, both faces — same panel): the
+                // selected stream hands over directly.
+                if ("episode" in sections &&
+                    onExternalPlayer != null
+                ) {
+                    item {
+                        PlayerSettingsRow(
+                            label = "External player",
+                            detail = "Play this server in " +
+                                "another player app",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "ep:external"
+                                )
+                                onExternalPlayer()
+                            },
+                            focusKey = "ep:external",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("ep:external")
+                        )
+                    }
+                }
                 if ("sublook" in sections) {
                     item { PlayerSettingsGroupHeader("SUBTITLES", isTv) }
                     item {
@@ -17337,23 +17246,6 @@ private fun PlayerSettingsPanel(
                             focusRestore = focusRestore,
                             focusGate = gateFor("tgl:background")
                         )
-                    }
-                    if (onExternalPlayer != null) {
-                        item {
-                            PlayerSettingsRow(
-                                label = "Open in external player",
-                                selected = false,
-                                isTv = isTv,
-                                claimFocus = false,
-                                onClick = {
-                                    focusRestore.onRowSelected("more:external")
-                                    onExternalPlayer()
-                                },
-                                focusKey = "more:external",
-                                focusRestore = focusRestore,
-                                focusGate = gateFor("more:external")
-                            )
-                        }
                     }
                 }
                 item { Spacer(modifier = Modifier.height(24.dp)) }

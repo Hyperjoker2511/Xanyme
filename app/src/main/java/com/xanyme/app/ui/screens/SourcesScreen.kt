@@ -67,7 +67,9 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.REPO_BUILTIN
 import com.xanyme.app.data.REPO_SALMAN
 import com.xanyme.app.data.REPO_YUZONO
+import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoIndex
+import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceInfo
 import com.xanyme.app.data.SourceStatus
@@ -477,7 +479,10 @@ fun SourcesScreen(
     highlightGuidance: Boolean = false,
     onBack: (() -> Unit)? = null,
     entryGate: com.xanyme.app.ui.components.FocusGate? = null,
-    claimInitialFocus: Boolean = true
+    claimInitialFocus: Boolean = true,
+    initialRepo: RepoId? = null,
+    onOpenRepositories: (() -> Unit)? = null,
+    initialRepoUrl: String? = null
 ) {
     val shellFocus = LocalTvShellFocus.current
     val gate = entryGate ?: remember { FocusGate() }
@@ -501,7 +506,10 @@ fun SourcesScreen(
                 onBack = onBack,
                 entryGate = gate,
                 claimInitialFocus = claimInitialFocus,
-                onInstallClaimsFocus = { installClaimsFocus = it }
+                onInstallClaimsFocus = { installClaimsFocus = it },
+                initialRepo = initialRepo,
+                onOpenRepositories = onOpenRepositories,
+                initialRepoUrl = initialRepoUrl
             )
         }
     } else {
@@ -512,7 +520,10 @@ fun SourcesScreen(
             highlightGuidance = highlightGuidance,
             onBack = onBack,
             entryGate = entryGate,
-            claimInitialFocus = claimInitialFocus
+            claimInitialFocus = claimInitialFocus,
+            initialRepo = initialRepo,
+            onOpenRepositories = onOpenRepositories,
+            initialRepoUrl = initialRepoUrl
         )
     }
 }
@@ -527,7 +538,10 @@ private fun SourcesScreenBody(
     onBack: (() -> Unit)? = null,
     entryGate: com.xanyme.app.ui.components.FocusGate? = null,
     claimInitialFocus: Boolean = true,
-    onInstallClaimsFocus: (Boolean) -> Unit = {}
+    onInstallClaimsFocus: (Boolean) -> Unit = {},
+    initialRepo: RepoId? = null,
+    onOpenRepositories: (() -> Unit)? = null,
+    initialRepoUrl: String? = null
 ) {
     // Own Back handling (1.17.11, audit B3): registered ONLY
     // when a caller passes onBack (the route caller passes
@@ -550,7 +564,7 @@ private fun SourcesScreenBody(
     // to the live registry, so a source switched off here stops
     // matching / resolving / playing without an app restart.
     LaunchedEffect(installed) {
-        LoadedExtensions.applyEnabledStates(installed)
+        LoadedExtensions.applyEnabledStates(installed, context)
     }
     // Registry re-read tick (owner 2026-12-18, Sources 0 on
     // return): LoadedExtensions is a plain object filled
@@ -820,8 +834,20 @@ private fun SourcesScreenBody(
     }
 
     var refreshInFlight by remember { mutableStateOf(false) }
+    // Patch 2 Add Repo: a refresh asked for while one is
+    // running is QUEUED, never dropped (dropping it made
+    // Add Repo look like nothing happened); the repo just
+    // added is checked by name and reported plainly.
+    var refreshQueued by remember { mutableStateOf(false) }
+    var pendingRepoCheck by remember {
+        mutableStateOf<String?>(null)
+    }
+    var repoNotice by remember { mutableStateOf<String?>(null) }
     fun refresh() {
-        if (refreshInFlight) return
+        if (refreshInFlight) {
+            refreshQueued = true
+            return
+        }
         refreshInFlight = true
         scope.launch {
             // Keep the cached list on screen while checking
@@ -829,7 +855,7 @@ private fun SourcesScreenBody(
             // catalogue when there is nothing cached to show.
             loading = true
             val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context), context) }
-            val fetched = outcome.rows
+            val fetched = outcome.allRows
             // Show the V1 shortlist first, then the rest from the repos.
             // A shortlist entry only survives if a repo really has it —
             // merged with that repo's own pkg/apkUrl/id/language/version
@@ -891,8 +917,45 @@ private fun SourcesScreenBody(
                     available = shortlist + rest
                     SourcesCatalogueCache.available = available
                 }
+                fetched.isNotEmpty() -> {
+                    // Partial: answered repos replace their
+                    // rows, unanswered keep cached rows, a
+                    // just-added repo appears at once
+                    // (Patch 2 — never silent nothing).
+                    available = com.xanyme.app.data
+                        .mergePartialCatalogue(
+                            available,
+                            shortlist + rest,
+                            outcome.answeredRepoUrls
+                        )
+                    SourcesCatalogueCache.available = available
+                }
                 else -> {
-                    // Keep the old catalogue and the old stamp.
+                    // Nothing answered: keep old catalogue.
+                }
+            }
+            // Plain Add Repo verdict, by name.
+            pendingRepoCheck?.let { repoUrl ->
+                pendingRepoCheck = null
+                val name = repoDisplayName(repoUrl)
+                repoNotice = when {
+                    repoUrl in outcome.failedRepoUrls ->
+                        "Couldn't load the $name repo — " +
+                            "check the link and connection, " +
+                            "then tap Refresh. The repo is " +
+                            "saved in Repositories."
+                    outcome.allRows.none {
+                        it.repoUrl == repoUrl
+                    } ->
+                        "The $name repo answered but " +
+                            "listed no installable sources."
+                    else -> {
+                        val n = outcome.allRows.count {
+                            it.repoUrl == repoUrl
+                        }
+                        "Added $name — $n source(s) below, " +
+                            "ready to install."
+                    }
                 }
             }
             healStranded(available)
@@ -902,12 +965,19 @@ private fun SourcesScreenBody(
                 fetched.isEmpty() ->
                     "Check failed — repos didn't answer"
                 !outcome.complete ->
-                    "One repo didn't answer — update check " +
-                        "incomplete, tap Refresh"
+                    "Couldn't load " +
+                        outcome.failedRepoUrls.joinToString(
+                            ", "
+                        ) { repoDisplayName(it) } +
+                        " — tap Refresh to try again"
                 else -> "Last checked: just now"
             }
             loading = false
             refreshInFlight = false
+            if (refreshQueued) {
+                refreshQueued = false
+                refresh()
+            }
         }
     }
 
@@ -1076,7 +1146,25 @@ private fun SourcesScreenBody(
     // again in 1.2.0 (investigation #7). `installed` is a Room Flow,
     // so this recomputes the moment an install lands: the row
     // refreshes in place, no page re-entry needed.
+    // Patch 2 repository switches: a switched-off repo's
+    // catalogue hides (unless this visit explicitly opened
+    // that repo's install list from Repositories) and its
+    // installed sources vanish from this page too.
+    val enabledRepos = RepoSettings.enabledRepos(context)
     val availableShown = catalogueAvailable(available, installed)
+        .filter { row ->
+            RepoSettings.isCatalogueVisible(
+                row.repoUrl, enabledRepos, initialRepo
+            ) && (
+                row.repoUrl == initialRepoUrl ||
+                    row.repoUrl !in
+                    com.xanyme.app.data.CustomRepos
+                        .list(context) ||
+                    RepoSettings.isCustomEnabled(
+                        context, row.repoUrl
+                    )
+                )
+        }
 
     // Repo is the TOP-LEVEL split (owner, 1.1.1): the repos never
     // merge into one list. Built-in first (the owner's test
@@ -1103,7 +1191,7 @@ private fun SourcesScreenBody(
         @Suppress("DEPRECATION")
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
     }
-    var selectedRepo by remember { mutableStateOf(repoPrefs.getString("sources_last_repo", null)) }
+    var selectedRepo by remember { mutableStateOf(initialRepoUrl ?: initialRepo?.repoUrl ?: repoPrefs.getString("sources_last_repo", null)) }
     // Add Repo (paste link): dialog state + the saved custom
     // repo list, refreshed whenever the dialog changes it.
     var showAddRepo by remember { mutableStateOf(false) }
@@ -1500,7 +1588,7 @@ private fun SourcesScreenBody(
                 }
                 importResults = results
                 LoadedExtensions.applyEnabledStates(
-                    db.source().all().first()
+                    db.source().all().first(), context
                 )
                 // Background check behind the result, same
                 // road as a repo install, app-scoped
@@ -1578,7 +1666,7 @@ private fun SourcesScreenBody(
     // While searching, the catalogue list is the matches across
     // BOTH repos (the repo tabs step aside); otherwise it's the
     // selected repo's sources, as before.
-    var manageFilter by remember { mutableStateOf(ManageFilter.All) }
+    var manageFilter by remember { mutableStateOf(if (initialRepoUrl != null || initialRepo?.repoUrl != null) ManageFilter.Repo else ManageFilter.All) }
     // One pill row, one list (owner, 1.22.27): All is every
     // repo together, Ours the built-in list, Yuzono/Salman
     // (or an added repo) that repo alone, Installed steps
@@ -1651,6 +1739,7 @@ private fun SourcesScreenBody(
         else -> repoSections.flatMap { it.second }
     })
     val installedShown = installed.filter {
+        RepoSettings.isRowVisible(context, it) &&
         (!searching ||
             it.name.contains(query.trim(), ignoreCase = true)) &&
             // Installed stays on top in every view but Ours
@@ -2124,6 +2213,51 @@ private fun SourcesScreenBody(
                     )
                 }
             }
+            if (onOpenRepositories != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .heightIn(min = if (isTv) 52.dp else ad.dp(52f))
+                        .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SurfaceVariantDark)
+                        .clickable { onOpenRepositories() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Repositories",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = if (isTv) 15.sp else ad.sp(14.5f),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false
+                        )
+                        Text(
+                            "Yuzono · Salman · Seanime — turn a whole list on or off",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = if (isTv) 12.5.sp else ad.sp(12f),
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = if (isTv) 13.5.sp else ad.sp(13.5f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+            }
+            repoNotice?.let { notice ->
+                Text(
+                    notice,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
             // Refresh result, plainly (1.22.7): checking / updates
             // waiting / up to date / failed — never silent.
             Text(
@@ -2282,12 +2416,21 @@ private fun SourcesScreenBody(
                                 com.xanyme.app.data.CustomRepos.add(context, repoLink)
                             if (added == null) {
                                 repoError =
-                                    "That link doesn't look like a repo link — " +
-                                        "it must start with https://"
+                                    "That link doesn't look like " +
+                                        "a repo link. Paste the " +
+                                        "https:// link to the " +
+                                        "repo's index.min.json " +
+                                        "(or its folder)."
                             } else {
                                 customRepos =
                                     com.xanyme.app.data.CustomRepos.list(context)
                                 selectedRepo = added
+                                manageFilter = ManageFilter.Repo
+                                pendingRepoCheck = added
+                                repoNotice =
+                                    "Loading " +
+                                        repoDisplayName(added) +
+                                        " repo…"
                                 closeAddRepo()
                                 refresh()
                             }
@@ -3558,7 +3701,14 @@ private fun SourcesScreenBody(
                 // the source's own preference screen
                 // (preferred audio/server/quality…),
                 // rendered for every configurable source.
-                SourceSettingsPanel(srcId, isTv)
+                SourceSettingsPanel(
+                    srcId, isTv,
+                    isOurs = installed.firstOrNull {
+                        it.name.equals(srcName, true)
+                    }?.let {
+                        isOurSource(it.repoUrl, it.pkg, it.origin)
+                    } ?: false
+                )
             },
             confirmButton = {
                 TextButton(shape = RoundedCornerShape(12.dp), onClick = {
@@ -3566,6 +3716,29 @@ private fun SourcesScreenBody(
                         "source_$srcId",
                         android.content.Context.MODE_PRIVATE
                     ).edit().clear().apply()
+                    // Reset also clears the mirror, stale
+                    // cookies and rate-limit breakers
+                    // (Patch 2) — nothing of the old
+                    // domain survives a reset.
+                    val mirrorHost = com.xanyme.app.data
+                        .SourceDomain.hostOf(
+                            com.xanyme.app.data.SourceDomain
+                                .mirrorFor(context, srcId)
+                        )
+                    com.xanyme.app.data.SourceDomain.save(
+                        context, srcId, null, null
+                    )
+                    mirrorHost?.let { host ->
+                        runCatching {
+                            eu.kanade.tachiyomi.network
+                                .NetworkHelper.get().cookieJar
+                                .clearForHost(host)
+                        }
+                    }
+                    com.xanyme.app.data.SourceRateGate
+                        .clearBreakers(srcId)
+                    com.xanyme.app.data.SourceHealth
+                        .remove(srcId)
                     sourceSettingsFor = null
                 }) { Text("Reset source settings") }
             },

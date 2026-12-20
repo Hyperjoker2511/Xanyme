@@ -992,6 +992,9 @@ object LoadedExtensions {
                 if (s.name.lowercase() in disabledNames) {
                     disabledIds += s.id
                 }
+                if (s.name.lowercase() in repoHiddenNames) {
+                    repoHiddenIds += s.id
+                }
                 continue
             }
             // Same source id from another package (the
@@ -1030,6 +1033,10 @@ object LoadedExtensions {
             if (s.name.lowercase() in disabledNames) {
                 disabledIds += s.id
             }
+            repoHiddenIds.remove(s.id)
+            if (s.name.lowercase() in repoHiddenNames) {
+                repoHiddenIds += s.id
+            }
         }
         bumpRevision()
     }
@@ -1048,6 +1055,7 @@ object LoadedExtensions {
             }
             pkgById.remove(s.id)
             disabledIds.remove(s.id)
+            repoHiddenIds.remove(s.id)
         }
         bumpRevision()
     }
@@ -1065,6 +1073,15 @@ object LoadedExtensions {
     private val disabledIds = mutableSetOf<Long>()
     private var disabledNames: Set<String> = emptySet()
 
+    // Patch 2: sources installed from a switched-off
+    // repository (Yuzono/Salman/Seanime) vanish from
+    // every consumption road exactly like a disabled
+    // source, while their rows/APKs stay installed.
+    // Management roads that must still see them use
+    // [all]; Repositories is the way back on.
+    private val repoHiddenIds = mutableSetOf<Long>()
+    private var repoHiddenNames: Set<String> = emptySet()
+
     /** Recompute the disabled set from the DB rows. Called at
      *  startup after registration and whenever the rows change. */
     @Synchronized
@@ -1078,15 +1095,43 @@ object LoadedExtensions {
         bumpRevision()
     }
 
+    /** Apply BOTH the per-source switches and the
+     *  repository switches (Patch 2). Every road that
+     *  re-applies row state passes the context so a
+     *  repo toggle takes effect without a restart. */
     @Synchronized
-    fun isEnabled(source: AnimeCatalogueSource): Boolean = source.id !in disabledIds
+    fun applyEnabledStates(
+        rows: List<InstalledSource>,
+        context: android.content.Context
+    ) {
+        repoHiddenNames = rows.filter {
+            !RepoSettings.isRowVisible(context, it)
+        }.map { it.name.lowercase() }.toSet()
+        repoHiddenIds.clear()
+        for (s in sources) {
+            if (s.name.lowercase() in repoHiddenNames) {
+                repoHiddenIds += s.id
+            }
+        }
+        applyEnabledStates(rows)
+    }
+
+    @Synchronized
+    fun isRepoHidden(source: AnimeCatalogueSource): Boolean =
+        source.id in repoHiddenIds
+
+    @Synchronized
+    fun isEnabled(source: AnimeCatalogueSource): Boolean =
+        source.id !in disabledIds && source.id !in repoHiddenIds
 
     /** Loaded sources the viewer has NOT switched off — the list
      *  matching, resolution, playback, the search fan-out and the
      *  self-test sweeps consume. */
     @Synchronized
     fun enabled(): List<AnimeCatalogueSource> =
-        sources.filter { it.id !in disabledIds }
+        sources.filter {
+            it.id !in disabledIds && it.id !in repoHiddenIds
+        }
 
     /** The extension package a loaded source came from, when the
      *  register call knew it (startup and install both do). */
@@ -1115,6 +1160,8 @@ object LoadedExtensions {
         pkgById.clear()
         disabledIds.clear()
         disabledNames = emptySet()
+        repoHiddenIds.clear()
+        repoHiddenNames = emptySet()
         bumpRevision()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()
@@ -1371,6 +1418,32 @@ object SourceRateGate {
     }
 
     private val gates = ConcurrentHashMap<Long, Gate>()
+
+    /** Domain/mirror change or reset (Patch 2): forget
+     *  this source's 429 breakers and background quiet —
+     *  they were earned against the old domain and must
+     *  not block the mirror. Persisted state follows. */
+    fun clearBreakers(sourceId: Long) {
+        val gate = gates[sourceId] ?: return
+        synchronized(gate) {
+            gate.bgQuietUntil = 0L
+            gate.serverWaitUntil = 0L
+            gate.catalogUntil = 0L
+            gate.catalogStrikes = 0
+            gate.catalogLastStrikeAt = 0L
+            gate.catalogManualStrike = false
+            gate.catalogManualTryUsed = false
+            gate.streamUntil = 0L
+            gate.streamStrikes = 0
+            gate.streamLastStrikeAt = 0L
+            gate.streamManualStrike = false
+            gate.streamManualTryUsed = false
+            gate.lastStrikeThrowable = null
+            gate.lastStrikeAt = 0L
+            gate.lastStrikeRoad = null
+        }
+        persist()
+    }
 
     /** The HTTP status in the chain, if any — from the typed
      *  host exception first, else an explicit "HTTP nnn" /
