@@ -78,9 +78,9 @@ import kotlinx.coroutines.withContext
  * OWN page (its popular/latest lists and its own search).
  *
  * Install / update and the repos stay on the management screen
- * (the Manage sources card at the BOTTOM of this page — the
- * previous design the owner restored 2026-12-18; the 1.22.24
- * huge primary card at the top is gone). UNINSTALL also lives
+ * (the Manage sources card at the TOP of this page since
+ * 1.22.44, owner order — one calm card under the header,
+ * not the 1.22.24 huge primary card). UNINSTALL also lives
  * HERE: the original split stranded it — this page listed every
  * installed source with no remove action anywhere (the owner's
  * "Can't uninstall" standing on this very list), and the one
@@ -542,6 +542,105 @@ fun InstalledSourcesScreen(
                 )
             }
         }
+        // The management door at the TOP (owner,
+        // 1.22.44): install/update/remove + repos, one
+        // calm card right under the header, phone + TV —
+        // beautiful, no clutter, same proved card design
+        // and stationary geometry (fixed padding, one
+        // title line, one subtitle line; nothing in it
+        // resizes as health/update words change). Its box
+        // shares the rows' card line (sidePad both sides)
+        // and "Open \u203a" sits on the same trailing line
+        // as Browse \u203a / Uninstall. TV D-pad order is
+        // the list order: header, this card, then rows;
+        // Left from the first item exits to the rail and
+        // Right returns to the same place (page host).
+        // Add source from files inside Manage stays at
+        // Manage's top, unchanged.
+        item {
+            val reporter = LocalTvFocusReporter.current
+            Column(
+                modifier = Modifier.padding(
+                    top = if (isTv) 10.dp else ad.dp(12f),
+                    bottom = if (isTv) 14.dp else ad.dp(16f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGate(manageGate)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                reporter?.invoke(manageGate)
+                            }
+                        }
+                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(manageCardColor(false))
+                        .clickable { onManageSources() }
+                        .padding(if (isTv) 14.dp else ad.dp(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .padding(
+                                end = if (isTv) 12.dp else ad.dp(12f)
+                            )
+                    ) {
+                        Text(
+                            "Manage sources",
+                            color = MaterialTheme.colorScheme
+                                .onBackground,
+                            fontSize = if (isTv) 17.sp else ad.sp(17f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            if (isTv) {
+                                "Install, update, remove and add source repositories."
+                            } else {
+                                "Install, update or remove sources, and browse the source lists"
+                            },
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        // TV: small neutral chip, never white
+                        // text on the primary pill (default
+                        // accent is white = invisible, owner
+                        // 1.22.31). No forced colour; the
+                        // Settings accent is not spent here.
+                        color = if (isTv) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontSize = if (isTv) 14.sp else ad.sp(15f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = if (isTv) {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .onBackground
+                                        .copy(alpha = 0.10f)
+                                )
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 5.dp
+                                )
+                        } else {
+                            Modifier
+                        }
+                    )
+                }
+            }
+        }
         if (loaded.isEmpty()) {
             item {
                 Column(modifier = Modifier.padding(top = 24.dp)) {
@@ -552,7 +651,7 @@ fun InstalledSourcesScreen(
                         if (installed.isNotEmpty()) {
                             "Loading your sources…"
                         } else {
-                            "No sources are installed yet. Sources are where the anime comes from — open Manage sources below and install one to start watching."
+                            "No sources are installed yet. Sources are where the anime comes from — open Manage sources above and install one to start watching."
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp
@@ -700,106 +799,6 @@ fun InstalledSourcesScreen(
                 }
             }
         }
-        // The management door (previous design restored,
-        // owner 2026-12-18): install/update/remove + repos,
-        // a dark card at the very BOTTOM, past every installed
-        // row — never a huge primary card at the top. Its box
-        // shares the rows' card line (sidePad both sides) and
-        // "Open \u203a" sits on the same trailing line as
-        // Browse \u203a / Uninstall (card right edge - 12dp).
-        // TV D-pad order is the list order: rows first, this
-        // card last.
-        item {
-            val reporter = LocalTvFocusReporter.current
-            Column(
-                modifier = Modifier.padding(
-                    top = if (isTv) 18.dp else ad.dp(28f),
-                    bottom = if (isTv) 24.dp else ad.dp(24f)
-                )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(com.xanyme.app.ui.theme.DividerDark)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = if (isTv) 16.dp else ad.dp(16f))
-                        .focusGate(manageGate)
-                        .onFocusChanged { state ->
-                            if (state.isFocused) {
-                                reporter?.invoke(manageGate)
-                            }
-                        }
-                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(manageCardColor(false))
-                        .clickable { onManageSources() }
-                        .padding(if (isTv) 14.dp else ad.dp(12f)),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f)
-                            .padding(
-                                end = if (isTv) 12.dp else ad.dp(12f)
-                            )
-                    ) {
-                        Text(
-                            "Manage sources",
-                            color = MaterialTheme.colorScheme
-                                .onBackground,
-                            fontSize = if (isTv) 17.sp else ad.sp(17f),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            if (isTv) {
-                                "Install, update, remove and add source repositories."
-                            } else {
-                                "Install, update or remove sources, and browse the source lists"
-                            },
-                            color = MaterialTheme.colorScheme
-                                .onSurfaceVariant,
-                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
-                    Text(
-                        "Open \u203a",
-                        // TV: small neutral chip, never white
-                        // text on the primary pill (default
-                        // accent is white = invisible, owner
-                        // 1.22.31). No forced colour; the
-                        // Settings accent is not spent here.
-                        color = if (isTv) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        fontSize = if (isTv) 14.sp else ad.sp(15f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = if (isTv) {
-                            Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    MaterialTheme.colorScheme
-                                        .onBackground
-                                        .copy(alpha = 0.10f)
-                                )
-                                .padding(
-                                    horizontal = 10.dp,
-                                    vertical = 5.dp
-                                )
-                        } else {
-                            Modifier
-                        }
-                    )
-                }
-            }
-        }
     }
     } // PhonePullToRefresh
     }
@@ -813,11 +812,10 @@ fun InstalledSourcesScreen(
             route = "installed",
             coordinator = shellFocus,
             // Entry lands on the first installed row (Manage
-            // sources when none — then it sits right under the
-            // header and is composed). The fallback anchor must
-            // be ALWAYS composed: Manage now lives at the list
-            // bottom and may be off-screen/uncomposed, so the
-            // header's Check all anchors instead.
+            // sources when none — it now sits right under
+            // the header and is always composed, so it is
+            // also the honest fallback anchor's neighbour;
+            // the header's Check all stays the anchor).
             preferredTargetGate = groups.firstOrNull()
                 ?.let { neighbourFocus.gateFor(it.key) } ?: manageGate,
             fallbackAnchorGate = checkGate,
