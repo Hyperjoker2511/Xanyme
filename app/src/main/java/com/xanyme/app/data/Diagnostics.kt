@@ -126,6 +126,15 @@ object Diagnostics {
             ),
             "https://$1/…"
         )
+        // JSON-shaped secrets (final review P2):
+        // "token":"..." / 'session': '...' survived
+        // every form below (quote before the colon).
+        out = out.replace(
+            Regex(
+                """(?i)(["'](?:token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid|authorization|cookie|set-cookie|x-api-key)["']\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
+            ),
+            "$1\"…\""
+        )
         // Header-shaped secrets.
         out = out.replace(
             Regex(
