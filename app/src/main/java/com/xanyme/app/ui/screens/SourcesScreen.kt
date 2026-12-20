@@ -632,6 +632,13 @@ private fun SourcesScreenBody(
     // The installed row whose Uninstall is being confirmed.
     var uninstallTarget by remember { mutableStateOf<InstalledSource?>(null) }
     var sourceSettingsFor by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    // Full install-failure reason (row 325): the row
+    // shows a short form; tapping it (or the Not
+    // supported button) reads the whole plain reason,
+    // never truncated into invisibility.
+    var installErrorDetail by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     // Catalogue search (1.2.0, item 6c): the standard TV pattern —
     // tap the box, the system keyboard opens, typing filters BOTH
     // the installed rows and the available catalogue (across both
@@ -4153,14 +4160,20 @@ private fun SourcesScreenBody(
                                     )
                                     rowError?.let { err ->
                                         Text(
-                                            err,
+                                            err + "  Tap to " +
+                                                "read why.",
                                             color = MaterialTheme
                                                 .colorScheme.error,
                                             fontSize = 12.sp,
-                                            maxLines = 2,
+                                            maxLines = 3,
                                             overflow = androidx.compose.ui
                                                 .text.style.TextOverflow
-                                                .Ellipsis
+                                                .Ellipsis,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    installErrorDetail =
+                                                        src.name to err
+                                                }
                                         )
                                     }
                                 }
@@ -4174,7 +4187,7 @@ private fun SourcesScreenBody(
                         // offering a meaningless Retry.
                         // Transient failures keep Retry;
                         // the TV row is unchanged.
-                        val rowUnsupported = !isTv &&
+                        val rowUnsupported =
                             rowError?.contains(
                                 com.xanyme.app.data
                                     .SEANIME_CANNOT_RUN_YET
@@ -4194,8 +4207,14 @@ private fun SourcesScreenBody(
                                 // in onClick, still focusable.
                                 enabled = true,
                                 onClick = {
-                                    if (!rowInstalling &&
-                                        !rowUnsupported &&
+                                    if (rowUnsupported &&
+                                        rowError != null
+                                    ) {
+                                        // Full plain reason
+                                        // on tap (row 325).
+                                        installErrorDetail =
+                                            src.name to rowError
+                                    } else if (!rowInstalling &&
                                         src.apkUrl.isNotBlank()
                                     ) {
                                         doInstall()
@@ -4436,6 +4455,55 @@ private fun SourcesScreenBody(
             },
             confirmButton = {},
             dismissButton = {}
+        )
+    }
+    installErrorDetail?.let { (srcName, reason) ->
+        AlertDialog(
+            onDismissRequest = {
+                installErrorDetail = null
+            },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    srcName,
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = if (isTv) 20.sp else 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    reason,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 15.sp,
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(
+                            rememberScrollState()
+                        )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        installErrorDetail = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(
+                            isTv, RoundedCornerShape(12.dp),
+                            focusedScale = 1f
+                        )
+                ) {
+                    Text(
+                        "Close",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         )
     }
     sourceSettingsFor?.let { (srcName, srcId) ->

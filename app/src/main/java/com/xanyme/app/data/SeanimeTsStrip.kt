@@ -571,12 +571,18 @@ object SeanimeTsStrip {
                 if (toks.getOrNull(name)?.text == "*") {
                     name = nextSig(toks, name + 1)
                 }
-                val open = if (toks.getOrNull(name)?.isWord ==
+                var open = if (toks.getOrNull(name)?.isWord ==
                     true
                 ) {
                     nextSig(toks, name + 1)
                 } else {
                     name
+                }
+                // Generic overload: function f<T>(...);
+                if (toks.getOrNull(open)?.text == "<") {
+                    open = nextSig(
+                        toks, matchBracket(toks, open)
+                    )
                 }
                 if (toks.getOrNull(open)?.text == "(") {
                     val close = matchBracket(toks, open)
@@ -599,7 +605,13 @@ object SeanimeTsStrip {
                 (prev < 0 || prevText in memberStarters ||
                     prevText == "#")
             ) {
-                val open = nextSig(toks, i + 1)
+                var open = nextSig(toks, i + 1)
+                // Generic signature: name<T>(...);
+                if (toks.getOrNull(open)?.text == "<") {
+                    open = nextSig(
+                        toks, matchBracket(toks, open)
+                    )
+                }
                 if (toks.getOrNull(open)?.text == "(") {
                     val close = matchBracket(toks, open)
                     val after = nextSig(toks, close)
@@ -1093,6 +1105,14 @@ object SeanimeTsStrip {
         var i = from
         var depth = 0
         var consumed = 0
+        // A type starting with `(` is a function type
+        // `(a: T) => R`: its `=>` and return type are
+        // part of the type (row 325, real Anikoto
+        // payload param `match: (b: string, t: string)
+        // => boolean`). Any other type's depth-0 `=>`
+        // ends a return annotation before an arrow
+        // body and must not be eaten.
+        var functionType = false
         while (i < toks.size) {
             val t = toks[i]
             if (t.kind == Kind.COMMENT) {
@@ -1100,7 +1120,9 @@ object SeanimeTsStrip {
                 continue
             }
             val x = t.text
-            if (depth == 0 && consumed > 0 && x in stops) {
+            if (depth == 0 && consumed > 0 && x in stops &&
+                !(x == "=>" && functionType)
+            ) {
                 break
             }
             // ASI: a type with no semicolon ends where
@@ -1150,12 +1172,13 @@ object SeanimeTsStrip {
                 if (depth == 0) break
                 depth = maxOf(0, depth - 2)
             }
-            if (depth == 0 && x == "=>") {
-                // Function type (a: T) => R: the =>
-                // belongs to the type only inside
-                // parens; at depth 0 it ends a return
-                // annotation before an arrow body.
+            if (depth == 0 && x == "=>" &&
+                !functionType
+            ) {
                 break
+            }
+            if (consumed == 0 && x == "(") {
+                functionType = true
             }
             t.drop = true
             consumed++
@@ -1324,6 +1347,48 @@ object SeanimeTsStrip {
                 return ParenKind.PARAMS
             }
         }
+        // Generic declaration: name<T>(...) in a class
+        // or object body, or function name<T>(...)
+        // (row 325, real Anikoto payload:
+        // `private parseJson<T>(text: string): T | …`
+        // — the `<T>` stripped but the params were
+        // read as a call, so `text: string` survived
+        // and broke the compile check). A call site
+        // `this.foo<T>(x)` has `.` before the name and
+        // stays a call; a declaration has a modifier,
+        // `{`/`}`/`;`/`,` or `function` before it and
+        // a body brace / return colon / overload
+        // semicolon after the closing paren.
+        if (prevText == ">" || prevText == ">>") {
+            var depth = if (prevText == ">>") 2 else 1
+            var scan = prev - 1
+            while (scan >= 0 && depth > 0) {
+                when (toks[scan].text) {
+                    ">" -> depth++
+                    ">>" -> depth += 2
+                    "<" -> depth--
+                }
+                if (depth > 0) scan--
+            }
+            val name = prevSig(toks, scan - 1)
+            val nameTok = toks.getOrNull(name)
+            val beforeName = toks.getOrNull(
+                prevSig(toks, name - 1)
+            )?.text
+            val afterClose = toks.getOrNull(after)?.text
+            if (nameTok?.isWord == true &&
+                beforeName !in setOf(".", "?.", "=") &&
+                afterClose in setOf("{", ":", ";") &&
+                (brace == BraceKind.CLASS ||
+                    brace == BraceKind.OBJECT ||
+                    beforeName in setOf(
+                        "function", "export", "default",
+                        "async", "static", "get", "set"
+                    ) + MODIFIERS)
+            ) {
+                return ParenKind.PARAMS
+            }
+        }
         return ParenKind.CALL
     }
 
@@ -1468,7 +1533,13 @@ object SeanimeTsStrip {
                                         "[", "]", "<", ">",
                                         ">>", "?", ":", "{",
                                         "}", "(", ")", "=>",
-                                        "...", "-", "="
+                                        "...", "-", "=",
+                                        // Object type members
+                                        // separate with `;`
+                                        // (row 325:
+                                        // foo<{a: number;
+                                        // b: string}>(x)).
+                                        ";"
                                     ) ||
                                     it.kind == Kind.NUMBER
                             } && inner.any {
@@ -1626,6 +1697,23 @@ object SeanimeTsStrip {
         "abstract", "override", "declare"
     )
 
+    /** Drop toks[i]; if it started a line, the next
+     *  significant token inherits the line break, so
+     *  ASI separation survives (`alt = {}` then
+     *  `mirrors = […]` must not fuse into one line
+     *  when the `private` between them is dropped). */
+    private fun dropKeepingNewline(
+        toks: MutableList<Tok>,
+        i: Int
+    ) {
+        val t = toks[i]
+        if (t.newlineBefore) {
+            val next = nextSig(toks, i + 1)
+            toks.getOrNull(next)?.newlineBefore = true
+        }
+        t.drop = true
+    }
+
     private fun stripModifiersAndAsync(
         toks: MutableList<Tok>
     ) {
@@ -1651,14 +1739,49 @@ object SeanimeTsStrip {
                     // readonly x`, `export abstract
                     // class`) — chains the old rule
                     // left half-stripped and broken.
+                    // ASI style too (row 325, real
+                    // Anikoto payload): semicolon-free
+                    // class bodies put `private x = …`
+                    // at a line start after a previous
+                    // field/method whose last token is
+                    // a value (`)`, `0`, `"…"`, `}`) —
+                    // only the first modifier after `{`
+                    // stripped and the rest broke the
+                    // compile check. A line-start
+                    // modifier followed by a name is a
+                    // declaration unless the previous
+                    // token demands an expression
+                    // (`x =` / `return` / operators);
+                    // a field/method/key NAMED private
+                    // is already excluded above (next
+                    // token `:` `(` `=` `,` `;` `}`).
+                    val asiDecl = t.newlineBefore &&
+                        nextTok != null &&
+                        (nextTok.isWord ||
+                            nextTok.text in setOf(
+                                "#", "[", "*"
+                            )) &&
+                        prevText !in setOf(
+                            "=", "(", ",", ":", "?",
+                            "=>", "return", "typeof",
+                            "case", "in", "of",
+                            "instanceof", "new",
+                            "delete", "void", "yield",
+                            "await", "&&", "||", "??",
+                            "+", "-", "*", "/", "%",
+                            "<", ">", "<=", ">=",
+                            "==", "===", "!=", "!==",
+                            "&", "|", "^", "~", "!",
+                            "...", "?.", "."
+                        )
                     if (prevText in setOf(
                             "{", "}", ";", "(", ",",
                             "static", "export", "default",
                             "async"
-                        ) || prev < 0 ||
+                        ) || prev < 0 || asiDecl ||
                         toks.getOrNull(prev)?.text in MODIFIERS
                     ) {
-                        t.drop = true
+                        dropKeepingNewline(toks, i)
                     }
                 }
                 // accessor x = 1 -> x = 1 (a field or
@@ -1671,7 +1794,7 @@ object SeanimeTsStrip {
                     prevText in setOf(
                         "{", "}", ";", "static"
                     ) + MODIFIERS -> {
-                    t.drop = true
+                    dropKeepingNewline(toks, i)
                 }
                 // using x = … / await using x = … ->
                 // const x = … (no disposal road in
@@ -1722,7 +1845,9 @@ object SeanimeTsStrip {
                                 nextSig(toks, close)
                             )?.text in setOf("{", ":", ";")
                         }
-                    if (!namedMethod) t.drop = true
+                    if (!namedMethod) {
+                        dropKeepingNewline(toks, i)
+                    }
                 }
                 // await expr -> expr (host answers are
                 // already values). Property/key/variable
@@ -1731,7 +1856,7 @@ object SeanimeTsStrip {
                     nextTok?.text !in setOf(
                         ":", "=", ";", ",", ")", "]", "}"
                     ) -> {
-                    t.drop = true
+                    dropKeepingNewline(toks, i)
                 }
             }
             i++

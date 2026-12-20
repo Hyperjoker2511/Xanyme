@@ -649,6 +649,51 @@ class SeanimeContractTest {
     }
 
     @Test
+    fun stripAsiClassFieldsAndGenericMethod() {
+        // Real Anikoto shape (row 325): semicolon-free
+        // class body — every `private` field/method at
+        // a line start after a value-ending previous
+        // line, a generic method declaration, a
+        // function-type parameter and an object-type
+        // generic call. Only the first modifier after
+        // `{` used to strip; the rest broke install.
+        val out = SeanimeTsStrip.strip(
+            """
+            class Provider {
+                private baseUrl = this.cfg("baseUrl", "https://example.com")
+                private alt: { [key: string]: string } = {}
+                private mirrors = ["https://example.com"]
+                private cfg(name: string, fallback: string): string {
+                    return fallback
+                }
+                private parseJson<T>(text: string): T | undefined {
+                    return JSON.parse(text)
+                }
+                private sameShow(match: (b: string, t: string) => boolean): boolean {
+                    const listJson = this.parseJson<{ status: number; result: string }>("{}")
+                    return match("a", "b")
+                }
+                search() { return [] }
+            }
+            """.trimIndent()
+        )
+        assertFalse(out.contains("private"))
+        assertFalse(out.contains("parseJson<"))
+        assertFalse(out.contains("text: string"))
+        assertFalse(out.contains("=> boolean"))
+        assertFalse(out.contains("status: number"))
+        assertTrue(out.contains("baseUrl=this.cfg"))
+        assertTrue(out.contains("alt={}"))
+        assertTrue(out.contains("mirrors=["))
+        assertTrue(out.contains("parseJson(text)"))
+        assertTrue(out.contains("sameShow(match)"))
+        assertTrue(out.contains("this.parseJson("))
+        // ASI separation survives dropped modifiers:
+        // fields must not fuse onto one line.
+        assertFalse(out.contains("alt={}mirrors"))
+    }
+
+    @Test
     fun stripThisParamGenericArrowAndDecorator() {
         val out = SeanimeTsStrip.strip(
             """
