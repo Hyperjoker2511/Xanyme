@@ -557,7 +557,12 @@ private fun SourceDomainSection(
             declaredBase = next.declaredBase
                 ?: declaredBase,
             nativeKey = domainPref?.key,
-            nativeBefore = beforeNative
+            // Preserve the ORIGINAL native value until
+            // Restore (reviewer fix): overwriting it on
+            // every apply made Restore revert to the
+            // last applied domain, not the source's own.
+            nativeBefore = profile.nativeBefore
+                ?: next.nativeBefore ?: beforeNative
         )
         runCatching {
             SourceDomain.saveProfile(context, sourceId, toSave)
@@ -601,8 +606,14 @@ private fun SourceDomainSection(
     )
     Text(
         "Main now: " + (profile.mainBase
-            ?: profile.mirrors.firstOrNull()
-            ?: declaredBase ?: "not stated by this source"),
+            ?: declaredBase ?: "not stated by this source") +
+            if (profile.mainBase == null &&
+                profile.mirrors.isNotEmpty()
+            ) {
+                " (mirror is fallback only)"
+            } else {
+                ""
+            },
         color = MaterialTheme.colorScheme.onBackground,
         fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold
@@ -636,7 +647,15 @@ private fun SourceDomainSection(
     )
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it; note = null },
+        onValueChange = {
+            text = it; note = null
+            // Stale API suggestions belong to the old
+            // typed address (reviewer fix).
+            if (suggestedMappings.isNotEmpty()) {
+                suggestedMappings = emptyMap()
+                confirmMappings = false
+            }
+        },
         readOnly = isTv && !mirrorEditing,
         singleLine = true,
         label = { Text("New site address") },
@@ -852,7 +871,17 @@ private fun SourceDomainSection(
                         profile.hostMappings
                     }
                 ),
-                "Mirror saved: $mirror",
+                if (profile.mainBase != null) {
+                    "Mirror saved as fallback: $mirror " +
+                        "is tried only if the main site " +
+                        "does not answer."
+                } else {
+                    "Mirror saved as fallback: $mirror " +
+                        "is tried only if the source " +
+                        "default does not answer. It does " +
+                        "not replace the main site — use " +
+                        "Set as main for that."
+                },
                 nativeMirror = null
             )
         }
@@ -897,14 +926,26 @@ private fun SourceDomainSection(
                 note = "No old domain stated."
                 return@DomainButton
             }
+            if (profile.mainBase == null &&
+                profile.mirrors.isEmpty()
+            ) {
+                // Remove-old alone used to claim success
+                // while changing nothing (reviewer fix).
+                note = "Set a main site, save a mirror, " +
+                    "or Clone first — removing the old " +
+                    "domain alone would leave this " +
+                    "source with nowhere to go."
+                return@DomainButton
+            }
             applyProfile(
                 profile.copy(
                     removedHosts = profile.removedHosts +
                         oldHost.removePrefix("www.")
                 ),
-                "Old domain $oldHost removed — it " +
-                    "will not be tried again. Restore " +
-                    "source default brings it back.",
+                "Old domain $oldHost removed — requests " +
+                    "to it are blocked or sent to the " +
+                    "new domain, never tried as-is. " +
+                    "Restore source default brings it back.",
                 nativeMirror = null
             )
         }
@@ -915,6 +956,21 @@ private fun SourceDomainSection(
             if (mirror == null) {
                 note = "No mirror saved."
                 return@DomainButton
+            }
+            // If the source's own domain setting points
+            // at the removed mirror, put it back to the
+            // original/declared value (reviewer fix) —
+            // never leave it aimed at a removed mirror.
+            val nativeNow = nativeBeforeValue()
+            val nativePointsAtMirror = nativeNow != null &&
+                SourceDomain.normalizeMirror(nativeNow) ==
+                mirror
+            if (nativePointsAtMirror) {
+                restoreNative(
+                    profile.nativeBefore
+                        ?: profile.declaredBase
+                        ?: declaredBase
+                )
             }
             applyProfile(
                 profile.copy(
@@ -935,16 +991,25 @@ private fun SourceDomainSection(
         DomainButton("Restore source default") {
             val previous = profile.previousEncoded
                 ?.let { SourceDomain.decodeProfile(it) }
-            restoreNative(profile.nativeBefore)
             if (previous != null &&
                 profile.mode == SourceDomain.Mode.CLONE
             ) {
-                // Delete clone = revert to snapshot.
+                // Delete clone = revert to the snapshot
+                // exactly, native preference included:
+                // the snapshot's own nativeBefore is the
+                // original; if the snapshot had a main,
+                // native returns to that main.
+                restoreNative(
+                    previous.mainBase
+                        ?: previous.nativeBefore
+                        ?: profile.nativeBefore
+                )
                 SourceDomain.saveProfile(
                     context, sourceId, previous
                 )
                 profile = previous
             } else {
+                restoreNative(profile.nativeBefore)
                 SourceDomain.clearProfile(context, sourceId)
                 profile = SourceDomain.Profile(
                     declaredBase = declaredBase
@@ -971,6 +1036,18 @@ private fun SourceDomainSection(
  * search -> details/episodes -> servers, host audit,
  * plain verdict. Bounded, slow, stop on 429. Returns
  * verdict + suggested API host mappings from audit.
+ *
+ * Reviewer-fixed honesty: redirects are FOLLOWED and
+ * the FINAL hop host is audited/judged (a 301 back to
+ * the old domain is a plain failure, never "site
+ * answered"); the test profile's removed hosts are
+ * honoured; catalog/episodes 429 sets rateLimited and
+ * a 403 browser check gets Unlock guidance; Seanime
+ * synthetic server lists are not server contact (its
+ * video extraction is the contact); traffic to the
+ * old host itself flags still-old; the Seanime
+ * session is closed before/after so fetch/userConfig
+ * reload on the tested, then restored, domain.
  */
 private suspend fun stagedDomainTest(
     context: android.content.Context,
@@ -980,23 +1057,63 @@ private suspend fun stagedDomainTest(
     mirror: String,
     confirmedMappings: Map<String, String>
 ): Pair<String, Map<String, String>> {
+    val saved = SourceDomain.profileFor(context, sourceId)
+    val oldHost = SourceDomain.hostOf(
+        saved.declaredBase ?: declaredBase
+    )?.removePrefix("www.")
+    val newHost = SourceDomain.hostOf(mirror)
+        ?.removePrefix("www.")
     val testProfile = SourceDomain.Profile(
-        declaredBase = declaredBase,
+        declaredBase = saved.declaredBase ?: declaredBase,
         mainBase = mirror,
-        hostMappings = confirmedMappings,
+        mirrors = saved.mirrors,
+        removedHosts = saved.removedHosts,
+        hostMappings = saved.hostMappings +
+            confirmedMappings,
         mode = SourceDomain.Mode.MAIN
     )
-    SourceDomain.setTestProfile(sourceId, testProfile)
     SourceDomain.beginAudit(sourceId)
     SourceDomain.clearRedirectNotes(sourceId)
+    SourceDomain.setTestProfile(sourceId, testProfile)
+    (source as? com.xanyme.app.data.SeanimeSource)
+        ?.closeSession()
     var siteAnswered = false
     var catalogOk = false
     var episodesOk: Boolean? = null
     var serversOk: Boolean? = null
     var serversError: String? = null
     var rateLimited = false
+    var catalogCloudflare = false
+    var redirectToOld = false
+    var syntheticServersNote = ""
+    fun classify(t: Throwable?) {
+        if (t == null) return
+        val text = generateSequence(t) { it.cause }
+            .joinToString(" ") {
+                (it::class.simpleName ?: "") + " " +
+                    it.message.orEmpty()
+            }
+        if (com.xanyme.app.data.Diagnostics
+                .isRateLimitedText(text) ||
+            t is eu.kanade.tachiyomi.network
+                .HttpException && t.code == 429
+        ) {
+            rateLimited = true
+        }
+        if (text.contains("cf-mitigated", true) ||
+            t is com.xanyme.app.data
+                .SourceCloudflareChallengeException ||
+            (text.contains("403") &&
+                (text.contains("cloudflare", true) ||
+                    text.contains("browser check", true) ||
+                    text.contains("just a moment", true)))
+        ) {
+            catalogCloudflare = true
+        }
+    }
     try {
-        // Stage 1: site answers (one bounded request).
+        // Stage 1: site answers, redirects followed,
+        // every hop + final host audited.
         siteAnswered = runCatching {
             val client = okhttp3.OkHttpClient.Builder()
                 .connectTimeout(
@@ -1006,99 +1123,196 @@ private suspend fun stagedDomainTest(
                     8, java.util.concurrent.TimeUnit.SECONDS
                 )
                 .callTimeout(
-                    10, java.util.concurrent.TimeUnit.SECONDS
+                    15, java.util.concurrent.TimeUnit.SECONDS
                 )
-                .followRedirects(false)
-                .followSslRedirects(false)
+                .addNetworkInterceptor { chain ->
+                    SourceDomain.recordAuditHost(
+                        sourceId, chain.request().url.host
+                    )
+                    chain.proceed(chain.request())
+                }
                 .apply {
                     runCatching {
                         eu.kanade.tachiyomi.network
                             .NetworkHelper.get().dns
                     }.getOrNull()?.let { dns(it) }
+                    runCatching {
+                        eu.kanade.tachiyomi.network
+                            .NetworkHelper.get().cookieJar
+                    }.getOrNull()?.let { cookieJar(it) }
                 }
                 .build()
             val req = okhttp3.Request.Builder().url(mirror)
-                .header("User-Agent", "Mozilla/5.0")
+                .header(
+                    "User-Agent",
+                    eu.kanade.tachiyomi.network
+                        .NetworkHelper.get()
+                        .defaultUserAgentProvider()
+                )
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 429) rateLimited = true
-                resp.code in 200..499
-            }
-        }.getOrDefault(false)
-        if (rateLimited) {
-            return SourceDomain.stagedVerdict(
-                siteAnswered, false, null, null, null,
-                true, false, false
-            ) to emptyMap()
-        }
-        // Stage 2: actual source catalog/search.
-        val page = runCatching {
-            kotlinx.coroutines.withTimeout(45_000) {
-                val popular = if (source.supportsLatest) {
-                    runCatching {
-                        source.getPopularAnime(1)
-                    }.getOrNull()
-                } else {
-                    null
-                }
-                if (popular?.animes?.isNotEmpty() == true) {
-                    popular
-                } else {
-                    source.getSearchAnime(
-                        1, "demon",
-                        eu.kanade.tachiyomi.animesource
-                            .model.AnimeFilterList()
+                val finalHost = resp.request.url.host
+                SourceDomain.recordAuditHost(
+                    sourceId, finalHost
+                )
+                eu.kanade.tachiyomi.network.NetworkHelper
+                    .get().recordChallengedIfProven(
+                        "GET",
+                        resp.request.url.toString(),
+                        finalHost, resp.code,
+                        resp.header("cf-mitigated")
+                    )
+                if (resp.priorResponse != null &&
+                    SourceDomain.isRedirectToOld(
+                        finalHost, oldHost,
+                        testProfile.removedHosts, newHost
+                    )
+                ) {
+                    redirectToOld = true
+                    SourceDomain.noteRedirectToRemoved(
+                        sourceId, finalHost
                     )
                 }
+                // A redirect status that was not
+                // followed to a page is not "answered".
+                resp.code in 200..499 &&
+                    resp.code !in 300..399
             }
-        }.getOrNull()
-        val first = page?.animes?.firstOrNull()
-        catalogOk = first != null
-        if (first != null) {
-            // Stage 3: details/episodes.
-            val episodes = runCatching {
+        }.getOrDefault(false)
+        if (rateLimited || redirectToOld) {
+            // Still finish through the verdict below.
+        } else {
+            // Stage 2: actual source catalog/search.
+            // Seanime has no catalog: search is its road.
+            val pageResult = runCatching {
                 kotlinx.coroutines.withTimeout(45_000) {
-                    source.getEpisodeList(first)
-                }
-            }.getOrNull()
-            episodesOk = !episodes.isNullOrEmpty()
-            val episode = episodes?.firstOrNull()
-            if (episode != null) {
-                // Stage 4: servers only, no playback.
-                val hosters = runCatching {
-                    kotlinx.coroutines.withTimeout(60_000) {
-                        source.getHosterList(episode)
+                    val popular =
+                        if (source.supportsLatest) {
+                            runCatching {
+                                source.getPopularAnime(1)
+                            }.onFailure { classify(it) }
+                                .getOrNull()
+                        } else {
+                            null
+                        }
+                    if (popular?.animes
+                            ?.isNotEmpty() == true
+                    ) {
+                        popular
+                    } else {
+                        source.getSearchAnime(
+                            1, "demon",
+                            eu.kanade.tachiyomi
+                                .animesource.model
+                                .AnimeFilterList()
+                        )
                     }
                 }
-                serversOk = hosters.getOrNull()
-                    ?.isNotEmpty() == true
-                serversError = hosters.exceptionOrNull()
-                    ?.let {
-                        it.message ?: it.javaClass.simpleName
+            }
+            classify(pageResult.exceptionOrNull())
+            val first = pageResult.getOrNull()
+                ?.animes?.firstOrNull()
+            catalogOk = first != null
+            if (first != null && !rateLimited) {
+                // Stage 3: details/episodes.
+                val episodesResult = runCatching {
+                    kotlinx.coroutines.withTimeout(45_000) {
+                        source.getEpisodeList(first)
                     }
-                if (serversError?.contains("429") == true) {
-                    rateLimited = true
+                }
+                classify(episodesResult.exceptionOrNull())
+                val episodes = episodesResult.getOrNull()
+                episodesOk = !episodes.isNullOrEmpty()
+                val episode = episodes?.firstOrNull()
+                if (episode != null && !rateLimited) {
+                    // Stage 4: servers, no playback.
+                    val hostersResult = runCatching {
+                        kotlinx.coroutines
+                            .withTimeout(60_000) {
+                                source.getHosterList(episode)
+                            }
+                    }
+                    classify(
+                        hostersResult.exceptionOrNull()
+                    )
+                    val hosters = hostersResult.getOrNull()
+                    serversError = hostersResult
+                        .exceptionOrNull()?.let {
+                            it.message
+                                ?: it.javaClass.simpleName
+                        }
+                    if (source is com.xanyme.app.data
+                            .SeanimeSource
+                    ) {
+                        // Seanime's server list is stated
+                        // by the provider, not fetched —
+                        // counting it as contact was a
+                        // false green. Video extraction
+                        // is the real server contact.
+                        val firstHoster =
+                            hosters?.firstOrNull()
+                        if (firstHoster == null) {
+                            serversOk = false
+                            syntheticServersNote =
+                                "\nSeanime stated no " +
+                                "servers to test."
+                        } else {
+                            val videosResult = runCatching {
+                                kotlinx.coroutines
+                                    .withTimeout(60_000) {
+                                        source.getVideoList(
+                                            firstHoster
+                                        )
+                                    }
+                            }
+                            classify(
+                                videosResult
+                                    .exceptionOrNull()
+                            )
+                            serversOk = videosResult
+                                .getOrNull()
+                                ?.isNotEmpty() == true
+                            serversError = videosResult
+                                .exceptionOrNull()?.let {
+                                    it.message ?: it
+                                        .javaClass.simpleName
+                                } ?: serversError
+                            syntheticServersNote =
+                                "\nSeanime server contact " +
+                                "was tested by extracting " +
+                                "a video link (its server " +
+                                "list alone is not contact)."
+                        }
+                    } else {
+                        serversOk = hosters
+                            ?.isNotEmpty() == true
+                    }
                 }
             }
         }
     } finally {
         SourceDomain.setTestProfile(sourceId, null)
+        (source as? com.xanyme.app.data.SeanimeSource)
+            ?.closeSession()
     }
     val hosts = SourceDomain.auditHosts(sourceId)
     SourceDomain.endAudit(sourceId)
-    val oldHost = SourceDomain.hostOf(declaredBase)
-        ?.removePrefix("www.")
-    val newHost = SourceDomain.hostOf(mirror)
-        ?.removePrefix("www.")
-    val stillOldApi = hosts.any { h ->
-        oldHost != null && h != oldHost &&
-            h.endsWith(".$oldHost")
+    // Traffic to the old host ITSELF (not only its
+    // subdomains) is still-old evidence.
+    val stillOld = hosts.any { h ->
+        val host = h.removePrefix("www.")
+        oldHost != null && host != newHost &&
+            (host == oldHost ||
+                host.endsWith(".$oldHost"))
     }
-    val redirectOld = SourceDomain
-        .redirectsToRemoved(sourceId).isNotEmpty()
+    redirectToOld = redirectToOld ||
+        SourceDomain.redirectsToRemoved(sourceId)
+            .isNotEmpty()
     val verdict = SourceDomain.stagedVerdict(
         siteAnswered, catalogOk, episodesOk, serversOk,
-        serversError, rateLimited, redirectOld, stillOldApi
+        serversError, rateLimited, redirectToOld,
+        stillOld, catalogCloudflare
     )
     val hostLine = if (hosts.isEmpty()) {
         ""
@@ -1108,7 +1322,8 @@ private suspend fun stagedDomainTest(
             " (website: ${newHost ?: "?"})"
     }
     val suggestions = SourceDomain.suggestHostMappings(
-        declaredBase, mirror, hosts
+        saved.declaredBase ?: declaredBase, mirror, hosts
     )
-    return (verdict + hostLine) to suggestions
+    return (verdict + syntheticServersNote + hostLine) to
+        suggestions
 }
