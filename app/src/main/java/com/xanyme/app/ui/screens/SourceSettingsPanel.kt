@@ -509,10 +509,22 @@ private fun SourceDomainSection(
         }
     }
 
-    fun nativeBeforeValue(): String? = when (val pref = domainPref) {
-        is androidx.preference.EditTextPreference -> pref.text
-        is androidx.preference.ListPreference -> pref.value
-        else -> null
+    fun nativeBeforeValue(): String? {
+        // Read the STORED value, never the preference
+        // object's cached one (final review P2): after
+        // a native-null Restore removed the key, the
+        // object still cached the mirror, the next
+        // apply captured that stale mirror as the
+        // "original", and a second Restore wrote the
+        // mirror back instead of the source default.
+        val pref = domainPref ?: return null
+        val key = pref.key ?: return null
+        return runCatching {
+            context.getSharedPreferences(
+                "source_$sourceId",
+                android.content.Context.MODE_PRIVATE
+            ).getString(key, null)
+        }.getOrNull()
     }
 
     fun restoreNative(value: String?) {
@@ -523,13 +535,18 @@ private fun SourceDomainSection(
                         // No original value was stored:
                         // remove the key so the source's
                         // own default returns, never write
-                        // an empty domain into it.
+                        // an empty domain into it. Clear
+                        // the preference OBJECT too (final
+                        // review P2): its cached text kept
+                        // the stale mirror alive in memory
+                        // after the key was removed.
                         pref.key?.let { key ->
                             context.getSharedPreferences(
                                 "source_$sourceId",
                                 android.content.Context.MODE_PRIVATE
                             ).edit().remove(key).apply()
                         }
+                        pref.setText(null)
                     } else {
                         pref.text = value
                     }
@@ -537,12 +554,15 @@ private fun SourceDomainSection(
             is androidx.preference.ListPreference ->
                 runCatching {
                     if (value == null) {
+                        // Same stale-cache clear as the
+                        // EditText road above.
                         pref.key?.let { key ->
                             context.getSharedPreferences(
                                 "source_$sourceId",
                                 android.content.Context.MODE_PRIVATE
                             ).edit().remove(key).apply()
                         }
+                        pref.setValue(null)
                     } else {
                         pref.value = value
                     }
