@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -2773,7 +2774,7 @@ object ExtensionBridge {
             // discarded, and the domain short-circuit stops
             // the walk stacking more work on that road.
             kotlinx.coroutines.coroutineScope {
-                val child = kotlinx.coroutines.async {
+                val child = async {
                     source.getVideoList(hoster)
                 }
                 try {
