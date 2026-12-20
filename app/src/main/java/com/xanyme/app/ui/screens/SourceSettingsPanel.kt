@@ -1,7 +1,10 @@
 package com.xanyme.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -386,6 +389,7 @@ private fun SettingRow(
  * the new origin — Test says so plainly and never
  * claims stream success from a saved mirror.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SourceDomainSection(
     sourceId: Long,
@@ -711,9 +715,10 @@ private fun SourceDomainSection(
     }
 
     // Test: staged, actual source, temporary profile.
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton(
             if (testing) "Testing…" else "Test new site"
@@ -788,9 +793,10 @@ private fun SourceDomainSection(
             }
         }
     }
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton("Set as main", primary = true) {
             val mirror = SourceDomain.normalizeMirror(text)
@@ -878,9 +884,10 @@ private fun SourceDomainSection(
             )
         }
     }
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton("Remove old") {
             val oldHost = SourceDomain.hostOf(
