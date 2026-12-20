@@ -109,6 +109,7 @@ import kotlinx.coroutines.withContext
  * same things. A section is never removed alone: an extension
  * is one file, and the confirmation says so.
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun InstalledSourcesScreen(
     isTv: Boolean,
@@ -506,10 +507,20 @@ fun InstalledSourcesScreen(
             bottom = if (isTv) 24.dp else navClearance
         )
     ) {
-        item {
+        // Row 332 (owner): Sources top stays FIXED like
+        // the previous version — only the source list
+        // scrolls under it. Compact neat top like Manage
+        // Sources, but comfortable TV size (not tiny).
+        stickyHeader {
+          Column(
+            modifier = Modifier.fillMaxWidth().background(
+                if (isTv) com.xanyme.app.ui.tv.TvColors.Bg
+                else com.xanyme.app.ui.components.Pack.Bg
+            )
+          ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(
-                    top = if (isTv) 12.dp else 10.dp, bottom = 4.dp
+                    top = if (isTv) 10.dp else 10.dp, bottom = 2.dp
                 ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -592,13 +603,11 @@ fun InstalledSourcesScreen(
                     )
                 }
             }
-        }
         // Pull-to-refresh status (1.22.8, row 79), phone
         // only: the gesture's own hint until first pulled,
         // then checking / updates / up to date / failed —
         // the same words as Manage sources, never silent.
         if (!isTv) {
-            item {
                 Text(
                     pullStatus ?: "Pull down to check for source updates",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -606,7 +615,6 @@ fun InstalledSourcesScreen(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(bottom = 2.dp)
                 )
-            }
         }
         // The management door at the TOP (owner,
         // 1.22.44): install/update/remove + repos, one
@@ -623,12 +631,11 @@ fun InstalledSourcesScreen(
         // Right returns to the same place (page host).
         // Add source from files inside Manage stays at
         // Manage's top, unchanged.
-        item {
             val reporter = LocalTvFocusReporter.current
             Column(
                 modifier = Modifier.padding(
-                    top = if (isTv) 10.dp else ad.dp(12f),
-                    bottom = if (isTv) 14.dp else ad.dp(16f)
+                    top = if (isTv) 8.dp else ad.dp(10f),
+                    bottom = if (isTv) 10.dp else ad.dp(12f)
                 )
             ) {
                 Row(
@@ -662,7 +669,7 @@ fun InstalledSourcesScreen(
                         )
                         Text(
                             if (isTv) {
-                                "Install, update, remove and add source repositories."
+                                "Install, update, remove, repositories."
                             } else {
                                 "Install, update or remove sources, and browse the source lists"
                             },
@@ -672,8 +679,8 @@ fun InstalledSourcesScreen(
                             // Fixed two-line geometry: the
                             // card never jumps as the
                             // subtitle wraps (1.22.45 P2).
-                            maxLines = 2,
-                            minLines = 2,
+                            maxLines = 1,
+                            minLines = 1,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }
@@ -711,12 +718,10 @@ fun InstalledSourcesScreen(
                     )
                 }
             }
-        }
         if (onOpenRepositories != null) {
-            item {
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .padding(bottom = if (isTv) 14.dp else ad.dp(16f))
+                        .padding(bottom = if (isTv) 10.dp else ad.dp(12f))
                         .tvRowFocus(isTv, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .background(manageCardColor(false))
@@ -735,7 +740,7 @@ fun InstalledSourcesScreen(
                             "Yuzono · Salman · Seanime — turn a whole list on or off",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = if (isTv) 13.5.sp else ad.sp(14f),
-                            maxLines = 2, minLines = 2,
+                            maxLines = 1, minLines = 1,
                             modifier = Modifier.padding(top = 2.dp)
                         )
                     }
@@ -747,7 +752,8 @@ fun InstalledSourcesScreen(
                         maxLines = 1, softWrap = false
                     )
                 }
-            }
+        }
+          }
         }
         if (loaded.isEmpty()) {
             item {
