@@ -162,6 +162,15 @@ class SeanimeSource(
             id, learnedBaseUrl
         ) ?: learnedBaseUrl
 
+    /** The OLD base this source stated/learned, never
+     *  the effective (possibly new-domain) baseUrl.
+     *  Staged Test re-derives its old host from this
+     *  after stages (final review P1): baseUrl during
+     *  a Test IS the typed new domain, so reading it
+     *  would hide old-API answers. Blank = not stated. */
+    val statedBaseUrl: String
+        get() = learnedBaseUrl
+
     private var session: SeanimeSession? = null
     private var settingsCache: Pair<List<String>, Boolean>? =
         null

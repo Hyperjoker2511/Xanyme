@@ -1086,9 +1086,38 @@ private suspend fun stagedDomainTest(
     confirmedMappings: Map<String, String>
 ): Pair<String, Map<String, String>> {
     val saved = SourceDomain.profileFor(context, sourceId)
-    val oldHost = SourceDomain.hostOf(
+    // Final review P1: a Seanime/no-website source may
+    // state NO base at Test start (oldHost null) and
+    // learn it during search — the old API then
+    // answered while stillOld stayed false and the
+    // verdict claimed the new domain works. Track the
+    // learned/declared base and re-derive oldHost
+    // after every stage, before any verdict.
+    var learnedBase: String? =
         saved.declaredBase ?: declaredBase
-    )?.removePrefix("www.")
+    var oldHost = SourceDomain.hostOf(learnedBase)
+        ?.removePrefix("www.")
+    fun refreshLearnedBase() {
+        if (oldHost != null) return
+        val learned = (source as?
+            com.xanyme.app.data.SeanimeSource)
+            ?.statedBaseUrl?.takeIf { it.isNotBlank() }
+            ?: (source as? eu.kanade.tachiyomi
+                .animesource.online.AnimeHttpSource)
+                ?.baseUrl?.takeIf { it.isNotBlank() }
+            // Same for any non-AnimeHttpSource with no
+            // stated base: learned stays null and the
+            // verdict is capped, never success.
+            ?: return
+        val host = SourceDomain.hostOf(learned)
+            ?.removePrefix("www.") ?: return
+        learnedBase = learned
+        oldHost = host
+        // Later stages rewrite old->new too.
+        SourceDomain.updateTestDeclaredBaseIfBlank(
+            sourceId, learned
+        )
+    }
     val newHost = SourceDomain.hostOf(mirror)
         ?.removePrefix("www.")
     val testProfile = SourceDomain.Profile(
@@ -1240,6 +1269,7 @@ private suspend fun stagedDomainTest(
                 }
             }
             classify(pageResult.exceptionOrNull())
+            refreshLearnedBase()
             val first = pageResult.getOrNull()
                 ?.animes?.firstOrNull()
             catalogOk = first != null
@@ -1252,6 +1282,7 @@ private suspend fun stagedDomainTest(
                     }
                 }
                 classify(episodesResult.exceptionOrNull())
+                refreshLearnedBase()
                 val episodes = episodesResult.getOrNull()
                 episodesOk = !episodes.isNullOrEmpty()
                 val episode = episodes?.firstOrNull()
@@ -1319,6 +1350,7 @@ private suspend fun stagedDomainTest(
                         serversOk = hosters
                             ?.isNotEmpty() == true
                     }
+                    refreshLearnedBase()
                 }
             }
         }
@@ -1327,23 +1359,25 @@ private suspend fun stagedDomainTest(
         (source as? com.xanyme.app.data.SeanimeSource)
             ?.closeSession()
     }
+    // Final re-derive (final review P1): the base may
+    // have been learned in the last stage; judge
+    // still-old against it, not the blank start.
+    refreshLearnedBase()
     val hosts = SourceDomain.auditHosts(sourceId)
     SourceDomain.endAudit(sourceId)
     // Traffic to the old host ITSELF (not only its
     // subdomains) is still-old evidence.
-    val stillOld = hosts.any { h ->
-        val host = h.removePrefix("www.")
-        oldHost != null && host != newHost &&
-            (host == oldHost ||
-                host.endsWith(".$oldHost"))
-    }
+    val stillOld = SourceDomain.stillCallsOld(
+        hosts, oldHost, newHost
+    )
     redirectToOld = redirectToOld ||
         SourceDomain.redirectsToRemoved(sourceId)
             .isNotEmpty()
     val verdict = SourceDomain.stagedVerdict(
         siteAnswered, catalogOk, episodesOk, serversOk,
         serversError, rateLimited, redirectToOld,
-        stillOld, catalogCloudflare
+        stillOld, catalogCloudflare,
+        oldHostKnown = oldHost != null
     )
     val hostLine = if (hosts.isEmpty()) {
         ""
@@ -1353,7 +1387,7 @@ private suspend fun stagedDomainTest(
             " (website: ${newHost ?: "?"})"
     }
     val suggestions = SourceDomain.suggestHostMappings(
-        saved.declaredBase ?: declaredBase, mirror, hosts
+        learnedBase, mirror, hosts
     )
     return (verdict + syntheticServersNote + hostLine) to
         suggestions

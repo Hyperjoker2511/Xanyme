@@ -600,14 +600,37 @@ object SourceDomain {
         return p
     }
 
+    /** Running staged Test learns the real old base
+     *  mid-stage (final review P1): fill the TEST
+     *  profile's blank declaredBase at once, so later
+     *  stages rewrite old->new and the verdict can
+     *  judge still-old against the learned host.
+     *  No-op outside a Test or when already stated. */
+    fun updateTestDeclaredBaseIfBlank(
+        sourceId: Long, base: String?
+    ) {
+        if (base.isNullOrBlank()) return
+        val test = activeTestProfile(sourceId) ?: return
+        if (!test.declaredBase.isNullOrBlank()) return
+        if (hostOf(base) == null) return
+        setTestProfile(
+            sourceId, test.copy(declaredBase = base)
+        )
+    }
+
     /** A source that learns its real base late
      *  (Seanime learnedBaseUrl) fills a blank saved
      *  declaredBase, so a profile saved while blank
-     *  starts rewriting instead of staying inert. */
+     *  starts rewriting instead of staying inert.
+     *  The running Test profile is filled first and
+     *  unconditionally (final review P1): the saved
+     *  profile may be empty, but the Test verdict
+     *  must still know the old host it called. */
     fun updateDeclaredBaseIfBlank(
         context: Context, sourceId: Long, base: String
     ) {
         if (base.isBlank()) return
+        updateTestDeclaredBaseIfBlank(sourceId, base)
         val p = profileFor(context, sourceId)
         if (!p.declaredBase.isNullOrBlank()) return
         if (p.mainBase == null && p.mirrors.isEmpty() &&
@@ -1011,10 +1034,37 @@ object SourceDomain {
         return out
     }
 
+    /** Still-old judgement (final review P1): any
+     *  audited host that IS the old host or under it
+     *  (api.old), and is not the typed new host.
+     *  Unknown old host = false here; the verdict
+     *  cap below handles that honestly instead of
+     *  letting it read as success. Pure. */
+    fun stillCallsOld(
+        auditHosts: Set<String>,
+        oldHost: String?,
+        newHost: String?
+    ): Boolean {
+        val old = oldHost?.lowercase()
+            ?.removePrefix("www.") ?: return false
+        val new = newHost?.lowercase()
+            ?.removePrefix("www.")
+        return auditHosts.any { h ->
+            val host = h.lowercase().removePrefix("www.")
+            host != new &&
+                (host == old || host.endsWith(".$old"))
+        }
+    }
+
     /** Plain staged verdict. [serversError] naming a
      *  WebView/session/play-once gate (AniChan shape)
      *  is "needs Unlock on new site", never generic
-     *  failure and never stream success. Pure. */
+     *  failure and never stream success. Unknown old
+     *  host caps every success (final review P1):
+     *  a Seanime/no-website source whose base was
+     *  blank at Test start and never learned cannot
+     *  prove the old API was not the one answering.
+     *  Pure. */
     fun stagedVerdict(
         siteAnswered: Boolean,
         catalogOk: Boolean,
@@ -1024,7 +1074,8 @@ object SourceDomain {
         rateLimited: Boolean,
         redirectToOld: Boolean,
         stillCallsOldApi: Boolean,
-        catalogCloudflare: Boolean = false
+        catalogCloudflare: Boolean = false,
+        oldHostKnown: Boolean = true
     ): String = when {
         rateLimited ->
             "Rate limited (429) — wait and try later. " +
@@ -1054,6 +1105,15 @@ object SourceDomain {
                 "that is not proof the new domain " +
                 "works. Update the source, or confirm " +
                 "the API host mapping, then Test again."
+        // Unknown old host (final review P1): catalog
+        // answered, but with no stated old domain we
+        // cannot tell new-domain answers from old-API
+        // answers — cap the verdict, never success.
+        !oldHostKnown ->
+            "Catalog answered, but old domain not " +
+                "stated — cannot prove new domain " +
+                "alone works. Open the source once so " +
+                "it states its site, then Test again."
         serversError != null && (
             serversError.contains("session", true) ||
                 serversError.contains("WebView", true) ||
