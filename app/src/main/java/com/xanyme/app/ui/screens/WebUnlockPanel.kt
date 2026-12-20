@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -124,6 +125,13 @@ private fun WebUnlockPanel(
         mutableStateOf<Int?>(null)
     }
     var pageLoading by remember { mutableStateOf(true) }
+    // Main-frame HTTP status of the current navigation
+    // (null = no error status reported): the exact-
+    // target probe must never pass on a 401/403/429/5xx
+    // error page, however clean its title looks.
+    var mainFrameHttpStatus by remember {
+        mutableStateOf<Int?>(null)
+    }
     // Every URL the page has visited: a gateway may bounce
     // www → bare → check host → back, and the cookie that
     // unlocks can be set on any hop. Capture probes all.
@@ -301,12 +309,29 @@ private fun WebUnlockPanel(
             val challenge = SourceWebUnlock.isChallengePage(
                 currentUrl, view.title
             )
+            // Exact-target probe: the exact failing page
+            // itself loading clean (same host/path, no
+            // check page, no refusal status) is a true
+            // pass beside fresh clearance, held through
+            // the gate's stability window. A homepage
+            // bounce or an error page never passes.
+            val exactProbe = request.exactTargetUrl?.let {
+                com.xanyme.app.data.UnlockHostMarker
+                    .exactTargetProbePassed(
+                        targetUrl = it,
+                        currentUrl = currentUrl,
+                        challengePage = challenge,
+                        mainFrameHttpStatus =
+                            mainFrameHttpStatus
+                    )
+            } ?: false
             when (
                 gate.observe(
                     elapsedMs = elapsedMs,
                     clearanceFingerprints = fingerprints,
                     challengePage = challenge,
-                    pageLoaded = !pageLoading
+                    pageLoaded = !pageLoading,
+                    exactTargetProbePassed = exactProbe
                 )
             ) {
                 UnlockGate.Phase.PASSED ->
@@ -549,6 +574,25 @@ private fun WebUnlockPanel(
                                     )
                                     if (url != null) noteVisited(url)
                                     pageLoading = true
+                                    mainFrameHttpStatus = null
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    req: WebResourceRequest?,
+                                    errorResponse:
+                                        WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(
+                                        view, req, errorResponse
+                                    )
+                                    if (req?.isForMainFrame ==
+                                        true
+                                    ) {
+                                        mainFrameHttpStatus =
+                                            errorResponse
+                                                ?.statusCode
+                                    }
                                 }
 
                                 override fun onPageFinished(

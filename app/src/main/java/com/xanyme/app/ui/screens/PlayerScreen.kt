@@ -8122,7 +8122,12 @@ private fun PlayerCore(
         controlsVisible = true
         if (!com.xanyme.app.data.SourceWebUnlock
                 .requestVideoServer(
-                    source, door.host, door.nonce
+                    source, door.host, door.nonce,
+                    // Exact failing embed/file page when
+                    // the door carries one — the check is
+                    // met where it stands, not on the
+                    // video host's homepage.
+                    targetUrl = door.targetUrl
                 )
         ) {
             playerNote = "That video server can't be " +

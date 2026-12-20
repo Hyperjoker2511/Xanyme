@@ -532,4 +532,56 @@ class WebUnlockContractTest {
             AndroidCookieJar.importDomainFor("api.example.com")
         )
     }
+
+    @Test
+    fun exactTargetProbePassesThroughStabilityWindow() {
+        // No clearance cookie at all: the exact failing
+        // page probing clean, held stable, is the pass.
+        val gate = UnlockGate()
+        assertEquals(
+            UnlockGate.Phase.VERIFYING,
+            gate.observe(
+                0, emptyMap(), challengePage = false,
+                pageLoaded = true,
+                exactTargetProbePassed = true
+            )
+        )
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(
+                5_000, emptyMap(), challengePage = false,
+                pageLoaded = true,
+                exactTargetProbePassed = true
+            )
+        )
+        // Probe lost mid-window (check page back) resets.
+        val gate2 = UnlockGate()
+        gate2.observe(
+            0, emptyMap(), challengePage = false,
+            pageLoaded = true, exactTargetProbePassed = true
+        )
+        gate2.observe(
+            4_000, emptyMap(), challengePage = true,
+            pageLoaded = true, exactTargetProbePassed = false
+        )
+        assertEquals(
+            UnlockGate.Phase.VERIFYING,
+            gate2.observe(
+                5_000, emptyMap(), challengePage = false,
+                pageLoaded = true,
+                exactTargetProbePassed = true
+            )
+        )
+        // No probe, no clearance: never passes (homepage
+        // with no check proves nothing).
+        val gate3 = UnlockGate()
+        assertEquals(
+            UnlockGate.Phase.VERIFYING,
+            gate3.observe(
+                30_000, emptyMap(), challengePage = false,
+                pageLoaded = true,
+                exactTargetProbePassed = false
+            )
+        )
+    }
 }

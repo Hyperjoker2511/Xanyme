@@ -737,14 +737,14 @@ class StreamWalkPolicyTest {
             "something entirely unrecognised"
         )) {
             assertEquals(
-                msg, p.FailureKind.ITEM,
+                msg, StreamWalkPolicy.FailureKind.ITEM,
                 p.classifyFailure(
                     "IllegalStateException", msg, null
                 )
             )
         }
         // Walk: plain failure, sibling still tried.
-        val gate = p.WalkGate("dub")
+        val gate = StreamWalkPolicy.WalkGate("dub")
         val hindi = key(
             "Hindi Dub - Abyss", "https://site.example/ep"
         )
@@ -757,7 +757,7 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.Decision.TRY,
+            StreamWalkPolicy.Decision.TRY,
             gate.decide(
                 key(
                     "Japanese Dub - Abyss",
@@ -767,7 +767,7 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.Decision.TRY, gate.decide(hindi, "dub")
+            StreamWalkPolicy.Decision.TRY, gate.decide(hindi, "dub")
         )
     }
 
@@ -778,7 +778,7 @@ class StreamWalkPolicyTest {
             Triple(name, msg, code)
         // All proven domain evidence: DOMAIN.
         assertEquals(
-            p.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.DOMAIN,
             p.classifyOutcome(
                 listOf(
                     e("TimeoutException", "timed out"),
@@ -789,7 +789,7 @@ class StreamWalkPolicyTest {
         // One plain error beside a timeout: road
         // answered something, sibling may try.
         assertEquals(
-            p.FailureKind.ITEM,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyOutcome(
                 listOf(
                     e("TimeoutException", "timed out"),
@@ -802,7 +802,7 @@ class StreamWalkPolicyTest {
         )
         // 429 / challenge anywhere: DOMAIN at once.
         assertEquals(
-            p.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.DOMAIN,
             p.classifyOutcome(
                 listOf(
                     e(
@@ -814,7 +814,7 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.DOMAIN,
             p.classifyOutcome(
                 listOf(
                     e(
@@ -829,12 +829,12 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.FailureKind.ITEM, p.classifyOutcome(emptyList())
+            StreamWalkPolicy.FailureKind.ITEM, p.classifyOutcome(emptyList())
         )
         // "cloudflare" alone and "rate limit" text alone
         // are not proven evidence.
         assertEquals(
-            p.FailureKind.ITEM,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyFailure(
                 "IllegalStateException",
                 "cloudflare rate limit page", null
@@ -856,7 +856,7 @@ class StreamWalkPolicyTest {
             p.isAbandonRefusal(refusal.first, refusal.second)
         )
         assertEquals(
-            p.FailureKind.ITEM,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyFailure(
                 refusal.first, refusal.second, null
             )
@@ -865,11 +865,11 @@ class StreamWalkPolicyTest {
         // error: never DOMAIN. Beside proven evidence
         // it neither poisons nor dilutes.
         assertEquals(
-            p.FailureKind.ITEM,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyOutcome(listOf(refusal))
         )
         assertEquals(
-            p.FailureKind.ITEM,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyOutcome(
                 listOf(
                     refusal,
@@ -881,7 +881,7 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.DOMAIN,
             p.classifyOutcome(
                 listOf(
                     refusal,

@@ -59,8 +59,29 @@ object SourceWebUnlock {
          *  the catalog road): reopening the same door
          *  after a cancel must not re-clear a clearance
          *  that never failed a retry (reviewer P1). */
-        val doorNonce: Long = 0L
-    )
+        val doorNonce: Long = 0L,
+        /** The exact failing page this panel opened
+         *  (video-server embed/file page, or the exact
+         *  challenged catalog URL), when one is known:
+         *  that page itself loading clean is a true
+         *  pass beside fresh clearance
+         *  ([UnlockHostMarker.exactTargetProbePassed]).
+         *  Null on the homepage road — a homepage with
+         *  no check proves nothing. May carry a token:
+         *  memory only, never shown/logged/persisted. */
+        val exactTargetUrl: String? = null,
+        /** The source's own home host (catalog road):
+         *  the post-unlock retry forces network there
+         *  too when the exact page sat on a sub/parent
+         *  domain of it. */
+        val homeHost: String = ""
+    ) {
+        override fun toString(): String =
+            "UnlockRequest(sourceId=$sourceId, " +
+                "sourceName=$sourceName, host=$host, " +
+                "videoServerHost=$videoServerHost, " +
+                "exactTarget=<hidden>)"
+    }
 
     /** A finished unlock: which source, how many cookies
      *  were captured, and a nonce so a second unlock of the
@@ -111,8 +132,23 @@ object SourceWebUnlock {
          *  Sub default) at that same quality. */
         val hosterType: String = "",
         val hosterLanguage: String = "",
-        val resolution: Int? = null
-    )
+        val resolution: Int? = null,
+        /** The exact failing embed/file page the panel
+         *  opens (host-synthesised door, or a marker
+         *  door whose hoster URL sat on the marker
+         *  host), so the check is met where it stands
+         *  instead of on a homepage where none appears.
+         *  Null keeps the host-root road. May carry a
+         *  token: memory only, never shown (the viewer
+         *  sees [host] alone), logged or persisted. */
+        val targetUrl: String? = null
+    ) {
+        override fun toString(): String =
+            "VideoServerDoor(sourceId=$sourceId, " +
+                "sourceName=$sourceName, host=$host, " +
+                "episodeNumber=$episodeNumber, " +
+                "targetUrl=<hidden>)"
+    }
 
     private val _videoServerDoor =
         MutableStateFlow<VideoServerDoor?>(null)
@@ -138,11 +174,28 @@ object SourceWebUnlock {
         episodeUrl: String = "",
         hosterType: String = "",
         hosterLanguage: String = "",
-        resolution: Int? = null
+        resolution: Int? = null,
+        targetUrl: String? = null,
+        // Host-synthesised door: the caller derived
+        // [hostOverride] + [targetUrl] from the failed
+        // hoster's own embed URL on challenge evidence
+        // ([UnlockHostMarker.synthesisedDoor]); both are
+        // re-validated here, and a 429 in the evidence
+        // still earns nothing.
+        hostOverride: String? = null
     ): Boolean {
-        val host = UnlockHostMarker.doorHost(
-            evidence, rateLimited
-        ) ?: return false
+        if (rateLimited ||
+            UnlockHostMarker.isRateLimitEvidence(evidence)
+        ) {
+            return false
+        }
+        val host = hostOverride
+            ?.let { UnlockHostMarker.validHost(it) }
+            ?: UnlockHostMarker.doorHost(evidence)
+            ?: return false
+        val target = targetUrl?.let {
+            UnlockHostMarker.unlockTargetForDoor(host, it)
+        }
         _videoServerDoor.value = VideoServerDoor(
             sourceId = source.id,
             sourceName = source.name,
@@ -153,7 +206,8 @@ object SourceWebUnlock {
             episodeUrl = episodeUrl,
             hosterType = hosterType,
             hosterLanguage = hosterLanguage,
-            resolution = resolution
+            resolution = resolution,
+            targetUrl = target
         )
         return true
     }
@@ -201,47 +255,95 @@ object SourceWebUnlock {
     /** Every URL visited this session, for cookie capture. */
     fun visitedUrls(): Set<String> = sessionVisited.toSet()
 
-    /** Ask for the unlock overlay for [source]. Returns
-     *  false when the source has no web address to open
-     *  (not an HTTP source, or a blank/garbled base URL) —
-     *  the caller then simply does not offer the door.
+    /** Ask for the unlock overlay for [source] (catalog
+     *  road). Returns false when the source has no web
+     *  address to open (not an HTTP source, or a
+     *  blank/garbled base URL) — the caller then simply
+     *  does not offer the door.
      *
-     *  [urlOverride] is the second-domain road: an
-     *  explicit page instead of the source's own site,
-     *  accepted ONLY as `https://<host>/` — root of a
-     *  canonical marker host ([UnlockHostMarker]), no
-     *  path, query, port or userinfo can ride in. The
-     *  same panel and true-pass gate then run on that
-     *  host: stale clearance cleared first, fresh
-     *  clearance held stable on a non-check page inside
-     *  the gate's bound, capture into the shared jar —
+     *  Exact failing URL first: when a recent GET to this
+     *  site answered with a proven browser check
+     *  (cf-mitigated, remembered by NetworkHelper), the
+     *  panel opens THAT page — where the check actually
+     *  stands — instead of the homepage where no check
+     *  may appear and no clearance is earned. The exact
+     *  page loading clean is then a true pass beside
+     *  fresh clearance. Without a remembered challenged
+     *  URL (or an unsafe one), the home page opens as
+     *  before and only fresh clearance passes. */
+    fun request(source: AnimeCatalogueSource): Boolean {
+        val home = unlockUrlFor(source) ?: return false
+        val homeHost = home.toHttpUrlOrNull()?.host
+            ?: return false
+        val failing = runCatching {
+            NetworkHelper.get().lastChallengedUrlFor(homeHost)
+        }.getOrNull()
+        val target = UnlockHostMarker.catalogTarget(
+            failing, home
+        )
+        val url = target ?: home
+        val exact = target?.takeIf {
+            failing != null &&
+                UnlockHostMarker.isExactTargetUrl(it)
+        }
+        return openPanel(
+            source, url,
+            videoServerHost = null,
+            doorNonce = 0L,
+            exactTargetUrl = exact,
+            homeHost = homeHost
+        )
+    }
+
+    /** Ask for the second-domain overlay for [host] (a
+     *  marker or host-synthesised host from a stream
+     *  failure). The host is re-validated here —
+     *  untrusted source input is never opened on the
+     *  caller's word alone. [targetUrl] is the exact
+     *  failing embed/file page when the door carries
+     *  one: re-validated onto [host] (or its www twin)
+     *  and opened instead of the host root, where no
+     *  check appears; an invalid/off-host target falls
+     *  back to the root, never to the target as given.
+     *  The same panel and true-pass gate then run:
+     *  stale clearance cleared first, fresh clearance
+     *  (or the exact page probing clean) held stable on
+     *  a non-check page, capture into the shared jar —
      *  and the earned clearance stays readable in the
      *  WebView CookieManager, where the source seeds
      *  from it on the retry. */
-    fun request(
+    fun requestVideoServer(
         source: AnimeCatalogueSource,
-        urlOverride: String? = null,
-        doorNonce: Long = 0L
+        host: String,
+        doorNonce: Long = 0L,
+        targetUrl: String? = null
     ): Boolean {
-        val overrideHost = urlOverride?.let { override ->
-            val prefix = "https://"
-            if (!override.startsWith(prefix) ||
-                !override.endsWith("/") ||
-                override.length <= prefix.length + 1
-            ) {
-                return false
-            }
-            UnlockHostMarker.validHost(
-                override.substring(
-                    prefix.length, override.length - 1
-                )
-            ) ?: return false
+        val valid = UnlockHostMarker.validHost(host)
+            ?: return false
+        val target = targetUrl?.let {
+            UnlockHostMarker.unlockTargetForDoor(valid, it)
         }
-        val url = if (overrideHost != null) {
-            "https://$overrideHost/"
-        } else {
-            unlockUrlFor(source) ?: return false
+        val url = target ?: "https://$valid/"
+        val exact = target?.takeIf {
+            UnlockHostMarker.isExactTargetUrl(it)
         }
+        return openPanel(
+            source, url,
+            videoServerHost = valid,
+            doorNonce = doorNonce,
+            exactTargetUrl = exact,
+            homeHost = ""
+        )
+    }
+
+    private fun openPanel(
+        source: AnimeCatalogueSource,
+        url: String,
+        videoServerHost: String?,
+        doorNonce: Long,
+        exactTargetUrl: String?,
+        homeHost: String
+    ): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         val continuing = _pending.value?.takeIf {
             it.sourceId == source.id && it.url == url
@@ -253,24 +355,12 @@ object SourceWebUnlock {
             url = url,
             host = parsed.host,
             session = continuing?.session ?: ++nonce,
-            videoServerHost = overrideHost,
-            doorNonce = doorNonce
+            videoServerHost = videoServerHost,
+            doorNonce = doorNonce,
+            exactTargetUrl = exactTargetUrl,
+            homeHost = homeHost
         )
         return true
-    }
-
-    /** Ask for the second-domain overlay for [host] (a
-     *  marker host from a stream failure). The host is
-     *  re-validated here — untrusted source input is
-     *  never opened on the caller's word alone. */
-    fun requestVideoServer(
-        source: AnimeCatalogueSource,
-        host: String,
-        doorNonce: Long = 0L
-    ): Boolean {
-        val valid = UnlockHostMarker.validHost(host)
-            ?: return false
-        return request(source, "https://$valid/", doorNonce)
     }
 
     /** Close the overlay without marking an unlock done
@@ -289,6 +379,15 @@ object SourceWebUnlock {
         // a cached check page must never answer it.
         runCatching {
             NetworkHelper.get().forceNetworkForHost(request.host)
+            if (request.homeHost.isNotBlank() &&
+                request.homeHost != request.host
+            ) {
+                NetworkHelper.get()
+                    .forceNetworkForHost(request.homeHost)
+            }
+            request.videoServerHost?.let {
+                NetworkHelper.get().forceNetworkForHost(it)
+            }
         }
         _completed.value = UnlockDone(
             sourceId = request.sourceId,

@@ -471,4 +471,137 @@ class VideoServerUnlockTest {
             )
         )
     }
+
+    @Test
+    fun synthesisedDoorOpensExactFailingPageOnChallengeOnly() {
+        val door = UnlockHostMarker.synthesisedDoor(
+            "https://www.stream.example.com/embed/abc?token=x",
+            "SourceCloudflareChallengeException: " +
+                "cf-mitigated challenge"
+        )
+        assertEquals("stream.example.com", door?.host)
+        assertEquals(
+            "https://stream.example.com/embed/abc?token=x",
+            door?.targetUrl
+        )
+        // The token never rides in a printed door.
+        assertFalse(door.toString().contains("token"))
+        // Plain refusal / plain extraction error / timeout
+        // / 429 earn no synthesised door.
+        for (evidence in listOf(
+            "HTTP 403 refusal",
+            "could not extract stream from Server 1",
+            "SocketTimeoutException: timed out, challenge",
+            "HTTP 429 challenge"
+        )) {
+            assertNull(
+                evidence,
+                UnlockHostMarker.synthesisedDoor(
+                    "https://stream.example.com/embed/abc",
+                    evidence
+                )
+            )
+        }
+        assertNull(
+            UnlockHostMarker.synthesisedDoor(
+                "https://stream.example.com/embed/abc",
+                "challenge", rateLimited = true
+            )
+        )
+        // Private / non-URL hoster addresses never aim
+        // the WebView.
+        assertNull(
+            UnlockHostMarker.synthesisedDoor(
+                "https://192.168.1.5/embed/abc", "challenge"
+            )
+        )
+        assertNull(
+            UnlockHostMarker.synthesisedDoor(
+                "slug|12|sub|provider", "challenge"
+            )
+        )
+    }
+
+    @Test
+    fun exactTargetProbePassesOnlyOnTheExactCleanPage() {
+        val target =
+            "https://stream.example.com/embed/abc?token=x"
+        assertTrue(
+            UnlockHostMarker.exactTargetProbePassed(
+                target, target,
+                challengePage = false,
+                mainFrameHttpStatus = null
+            )
+        )
+        // Bounce to the homepage is not the exact page.
+        assertFalse(
+            UnlockHostMarker.exactTargetProbePassed(
+                target, "https://stream.example.com/",
+                challengePage = false,
+                mainFrameHttpStatus = null
+            )
+        )
+        // Check page still up, or a refusal status: no pass.
+        for (status in listOf(401, 403, 429, 503)) {
+            assertFalse(
+                UnlockHostMarker.exactTargetProbePassed(
+                    target, target,
+                    challengePage = false,
+                    mainFrameHttpStatus = status
+                )
+            )
+        }
+        assertFalse(
+            UnlockHostMarker.exactTargetProbePassed(
+                target, target,
+                challengePage = true,
+                mainFrameHttpStatus = null
+            )
+        )
+        // A homepage target can never probe-pass.
+        assertFalse(
+            UnlockHostMarker.exactTargetProbePassed(
+                "https://stream.example.com/",
+                "https://stream.example.com/",
+                challengePage = false,
+                mainFrameHttpStatus = null
+            )
+        )
+        assertTrue(UnlockHostMarker.truePass(false, true))
+        assertTrue(UnlockHostMarker.truePass(true, false))
+        assertFalse(UnlockHostMarker.truePass(false, false))
+    }
+
+    @Test
+    fun catalogTargetKeepsExactPageOnlyInHomeFamily() {
+        assertEquals(
+            "https://api.example.com/anime?page=2",
+            UnlockHostMarker.catalogTarget(
+                "https://api.example.com/anime?page=2",
+                "https://example.com/"
+            )
+        )
+        // Unrelated host: home page, never the named host.
+        assertEquals(
+            "https://example.com/",
+            UnlockHostMarker.catalogTarget(
+                "https://other.example.net/anime",
+                "https://example.com/"
+            )
+        )
+        // Marker-door target must sit on the door host.
+        assertEquals(
+            "https://stream.example.com/embed/abc",
+            UnlockHostMarker.unlockTargetForDoor(
+                "stream.example.com",
+                "https://www.stream.example.com/embed/abc"
+            )
+        )
+        assertNull(
+            UnlockHostMarker.unlockTargetForDoor(
+                "stream.example.com",
+                "https://other.example.net/embed/abc"
+            )
+        )
+    }
 }

@@ -2682,32 +2682,25 @@ object ExtensionBridge {
                     // marker must not earn a door while a
                     // sibling error is the rate limit that
                     // says stop (reviewer P1).
-                    val drainEvidence = UnlockHostMarker
-                        .doorEvidence(
-                            failureEvidence = null,
-                            droppedDetails = outcome.errors
-                                .map {
-                                    UnlockHostMarker
-                                        .evidenceOf(it)
-                                },
-                            rateLimited = outcome.errors.any {
-                                SourceRateGate
-                                    .isRateLimited(it)
-                            }
-                        )
-                    if (live() && drainEvidence != null) {
+                    val drainDoor = unlockDoorCandidate(
+                        next, outcome.errors,
+                        outcome.dropped.map { it.detail }
+                    )
+                    if (live() && drainDoor != null) {
                         val facts = doorFactsOf(next)
                         SourceWebUnlock.noteVideoServerDoor(
                             pending.source,
                             pending.episode.episode_number
                                 .toInt(),
-                            drainEvidence,
+                            evidence = null,
                             rateLimited = false,
                             mediaId = mediaId,
                             episodeUrl = pending.episode.url,
                             hosterType = facts.first,
                             hosterLanguage = facts.second,
-                            resolution = facts.third
+                            resolution = facts.third,
+                            targetUrl = drainDoor.second,
+                            hostOverride = drainDoor.first
                         )
                     }
                     if (live()) {
@@ -2831,29 +2824,27 @@ object ExtensionBridge {
             ) { live() }
             // Challenge evidence on a hand pick records
             // the same Unlock-video-server door shape as
-            // the drain (marker road; host-synthesised
-            // door is a later patch). 429 = no door.
-            val evidence = UnlockHostMarker.doorEvidence(
-                failureEvidence = null,
-                droppedDetails = outcome.errors.map {
-                    UnlockHostMarker.evidenceOf(it)
-                },
-                rateLimited = outcome.errors.any {
-                    SourceRateGate.isRateLimited(it)
-                }
+            // the drain: marker road first, else
+            // host-synthesised from this server's exact
+            // embed/file URL. 429 = no door.
+            val pickDoor = unlockDoorCandidate(
+                taken!!, outcome.errors,
+                outcome.dropped.map { it.detail }
             )
-            if (live() && evidence != null) {
+            if (live() && pickDoor != null) {
                 val facts = doorFactsOf(taken!!)
                 SourceWebUnlock.noteVideoServerDoor(
                     pending.source,
                     pending.episode.episode_number.toInt(),
-                    evidence,
+                    evidence = null,
                     rateLimited = false,
                     mediaId = mediaId,
                     episodeUrl = pending.episode.url,
                     hosterType = facts.first,
                     hosterLanguage = facts.second,
-                    resolution = facts.third
+                    resolution = facts.third,
+                    targetUrl = pickDoor.second,
+                    hostOverride = pickDoor.first
                 )
             }
         } else {
@@ -3200,7 +3191,35 @@ object ExtensionBridge {
                             ).find(it.hosterName)
                                 ?.groupValues?.get(1)
                                 ?.toIntOrNull()
-                        } ?: result.doorResolution
+                        } ?: result.doorResolution,
+                        // Exact failing page when the walk
+                        // validated one onto this door's
+                        // host (re-validated in the note;
+                        // an off-host target is dropped).
+                        targetUrl = result.doorTargetUrl
+                    )
+                } else if (!rateLimited &&
+                    result.doorHost != null
+                ) {
+                    // Host-synthesised door: no marker
+                    // was emitted, but a tried hoster
+                    // failed on challenge evidence and
+                    // its exact embed/file URL names the
+                    // video-server page where the check
+                    // stands. 429 earns nothing (judged
+                    // in the candidate and above).
+                    SourceWebUnlock.noteVideoServerDoor(
+                        source, episodeNumber,
+                        evidence = null,
+                        rateLimited = false,
+                        mediaId = doorMediaId,
+                        episodeUrl = episode.url,
+                        hosterType = result.doorHosterType,
+                        hosterLanguage =
+                            result.doorHosterLanguage,
+                        resolution = result.doorResolution,
+                        targetUrl = result.doorTargetUrl,
+                        hostOverride = result.doorHost
                     )
                 }
             }
@@ -3294,7 +3313,14 @@ object ExtensionBridge {
         // never the viewer's Sub default for a Dub door.
         val doorHosterType: String = "",
         val doorHosterLanguage: String = "",
-        val doorResolution: Int? = null
+        val doorResolution: Int? = null,
+        // Unlock door candidate from the walk itself:
+        // marker host, or host-synthesised from the
+        // failed hoster's exact embed/file URL on
+        // challenge evidence, plus that exact target
+        // page when one validated. Null = no door.
+        val doorHost: String? = null,
+        val doorTargetUrl: String? = null
     )
 
     private class HosterOutcome(
@@ -3338,6 +3364,41 @@ object ExtensionBridge {
             languageOfText(hay).orEmpty(),
             resolution
         )
+    }
+
+    /** Unlock-video-server door candidate for one failed
+     *  hoster: (host, exact target page or null), or null
+     *  for no door. Marker road first — a source-emitted
+     *  marker names the host, and the hoster's own URL
+     *  rides as the exact target when it sits on that
+     *  host. Otherwise the door is host-synthesised from
+     *  the failed hoster's embed/file URL, on CHALLENGE
+     *  evidence only (never a 429, a timeout, or a plain
+     *  refusal — [UnlockHostMarker.synthesisedDoor]
+     *  judges). A 429 anywhere in this hoster's outcome
+     *  earns nothing through either road. */
+    private fun unlockDoorCandidate(
+        hoster: Hoster,
+        errors: List<Throwable>,
+        droppedDetails: List<String> = emptyList()
+    ): Pair<String, String?>? {
+        if (errors.any { SourceRateGate.isRateLimited(it) }) {
+            return null
+        }
+        val evidence = (errors.map {
+            UnlockHostMarker.evidenceOf(it)
+        } + droppedDetails).joinToString("\n")
+        val marker = UnlockHostMarker.doorHost(evidence)
+        if (marker != null) {
+            return marker to
+                UnlockHostMarker.unlockTargetForDoor(
+                    marker, hoster.hosterUrl
+                )
+        }
+        val synth = UnlockHostMarker.synthesisedDoor(
+            hoster.hosterUrl, evidence
+        ) ?: return null
+        return synth.host to synth.targetUrl
     }
 
     private fun domainKeyOf(
@@ -3794,26 +3855,33 @@ object ExtensionBridge {
         } else {
             null
         }
-        // Door facts: the first tried hoster whose own
-        // evidence carries the marker names the side /
-        // language / quality the retry must ask for.
-        val doorFacts = triedHosters.zip(outcomes)
-            .firstOrNull { (_, outcome) ->
-                outcome.errors.any {
-                    UnlockHostMarker.parseHost(
-                        UnlockHostMarker.evidenceOf(it)
-                    ) != null
-                } || outcome.dropped.any {
-                    UnlockHostMarker.parseHost(it.detail) != null
+        // Door candidate + facts: the first tried hoster
+        // earning a door (marker road, or host-synthesised
+        // from its exact embed/file URL on challenge
+        // evidence) names the host, the exact target page,
+        // and the side / language / quality the retry must
+        // ask for. A 429 outcome earns nothing.
+        val doorCandidate = triedHosters.zip(outcomes)
+            .firstNotNullOfOrNull { (hoster, outcome) ->
+                unlockDoorCandidate(
+                    hoster, outcome.errors,
+                    outcome.dropped.map { it.detail }
+                )?.let { candidate ->
+                    Triple(hoster, candidate.first, candidate.second)
                 }
-            }?.let { (hoster, _) -> doorFactsOf(hoster) }
+            }
+        val doorFacts = doorCandidate?.let {
+            doorFactsOf(it.first)
+        }
         return VideosResult(
             videos, dropped, failure,
             doorHosterType = doorFacts?.first
                 ?.ifBlank { preferredType.orEmpty() }
                 ?: preferredType.orEmpty(),
             doorHosterLanguage = doorFacts?.second.orEmpty(),
-            doorResolution = doorFacts?.third
+            doorResolution = doorFacts?.third,
+            doorHost = doorCandidate?.second,
+            doorTargetUrl = doorCandidate?.third
         )
     }
 

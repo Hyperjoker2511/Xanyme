@@ -292,6 +292,44 @@ class NetworkHelper(context: Context) {
         return true
     }
 
+    // Exact failing catalog URL (patch 3): when a GET
+    // answers with a proven browser check
+    // (cf-mitigated: challenge — the only signal that
+    // proves a check, never a plain 403), remember that
+    // exact URL per host, briefly, so Unlock site can
+    // open the page that actually failed instead of
+    // the homepage where no check may stand. Memory
+    // only: the URL may carry a query token, so it is
+    // never logged, shown or persisted — the panel
+    // names the host alone. Bounded and short-lived.
+    private val challengedUrls =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
+    /** The exact challenged URL last seen for [host] or
+     *  a sub/parent domain of it, inside its short
+     *  life, else null. Caller re-validates safety. */
+    fun lastChallengedUrlFor(host: String): String? {
+        val h = host.trim().lowercase()
+            .removePrefix("www.")
+        if (h.isBlank()) return null
+        val now = System.currentTimeMillis()
+        var best: Pair<String, Long>? = null
+        for ((key, value) in challengedUrls) {
+            if (now - value.second > 600_000L) {
+                challengedUrls.remove(key)
+                continue
+            }
+            if (key == h || key.endsWith(".$h") ||
+                h.endsWith(".$key")
+            ) {
+                if (best == null || value.second > best.second) {
+                    best = value
+                }
+            }
+        }
+        return best?.first
+    }
+
     private val userAgentInterceptor = Interceptor { chain ->
         val request = chain.request()
         var builder = request.newBuilder()
@@ -304,7 +342,24 @@ class NetworkHelper(context: Context) {
                 okhttp3.CacheControl.FORCE_NETWORK
             )
         }
-        chain.proceed(builder.build())
+        val response = chain.proceed(builder.build())
+        // Proven check only, GET only (the unlock panel
+        // re-opens it as a page), never a 429: a rate
+        // limit earns no Unlock door anywhere.
+        if (request.method == "GET" &&
+            response.code != 429 &&
+            response.header("cf-mitigated")
+                ?.contains("challenge", ignoreCase = true) == true
+        ) {
+            if (challengedUrls.size > 16) {
+                challengedUrls.clear()
+            }
+            challengedUrls[request.url.host.lowercase()
+                .removePrefix("www.")] =
+                request.url.toString() to
+                    System.currentTimeMillis()
+        }
+        response
     }
 
     // The DoH endpoints are reached through a plain bootstrap client

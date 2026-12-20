@@ -26,6 +26,20 @@ package com.xanyme.app.data
  * hammering. Marker evidence that also carries a real
  * 429 (typed, or an explicit HTTP 429 shape) yields no
  * door and the plain stop wording stands.
+ *
+ * Host-synthesised door (patch 3, universal): AnimePahe
+ * was the sole marker emitter, and its door opened the
+ * video host's HOMEPAGE, where no check appears and no
+ * clearance is earned — a false-pass road. So when a
+ * stream failure carries CHALLENGE evidence (never a
+ * 429, a timeout, or a plain HTTP refusal) the door is
+ * synthesised from the failed hoster's own embed/file
+ * URL: the panel opens that exact failing page, where
+ * the check actually stands. The target may carry a
+ * token: it lives in memory only, is never shown (the
+ * viewer sees the host alone), never logged, and never
+ * written to Diagnostics. The marker contract above is
+ * still honoured first when a source emits it.
  */
 object UnlockHostMarker {
 
@@ -352,6 +366,263 @@ object UnlockHostMarker {
         }
         return true
     }
+
+
+    // ── Host-synthesised exact-target door ────────────
+
+    /** A synthesised door: the video-server [host] the
+     *  viewer sees, and the exact failing embed/file
+     *  [targetUrl] the panel opens. [targetUrl] may
+     *  carry a token — memory only, never displayed,
+     *  logged or persisted; [toString] redacts it. */
+    data class SynthesisedDoor(
+        val host: String,
+        val targetUrl: String
+    ) {
+        override fun toString(): String =
+            "SynthesisedDoor(host=$host, targetUrl=<hidden>)"
+    }
+
+    /** Challenge evidence only: the cf-mitigated signal
+     *  or explicit challenge/check wording (the same
+     *  shapes StreamWalkPolicy judges). The word
+     *  "cloudflare" alone, a plain HTTP code, a timeout
+     *  or an extraction error prove no check stands on
+     *  the embed page, so they earn no synthesised
+     *  door — opening the page would be a guess. */
+    fun isChallengeEvidence(evidence: String?): Boolean {
+        if (evidence.isNullOrEmpty()) return false
+        val msg = evidence.lowercase()
+        return msg.contains("cf-mitigated") ||
+            msg.contains("sourcecloudflarechallenge") ||
+            msg.contains("cloudflare check") ||
+            msg.contains("security check") ||
+            msg.contains("verify you are human") ||
+            msg.contains("challenge")
+    }
+
+    /** Timeout / transport evidence: the page never
+     *  answered, so no check was seen standing on it. */
+    fun isTimeoutEvidence(evidence: String?): Boolean {
+        if (evidence.isNullOrEmpty()) return false
+        val msg = evidence.lowercase()
+        return msg.contains("timeout") ||
+            msg.contains("timed out") ||
+            msg.contains("took too long") ||
+            msg.contains("unknownhost") ||
+            msg.contains("connectexception") ||
+            msg.contains("sockettimeout") ||
+            msg.contains("sslhandshake") ||
+            msg.contains("certificateexception")
+    }
+
+    private data class ParsedTarget(
+        val scheme: String,
+        val host: String,
+        val path: String,
+        val query: String?
+    )
+
+    /** Strict target parse: http(s) only, no userinfo,
+     *  no non-default port, a public canonical host
+     *  (www stripped; IP / private / loopback /
+     *  reserved refused by [validHost]). The fragment
+     *  is dropped — it is never sent to a server. The
+     *  raw path/query are kept byte-exact: an embed
+     *  token must ride unchanged or not at all. */
+    private fun parseTarget(raw: String?): ParsedTarget? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        if (text.any { it.isWhitespace() }) return null
+        val uri = runCatching { java.net.URI(text) }
+            .getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        if (uri.userInfo != null) return null
+        val rawHost = uri.host?.lowercase() ?: return null
+        val host = validHost(rawHost.removePrefix("www."))
+            ?: return null
+        val port = uri.port
+        val defaultPort = if (scheme == "https") 443 else 80
+        if (port != -1 && port != defaultPort) return null
+        val path = uri.rawPath?.takeIf { it.isNotEmpty() }
+            ?: "/"
+        return ParsedTarget(scheme, host, path, uri.rawQuery)
+    }
+
+    private fun buildTarget(
+        scheme: String,
+        host: String,
+        path: String,
+        query: String?
+    ): String = buildString {
+        append(scheme).append("://").append(host).append(path)
+        if (!query.isNullOrEmpty()) append('?').append(query)
+    }
+
+    /**
+     * Synthesise the Unlock-video-server door from the
+     * failed hoster's embed/file URL, on challenge
+     * evidence ONLY. A 429 (typed or in the text), a
+     * timeout, or a plain HTTP refusal earns nothing.
+     *
+     * [effectiveHost] is the clean hook for the domain /
+     * mirror settings (patch 4): when it supplies the
+     * source's effective domain, the target host
+     * follows it — same exact path/query on the mirror
+     * the viewer actually uses. An invalid effective
+     * host is ignored, never trusted into the WebView.
+     * Plain http is kept only on the target's own host
+     * (that is what the hoster stated); an http target
+     * whose host would move to a different effective
+     * host is refused rather than downgraded across
+     * hosts.
+     */
+    fun synthesisedDoor(
+        hosterUrl: String?,
+        evidence: String?,
+        rateLimited: Boolean = false,
+        effectiveHost: String? = null
+    ): SynthesisedDoor? {
+        if (rateLimited || isRateLimitEvidence(evidence)) {
+            return null
+        }
+        if (!isChallengeEvidence(evidence)) return null
+        if (isTimeoutEvidence(evidence)) return null
+        val parsed = parseTarget(hosterUrl) ?: return null
+        val effective = effectiveHost?.trim()?.lowercase()
+            ?.removePrefix("www.")
+            ?.let { validHost(it) }
+        val host = effective ?: parsed.host
+        if (parsed.scheme == "http" && host != parsed.host) {
+            return null
+        }
+        return SynthesisedDoor(
+            host = host,
+            targetUrl = buildTarget(
+                parsed.scheme, host, parsed.path, parsed.query
+            )
+        )
+    }
+
+    /**
+     * Validate an exact target for a door whose host is
+     * already decided (marker road): the target must
+     * sit on that host or its www twin, pass the same
+     * strict parse, and keep http on-host only.
+     * Returns the sanitised target, or null — the
+     * caller then opens the host root as before.
+     */
+    fun unlockTargetForDoor(
+        doorHost: String,
+        targetUrl: String?
+    ): String? {
+        val parsed = parseTarget(targetUrl) ?: return null
+        if (!isMarkerHostOrTwin(doorHost, parsed.host)) {
+            return null
+        }
+        return buildTarget(
+            parsed.scheme, doorHost, parsed.path, parsed.query
+        )
+    }
+
+    /** True when [url] is an exact page, not a bare
+     *  homepage: a non-root path, or a query riding the
+     *  root. Only an exact page can prove a pass by
+     *  loading clean — a homepage with no check and no
+     *  clearance proves nothing (the false pass). */
+    fun isExactTargetUrl(url: String?): Boolean {
+        val parsed = parseTarget(url) ?: return false
+        return parsed.path != "/" ||
+            !parsed.query.isNullOrEmpty()
+    }
+
+    /**
+     * The catalog Unlock target: the exact failing
+     * catalog URL where safe, else the source's home.
+     * Safe = strict parse, and the failing host is the
+     * home host, its twin, or a sub/parent domain of
+     * it (an api. leg of the same site) — never an
+     * unrelated host a redirect or a token named.
+     * Plain http only on the home host itself.
+     */
+    fun catalogTarget(
+        failingUrl: String?,
+        homeUrl: String?
+    ): String? {
+        val home = parseTarget(homeUrl) ?: return null
+        val failing = parseTarget(failingUrl)
+            ?: return buildTarget(
+                home.scheme, home.host, home.path, home.query
+            )
+        val sameFamily = failing.host == home.host ||
+            failing.host.endsWith("." + home.host) ||
+            home.host.endsWith("." + failing.host)
+        if (!sameFamily) {
+            return buildTarget(
+                home.scheme, home.host, home.path, home.query
+            )
+        }
+        if (failing.scheme == "http" &&
+            failing.host != home.host
+        ) {
+            return buildTarget(
+                home.scheme, home.host, home.path, home.query
+            )
+        }
+        return buildTarget(
+            failing.scheme, failing.host,
+            failing.path, failing.query
+        )
+    }
+
+    /**
+     * Probe verdict for the exact failing URL loaded in
+     * the unlock WebView: the check is gone when the
+     * exact page itself loaded (same host/twin, same
+     * path — a bounce to the homepage is NOT the exact
+     * page), it is not a check page, and its main-frame
+     * HTTP status (null = no error status reported)
+     * is not a refusal. A 429 probe never passes:
+     * stop means stop. A plain 401/403/5xx error page
+     * is not a pass either, however clean its title.
+     */
+    fun exactTargetProbePassed(
+        targetUrl: String?,
+        currentUrl: String?,
+        challengePage: Boolean,
+        mainFrameHttpStatus: Int?
+    ): Boolean {
+        if (challengePage) return false
+        if (mainFrameHttpStatus != null &&
+            (mainFrameHttpStatus == 429 ||
+                mainFrameHttpStatus == 401 ||
+                mainFrameHttpStatus == 403 ||
+                mainFrameHttpStatus >= 500)
+        ) {
+            return false
+        }
+        val target = parseTarget(targetUrl) ?: return false
+        if (!isExactTargetUrl(targetUrl)) return false
+        val current = parseTarget(currentUrl) ?: return false
+        if (!isMarkerHostOrTwin(target.host, current.host)) {
+            return false
+        }
+        return current.path == target.path
+    }
+
+    /**
+     * The one true-pass rule, both roads: fresh
+     * clearance held stable on a non-check page (the
+     * UnlockGate road), OR the exact failing URL itself
+     * probing clean. A homepage that merely shows no
+     * check, with no fresh clearance, is never a pass.
+     */
+    fun truePass(
+        freshClearanceStable: Boolean,
+        exactTargetProbePassed: Boolean
+    ): Boolean =
+        freshClearanceStable || exactTargetProbePassed
 
     /** The one plain door label, host from the marker. */
     fun doorLabel(host: String): String =

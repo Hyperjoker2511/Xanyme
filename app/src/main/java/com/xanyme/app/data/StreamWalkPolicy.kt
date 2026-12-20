@@ -417,12 +417,18 @@ object StreamWalkPolicy {
         // server copy indexes included — stays, so
         // Mirror 1 and Mirror 2 are different generic
         // servers, never one collapsed group.
-        return hosterName.lowercase()
+        val tokens = hosterName.lowercase()
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotBlank() }
+        return tokens
             .filter { it !in quality }
             .filter { !Regex("""\d{3,4}p?""").matches(it) }
             .joinToString("-")
+            // Quality-only names ("1080p" vs "720p" at
+            // one URL) are still different generic rows:
+            // keep the raw name instead of collapsing
+            // every quality-only row into "unnamed".
+            .ifBlank { tokens.joinToString("-") }
             .ifBlank { "unnamed" }
     }
 

@@ -53,6 +53,16 @@ package com.xanyme.app.data
  *    that keeps rotating on a settled page still passes
  *    after [CONFIRMING_CAP_MS] of continuous confirming,
  *    so rotation can delay the pass, never deny it.
+ *  - Exact-target probe (patch 3): when the panel opened
+ *    the exact failing embed/catalog page (not a
+ *    homepage), that page itself loading clean — same
+ *    host/path, no check page, no refusal status, held
+ *    for the same stability window — is also a true
+ *    pass, for gates that set no known clearance cookie.
+ *    The caller judges the probe shape
+ *    (UnlockHostMarker.exactTargetProbePassed); a
+ *    homepage with no check and no clearance still
+ *    never passes.
  *  - No clearance ever appears (a gate with no known
  *    cookie, or a site that never challenges the WebView):
  *    the gate never auto-passes. After [TIMEOUT_MS] it
@@ -108,7 +118,8 @@ class UnlockGate(
         elapsedMs: Long,
         clearanceFingerprints: Map<String, Set<Int>>,
         challengePage: Boolean,
-        pageLoaded: Boolean
+        pageLoaded: Boolean,
+        exactTargetProbePassed: Boolean = false
     ): Phase {
         if (passed) return Phase.PASSED
         if (elapsedMs >= TIMEOUT_MS) timedOut = true
@@ -124,11 +135,18 @@ class UnlockGate(
         // current means only a fresh cf_clearance counts.
         val cfSeen = CF_CLEARANCE in staleFingerprints ||
             CF_CLEARANCE in clearanceFingerprints
-        val eligible = if (cfSeen) {
+        val clearanceEligible = if (cfSeen) {
             CF_CLEARANCE in freshFingerprints
         } else {
             freshFingerprints.isNotEmpty()
         }
+        // Exact-target probe: the failing page itself
+        // probing clean counts beside fresh clearance,
+        // through the same stability window — a check
+        // page reappearing resets it below exactly as a
+        // clearance rotation does.
+        val eligible = clearanceEligible ||
+            exactTargetProbePassed
         if (eligible && !challengePage && pageLoaded) {
             if (confirmingSinceMs == null) {
                 confirmingSinceMs = elapsedMs
