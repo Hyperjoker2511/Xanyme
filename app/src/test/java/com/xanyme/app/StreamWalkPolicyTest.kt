@@ -400,4 +400,240 @@ class StreamWalkPolicyTest {
         )
         assertEquals(null, o.migratedOrigin(null, o.BUILTIN, ""))
     }
+
+    @Test
+    fun walkGateHardSoftSameSideAutoTried() {
+        // P1-A: hard<->soft is one side, never a
+        // crossing; only sub<->dub is skipped.
+        val hardGate = StreamWalkPolicy.WalkGate("hard")
+        assertEquals(
+            StreamWalkPolicy.Decision.TRY,
+            hardGate.decide(key("Soft sub · Yameii"), "soft")
+        )
+        val softGate = StreamWalkPolicy.WalkGate("soft")
+        assertEquals(
+            StreamWalkPolicy.Decision.TRY,
+            softGate.decide(key("Hard sub · Bird"), "hard")
+        )
+        assertEquals(
+            StreamWalkPolicy.Decision.SKIP_OTHER_TYPE,
+            hardGate.decide(key("Dub · Yameii"), "dub")
+        )
+        val dubGate = StreamWalkPolicy.WalkGate("dub")
+        assertEquals(
+            StreamWalkPolicy.Decision.SKIP_OTHER_TYPE,
+            dubGate.decide(key("Hard sub · Bird"), "hard")
+        )
+    }
+
+    @Test
+    fun statedTypeOfHosterWinsMixedTitlesUnstated() {
+        val p = StreamWalkPolicy
+        // Hoster name stated: titles cannot override.
+        assertEquals(
+            "dub",
+            p.statedTypeOf(
+                "Dub · English · Yameii",
+                listOf("Soft sub 1080p")
+            )
+        )
+        assertEquals(
+            "soft",
+            p.statedTypeOf(
+                "Soft sub · Yameii", listOf("Dub 720p")
+            )
+        )
+        // Name unstated, titles both sides: mixed =
+        // unstated (may try), never dub-by-word-order.
+        assertEquals(
+            "",
+            p.statedTypeOf(
+                "Yameii",
+                listOf("Dub 1080p", "Soft sub 720p")
+            )
+        )
+        // Name unstated, titles one side: that side.
+        assertEquals(
+            "hard",
+            p.statedTypeOf(
+                "Bird", listOf("Hard sub 1080p", "720p")
+            )
+        )
+        assertEquals("", p.statedTypeOf("Yameii", listOf("1080p")))
+        // Failover gate sees hoster-name types.
+        assertTrue(
+            !p.failoverTypeAllowed(
+                "soft",
+                listOf(p.statedTypeOf("Dub · Yameii"))
+            )
+        )
+    }
+
+    @Test
+    fun budgetArithmeticSourceFitsEveryLeg() {
+        val p = StreamWalkPolicy
+        // Source extraction bound (AnimePahe 16.10).
+        val sourceMs = 9_500L
+        assertEquals(11_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
+        // First / later / drain legs, lazy (no
+        // reserve) and reserve shapes all fit 9.5s.
+        assertTrue(
+            p.extractionLegMs(p.FIRST_CANDIDATE_MS, false) >=
+                sourceMs
+        )
+        assertTrue(
+            p.extractionLegMs(p.FIRST_CANDIDATE_MS, true) >=
+                sourceMs
+        )
+        assertTrue(
+            p.extractionLegMs(p.LATER_CANDIDATE_MS, false) >=
+                sourceMs
+        )
+        assertTrue(
+            p.extractionLegMs(p.LATER_CANDIDATE_MS, true) >=
+                sourceMs
+        )
+        assertTrue(
+            p.extractionLegMs(p.REMAINING_HOSTER_MS, true) >=
+                sourceMs
+        )
+        // Walk nesting still fits.
+        assertTrue(
+            p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
+                p.LATER_CANDIDATE_MS < p.WALK_EXTENDED_MS
+        )
+        // Nested remaining: match leg then videos leg
+        // share ONE total, recomputed at leg start.
+        val total = 90_000L
+        val match = p.nestedLegMs(20_000L, total, 0L)
+        assertEquals(20_000L, match)
+        // Match actually took 20s: videos get 36s cap
+        // inside the 70s left, sum never past total.
+        val videos = p.nestedLegMs(36_000L, total, 20_000L)
+        assertEquals(36_000L, videos)
+        assertTrue(20_000L + videos <= total)
+        // Late in the total: leg shrinks to remaining.
+        assertEquals(
+            5_000L, p.nestedLegMs(36_000L, total, 85_000L)
+        )
+        assertEquals(
+            0L, p.nestedLegMs(36_000L, total, 95_000L)
+        )
+    }
+
+    @Test
+    fun mirrorAndServerQualityGrouping() {
+        val site = "https://site.example/ep"
+        assertEquals(
+            key("Mirror 1", site), key("Mirror 2", site)
+        )
+        assertEquals(
+            key("Mirror1", site), key("Mirror 2", site)
+        )
+        assertEquals(
+            key("Server 1 FHD", site),
+            key("Server 1 HD", site)
+        )
+        assertEquals(
+            key("Server 1 1080p", site),
+            key("Server 1 720p", site)
+        )
+        // Numbered servers stay distinct roads.
+        assertTrue(key("Server 1", site) != key("Server 2", site))
+    }
+
+    @Test
+    fun keyedEpochsGuardSideEffects() {
+        val epochs = StreamWalkPolicy.KeyedEpochs()
+        val first = epochs.begin("7|ep1")
+        assertTrue(epochs.accept("7|ep1", first))
+        // Newer resolve supersedes: old side-effects
+        // (pending store / health / breaker) rejected.
+        val second = epochs.begin("7|ep1")
+        assertTrue(!epochs.accept("7|ep1", first))
+        assertTrue(epochs.accept("7|ep1", second))
+        // Abandonment invalidates the live epoch.
+        epochs.invalidate("7|ep1")
+        assertTrue(!epochs.accept("7|ep1", second))
+        // Other keys untouched; unknown epoch rejected.
+        val other = epochs.begin("7|ep2")
+        assertTrue(epochs.accept("7|ep2", other))
+        assertTrue(!epochs.accept("7|ep2", 0L))
+        assertEquals(0L, epochs.current("9|none"))
+    }
+
+    @Test
+    fun abandonCapCountsInFlightAtomically() {
+        val cap = StreamWalkPolicy.AbandonCap()
+        assertTrue(cap.tryReserve())
+        assertTrue(cap.tryReserve())
+        cap.onAbandon()
+        cap.onAbandon()
+        // Two lingering abandoned: new work refused
+        // even though nothing is in flight.
+        assertTrue(!cap.tryReserve())
+        assertEquals(0 to 2, cap.counts())
+        // One lingering call finally completes: room.
+        cap.onComplete(wasAbandoned = true)
+        assertTrue(cap.tryReserve())
+        cap.onComplete(wasAbandoned = false)
+        // Total bound: in-flight + abandoned <= 4.
+        val cap2 = StreamWalkPolicy.AbandonCap()
+        repeat(4) { assertTrue(cap2.tryReserve()) }
+        assertTrue(!cap2.tryReserve())
+        cap2.onComplete(wasAbandoned = false)
+        assertTrue(cap2.tryReserve())
+    }
+
+    @Test
+    fun pendingQueueRestoreOnCancel() {
+        val q = StreamWalkPolicy.PendingQueue(
+            listOf("a", "b", "c")
+        )
+        val taken = q.pop()
+        assertEquals("a", taken)
+        // Cancel before outcome: restored, not lost,
+        // and taken first again next open.
+        q.restoreFront(taken!!)
+        assertEquals(listOf("a", "b", "c"), q.snapshot())
+        // Restore is idempotent (no duplicate rows).
+        q.restoreFront("a")
+        assertEquals(3, q.snapshot().size)
+        // Outcome obtained (extracted/dropped): the
+        // caller does not restore; queue stays shrunk.
+        assertEquals("a", q.pop())
+        assertEquals(listOf("b", "c"), q.snapshot())
+        assertTrue(q.remove("b"))
+        q.restoreFront("b")
+        assertEquals(listOf("b", "c"), q.snapshot())
+    }
+
+    @Test
+    fun breakerDedupeAndDecay() {
+        val p = StreamWalkPolicy
+        assertTrue(p.isDuplicateStrike(true, true, 5_000L))
+        assertTrue(p.isDuplicateStrike(true, true, 119_000L))
+        assertTrue(!p.isDuplicateStrike(true, true, 121_000L))
+        assertTrue(!p.isDuplicateStrike(false, true, 5_000L))
+        assertTrue(!p.isDuplicateStrike(true, false, 5_000L))
+        // Strikes decay after 24h, not before.
+        val now = 10_000_000_000L
+        assertEquals(
+            3, p.decayedStrikes(3, now - 3_600_000L, now)
+        )
+        assertEquals(
+            0,
+            p.decayedStrikes(
+                3, now - p.BREAKER_STRIKE_DECAY_MS - 1, now
+            )
+        )
+        // Persistence round-trip incl. last strike;
+        // old 4-field lines still decode.
+        val line = p.encodeBreaker(42L, "stream", 9_999L, 2, 8_888L)
+        val decoded = p.decodeBreaker(line, 1_000L)!!
+        assertEquals(8_888L, decoded[4])
+        val old = p.decodeBreaker("42|stream|9999|2", 1_000L)!!
+        assertEquals(9_999L, old[4])
+    }
 }

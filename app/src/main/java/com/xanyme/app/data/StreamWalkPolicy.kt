@@ -37,7 +37,10 @@ object StreamWalkPolicy {
     // the budget that contains it, and the sum of the
     // parts the viewer can wait through fits the walk.
     //   hoster list 8s + first candidate 12.5s
-    //   + one later candidate 8s = 28.5s < 32s walk
+    //   + one later candidate 11s = 31.5s < 32s walk
+    //   (1.22.46: later raised 8s -> 11s so a source
+    //   extraction bounded at 9.5s fits a later /
+    //   manual-pick leg, not only the first)
     //   < 35s bridge bound < 36s player attempt.
     // A source-side clearance (WebView security check)
     // the host cannot see inside gets a fast bail: the
@@ -51,7 +54,7 @@ object StreamWalkPolicy {
     // against a 15s host budget and look like a hang.
     const val HOSTER_LIST_MS = 8_000L
     const val FIRST_CANDIDATE_MS = 12_500L
-    const val LATER_CANDIDATE_MS = 8_000L
+    const val LATER_CANDIDATE_MS = 11_000L
     const val CLEARANCE_FAST_BAIL_MS = 9_000L
     const val RESOLVE_SHARE_MS = 5_000L
     const val WALK_EXTENDED_MS = 32_000L
@@ -60,12 +63,48 @@ object StreamWalkPolicy {
     const val BRIDGE_BACKGROUND_MS = 27_000L
     const val PLAYER_VIDEO_ATTEMPT_MS = 36_000L
     const val REMAINING_HOSTER_MS = 12_500L
-    // 1.22.45 nested budgets: post-processing (track
-    // recovery / strip / auto expansion) lives INSIDE
-    // the candidate budget — extraction leaves this
-    // reserve for it instead of stacking ~3.5s+3.5s+6s
-    // past the budget the walk promised.
-    const val POST_PROCESS_RESERVE_MS = 2_500L
+    // 1.22.45 nested budgets, 1.22.46 reserve shape:
+    // post-processing (track recovery / strip / auto
+    // expansion) lives INSIDE the candidate budget,
+    // but the reserve is left ONLY when post-
+    // processing will actually run (Quality-drain
+    // auto expansion, or carried videos already
+    // showing a missing/separate track leg). A lazy
+    // walk extraction (AnimePahe shape: one HLS, no
+    // separate legs stated) gets the whole candidate
+    // leg; post-processing then uses whatever
+    // remains under its shared deadline and skips
+    // when spent — playback never waits for it.
+    // Extraction legs vs a 9.5s source bound:
+    //   first 12.5 (lazy) / 11.0 (reserve) >= 9.5
+    //   later 11.0 (lazy) /  9.5 (reserve) >= 9.5
+    //   drain 12.5-1.5 = 11.0 >= 9.5 (cold manual
+    //   Dub pick fits; warm cache ~3s fits easily;
+    //   a drain-total-truncated budget fails plain
+    //   and bounded inside the source deadline)
+    const val POST_PROCESS_RESERVE_MS = 1_500L
+
+    /** Extraction leg inside a candidate budget:
+     *  the reserve is subtracted only when post-
+     *  processing will run (see above). */
+    fun extractionLegMs(
+        candidateBudgetMs: Long,
+        postProcessWillRun: Boolean
+    ): Long = (candidateBudgetMs -
+        if (postProcessWillRun) {
+            POST_PROCESS_RESERVE_MS
+        } else {
+            0L
+        }).coerceAtLeast(1_000L)
+
+    /** Nested remaining (1.22.46): a sequential leg
+     *  gets the cap or what the TOTAL deadline still
+     *  holds AT ITS START — never the remaining
+     *  computed before an earlier leg ran. */
+    fun nestedLegMs(
+        capMs: Long, totalMs: Long, elapsedMs: Long
+    ): Long = minOf(capMs, totalMs - elapsedMs)
+        .coerceAtLeast(0L)
     // Quality drain total bound (was 12.5s x pending,
     // unbounded, running on after the panel closed).
     const val DRAIN_TOTAL_MS = 30_000L
@@ -91,6 +130,28 @@ object StreamWalkPolicy {
                 .containsMatchIn(lower) -> "soft"
             else -> ""
         }
+    }
+
+    /** Stated type of one hoster (1.22.46): the
+     *  hoster NAME's stated type wins; carried video
+     *  titles only speak when the name states none,
+     *  and titles stating BOTH sides read unstated
+     *  (mixed) instead of whichever word a joined
+     *  string happened to match first — the old
+     *  hoster+all-titles join read a mixed Dub/Soft
+     *  hoster as Dub (dub checked before soft) and
+     *  the walk then skipped its Soft sibling. */
+    fun statedTypeOf(
+        hosterName: String,
+        videoTitles: List<String> = emptyList()
+    ): String {
+        val fromName = statedType(hosterName)
+        if (fromName.isNotBlank()) return fromName
+        val types = videoTitles.map { statedType(it) }
+            .filter { it.isNotBlank() }
+        if (types.isEmpty()) return ""
+        val sides = types.map { sideOf(it) }.toSet()
+        return if (sides.size > 1) "" else types.first()
     }
 
     private val FAMILY_DROP = setOf(
@@ -173,13 +234,48 @@ object StreamWalkPolicy {
             // name — distinct names may try (one extra
             // bounded attempt), identical names group.
             root.isNotBlank() ->
-                "$root|generic:" + hosterName.lowercase()
-                    .split(Regex("[^a-z0-9]+"))
-                    .filter { it.isNotBlank() }
-                    .joinToString("-")
+                "$root|generic:" + genericKey(hosterName)
             family.isNotBlank() -> "src$sourceId|$family"
             else -> "src$sourceId|${hosterName.lowercase().trim()}"
         }
+    }
+
+    /** Generic-name key (1.22.46): quality words are
+     *  not a different server ("Server 1 FHD" ==
+     *  "Server 1 HD"), and mirror/backup copy indexes
+     *  are one road ("Mirror 1" == "Mirror 2" ==
+     *  "Mirror1"). Server 1 vs Server 2 stay distinct
+     *  — numbered servers may be different roads. */
+    fun genericKey(hosterName: String): String {
+        val quality = setOf(
+            "fhd", "hd", "sd", "uhd", "4k", "2k"
+        )
+        var tokens = hosterName.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
+            .filter { it !in quality }
+            .filter { !Regex("""\d{3,4}p?""").matches(it) }
+        // "mirror1" one-token copy index.
+        tokens = tokens.map { token ->
+            val base = token.trimEnd { it.isDigit() }
+            if (base in setOf("mirror", "backup", "alt") &&
+                base != token
+            ) base else token
+        }
+        // "mirror 1" / "backup 2": drop the copy index
+        // after a mirror-class word only.
+        val out = mutableListOf<String>()
+        for ((i, token) in tokens.withIndex()) {
+            val prev = tokens.getOrNull(i - 1)
+            if (token.all { it.isDigit() } &&
+                prev in setOf("mirror", "backup", "alt")
+            ) {
+                continue
+            }
+            out += token
+        }
+        return out.joinToString("-")
+            .ifBlank { hosterName.lowercase().trim() }
     }
 
     /** Registrable-ish host root: cdn./embed./www.
@@ -302,11 +398,14 @@ object StreamWalkPolicy {
     /**
      * One walk's gate. [primaryType] is the stated type
      * of the first ordered hoster (the viewer's preferred
-     * side after ordering); hosters stating a DIFFERENT
-     * type are never auto-tried — the walk does not cross
-     * Sub/Dub silently. They stay pending, selectable in
-     * Quality. Unstated hosters always may try (the
-     * source stated no type to cross).
+     * side after ordering); hosters stating the OTHER
+     * SIDE are never auto-tried — the walk does not cross
+     * Sub/Dub silently. Hard<->Soft is the SAME side
+     * (1.22.46: exact-type compare blocked a Soft
+     * sibling behind a failed Hard primary, against
+     * the [sideOf] contract). They stay pending,
+     * selectable in Quality. Unstated hosters always
+     * may try (the source stated no type to cross).
      */
     class WalkGate(primaryType: String) {
         val primaryType: String = primaryType
@@ -315,9 +414,10 @@ object StreamWalkPolicy {
         fun decide(domainKey: String, statedType: String): Decision =
             when {
                 domainKey in failedDomains -> Decision.SKIP_DOMAIN
-                primaryType.isNotBlank() &&
-                    statedType.isNotBlank() &&
-                    statedType != primaryType ->
+                sideOf(primaryType).isNotBlank() &&
+                    sideOf(statedType).isNotBlank() &&
+                    sideOf(statedType) !=
+                    sideOf(primaryType) ->
                     Decision.SKIP_OTHER_TYPE
                 else -> Decision.TRY
             }
@@ -439,23 +539,158 @@ object StreamWalkPolicy {
     }
 
     /** Breaker persistence shape (pure): one line per
-     *  source+road, "id|road|untilMs|strikes". Expired
-     *  lines decode to nothing. */
+     *  source+road, "id|road|untilMs|strikes|lastMs".
+     *  The 4-field 1.22.45 shape still decodes
+     *  (lastMs = until). Expired lines with no
+     *  strikes decode to nothing; strikes decay
+     *  (below) instead of living forever. */
     fun encodeBreaker(
         sourceId: Long, road: String,
-        untilMs: Long, strikes: Int
-    ): String = "$sourceId|$road|$untilMs|$strikes"
+        untilMs: Long, strikes: Int,
+        lastStrikeAtMs: Long = 0L
+    ): String =
+        "$sourceId|$road|$untilMs|$strikes|$lastStrikeAtMs"
 
     fun decodeBreaker(
         line: String, nowMs: Long
     ): List<Any>? {
         val parts = line.split('|')
-        if (parts.size != 4) return null
+        if (parts.size !in 4..5) return null
         val id = parts[0].toLongOrNull() ?: return null
         val until = parts[2].toLongOrNull() ?: return null
         val strikes = parts[3].toIntOrNull() ?: return null
+        val lastMs = if (parts.size == 5) {
+            parts[4].toLongOrNull() ?: return null
+        } else {
+            until
+        }
         if (until <= nowMs && strikes <= 0) return null
-        return listOf(id, parts[1], until, strikes)
+        return listOf(id, parts[1], until, strikes, lastMs)
+    }
+
+    /** Strike decay (1.22.46): a strike older than
+     *  24h no longer escalates the next cooldown —
+     *  yesterday's 429s are not today's hammering.
+     *  Success still clears at once. */
+    const val BREAKER_STRIKE_DECAY_MS = 24 * 60 * 60_000L
+
+    fun decayedStrikes(
+        strikes: Int, lastStrikeAtMs: Long, nowMs: Long
+    ): Int = if (
+        lastStrikeAtMs > 0L &&
+        nowMs - lastStrikeAtMs > BREAKER_STRIKE_DECAY_MS
+    ) {
+        0
+    } else {
+        strikes
+    }
+
+    /** Single-strike dedupe (1.22.46): the SAME
+     *  throwable object on the same road inside the
+     *  window is one real 429 seen twice (walk note
+     *  + gate classify), never two strikes and never
+     *  a cooldown extension. Identity is object
+     *  identity, not a hash code two different
+     *  failures could share. */
+    const val BREAKER_DEDUPE_WINDOW_MS = 120_000L
+
+    fun isDuplicateStrike(
+        sameThrowable: Boolean, sameRoad: Boolean,
+        elapsedMs: Long
+    ): Boolean = sameThrowable && sameRoad &&
+        elapsedMs in 0 until BREAKER_DEDUPE_WINDOW_MS
+
+    /** Keyed resolve epochs (1.22.46): every resolve
+     *  for a source+episode begins a new epoch;
+     *  abandonment invalidates it. Side-effects
+     *  (pending store, stream health, breaker
+     *  strike/clear, parked answers) apply ONLY
+     *  while their epoch is still live, so an
+     *  abandoned blocking child finishing late can
+     *  never overwrite a newer resolve or clear /
+     *  strike the breaker after the fact. */
+    class KeyedEpochs {
+        private val epochs =
+            java.util.concurrent.ConcurrentHashMap<
+                String,
+                java.util.concurrent.atomic.AtomicLong>()
+        private fun slot(key: String) =
+            epochs.computeIfAbsent(key) {
+                java.util.concurrent.atomic.AtomicLong(0L)
+            }
+        fun begin(key: String): Long =
+            slot(key).incrementAndGet()
+        fun invalidate(key: String) {
+            slot(key).incrementAndGet()
+        }
+        fun current(key: String): Long =
+            epochs[key]?.get() ?: 0L
+        fun accept(key: String, epoch: Long): Boolean =
+            epoch != 0L && epoch == current(key)
+    }
+
+    /** Abandoned-call cap (1.22.46): admission is
+     *  one atomic decision counting in-flight AND
+     *  abandoned-lingering calls together — the old
+     *  check-then-abandon count let concurrent starts
+     *  all pass and all linger past the cap. At most
+     *  [maxAbandoned] lingering abandoned calls are
+     *  tolerated before new work is plainly refused,
+     *  and in-flight + abandoned never exceeds
+     *  [maxTotal]. */
+    class AbandonCap(
+        private val maxAbandoned: Int = 2,
+        private val maxTotal: Int = 4
+    ) {
+        private var inFlight = 0
+        private var abandoned = 0
+        @Synchronized
+        fun tryReserve(): Boolean {
+            if (abandoned >= maxAbandoned) return false
+            if (inFlight + abandoned >= maxTotal) {
+                return false
+            }
+            inFlight++
+            return true
+        }
+        @Synchronized
+        fun onAbandon() {
+            if (inFlight > 0) inFlight--
+            abandoned++
+        }
+        @Synchronized
+        fun onComplete(wasAbandoned: Boolean) {
+            if (wasAbandoned) {
+                if (abandoned > 0) abandoned--
+            } else if (inFlight > 0) {
+                inFlight--
+            }
+        }
+        @Synchronized
+        fun counts(): Pair<Int, Int> = inFlight to abandoned
+    }
+
+    /** Pending-server queue (1.22.46): a server taken
+     *  for extraction that never got extracted
+     *  (drain cancelled / breaker threw before the
+     *  outcome) is RESTORED, never lost; a server
+     *  with an outcome (extracted or dropped for
+     *  cause) is consumed and never restored. */
+    class PendingQueue<T>(items: List<T>) {
+        private val queue = items.toMutableList()
+        @Synchronized
+        fun pop(): T? =
+            if (queue.isEmpty()) null else queue.removeAt(0)
+        @Synchronized
+        fun remove(item: T): Boolean = queue.remove(item)
+        @Synchronized
+        fun restoreFront(item: T) {
+            if (item !in queue) queue.add(0, item)
+        }
+        @Synchronized
+        fun snapshot(): List<T> = queue.toList()
+        @Synchronized
+        fun isEmpty(): Boolean = queue.isEmpty()
     }
 
     /** Honest rate-limit words: our wait is named as
