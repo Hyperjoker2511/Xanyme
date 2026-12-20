@@ -198,7 +198,19 @@ class SeanimeSession(
         check(!closed && quickJs != null) {
             "Seanime session closed"
         }
-        seanimeRunGate.acquire()
+        // Bounded acquire (reviewer fix): a wedged
+        // isolate holding both permits must not queue
+        // every later provider call forever.
+        if (!seanimeRunGate.tryAcquire(
+                30, TimeUnit.SECONDS
+            )
+        ) {
+            throw SeanimeProviderException(
+                manifest.name + " is busy — another " +
+                    "provider call is stuck; try again " +
+                    "in a moment"
+            )
+        }
         try {
             val arg = argJson ?: "undefined"
             val script =
@@ -273,6 +285,15 @@ class SeanimeSession(
 
     fun recentLogs(): List<String> = synchronized(logs) {
         logs.toList()
+    }
+
+    /** Stall eviction: mark dead without closing the
+     *  native isolate from another thread while a
+     *  call may still be evaluating in it. The source
+     *  replaces this session; the abandoned call is
+     *  bounded by the run gate + fetch/sleep caps. */
+    fun abandon() {
+        closed = true
     }
 
     @Synchronized
@@ -504,12 +525,19 @@ class SeanimeSession(
                         "address ($host)"
                 )
             }
-            // Row 333: source-scoped domain rewrite for
-            // Seanime fetch (declared host + confirmed
-            // mappings only; signed/third-party untouched).
-            val effectiveUrl = SourceDomain
-                .rewriteForSource(sourceId, url)
-            val builder = Request.Builder().url(effectiveUrl)
+            // Row 333 reviewer-fixed: fetch rides the
+            // SOURCE-SCOPED client — this source's
+            // profile only (no global same-host
+            // collision), signed URLs untouched,
+            // Referer/Origin follow, Cookie/Auth/Host
+            // stripped cross-domain, exact challenged
+            // URL recorded and post-Unlock force-network
+            // consumed, final hop audited. Manual
+            // pre-rewrite here double-rewrote and the
+            // shared sourceClient's global road could
+            // send this provider to another source's
+            // domain.
+            val builder = Request.Builder().url(url)
             val headers = runCatching {
                 req.getAsJsonObject("headers")
             }.getOrNull()
@@ -531,22 +559,7 @@ class SeanimeSession(
                     if (key.equals("content-type", true)) {
                         contentType = v
                     }
-                    if (key.equals("authorization", true) &&
-                        effectiveUrl != url
-                    ) {
-                        continue
-                    }
-                    val hv = if (
-                        key.equals("referer", true) ||
-                        key.equals("origin", true)
-                    ) {
-                        SourceDomain.rewriteHeaderForSource(
-                            sourceId, key, v
-                        )
-                    } else {
-                        v
-                    }
-                    runCatching { builder.header(key, hv) }
+                    runCatching { builder.header(key, v) }
                 }
             }
             val needsBody = method in setOf(
@@ -562,11 +575,8 @@ class SeanimeSession(
                     null
                 }
             )
-            SourceDomain.recordAuditHost(
-                sourceId,
-                SourceDomain.hostOf(effectiveUrl)
-            )
-            val client = NetworkHelper.get().sourceClient
+            val client = NetworkHelper.get()
+                .scopedSourceClient(sourceId)
                 .newBuilder()
                 .callTimeout(30, TimeUnit.SECONDS)
                 .addNetworkInterceptor { chain ->

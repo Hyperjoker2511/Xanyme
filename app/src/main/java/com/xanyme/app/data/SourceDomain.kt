@@ -228,11 +228,22 @@ object SourceDomain {
     }
 
     /** Rebuild the host->mirror registry from storage.
-     *  Called at startup and after every save/reset. */
+     *  Called at startup and after every save/reset.
+     *  Global (unscoped) road rules, reviewer fix:
+     *  only a MAIN/CLONE replacement rewrites here —
+     *  a mirror is a fallback, never a silent global
+     *  replacement; and when two sources declare the
+     *  SAME host with different mains, the global road
+     *  rewrites NEITHER (a request on this road carries
+     *  no source identity, so guessing would send one
+     *  source's traffic to another's domain). Their
+     *  scoped clients still rewrite per source. Legacy
+     *  mirror_/original_ keys count only for a source
+     *  with no profile, under the same collision rule. */
     fun reload(context: Context) {
         appContext = context.applicationContext
         val all = prefs(context).all
-        // Row 333 profiles into memory for scoped roads.
+        profiles.clear()
         for ((key, value) in all) {
             if (!key.startsWith("profile_")) continue
             val id = key.removePrefix("profile_")
@@ -241,21 +252,40 @@ object SourceDomain {
                 profiles[id] = it
             }
         }
-        val next = HashMap<String, Pair<String, String>>()
+        // host -> set of (original, main) claims
+        val claims =
+            HashMap<String, MutableSet<Pair<String, String>>>()
+        fun claim(original: String?, main: String?) {
+            val host = hostOf(original) ?: return
+            val m = normalizeMirror(main) ?: return
+            if (original.isNullOrBlank()) return
+            claims.getOrPut(host.removePrefix("www.")) {
+                mutableSetOf()
+            }.add(original to m)
+        }
+        for ((_, profile) in profiles) {
+            claim(profile.declaredBase, profile.mainBase)
+        }
         for ((key, value) in all) {
             if (!key.startsWith("mirror_")) continue
             val id = key.removePrefix("mirror_")
-            val mirror = (value as? String)
-                ?.let { normalizeMirror(it) } ?: continue
-            val original = all["original_$id"] as? String
-                ?: continue
-            val host = hostOf(original) ?: continue
-            val entry = original to mirror
-            next[host] = entry
-            next[host.removePrefix("www.")] = entry
-            if (!host.startsWith("www.")) {
-                next["www.$host"] = entry
+                .toLongOrNull() ?: continue
+            if (id in profiles) continue
+            claim(
+                all["original_$id"] as? String,
+                value as? String
+            )
+        }
+        val next = HashMap<String, Pair<String, String>>()
+        for ((host, entries) in claims) {
+            // Ambiguous same-host claims: no global
+            // rewrite for that host at all.
+            if (entries.map { it.second }.distinct().size != 1) {
+                continue
             }
+            val entry = entries.first()
+            next[host] = entry
+            next["www.$host"] = entry
         }
         rewrites.clear()
         rewrites.putAll(next)
@@ -264,6 +294,9 @@ object SourceDomain {
     /** Interceptor road: rewrite one request URL when its
      *  host has a saved mirror. No mirror = untouched. */
     fun rewriteRequestUrl(url: String): String {
+        // Signed/token URLs are never rewritten on ANY
+        // road, /api/ included (reviewer fix).
+        if (looksSigned(url)) return url
         if (rewrites.isEmpty()) return url
         val host = hostOf(url) ?: return url
         val (original, mirror) = rewrites[host] ?: return url
@@ -299,31 +332,68 @@ object SourceDomain {
         val nativeBefore: String? = null,
         val previousEncoded: String? = null
     ) {
+        /** Main/clone replaces; a mirror alone is a
+         *  FALLBACK (declared tried first, mirror on
+         *  failure — see rewriteCandidatesForSource),
+         *  never a silent replacement. */
         val effectiveBase: String?
-            get() = mainBase ?: mirrors.firstOrNull()
-                ?: declaredBase
+            get() = mainBase ?: declaredBase
+                ?: mirrors.firstOrNull()
     }
 
     // Pure encode/decode (no org.json: JVM-testable).
-    // Fields separated by \u0001, lists by \u0002,
-    // mappings by \u0003 key=value. URLs/hosts never
-    // contain those controls (normalizeMirror refuses
-    // whitespace; hosts are validated).
-    fun encodeProfile(p: Profile): String = listOf(
-        p.declaredBase.orEmpty(), p.mainBase.orEmpty(),
-        p.mirrors.joinToString("\u0002"),
-        p.removedHosts.joinToString("\u0002"),
-        p.hostMappings.entries.joinToString("\u0003") {
-            "${it.key}=${it.value}"
-        },
-        p.mode.name, p.nativeKey.orEmpty(),
-        p.nativeBefore.orEmpty(),
-        p.previousEncoded.orEmpty()
-    ).joinToString("\u0001")
+    // V2 length-prefixed fields ("P2" + "<len>:<value>"
+    // per field): previousEncoded is itself an encoded
+    // profile, so any separator-joined form corrupts
+    // the clone snapshot nested inside it (reviewer
+    // P0 — Restore fell through to clearProfile and
+    // destroyed the prior setup). Length prefixes make
+    // nesting exact at any depth. Legacy separator
+    // form still decodes (its snapshot was already
+    // lost when written; nothing more is lost).
+    fun encodeProfile(p: Profile): String {
+        val fields = listOf(
+            p.declaredBase.orEmpty(), p.mainBase.orEmpty(),
+            p.mirrors.joinToString("\u0002"),
+            p.removedHosts.joinToString("\u0002"),
+            p.hostMappings.entries.joinToString("\u0003") {
+                "${it.key}=${it.value}"
+            },
+            p.mode.name, p.nativeKey.orEmpty(),
+            p.nativeBefore.orEmpty(),
+            p.previousEncoded.orEmpty()
+        )
+        return buildString {
+            append("P2")
+            for (f in fields) {
+                append(f.length).append(':').append(f)
+            }
+        }
+    }
+
+    private fun decodeFields(raw: String): List<String>? {
+        if (!raw.startsWith("P2")) {
+            return raw.split("\u0001")
+        }
+        val out = mutableListOf<String>()
+        var i = 2
+        while (i < raw.length) {
+            val colon = raw.indexOf(':', i)
+            if (colon < 0) return null
+            val len = raw.substring(i, colon)
+                .toIntOrNull() ?: return null
+            if (len < 0 || colon + 1 + len > raw.length) {
+                return null
+            }
+            out += raw.substring(colon + 1, colon + 1 + len)
+            i = colon + 1 + len
+        }
+        return out
+    }
 
     fun decodeProfile(raw: String?): Profile? {
         if (raw.isNullOrBlank()) return null
-        val f = raw.split("\u0001")
+        val f = decodeFields(raw) ?: return null
         if (f.size < 6) return null
         fun listAt(i: Int) = f.getOrNull(i).orEmpty()
             .split("\u0002").filter { it.isNotBlank() }
@@ -342,9 +412,15 @@ object SourceDomain {
                 .distinct().take(5),
             removedHosts = listAt(3)
                 .map { it.lowercase() }.toSet(),
-            hostMappings = mappings.filterKeys {
-                isValidHost(it.lowercase())
-            }.mapValues { it.value.lowercase() },
+            hostMappings = mappings.filter {
+                isValidHost(it.key.lowercase()) &&
+                    isValidHost(it.value.lowercase()) &&
+                    !UnlockHostMarker
+                        .isPrivateOrLoopbackHost(
+                            it.value.lowercase()
+                        )
+            }.mapKeys { it.key.lowercase() }
+                .mapValues { it.value.lowercase() },
             mode = runCatching {
                 Mode.valueOf(f[5])
             }.getOrDefault(Mode.DEFAULT),
@@ -395,9 +471,11 @@ object SourceDomain {
         editor.putString(
             "profile_$sourceId", encodeProfile(profile)
         )
-        // Legacy keys kept in step for older roads.
+        // Legacy keys kept in step for older roads:
+        // MAIN only — writing a fallback mirror here
+        // made the global road silently replace the
+        // declared domain (reviewer fix).
         val effective = profile.mainBase
-            ?: profile.mirrors.firstOrNull()
         if (effective == null) {
             editor.remove("mirror_$sourceId")
         } else {
@@ -424,26 +502,76 @@ object SourceDomain {
         reload(context)
     }
 
-    /** Effective base everywhere host-controlled. */
+    /** Effective base everywhere host-controlled.
+     *  Main/clone wins; mirror alone does NOT replace
+     *  the declared/learned base (fallback semantics). */
     fun effectiveBase(
         sourceId: Long, declaredBase: String?
     ): String? {
-        val p = testProfiles[sourceId]
+        val p = activeTestProfile(sourceId)
             ?: profiles[sourceId]
             ?: appContext?.let {
                 runCatching { profileFor(it, sourceId) }
                     .getOrNull()
             }
-        return p?.mainBase ?: p?.mirrors?.firstOrNull()
-            ?: declaredBase ?: p?.declaredBase
+        return p?.mainBase
+            ?: declaredBase?.takeIf { it.isNotBlank() }
+            ?: p?.declaredBase?.takeIf { it.isNotBlank() }
+            ?: p?.mirrors?.firstOrNull()
     }
+
+    // Test profile: bounded to the audit window with a
+    // hard expiry, so a crashed/abandoned Test can
+    // never keep rewriting this source. Honest limit:
+    // during the bounded Test itself, a concurrent
+    // resolve for the SAME source rides the typed
+    // domain too — requests carry no test identity an
+    // interceptor could separate by.
+    private val testExpiry =
+        ConcurrentHashMap<Long, Long>()
 
     fun setTestProfile(sourceId: Long, profile: Profile?) {
         if (profile == null) {
             testProfiles.remove(sourceId)
+            testExpiry.remove(sourceId)
         } else {
             testProfiles[sourceId] = profile
+            testExpiry[sourceId] =
+                System.currentTimeMillis() + 180_000L
         }
+    }
+
+    fun activeTestProfile(sourceId: Long): Profile? {
+        val p = testProfiles[sourceId] ?: return null
+        val expiry = testExpiry[sourceId] ?: 0L
+        if (System.currentTimeMillis() > expiry ||
+            !audit.containsKey(sourceId)
+        ) {
+            testProfiles.remove(sourceId)
+            testExpiry.remove(sourceId)
+            return null
+        }
+        return p
+    }
+
+    /** A source that learns its real base late
+     *  (Seanime learnedBaseUrl) fills a blank saved
+     *  declaredBase, so a profile saved while blank
+     *  starts rewriting instead of staying inert. */
+    fun updateDeclaredBaseIfBlank(
+        context: Context, sourceId: Long, base: String
+    ) {
+        if (base.isBlank()) return
+        val p = profileFor(context, sourceId)
+        if (!p.declaredBase.isNullOrBlank()) return
+        if (p.mainBase == null && p.mirrors.isEmpty() &&
+            p.hostMappings.isEmpty()
+        ) {
+            return
+        }
+        saveProfile(
+            context, sourceId, p.copy(declaredBase = base)
+        )
     }
 
     // Host audit for staged Test: hosts actually called,
@@ -495,50 +623,190 @@ object SourceDomain {
     }
 
     /** Signed/token URLs are never rewritten (CDN/video/
-     *  subtitle/image roads keep their exact address). */
+     *  subtitle/image roads keep their exact address),
+     *  on any road, /api/ included. Query-key shapes
+     *  plus path-token shapes (segment named token/sig/
+     *  exp/h/md5, a 32-hex md5 segment, a long opaque
+     *  segment beside a media extension). Pure. */
     fun looksSigned(url: String): Boolean {
-        val q = url.substringAfter('?', "")
-            .substringBefore('#').lowercase()
-        if (q.isBlank()) return false
-        return listOf(
-            "sig=", "signature=", "token=", "expires=",
-            "auth=", "x-amz-signature", "policy="
-        ).any { it in q }
+        val noFragment = url.substringBefore('#')
+        val q = noFragment.substringAfter('?', "")
+            .lowercase()
+        if (q.isNotBlank()) {
+            val keys = q.split('&').map {
+                it.substringBefore('=').trim()
+            }.toSet()
+            val signedKeys = setOf(
+                "sig", "signature", "token", "expires",
+                "exp", "auth", "policy", "x-amz-signature",
+                "x-amz-credential", "x-amz-expires",
+                "x-goog-signature", "x-goog-credential",
+                "md5", "hash", "h", "ttl", "validto",
+                "access_token", "api_key", "apikey",
+                "key-pair-id", "st", "e", "expiresat"
+            )
+            if (keys.any { it in signedKeys }) return true
+            if (q.contains("x-amz-") ||
+                q.contains("x-goog-")
+            ) {
+                return true
+            }
+        }
+        val path = noFragment.substringBefore('?')
+            .substringAfter("://", noFragment)
+            .substringAfter('/', "")
+            .lowercase()
+        if (path.isBlank()) return false
+        val segments = path.split('/').filter {
+            it.isNotBlank()
+        }
+        for ((i, seg) in segments.withIndex()) {
+            if (seg in setOf(
+                    "token", "sig", "signature", "exp",
+                    "expires", "md5", "auth"
+                ) && i < segments.lastIndex
+            ) {
+                return true
+            }
+            // md5-shaped path segment.
+            if (seg.matches(Regex("[0-9a-f]{32}"))) {
+                return true
+            }
+            // name=<opaque> path token (h=…, exp=…).
+            val eq = seg.indexOf('=')
+            if (eq > 0 && seg.substring(0, eq) in setOf(
+                    "h", "exp", "md5", "token", "sig",
+                    "hash", "st", "e"
+                )
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
-    /** Source-scoped rewrite: only THIS source's profile
-     *  moves its declared host + user-confirmed host
-     *  mappings. Same-host sources cannot collide here. */
-    fun rewriteForSource(sourceId: Long, url: String): String {
-        val p = testProfiles[sourceId]
-            ?: profiles[sourceId] ?: return url
-        val main = p.mainBase
-            ?: p.mirrors.firstOrNull() ?: return url
-        val host = hostOf(url) ?: return url
-        // Confirmed API/other host mapping first.
+    /** Challenged-URL recording decision, shared by
+     *  every client road (scoped, cloudflare, shared,
+     *  Seanime fetch): GET only, proven cf-mitigated
+     *  challenge only, never 429. Pure. */
+    fun shouldRecordChallenged(
+        method: String, code: Int, cfMitigated: String?
+    ): Boolean =
+        method == "GET" && code != 429 &&
+            cfMitigated?.contains(
+                "challenge", ignoreCase = true
+            ) == true
+
+    /** Redirect-to-old judgement (reviewer P0): the
+     *  FINAL hop host decides, not an intermediate.
+     *  True when the final host is the old declared
+     *  host (www twin included) or a removed host,
+     *  and it is not the typed new host itself. Pure. */
+    fun isRedirectToOld(
+        finalHost: String?,
+        oldHost: String?,
+        removedHosts: Set<String>,
+        newHost: String?
+    ): Boolean {
+        val fin = finalHost?.lowercase()
+            ?.removePrefix("www.") ?: return false
+        val new = newHost?.lowercase()
+            ?.removePrefix("www.")
+        if (fin == new) return false
+        val old = oldHost?.lowercase()
+            ?.removePrefix("www.")
+        if (old != null && fin == old) return true
+        return removedHosts.any {
+            it.lowercase().removePrefix("www.") == fin
+        }
+    }
+
+    /** Is [host] a removed old host for this source
+     *  with no rewrite covering it? Then the scoped
+     *  road blocks it plainly instead of silently
+     *  calling the removed domain. */
+    fun isBlockedRemovedHost(
+        sourceId: Long, host: String
+    ): Boolean {
+        val p = activeTestProfile(sourceId)
+            ?: profiles[sourceId] ?: return false
+        val h = host.lowercase().removePrefix("www.")
+        if (h !in p.removedHosts.map {
+                it.lowercase().removePrefix("www.")
+            }
+        ) {
+            return false
+        }
+        // Covered when a main/clone rewrites the
+        // declared host, or a confirmed mapping moves
+        // this exact host.
+        if (h in p.hostMappings.keys.map {
+                it.lowercase().removePrefix("www.")
+            }
+        ) {
+            return false
+        }
+        val declaredHost = hostOf(p.declaredBase)
+            ?.removePrefix("www.")
+        return !(p.mainBase != null && h == declaredHost)
+    }
+
+    /** Ordered candidate URLs for one scoped request:
+     *  main/clone first then mirrors as fallbacks; a
+     *  mirror alone keeps the declared URL first and
+     *  mirrors as fallbacks on network failure. Signed
+     *  URLs and unmapped third-party hosts: themselves
+     *  only. Confirmed host mappings: mapped only. */
+    fun rewriteCandidatesForSource(
+        sourceId: Long, url: String
+    ): List<String> {
+        val p = activeTestProfile(sourceId)
+            ?: profiles[sourceId] ?: return listOf(url)
+        if (looksSigned(url)) return listOf(url)
+        val host = hostOf(url) ?: return listOf(url)
         val mapped = p.hostMappings[host]
             ?: p.hostMappings[host.removePrefix("www.")]
         if (mapped != null) {
-            if (looksSigned(url)) return url
-            return rewriteUrl(
-                url, "https://$host", "https://$mapped"
+            return listOf(
+                rewriteUrl(
+                    url, "https://$host", "https://$mapped"
+                )
             )
         }
-        val declared = p.declaredBase ?: return url
-        val declaredHost = hostOf(declared) ?: return url
+        val declared = p.declaredBase ?: return listOf(url)
+        val declaredHost = hostOf(declared)
+            ?: return listOf(url)
         if (!sameSiteHost(host, declaredHost) &&
             host !in p.removedHosts &&
             host.removePrefix("www.") !in p.removedHosts
         ) {
-            return url
+            return listOf(url)
         }
-        if (looksSigned(url) &&
-            !url.contains("/api/", ignoreCase = true)
-        ) {
-            return url
+        val out = mutableListOf<String>()
+        if (p.mainBase != null) {
+            out += rewriteUrl(url, declared, p.mainBase)
+            for (mirror in p.mirrors) {
+                out += rewriteUrl(url, declared, mirror)
+            }
+        } else if (p.mirrors.isNotEmpty()) {
+            // Mirror semantics: declared first, mirror
+            // only when the declared road fails.
+            out += url
+            for (mirror in p.mirrors) {
+                out += rewriteUrl(url, declared, mirror)
+            }
+        } else {
+            out += url
         }
-        return rewriteUrl(url, declared, main)
+        return out.distinct()
     }
+
+    /** Source-scoped rewrite (first candidate): only
+     *  THIS source's profile moves its declared host +
+     *  user-confirmed host mappings. Same-host sources
+     *  cannot collide here. */
+    fun rewriteForSource(sourceId: Long, url: String): String =
+        rewriteCandidatesForSource(sourceId, url).first()
 
     /** Referer/Origin follow the same source profile;
      *  Origin becomes scheme://host with no path. */
@@ -599,7 +867,8 @@ object SourceDomain {
         serversError: String?,
         rateLimited: Boolean,
         redirectToOld: Boolean,
-        stillCallsOldApi: Boolean
+        stillCallsOldApi: Boolean,
+        catalogCloudflare: Boolean = false
     ): String = when {
         rateLimited ->
             "Rate limited (429) — wait and try later. " +
@@ -608,6 +877,10 @@ object SourceDomain {
             "New site sends back to the old domain."
         !siteAnswered ->
             "New site did not answer. Check the address."
+        !catalogOk && catalogCloudflare ->
+            "Catalog is blocked by the new site's " +
+                "browser check (403) — Unlock new " +
+                "site, pass its check, then Test again."
         !catalogOk && stillCallsOldApi ->
             "Site answers, but this source still calls " +
                 "its old API — a domain change alone " +

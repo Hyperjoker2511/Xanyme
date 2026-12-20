@@ -330,6 +330,36 @@ class NetworkHelper(context: Context) {
         return best?.first
     }
 
+    /** Record the exact challenged URL (all roads):
+     *  scoped, cloudflare/shared and Seanime fetch all
+     *  funnel here, so Unlock opens the page that
+     *  actually failed — never the homepage. */
+    fun recordChallengedIfProven(
+        method: String,
+        url: String,
+        host: String,
+        code: Int,
+        cfMitigated: String?
+    ) {
+        if (!com.xanyme.app.data.SourceDomain
+                .shouldRecordChallenged(
+                    method, code, cfMitigated
+                )
+        ) {
+            return
+        }
+        if (challengedUrls.size > 16) {
+            challengedUrls.clear()
+        }
+        challengedUrls[host.lowercase()
+            .removePrefix("www.")] =
+            url to System.currentTimeMillis()
+    }
+
+    /** Post-Unlock cache bypass, shared by all roads. */
+    fun consumeForceNetworkFor(host: String): Boolean =
+        consumeForceNetwork(host)
+
     private val userAgentInterceptor = Interceptor { chain ->
         val originalRequest = chain.request()
         // Patch 2 mirror host-rewrite: a source with no
@@ -388,21 +418,21 @@ class NetworkHelper(context: Context) {
                 .recordAuditHost(0L, request.url.host)
         }
         val response = chain.proceed(builder.build())
-        // Proven check only, GET only (the unlock panel
-        // re-opens it as a page), never a 429: a rate
-        // limit earns no Unlock door anywhere.
-        if (request.method == "GET" &&
-            response.code != 429 &&
+        // Proven check only, GET only, never 429.
+        // Final hop is the challenged page when a
+        // redirect landed on the check.
+        recordChallengedIfProven(
+            request.method,
+            response.request.url.toString(),
+            response.request.url.host,
+            response.code,
             response.header("cf-mitigated")
-                ?.contains("challenge", ignoreCase = true) == true
-        ) {
-            if (challengedUrls.size > 16) {
-                challengedUrls.clear()
-            }
-            challengedUrls[request.url.host.lowercase()
-                .removePrefix("www.")] =
-                request.url.toString() to
-                    System.currentTimeMillis()
+        )
+        runCatching {
+            com.xanyme.app.data.SourceDomain
+                .recordAuditHost(
+                    0L, response.request.url.host
+                )
         }
         response
     }
@@ -546,99 +576,176 @@ class NetworkHelper(context: Context) {
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    /** Row 333 source-scoped client: rewrite uses ONLY
-     *  this source's domain profile (same-host sources
-     *  cannot collide), Referer/Origin follow it, old
-     *  Cookie/Auth/Host never cross domains, signed
-     *  URLs untouched (SourceDomain rules), hosts
-     *  audited for staged Test, redirect back to a
-     *  removed old host is surfaced. Extensions that
-     *  build their own client or use network.client
-     *  directly bypass this — stated honestly in UI. */
+    /** Row 333 source-scoped client, reviewer-fixed:
+     *  rewrite uses ONLY this source's domain profile
+     *  (same-host sources cannot collide), mirrors are
+     *  fallbacks on network failure (declared/main
+     *  first), Referer/Origin follow, old Cookie/Auth/
+     *  Host never cross domains, signed URLs untouched,
+     *  a removed old host with no covering rewrite is
+     *  blocked plainly, hosts audited incl. the FINAL
+     *  redirect hop, redirect back to old/removed is
+     *  surfaced against the TEST profile when testing.
+     *  Exact challenged-URL recording and post-Unlock
+     *  force-network live HERE too — clearing the
+     *  shared interceptors must not delete them
+     *  (reviewer P0: Unlock opened the homepage and
+     *  the retry replayed the cached check page). */
     fun scopedSourceClient(sourceId: Long): OkHttpClient {
         val builder = sourceClient.newBuilder()
         builder.interceptors().clear()
         builder.addInterceptor { chain ->
             val original = chain.request()
-            val rewritten = runCatching {
-                com.xanyme.app.data.SourceDomain
-                    .rewriteForSource(
-                        sourceId, original.url.toString()
+            val domain = com.xanyme.app.data.SourceDomain
+            val candidates = runCatching {
+                domain.rewriteCandidatesForSource(
+                    sourceId, original.url.toString()
+                )
+            }.getOrDefault(
+                listOf(original.url.toString())
+            )
+            // Removed old host, nothing covering it:
+            // block plainly, never silently call it.
+            if (candidates.size == 1 &&
+                candidates.first() ==
+                original.url.toString() &&
+                runCatching {
+                    domain.isBlockedRemovedHost(
+                        sourceId, original.url.host
                     )
-            }.getOrDefault(original.url.toString())
-            val request = if (rewritten ==
-                original.url.toString()
+                }.getOrDefault(false)
             ) {
-                original
-            } else {
-                val rb = original.newBuilder().url(rewritten)
-                val newHost = rewritten
-                    .substringAfter("://")
-                    .substringBefore("/")
-                    .substringBefore(":")
-                if (!newHost.equals(
-                        original.url.host, true
-                    )
+                throw java.io.IOException(
+                    "Old domain " + original.url.host +
+                        " was removed for this source — " +
+                        "set a main domain or Restore " +
+                        "source default in Source settings"
+                )
+            }
+            var lastError: java.io.IOException? = null
+            var response: okhttp3.Response? = null
+            for ((index, candidate) in
+                candidates.withIndex()) {
+                val request = if (candidate ==
+                    original.url.toString()
                 ) {
-                    rb.removeHeader("Authorization")
-                    rb.removeHeader("Cookie")
-                    rb.removeHeader("Host")
-                }
-                for (name in listOf("Referer", "Origin")) {
-                    original.header(name)?.let { value ->
-                        rb.header(
-                            name,
-                            com.xanyme.app.data.SourceDomain
-                                .rewriteHeaderForSource(
-                                    sourceId, name, value
-                                )
+                    original
+                } else {
+                    val rb = original.newBuilder()
+                        .url(candidate)
+                    val newHost = candidate
+                        .substringAfter("://")
+                        .substringBefore("/")
+                        .substringBefore(":")
+                    if (!newHost.equals(
+                            original.url.host, true
                         )
+                    ) {
+                        rb.removeHeader("Authorization")
+                        rb.removeHeader("Cookie")
+                        rb.removeHeader("Host")
                     }
+                    for (name in listOf(
+                        "Referer", "Origin"
+                    )) {
+                        original.header(name)?.let { value ->
+                            rb.header(
+                                name,
+                                domain
+                                    .rewriteHeaderForSource(
+                                        sourceId, name, value
+                                    )
+                            )
+                        }
+                    }
+                    rb.build()
                 }
-                rb.build()
-            }
-            runCatching {
-                com.xanyme.app.data.SourceDomain
-                    .recordAuditHost(
-                        sourceId, request.url.host
-                    )
-            }
-            val response = chain.proceed(
+                val rb = request.newBuilder()
                 if (request.header("User-Agent") == null) {
-                    request.newBuilder().header(
+                    rb.header(
                         "User-Agent",
                         defaultUserAgentProvider()
-                    ).build()
-                } else {
-                    request
+                    )
                 }
-            )
-            // Redirect chain back to a removed old host:
-            // surface it for the staged verdict.
-            var prior = response.priorResponse
-            while (prior != null) {
-                val hopHost = prior.request.url.host
+                // Post-Unlock: bypass cached check page.
+                // Consumed once per logical request, on
+                // the first candidate actually sent.
+                if (index == 0 &&
+                    consumeForceNetwork(request.url.host)
+                ) {
+                    rb.cacheControl(
+                        okhttp3.CacheControl.FORCE_NETWORK
+                    )
+                }
                 runCatching {
-                    com.xanyme.app.data.SourceDomain
-                        .recordAuditHost(sourceId, hopHost)
-                    val profile = com.xanyme.app.data
-                        .SourceDomain
-                        .profileFor(appContext, sourceId)
-                    if (hopHost.lowercase() in
-                        profile.removedHosts ||
-                        hopHost.lowercase()
-                            .removePrefix("www.") in
-                        profile.removedHosts
+                    domain.recordAuditHost(
+                        sourceId, request.url.host
+                    )
+                }
+                try {
+                    response = chain.proceed(rb.build())
+                    break
+                } catch (e: java.io.IOException) {
+                    lastError = e
+                    // Fallback only on network failure,
+                    // and only for idempotent reads: a
+                    // POST is never replayed to a mirror.
+                    if (index == candidates.lastIndex ||
+                        original.method !in setOf(
+                            "GET", "HEAD"
+                        )
                     ) {
-                        com.xanyme.app.data.SourceDomain
-                            .noteRedirectToRemoved(
-                                sourceId, hopHost
-                            )
+                        throw e
                     }
                 }
-                prior = prior.priorResponse
             }
-            response
+            val resp = response ?: throw (lastError
+                ?: java.io.IOException("Request failed"))
+            // Exact challenged page (final hop), so
+            // Unlock opens it, not the homepage.
+            recordChallengedIfProven(
+                original.method,
+                resp.request.url.toString(),
+                resp.request.url.host,
+                resp.code,
+                resp.header("cf-mitigated")
+            )
+            // Audit every hop incl. the FINAL response
+            // host; redirect landing on old/removed
+            // (test profile honoured) is surfaced.
+            runCatching {
+                var hop: okhttp3.Response? = resp
+                while (hop != null) {
+                    domain.recordAuditHost(
+                        sourceId, hop.request.url.host
+                    )
+                    hop = hop.priorResponse
+                }
+                val profile = domain
+                    .activeTestProfile(sourceId)
+                    ?: domain.profileFor(
+                        appContext, sourceId
+                    )
+                val oldHost = domain.hostOf(
+                    profile.declaredBase
+                )
+                val newHost = domain.hostOf(
+                    profile.mainBase
+                )
+                if (resp.priorResponse != null &&
+                    domain.isRedirectToOld(
+                        resp.request.url.host,
+                        oldHost,
+                        profile.removedHosts,
+                        newHost
+                    )
+                ) {
+                    domain.noteRedirectToRemoved(
+                        sourceId, resp.request.url.host
+                    )
+                }
+            }
+            resp
         }
         return builder.build()
     }
