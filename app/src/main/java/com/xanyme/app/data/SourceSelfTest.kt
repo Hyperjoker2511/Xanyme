@@ -532,6 +532,17 @@ object SourceSelfTest {
         // writes above replaces/removes the claimed generation;
         // then the health/streak write is theirs, not ours.
         if (!isCurrentRun(result.sourceId, -generation)) return
+        // Stream health separate (1.22.44): a playable
+        // link answering marks the stream road ready;
+        // catalog legs passing while videos/playable fail
+        // marks stream failing without touching catalog.
+        if (result.playableOk) {
+            SourceHealth.markStreamReady(result.sourceId)
+        } else if (result.searchOk || result.episodesOk) {
+            SourceHealth.markStreamFailing(
+                result.sourceId, result.summaryLine()
+            )
+        }
         if (result.allOk) {
             consecutiveFailures.remove(result.sourceId)
             SourceHealth.set(

@@ -57,6 +57,20 @@ sealed interface SourceStatus {
 }
 
 /**
+ * Stream health, separate from catalog health (1.22.44):
+ * a source can be Working for catalog (browse/details/
+ * episodes answer) while its stream road is failing —
+ * AnimePahe's exact shape. Catalog success NEVER marks
+ * streaming ready; only a successful play clears a
+ * stream-failing mark.
+ */
+sealed interface StreamStatus {
+    data object Unknown : StreamStatus
+    data object Ready : StreamStatus
+    data class Failing(val reason: String) : StreamStatus
+}
+
+/**
  * Per-source health registry. A source only earns "working" by
  * completing a real catalogue call (the self-test); failures keep
  * their real reason here so every screen can show it.
@@ -89,7 +103,39 @@ object SourceHealth {
      *  nothing keeps reporting the state of a removed source). */
     fun remove(sourceId: Long) {
         _statuses.update { it - sourceId }
+        _streamStatuses.update { it - sourceId }
     }
+
+    private val _streamStatuses =
+        MutableStateFlow<Map<Long, StreamStatus>>(emptyMap())
+    val streamStatuses: StateFlow<Map<Long, StreamStatus>> =
+        _streamStatuses.asStateFlow()
+
+    fun streamStatusOf(sourceId: Long): StreamStatus =
+        _streamStatuses.value[sourceId] ?: StreamStatus.Unknown
+
+    /** The stream road failed (extraction gave nothing
+     *  playable). Catalog status is untouched. */
+    fun markStreamFailing(sourceId: Long, reason: String) {
+        if (sourceId == 0L) return
+        _streamStatuses.update {
+            it + (sourceId to StreamStatus.Failing(reason))
+        }
+    }
+
+    /** A stream actually played: the only clear. */
+    fun markStreamReady(sourceId: Long) {
+        if (sourceId == 0L) return
+        _streamStatuses.update {
+            it + (sourceId to StreamStatus.Ready)
+        }
+    }
+
+    /** Plain suffix for status lines, or null when the
+     *  stream road has no failing mark to name. */
+    fun streamFailingWords(sourceId: Long): String? =
+        (streamStatusOf(sourceId) as? StreamStatus.Failing)
+            ?.let { "stream failing — ${it.reason}" }
 
     /**
      * The self-test (1.1.9): the four-leg check — search →
@@ -112,7 +158,14 @@ object SourceHealth {
         sourceId: Long,
         sourceName: String,
         db: AppDatabase?
-    ) = markProvenWorking(sourceId, sourceName, db, "Played on this device")
+    ) {
+        // Successful play clears the stream-failing mark
+        // (and only play does — browsing does not).
+        markStreamReady(sourceId)
+        markProvenWorking(
+            sourceId, sourceName, db, "Played on this device"
+        )
+    }
 
     /**
      * Manual use is ground truth (owner 2026-12-18): a

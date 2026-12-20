@@ -133,6 +133,7 @@ fun InstalledSourcesScreen(
     val context = LocalContext.current
     val installed by db.source().all().collectAsState(initial = emptyList())
     val healthStatuses by SourceHealth.statuses.collectAsState()
+    val streamStatuses by SourceHealth.streamStatuses.collectAsState()
     val testResults by SourceTestStore.results.collectAsState()
     val scope = rememberCoroutineScope()
     // The extension whose Uninstall is being confirmed — opened
@@ -368,8 +369,15 @@ fun InstalledSourcesScreen(
             // on this device) outranks any older stored
             // failed check — status never lies against
             // proven use (owner 2026-12-18).
-            health is SourceStatus.Working ->
-                "Working" to MaterialTheme.colorScheme.onBackground
+            health is SourceStatus.Working -> {
+                // Catalog Working != stream ready (1.22.44).
+                val streamWords = (
+                    streamStatuses[source.id] as?
+                        com.xanyme.app.data.StreamStatus.Failing
+                    )?.let { "Working · stream failing" }
+                (streamWords ?: "Working") to
+                    MaterialTheme.colorScheme.onBackground
+            }
             test != null && test.allOk ->
                 // onBackground, not white: invisible on
                 // the Light page (fresh review).

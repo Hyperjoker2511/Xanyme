@@ -179,4 +179,25 @@ class StreamWalkPolicyTest {
                 .contains("45")
         )
     }
+
+    @Test
+    fun streamHealthSeparateFromCatalog() {
+        val h = com.xanyme.app.data.SourceHealth
+        h.set(4242L, com.xanyme.app.data.SourceStatus.Working("catalog"))
+        h.markStreamFailing(4242L, "timed out")
+        assertTrue(
+            h.statusOf(4242L) is
+                com.xanyme.app.data.SourceStatus.Working
+        )
+        assertTrue(
+            h.streamStatusOf(4242L) is
+                com.xanyme.app.data.StreamStatus.Failing
+        )
+        assertTrue(
+            h.streamFailingWords(4242L)!!.contains("stream failing")
+        )
+        h.markStreamReady(4242L)
+        assertEquals(null, h.streamFailingWords(4242L))
+        h.remove(4242L)
+    }
 }

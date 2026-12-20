@@ -2313,6 +2313,14 @@ object ExtensionBridge {
                 droppedByKey.remove(key)
             }
             if (allVideos.isEmpty()) {
+                // Stream health separate from catalog
+                // (1.22.44): extraction failing marks the
+                // stream road, never the catalog verdict.
+                SourceHealth.markStreamFailing(
+                    source.id,
+                    result.failure?.let { plainReason(it) }
+                        ?: "no playable videos"
+                )
                 result.failure?.let { throw it }
                 throw IllegalStateException(
                     "This source gave no playable videos for this episode"
