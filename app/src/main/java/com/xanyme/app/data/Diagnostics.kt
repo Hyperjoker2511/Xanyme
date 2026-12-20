@@ -129,16 +129,23 @@ object Diagnostics {
         // JSON-shaped secrets (final review P2):
         // "token":"..." / 'session': '...' survived
         // every form below (quote before the colon).
+        // Row 339 re-review P2: the value pattern is
+        // escape-aware — "[^"]*" stopped at an
+        // escaped quote inside the value and leaked
+        // the tail after it; stringified JSON
+        // (\"token\":\"...\") is covered too. Keys
+        // accessToken/id_token/client_secret/
+        // x-auth-token added here and below.
         out = out.replace(
             Regex(
-                """(?i)(["'](?:token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid|authorization|cookie|set-cookie|x-api-key)["']\s*:\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
+                """(?i)(\\?["'](?:token|access_token|accessToken|refresh_token|id_token|client_secret|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid|authorization|cookie|set-cookie|x-api-key|x-auth-token)\\?["']\s*:\s*)(?:\\?"(?:\\.|[^"\\])*\\?"|\\?'(?:\\.|[^'\\])*\\?'|[^\s,}\]]+)"""
             ),
             "$1\"…\""
         )
         // Header-shaped secrets.
         out = out.replace(
             Regex(
-                """(?i)\b(authorization|cookie|set-cookie|x-api-key|api[-_ ]?key)\s*[:=]\s*[^\s;,]+(?:\s+[^\s;,]+)?"""
+                """(?i)\b(authorization|cookie|set-cookie|x-api-key|x-auth-token|accessToken|id_token|client_secret|api[-_ ]?key)\s*[:=]\s*[^\s;,]+(?:\s+[^\s;,]+)?"""
             ),
             "$1: …"
         )
@@ -149,7 +156,7 @@ object Diagnostics {
         // key=value secrets anywhere.
         out = out.replace(
             Regex(
-                """(?i)\b(token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*=\s*[^\s&;,]+"""
+                """(?i)\b(token|access_token|accessToken|refresh_token|id_token|client_secret|x-auth-token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*=\s*[^\s&;,]+"""
             ),
             "$1=…"
         )
@@ -157,7 +164,7 @@ object Diagnostics {
         // "token: abc123" survived the copy scrub).
         out = out.replace(
             Regex(
-                """(?i)\b(token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*:\s*[^\s&;,]+"""
+                """(?i)\b(token|access_token|accessToken|refresh_token|id_token|client_secret|x-auth-token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*:\s*[^\s&;,]+"""
             ),
             "$1: …"
         )

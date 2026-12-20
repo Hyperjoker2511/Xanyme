@@ -1117,18 +1117,36 @@ private suspend fun stagedDomainTest(
         saved.declaredBase ?: declaredBase
     var oldHost = SourceDomain.hostOf(learnedBase)
         ?.removePrefix("www.")
+    val newHost = SourceDomain.hostOf(mirror)
+        ?.removePrefix("www.")
     fun refreshLearnedBase() {
         if (oldHost != null) return
-        val learned = (source as?
-            com.xanyme.app.data.SeanimeSource)
-            ?.statedBaseUrl?.takeIf { it.isNotBlank() }
-            ?: (source as? eu.kanade.tachiyomi
-                .animesource.online.AnimeHttpSource)
-                ?.baseUrl?.takeIf { it.isNotBlank() }
-            // Same for any non-AnimeHttpSource with no
-            // stated base: learned stays null and the
-            // verdict is capped, never success.
-            ?: return
+        // Branch on type FIRST (row 339 re-review
+        // P1): SeanimeSource extends AnimeHttpSource,
+        // so statedBaseUrl ?: baseUrl fell through a
+        // blank stated base to the baseUrl getter =
+        // the effective typed new domain, oldHost
+        // became newHost, and the cap was bypassed
+        // into a false green. A Seanime source reads
+        // statedBaseUrl only — baseUrl is not even
+        // read for it. Any other source states its
+        // base in baseUrl; a non-HTTP source states
+        // none, learned stays null, verdict capped.
+        val seanime = source as?
+            com.xanyme.app.data.SeanimeSource
+        val learned = SourceDomain
+            .chooseLearnedOldBase(
+                isSeanime = seanime != null,
+                statedBaseUrl = seanime?.statedBaseUrl,
+                httpBaseUrl = if (seanime != null) {
+                    null
+                } else {
+                    (source as? eu.kanade.tachiyomi
+                        .animesource.online
+                        .AnimeHttpSource)?.baseUrl
+                },
+                newHost = newHost
+            ) ?: return
         val host = SourceDomain.hostOf(learned)
             ?.removePrefix("www.") ?: return
         learnedBase = learned
@@ -1138,8 +1156,6 @@ private suspend fun stagedDomainTest(
             sourceId, learned
         )
     }
-    val newHost = SourceDomain.hostOf(mirror)
-        ?.removePrefix("www.")
     val testProfile = SourceDomain.Profile(
         declaredBase = saved.declaredBase ?: declaredBase,
         mainBase = mirror,

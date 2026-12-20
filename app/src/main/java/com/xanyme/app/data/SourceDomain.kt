@@ -645,7 +645,20 @@ object SourceDomain {
         if (base.isNullOrBlank()) return
         val test = activeTestProfile(sourceId) ?: return
         if (!test.declaredBase.isNullOrBlank()) return
-        if (hostOf(base) == null) return
+        val host = hostOf(base)
+            ?.removePrefix("www.") ?: return
+        // Defence (row 339 re-review): a learned host
+        // equal to the typed new host is NEVER the old
+        // domain — it is the effective test mainBase
+        // read back (Seanime baseUrl) or a result URL
+        // already rewritten onto the new domain.
+        // Accepting it made oldHost == newHost, so
+        // still-old could never flag and the verdict
+        // went false-green. Refuse: old stays unknown
+        // and the verdict cap applies.
+        val mainHost = hostOf(test.mainBase)
+            ?.removePrefix("www.")
+        if (host == mainHost) return
         setTestProfile(
             sourceId, test.copy(declaredBase = base)
         )
@@ -668,6 +681,18 @@ object SourceDomain {
         if (!p.declaredBase.isNullOrBlank()) return
         if (p.mainBase == null && p.mirrors.isEmpty() &&
             p.hostMappings.isEmpty()
+        ) {
+            return
+        }
+        // Same defence for the saved profile: a base
+        // learned on the saved main domain itself is
+        // not the old domain; filling declaredBase
+        // with it would poison later Tests the same
+        // way (oldHost == newHost false green).
+        val host = hostOf(base)
+            ?.removePrefix("www.") ?: return
+        if (host == hostOf(p.mainBase)
+                ?.removePrefix("www.")
         ) {
             return
         }
@@ -1065,6 +1090,43 @@ object SourceDomain {
             }
         }
         return out
+    }
+
+    /** Re-derivation choice for a staged Test whose
+     *  old base was blank at start (row 339
+     *  re-review P1). SeanimeSource IS an
+     *  AnimeHttpSource subclass, so an elvis chain
+     *  statedBaseUrl ?: baseUrl fell through a blank
+     *  stated base to the baseUrl GETTER — which
+     *  during a Test is the effective typed new
+     *  domain — making oldHost == newHost, still-old
+     *  unflaggable, and the verdict false-green
+     *  while the old API answered. Branch on type
+     *  FIRST: a Seanime source's old base is its
+     *  stated/learned base only, never baseUrl (the
+     *  caller does not even read baseUrl for it);
+     *  other HTTP sources state theirs in baseUrl.
+     *  Defence: a learned host equal to the typed
+     *  new host is refused as old whoever states it.
+     *  Null = never learned / refused: old host stays
+     *  unknown and the verdict cap applies. Pure. */
+    fun chooseLearnedOldBase(
+        isSeanime: Boolean,
+        statedBaseUrl: String?,
+        httpBaseUrl: String?,
+        newHost: String?
+    ): String? {
+        val candidate = if (isSeanime) {
+            statedBaseUrl
+        } else {
+            httpBaseUrl
+        }?.takeIf { it.isNotBlank() } ?: return null
+        val host = hostOf(candidate)
+            ?.removePrefix("www.") ?: return null
+        val new = newHost?.lowercase()
+            ?.removePrefix("www.")
+        if (host == new) return null
+        return candidate
     }
 
     /** Still-old judgement (final review P1): any
