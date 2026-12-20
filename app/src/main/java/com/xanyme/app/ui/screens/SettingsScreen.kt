@@ -1298,7 +1298,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         val sources = LoadedExtensions.enabled()
                         for (source in sources) {
                             withContext(Dispatchers.IO) {
-                                runCatching { SourceHealth.selfTest(source, db) }
+                                runCatching {
+                                    SourceHealth.selfTest(
+                                        source, db, manual = true
+                                    )
+                                }
                             }
                         }
                         val working = sources.count { source ->
@@ -3518,7 +3522,8 @@ private fun TvSettingsHub(
                                                             // written nowhere.
                                                             SourceHealth.selfTest(
                                                                 source,
-                                                                AppDatabase.get(context)
+                                                                AppDatabase.get(context),
+                                                                manual = true
                                                             )
                                                         }
                                                     }
@@ -4187,7 +4192,8 @@ private fun TvSettingsHub(
                                                         runCatching {
                                                             SourceHealth.selfTest(
                                                                 source,
-                                                                AppDatabase.get(context)
+                                                                AppDatabase.get(context),
+                                                                manual = true
                                                             )
                                                         }
                                                     }

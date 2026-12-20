@@ -11,7 +11,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.unit.dp
+import com.xanyme.app.ui.screens.DetailsActionsRow
 import com.xanyme.app.ui.screens.DetailsStatusKeyAction
+import com.xanyme.app.ui.screens.detailsStatusSheetDismissAllowed
 import com.xanyme.app.ui.screens.DetailsStatusSheet
 import com.xanyme.app.ui.screens.DetailsStatusSheetKeyGate
 import com.xanyme.app.ui.screens.detailsStatusButtonKeyAction
@@ -279,5 +284,96 @@ class DetailsStatusSheetTest {
         composeRule.onNodeWithText("Cancel").performClick()
         composeRule.onNodeWithText("Status: WATCHING").assertIsDisplayed()
         composeRule.onNodeWithText("My List").assertDoesNotExist()
+    }
+
+    // ---- Patch5 reviewer: phone Watching real wiring ----
+
+    @Test
+    fun `instant dismiss guard ignores only the opening press`() {
+        // The opening tap finishing on the scrim (or the
+        // opening OK's Up) must not close the sheet in the
+        // beat it appeared; a real later dismiss works.
+        assertFalse(detailsStatusSheetDismissAllowed(1_000, 1_000))
+        assertFalse(detailsStatusSheetDismissAllowed(1_000, 1_399))
+        assertTrue(detailsStatusSheetDismissAllowed(1_000, 1_400))
+        assertTrue(detailsStatusSheetDismissAllowed(1_000, 60_000))
+    }
+
+    @Test
+    fun `phone watching button opens sheet by real touch in lazy list`() {
+        // The production row (FlowRow + weighted Row inside
+        // a LazyColumn item, exactly as Details composes
+        // it) driven by REAL touch input — down/up at the
+        // button's centre, not a semantics click — into
+        // the production sheet: open, pick, switch back,
+        // dismiss. Row 305's dead-button road.
+        var trailerTapped = false
+        composeRule.setContent {
+            XanymeTheme {
+                var open by remember { mutableStateOf(false) }
+                var status by remember { mutableStateOf("WATCHING") }
+                androidx.compose.foundation.lazy.LazyColumn {
+                    item(key = "phone-details-actions-1") {
+                        DetailsActionsRow(
+                            isTv = false,
+                            playLabel = "Play",
+                            inLibrary = true,
+                            libraryStatus = status,
+                            hasTrailer = true,
+                            sidePad = 16.dp,
+                            sheetColor =
+                                androidx.compose.ui.graphics.Color.Black,
+                            onPlay = {},
+                            onOpenStatusSheet = { open = true },
+                            onTrailer = { trailerTapped = true }
+                        )
+                    }
+                }
+                if (open) {
+                    DetailsStatusSheet(
+                        isTv = false,
+                        inLibrary = true,
+                        libraryStatus = status,
+                        showTracking = false,
+                        onPick = { value ->
+                            open = false
+                            status = value
+                        },
+                        onRemove = { open = false },
+                        onTracking = {},
+                        onDismiss = { open = false }
+                    )
+                }
+            }
+        }
+        // Neighbour door first: Trailer touch lands.
+        composeRule.onNodeWithText("Trailer")
+            .performTouchInput { click() }
+        assertTrue(trailerTapped)
+
+        // Watching touch opens the sheet and it STAYS.
+        composeRule.onNodeWithText("Watching")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("My List").assertIsDisplayed()
+        composeRule.onNodeWithText("Completed")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("My List").assertDoesNotExist()
+        composeRule.onNodeWithText("Completed").assertIsDisplayed()
+
+        // Switch again by touch, then dismiss by touch.
+        // (Labels chosen so the button behind the dialog
+        // never duplicates the row being tapped.)
+        composeRule.onNodeWithText("Completed")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("My List").assertIsDisplayed()
+        composeRule.onNodeWithText("Plan to Watch")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("Plan to Watch").assertIsDisplayed()
+        composeRule.onNodeWithText("Plan to Watch")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("Cancel")
+            .performTouchInput { click() }
+        composeRule.onNodeWithText("My List").assertDoesNotExist()
+        composeRule.onNodeWithText("Plan to Watch").assertIsDisplayed()
     }
 }

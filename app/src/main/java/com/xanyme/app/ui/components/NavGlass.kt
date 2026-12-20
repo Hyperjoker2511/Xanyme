@@ -76,8 +76,15 @@ fun Modifier.navGlass(
     // / 48 strong). On the M31-class GPU the full-radius
     // re-blur of the whole backdrop every scroll/transition
     // frame ate the frame budget; 18 dp keeps the visible
-    // frost. Strong still reads stronger via its tint.
-    val blurDp = when (intensity) { 0 -> 12.dp; else -> 18.dp }
+    // frost. Within the cap the tiers stay DISTINCT
+    // (patch5 reviewer: standard and strong both sat at
+    // 18, so Strong changed only tint): soft 10, standard
+    // 14, strong the full 18 cap.
+    val blurDp = when (intensity) {
+        0 -> 10.dp
+        2 -> 18.dp
+        else -> 14.dp
+    }
     val tintAlpha = when (intensity) { 0 -> 0.45f; 2 -> 0.88f; else -> 0.72f }
     val glass = if (tier == NavGlassTier.Liquid && hazeState != null && !frozen) {
         Modifier.hazeEffect(state = hazeState) {

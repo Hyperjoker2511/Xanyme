@@ -16,20 +16,32 @@ package com.xanyme.app.data
  * had earned anything fresh, and the catalog replayed the
  * dead cookie into another HTTP 403.
  *
- * Rules now:
+ * Freshness is PER COOKIE NAME (patch5 reviewer P1): the
+ * old combined fingerprint hashed every clearance cookie
+ * together, so a stale SUBSET (the jar held cf+ddg, only
+ * the stale cf survived clearing) hashed differently and
+ * read as fresh, and the panel's first-variant probe let
+ * a stale www copy mask a fresh bare-host twin. Now the
+ * panel merges every URL variant's cookies into
+ * name -> value-fingerprints, and a name counts fresh
+ * only when one of its current values differs from every
+ * stale value seen for THAT name before the session.
+ *
+ * Rules:
  *  - Clearance that was already there before this session
  *    started ([staleFingerprints], captured before the
  *    stale cookies are cleared) never counts as a pass,
  *    even if clearing it lags or misses a domain spelling.
- *    Only a clearance whose value CHANGED this session —
- *    freshly earned — counts.
- *  - A fresh clearance must then stay present, unchanged,
- *    on a loaded non-check page for [STABLE_MS] before
- *    the session may finish by itself. A check page
- *    reappearing (the verification loop), the clearance
- *    vanishing, or its value rotating all restart that
- *    stability window — capture happens only after true,
- *    settled success, never early.
+ *    Only a clearance value CHANGED this session — freshly
+ *    earned — counts, judged name by name.
+ *  - A fresh clearance must then stay present on a loaded
+ *    non-check page for [STABLE_MS] before the session may
+ *    finish by itself. A check page reappearing (the
+ *    verification loop) or the fresh clearance vanishing
+ *    restarts that stability window. Its value ROTATING
+ *    does not: rotation is the site re-issuing what was
+ *    already earned, capture reads the current value, and
+ *    clearing the earned window for it only re-waits.
  *  - No clearance ever appears (a gate with no known
  *    cookie, or a site that never challenges the WebView):
  *    the gate never auto-passes. After [TIMEOUT_MS] it
@@ -38,23 +50,31 @@ package com.xanyme.app.data
  *    by itself (no hammering), and a late pass still wins.
  *  - Done before a pass is a two-step: first tap warns,
  *    second tap finishes anyway, honestly labelled. Done
- *    after a pass finishes at once.
+ *    after a pass finishes at once, and Done after the
+ *    timeout ALSO finishes in one tap — the panel's
+ *    timeout wording already told the viewer that tap
+ *    tries anyway, so warning again would contradict it.
  *
  * Fingerprints are hashes of cookie name=value pairs; the
  * values themselves never enter this class, a log, or a
  * diagnostic.
  */
 class UnlockGate(
-    private val staleFingerprints: Set<Int> = emptySet()
+    private val staleFingerprints: Map<String, Set<Int>> = emptyMap()
 ) {
     enum class Phase { VERIFYING, PASSED, TIMED_OUT }
 
     enum class DoneDecision { WARN, FINISH, FINISH_ANYWAY }
 
-    private var stableFingerprint: Int? = null
+    private var stableNames: Set<String> = emptySet()
     private var stableSinceMs: Long? = null
     private var passed = false
     private var warned = false
+
+    /** True once the bounded wait ran out without a pass;
+     *  Done then finishes in one tap (see class doc). */
+    var timedOut: Boolean = false
+        private set
 
     /** True once a fresh clearance is being stability-
      *  checked (panel wording: "confirming it stays
@@ -64,55 +84,62 @@ class UnlockGate(
 
     /**
      * One poll tick. [elapsedMs] is session age;
-     * [clearanceFingerprint] hashes the clearance cookies
-     * currently visible (null = none); [challengePage] is
-     * the check page showing; [pageLoaded] is a page
-     * finished loading and not currently loading.
+     * [clearanceFingerprints] maps each clearance cookie
+     * name currently visible (merged across every URL
+     * variant probed) to the fingerprints of its values;
+     * [challengePage] is the check page showing;
+     * [pageLoaded] is a page finished loading and not
+     * currently loading.
      */
     fun observe(
         elapsedMs: Long,
-        clearanceFingerprint: Int?,
+        clearanceFingerprints: Map<String, Set<Int>>,
         challengePage: Boolean,
         pageLoaded: Boolean
     ): Phase {
         if (passed) return Phase.PASSED
-        val fresh = clearanceFingerprint != null &&
-            clearanceFingerprint !in staleFingerprints
-        if (fresh && !challengePage && pageLoaded) {
-            if (stableFingerprint != clearanceFingerprint ||
-                stableSinceMs == null
+        if (elapsedMs >= TIMEOUT_MS) timedOut = true
+        val freshNames = clearanceFingerprints.entries
+            .filter { (name, values) ->
+                values.any { it !in staleFingerprints[name].orEmpty() }
+            }
+            .map { it.key }
+            .toSet()
+        if (freshNames.isNotEmpty() && !challengePage && pageLoaded) {
+            // Rotation keeps the earned window: as long as
+            // a name that was fresh stays fresh (whatever
+            // value it now carries), the window that name
+            // started keeps running.
+            if (stableSinceMs == null ||
+                freshNames.intersect(stableNames).isEmpty()
             ) {
-                stableFingerprint = clearanceFingerprint
                 stableSinceMs = elapsedMs
             }
+            stableNames = freshNames
             confirming = true
             if (elapsedMs - (stableSinceMs ?: elapsedMs) >= STABLE_MS) {
                 passed = true
                 return Phase.PASSED
             }
         } else {
-            // Check page back (verification loop), clearance
-            // gone or stale-only, or page still loading:
-            // whatever looked settled is not settled.
-            stableFingerprint = null
+            // Check page back (verification loop), fresh
+            // clearance gone or stale-only, or page still
+            // loading: whatever looked settled is not settled.
+            stableNames = emptySet()
             stableSinceMs = null
             confirming = false
         }
-        return if (elapsedMs >= TIMEOUT_MS) {
-            Phase.TIMED_OUT
-        } else {
-            Phase.VERIFYING
-        }
+        return if (timedOut) Phase.TIMED_OUT else Phase.VERIFYING
     }
 
     /** The viewer's Done tap, judged against the gate. */
     fun doneDecision(): DoneDecision = when {
         passed -> DoneDecision.FINISH
-        !warned -> {
+        timedOut || warned -> DoneDecision.FINISH_ANYWAY
+        else -> {
             warned = true
             DoneDecision.WARN
         }
-        else -> DoneDecision.FINISH_ANYWAY
     }
 
     /** A manual Reload restarts the stability window (the
@@ -120,14 +147,14 @@ class UnlockGate(
      *  or the stale set. */
     fun resetStability() {
         if (passed) return
-        stableFingerprint = null
+        stableNames = emptySet()
         stableSinceMs = null
         confirming = false
     }
 
     companion object {
-        /** Fresh clearance must hold this long, unchanged,
-         *  on a loaded non-check page before auto-finish. */
+        /** Fresh clearance must hold this long on a loaded
+         *  non-check page before auto-finish. */
         const val STABLE_MS = 5_000L
 
         /** Bounded generous wait for a looping check

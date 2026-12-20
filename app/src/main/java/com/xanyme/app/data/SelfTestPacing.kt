@@ -2,7 +2,6 @@ package com.xanyme.app.data
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Background self-test pacing (row 307, 2026-12-20).
@@ -126,13 +125,25 @@ object SelfTestPacing {
      * wait for idle, then hold the 1-wide gate for the
      * whole probe. The idle wait re-checks after acquiring
      * the gate too — the viewer may have drilled in while
-     * this source queued behind the previous probe.
+     * this source queued behind the previous probe — but
+     * a probe that finds itself parked RELEASES the gate
+     * while it waits (patch5 reviewer): holding it parked
+     * on Details/player blocked every other background
+     * check behind a wait that could last a whole viewing
+     * session, even after the viewer returned to a page
+     * where checks belong.
      */
     suspend fun <T> runBackground(block: suspend () -> T): T {
-        while (!mayStartNow()) delay(POLL_MS)
-        return backgroundGate.withLock {
+        while (true) {
             while (!mayStartNow()) delay(POLL_MS)
-            block()
+            if (backgroundGate.tryLock()) {
+                try {
+                    if (mayStartNow()) return block()
+                } finally {
+                    backgroundGate.unlock()
+                }
+            }
+            delay(POLL_MS)
         }
     }
 }

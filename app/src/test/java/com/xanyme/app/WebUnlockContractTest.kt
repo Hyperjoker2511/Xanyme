@@ -120,37 +120,96 @@ class WebUnlockContractTest {
 
     // ---- Row 304: Unlock must wait for true success ----
 
+    private fun cf(vararg values: Int): Map<String, Set<Int>> =
+        mapOf("cf_clearance" to values.toSet())
+
     @Test
     fun staleClearanceNeverPasses() {
         // The 1.22.46 bug: clearance already sitting there
         // (seeded/leftover) on a loaded site page closed
         // the panel on the first poll. It must never pass,
         // however long it sits.
-        val gate = UnlockGate(staleFingerprints = setOf(111))
+        val gate = UnlockGate(staleFingerprints = cf(111))
         for (t in 0L..60_000L step 900L) {
             assertEquals(
                 UnlockGate.Phase.VERIFYING,
-                gate.observe(t, 111, challengePage = false, pageLoaded = true)
+                gate.observe(t, cf(111), challengePage = false, pageLoaded = true)
             )
         }
     }
 
     @Test
+    fun staleSubsetNeverReadsAsFresh() {
+        // Patch5 reviewer P1: the jar held cf+ddg before
+        // the session; clearing removed the ddg but the
+        // stale cf survived. The old combined hash changed
+        // (subset != whole) and read as fresh. Per name,
+        // the surviving cf is still the stale value.
+        val stale = mapOf(
+            "cf_clearance" to setOf(111),
+            "__ddg1_" to setOf(222)
+        )
+        val gate = UnlockGate(staleFingerprints = stale)
+        for (t in 0L..30_000L step 900L) {
+            assertEquals(
+                UnlockGate.Phase.VERIFYING,
+                gate.observe(t, cf(111), challengePage = false, pageLoaded = true)
+            )
+        }
+        assertFalse(gate.confirming)
+        // A genuinely new value for either name is fresh.
+        gate.observe(40_000, cf(999), challengePage = false, pageLoaded = true)
+        assertTrue(gate.confirming)
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(45_000, cf(999), challengePage = false, pageLoaded = true)
+        )
+    }
+
+    @Test
+    fun freshTwinIsNotMaskedByStaleVariant() {
+        // Patch5 reviewer P1: www still shows the stale
+        // copy while the bare host earned a fresh one.
+        // Merged per name, the fresh value is seen beside
+        // the stale one — never masked by probe order.
+        val merged = SourceWebUnlock.mergeFingerprints(
+            listOf(
+                SourceWebUnlock.clearanceFingerprints(
+                    "cf_clearance=stale"
+                ),
+                SourceWebUnlock.clearanceFingerprints(
+                    "session=x; cf_clearance=fresh"
+                )
+            )
+        )
+        val stale = SourceWebUnlock.clearanceFingerprints(
+            "cf_clearance=stale"
+        )
+        val gate = UnlockGate(staleFingerprints = stale)
+        gate.observe(0, merged, challengePage = false, pageLoaded = true)
+        assertTrue(gate.confirming)
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            gate.observe(5_000, merged, challengePage = false, pageLoaded = true)
+        )
+    }
+
+    @Test
     fun freshClearancePassesOnlyAfterStableWindow() {
-        val gate = UnlockGate(staleFingerprints = setOf(111))
+        val gate = UnlockGate(staleFingerprints = cf(111))
         // Fresh value appears at 10 s on the loaded site.
         assertEquals(
             UnlockGate.Phase.VERIFYING,
-            gate.observe(10_000, 222, challengePage = false, pageLoaded = true)
+            gate.observe(10_000, cf(222), challengePage = false, pageLoaded = true)
         )
         assertTrue(gate.confirming)
         assertEquals(
             UnlockGate.Phase.VERIFYING,
-            gate.observe(14_999, 222, challengePage = false, pageLoaded = true)
+            gate.observe(14_999, cf(222), challengePage = false, pageLoaded = true)
         )
         assertEquals(
             UnlockGate.Phase.PASSED,
-            gate.observe(15_000, 222, challengePage = false, pageLoaded = true)
+            gate.observe(15_000, cf(222), challengePage = false, pageLoaded = true)
         )
     }
 
@@ -161,45 +220,48 @@ class WebUnlockContractTest {
         // whole stability window, not pass on the first
         // apparent success.
         val gate = UnlockGate()
-        gate.observe(20_000, 222, challengePage = false, pageLoaded = true)
-        gate.observe(24_000, 222, challengePage = false, pageLoaded = true)
+        gate.observe(20_000, cf(222), challengePage = false, pageLoaded = true)
+        gate.observe(24_000, cf(222), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.Phase.VERIFYING,
-            gate.observe(24_900, 222, challengePage = true, pageLoaded = true)
+            gate.observe(24_900, cf(222), challengePage = true, pageLoaded = true)
         )
         // Back on the site at 40 s: a full new window.
-        gate.observe(40_000, 222, challengePage = false, pageLoaded = true)
+        gate.observe(40_000, cf(222), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.Phase.VERIFYING,
-            gate.observe(44_999, 222, challengePage = false, pageLoaded = true)
+            gate.observe(44_999, cf(222), challengePage = false, pageLoaded = true)
         )
         assertEquals(
             UnlockGate.Phase.PASSED,
-            gate.observe(45_000, 222, challengePage = false, pageLoaded = true)
+            gate.observe(45_000, cf(222), challengePage = false, pageLoaded = true)
         )
     }
 
     @Test
-    fun clearanceRotationOrLossRestartsStability() {
+    fun clearanceRotationKeepsEarnedWindowLossRestarts() {
+        // Patch5 reviewer: value rotation is the site
+        // re-issuing what was earned — it must not clear
+        // the earned stability window. Loss still does.
         val gate = UnlockGate()
-        gate.observe(0, 222, challengePage = false, pageLoaded = true)
-        // Value rotates mid-window: capture must wait for
-        // the final value to settle.
-        gate.observe(4_000, 333, challengePage = false, pageLoaded = true)
-        assertEquals(
-            UnlockGate.Phase.VERIFYING,
-            gate.observe(8_999, 333, challengePage = false, pageLoaded = true)
-        )
-        // Clearance vanishes: no pass, not confirming.
-        assertEquals(
-            UnlockGate.Phase.VERIFYING,
-            gate.observe(9_500, null, challengePage = false, pageLoaded = true)
-        )
-        assertFalse(gate.confirming)
-        gate.observe(10_000, 333, challengePage = false, pageLoaded = true)
+        gate.observe(0, cf(222), challengePage = false, pageLoaded = true)
+        gate.observe(4_000, cf(333), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.Phase.PASSED,
-            gate.observe(15_000, 333, challengePage = false, pageLoaded = true)
+            gate.observe(5_000, cf(333), challengePage = false, pageLoaded = true)
+        )
+
+        val lost = UnlockGate()
+        lost.observe(0, cf(222), challengePage = false, pageLoaded = true)
+        assertEquals(
+            UnlockGate.Phase.VERIFYING,
+            lost.observe(4_500, emptyMap(), challengePage = false, pageLoaded = true)
+        )
+        assertFalse(lost.confirming)
+        lost.observe(10_000, cf(222), challengePage = false, pageLoaded = true)
+        assertEquals(
+            UnlockGate.Phase.PASSED,
+            lost.observe(15_000, cf(222), challengePage = false, pageLoaded = true)
         )
     }
 
@@ -209,11 +271,11 @@ class WebUnlockContractTest {
         for (t in 0L..30_000L step 900L) {
             assertEquals(
                 UnlockGate.Phase.VERIFYING,
-                gate.observe(t, 222, challengePage = false, pageLoaded = false)
+                gate.observe(t, cf(222), challengePage = false, pageLoaded = false)
             )
             assertEquals(
                 UnlockGate.Phase.VERIFYING,
-                gate.observe(t, 222, challengePage = true, pageLoaded = true)
+                gate.observe(t, cf(222), challengePage = true, pageLoaded = true)
             )
         }
     }
@@ -223,25 +285,25 @@ class WebUnlockContractTest {
         val gate = UnlockGate()
         assertEquals(
             UnlockGate.Phase.VERIFYING,
-            gate.observe(89_999, null, challengePage = false, pageLoaded = true)
+            gate.observe(89_999, emptyMap(), challengePage = false, pageLoaded = true)
         )
         assertEquals(
             UnlockGate.Phase.TIMED_OUT,
-            gate.observe(90_000, null, challengePage = false, pageLoaded = true)
+            gate.observe(90_000, emptyMap(), challengePage = false, pageLoaded = true)
         )
         // Timed out is a message, not a close: a clearance
         // earned after it still passes normally.
-        gate.observe(95_000, 222, challengePage = false, pageLoaded = true)
+        gate.observe(95_000, cf(222), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.Phase.PASSED,
-            gate.observe(100_000, 222, challengePage = false, pageLoaded = true)
+            gate.observe(100_000, cf(222), challengePage = false, pageLoaded = true)
         )
     }
 
     @Test
     fun doneBeforePassWarnsThenFinishesAnyway() {
         val gate = UnlockGate()
-        gate.observe(1_000, null, challengePage = false, pageLoaded = true)
+        gate.observe(1_000, emptyMap(), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.DoneDecision.WARN, gate.doneDecision()
         )
@@ -251,31 +313,55 @@ class WebUnlockContractTest {
     }
 
     @Test
+    fun doneAfterTimeoutFinishesInOneTap() {
+        // The timeout wording already says this tap tries
+        // anyway — warning again would contradict it.
+        val gate = UnlockGate()
+        gate.observe(90_000, emptyMap(), challengePage = false, pageLoaded = true)
+        assertTrue(gate.timedOut)
+        assertEquals(
+            UnlockGate.DoneDecision.FINISH_ANYWAY, gate.doneDecision()
+        )
+    }
+
+    @Test
     fun doneAfterPassFinishesAtOnce() {
         val gate = UnlockGate()
-        gate.observe(0, 222, challengePage = false, pageLoaded = true)
-        gate.observe(5_000, 222, challengePage = false, pageLoaded = true)
+        gate.observe(0, cf(222), challengePage = false, pageLoaded = true)
+        gate.observe(5_000, cf(222), challengePage = false, pageLoaded = true)
         assertEquals(
             UnlockGate.DoneDecision.FINISH, gate.doneDecision()
         )
     }
 
     @Test
-    fun clearanceFingerprintTracksValueNotOrder() {
-        val a = SourceWebUnlock.clearanceFingerprint(
-            "session=x; cf_clearance=abc"
+    fun clearanceFingerprintsArePerName() {
+        val a = SourceWebUnlock.clearanceFingerprints(
+            "session=x; cf_clearance=abc; __ddg1_=one"
         )
-        val b = SourceWebUnlock.clearanceFingerprint(
-            "cf_clearance=abc; session=y"
-        )
-        val rotated = SourceWebUnlock.clearanceFingerprint(
-            "cf_clearance=def"
+        val b = SourceWebUnlock.clearanceFingerprints(
+            "__ddg1_=one; cf_clearance=abc; session=y"
         )
         assertEquals(a, b)
-        assertTrue(a != rotated)
-        assertNull(SourceWebUnlock.clearanceFingerprint("session=x"))
-        assertNull(SourceWebUnlock.clearanceFingerprint("cf_clearance="))
-        assertNull(SourceWebUnlock.clearanceFingerprint(null))
+        // Subset: only the cf survives — its fingerprint
+        // is unchanged, so per-name freshness sees stale.
+        val subset = SourceWebUnlock.clearanceFingerprints(
+            "cf_clearance=abc"
+        )
+        assertEquals(a["cf_clearance"], subset["cf_clearance"])
+        val rotated = SourceWebUnlock.clearanceFingerprints(
+            "cf_clearance=def"
+        )
+        assertTrue(a["cf_clearance"] != rotated["cf_clearance"])
+        assertTrue(
+            SourceWebUnlock.clearanceFingerprints("session=x").isEmpty()
+        )
+        assertTrue(
+            SourceWebUnlock.clearanceFingerprints("cf_clearance=").isEmpty()
+        )
+        assertTrue(
+            SourceWebUnlock.clearanceFingerprints(null).isEmpty()
+        )
     }
 
     @Test

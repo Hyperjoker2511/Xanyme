@@ -142,7 +142,12 @@ class NavLagGhostingTest {
     @Test
     fun blurCapFreezeFadeAndSpringContracts() {
         val glass = mainSource("ui/components/NavGlass.kt")
-        assertTrue(glass.contains("else -> 18.dp"))
+        // Distinct tiers within the 18 dp cap (patch5):
+        // soft 10 / standard 14 / strong 18 — Strong must
+        // not collapse onto Standard's radius.
+        assertTrue(glass.contains("0 -> 10.dp"))
+        assertTrue(glass.contains("2 -> 18.dp"))
+        assertTrue(glass.contains("else -> 14.dp"))
         assertFalse(glass.contains("32.dp"))
         assertFalse(glass.contains("48.dp"))
         assertTrue(glass.contains("frozen: Boolean = false"))
@@ -199,5 +204,61 @@ class NavLagGhostingTest {
                 "HSPLcom/xanyme/app/ui/screens/InstalledSourcesScreenKt;"
             )
         )
+    }
+
+    @Test
+    fun patch5ReviewerContracts() {
+        // Settings manual roads: every Settings self-test
+        // tap is manual=true (phone Run, TV row re-check,
+        // TV Run) — never paced or joined to background.
+        val settings = mainSource("ui/screens/SettingsScreen.kt")
+        assertEquals(
+            3,
+            Regex("SourceHealth\\.selfTest\\(")
+                .findAll(settings).count()
+        )
+        assertEquals(
+            3,
+            Regex(
+                "SourceHealth\\.selfTest\\([\\s\\S]{0,400}?manual = true"
+            ).findAll(settings).count()
+        )
+        assertFalse(settings.contains("selfTest(source, db)"))
+
+        // Home all-sources-down follows the registry
+        // revision, not only health changes.
+        val home = mainSource("ui/screens/HomeScreen.kt")
+        assertTrue(home.contains("LoadedExtensions"))
+        assertTrue(home.contains("revision.collectAsState()"))
+        assertTrue(home.contains("remember(registryRevision)"))
+        val loader = mainSource("data/ExtensionLoader.kt")
+        assertTrue(loader.contains("val revision: StateFlow<Long>"))
+        assertTrue(loader.contains("bumpRevision()"))
+
+        // Pacing: a parked probe releases the 1-wide gate
+        // while it waits instead of holding it.
+        val pacing = mainSource("data/SelfTestPacing.kt")
+        assertTrue(pacing.contains("backgroundGate.tryLock()"))
+        assertTrue(pacing.contains("backgroundGate.unlock()"))
+        assertFalse(pacing.contains("withLock"))
+    }
+
+    @Test
+    fun parkedProbeWaitsThenRunsOneWide() = runBlocking {
+        SelfTestPacing.resetForTest()
+        SelfTestPacing.noteNavigation("details")
+        val ran = AtomicInteger(0)
+        val job = async {
+            SelfTestPacing.runBackground { ran.incrementAndGet() }
+        }
+        delay(400)
+        // Parked on Details: not run, and not holding the
+        // gate hostage (contract above); returning to a
+        // tab page lets it run after the nav-idle window.
+        assertEquals(0, ran.get())
+        SelfTestPacing.noteNavigation("home")
+        job.await()
+        assertEquals(1, ran.get())
+        SelfTestPacing.resetForTest()
     }
 }

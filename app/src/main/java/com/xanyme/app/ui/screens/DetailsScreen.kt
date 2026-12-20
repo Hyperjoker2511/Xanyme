@@ -500,7 +500,11 @@ fun DetailsScreen(
     // real press (Down then Up in the sheet) acts at once,
     // however fast it follows opening. See
     // [detailsStatusButtonKeyAction] / [DetailsStatusSheetKeyGate].
-    var statusSheetOpen by remember { mutableStateOf(false) }
+    // Saveable per title (patch5 reviewer): rotation /
+    // recreation must not silently drop an open sheet (or
+    // resurrect one for another title).
+    var statusSheetOpen by androidx.compose.runtime.saveable
+        .rememberSaveable(mediaId) { mutableStateOf(false) }
     // TV focus return: the status pill carries this
     // requester, so closing the sheet (pick, Remove,
     // Cancel, dismiss) lands focus back on the button that
@@ -3525,127 +3529,34 @@ fun DetailsScreen(
         // Actions
         item(key = "phone-details-actions-${m.id}") {
             val nextEp = (watchedEp + 1).coerceAtLeast(1)
-            // Re-check fix (1.21.0): Library + Trailer are
-            // built once here so the phone face can put them
-            // in a Row with weight(1f) each — truly sharing
-            // the line at any width — while TV keeps their
-            // natural width in the FlowRow. (Half-width
-            // fractions + 16dp spacing wrapped on phones
-            // under ~400dp of content width.)
-            val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                OutlinedButton(
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
-                    // Status picker on BOTH faces (1.22.5
-                    // doubt-review): the phone button used to
-                    // toggle add/remove only, so Rewatching
-                    // (and every other status) was unsettable
-                    // on phone. It now opens the same status
-                    // sheet TV uses — Watching / Plan to
-                    // Watch / Completed / On Hold /
-                    // Rewatching / Dropped / Remove — and
-                    // the label names the current status.
-                    onClick = { openStatusSheet() },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = buttonModifier.height(56.dp)
-                        .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
-                ) {
-                    Text(
-                        if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
-                        fontSize = 16.sp, maxLines = 1, softWrap = false
-                    )
+            // Resume-aware label (owner ruling, 1.1.8): a
+            // saved position on the episode this button
+            // plays names the resume point; some episodes
+            // watched but nothing saved on the next one
+            // still names the episode; a fresh title just
+            // says Play. The click target never changes —
+            // it always plays the next unwatched episode.
+            val nextProg = epProgress[nextEp]
+            val playLabel = when {
+                nextProg != null && nextProg.positionMs > 0 -> {
+                    val sec = (nextProg.positionMs / 1000).toInt()
+                    "Resume Episode $nextEp · Left at ${sec / 60}:${"%02d".format(sec % 60)}"
                 }
+                watchedEp > 0 -> "Up next Episode $nextEp"
+                else -> "Play"
             }
-            val trailerButton: @Composable (Modifier) -> Unit = { buttonModifier ->
-                OutlinedButton(
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
-                    onClick = { trailerOpen = true },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
-                ) {
-                    Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Trailer", fontSize = 16.sp, maxLines = 1, softWrap = false)
-                }
-            }
-            // Round 1: a FlowRow, not a Row — Play (with its long
-            // resume label) + Add to Library + Trailer cannot fit
-            // one phone line, and in a Row the last button was
-            // crushed until "Trailer" wrapped mid-word. Buttons
-            // now keep their natural width and wrap whole onto
-            // the next line; every label is single-line no-wrap.
-            androidx.compose.foundation.layout.FlowRow(
-                modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Button(
-                    onClick = { playEpisode(nextEp) },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        // Mobile redesign (1.21.0): Play is the
-                        // full-width primary on phone; Library
-                        // and Trailer share the line below.
-                        .then(if (!isTv) Modifier.fillMaxWidth() else Modifier)
-                        .height(56.dp)
-                        .then(if (isTv) Modifier.focusGate(detailsPlayGate) else Modifier)
-                        // The focused primary's ring is its
-                        // on-primary ink, never the fill's own
-                        // colour (investigation #3; the old
-                        // white overlay ring vanished on the
-                        // default white accent).
-                        .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
-                ) {
-                    // Resume-aware label (owner ruling, 1.1.8): a
-                    // saved position on the episode this button
-                    // plays names the resume point; some episodes
-                    // watched but nothing saved on the next one
-                    // still names the episode; a fresh title just
-                    // says Play. The click target never changes —
-                    // it always plays the next unwatched episode.
-                    val nextProg = epProgress[nextEp]
-                    val playLabel = when {
-                        nextProg != null && nextProg.positionMs > 0 -> {
-                            val s = (nextProg.positionMs / 1000).toInt()
-                            "Resume Episode $nextEp · Left at ${s / 60}:${"%02d".format(s % 60)}"
-                        }
-                        // No saved position on this device:
-                        // the next episode is up next (its
-                        // count may have come from the
-                        // tracker) — not a resume.
-                        watchedEp > 0 -> "Up next Episode $nextEp"
-                        else -> "Play"
-                    }
-                    // Label colour pinned explicitly (it rode
-                    // the Button's LocalContentColor before): the
-                    // focused primary's fill/label pair is now a
-                    // stated fact — violet fill, near-black label,
-                    // white ring — not an inheritance.
-                    Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-                if (!isTv) {
-                    // Phone: Library + Trailer share ONE line,
-                    // half each by weight, whatever the width.
-                    // No trailer: Library takes the full line.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        libraryButton(Modifier.weight(1f))
-                        if (trailerId != null) {
-                            trailerButton(Modifier.weight(1f))
-                        }
-                    }
-                } else {
-                    libraryButton(Modifier)
-                    // Trailer (1.17.7): beside the library
-                    // button, only when AniList carries a
-                    // YouTube trailer.
-                    if (trailerId != null) {
-                        trailerButton(Modifier)
-                    }
-                }
-            }
+            DetailsActionsRow(
+                isTv = isTv,
+                playLabel = playLabel,
+                inLibrary = inLibrary,
+                libraryStatus = libraryStatus,
+                hasTrailer = trailerId != null,
+                sidePad = sidePad,
+                sheetColor = sheetColor,
+                onPlay = { playEpisode(nextEp) },
+                onOpenStatusSheet = { openStatusSheet() },
+                onTrailer = { trailerOpen = true }
+            )
         }
         // Tabs: Overview / Episodes / Sources / Related /
         // Recommendations — scrollable pills on the sheet
@@ -6287,6 +6198,26 @@ internal class DetailsStatusSheetKeyGate {
  * initial focus on the current status (else the first
  * option — never Remove/Cancel by default).
  */
+/**
+ * Instant-dismiss guard (row 305, patch5 reviewer): the
+ * press that OPENED the sheet must never be the press
+ * that closes it. On the phone the opening tap's touch
+ * finishing on the dialog scrim (and on TV the opening
+ * OK's Up) could dismiss the sheet in the same beat it
+ * appeared — the button looked dead, nothing ever seen.
+ * A dismiss request inside [DISMISS_GUARD_MS] of opening
+ * is that opening press finishing and is ignored; the
+ * explicit Cancel / pick / Remove doors are never
+ * guarded, and a real later scrim tap or Back dismisses
+ * normally.
+ */
+internal const val DETAILS_STATUS_DISMISS_GUARD_MS = 400L
+
+internal fun detailsStatusSheetDismissAllowed(
+    openedAtMs: Long,
+    nowMs: Long
+): Boolean = nowMs - openedAtMs >= DETAILS_STATUS_DISMISS_GUARD_MS
+
 @Composable
 internal fun DetailsStatusSheet(
     isTv: Boolean,
@@ -6299,8 +6230,16 @@ internal fun DetailsStatusSheet(
     onDismiss: () -> Unit
 ) {
     val keyGate = remember { DetailsStatusSheetKeyGate() }
+    val openedAtMs = remember { System.currentTimeMillis() }
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (detailsStatusSheetDismissAllowed(
+                    openedAtMs, System.currentTimeMillis()
+                )
+            ) {
+                onDismiss()
+            }
+        },
         containerColor = SurfaceDark,
         title = {
             Text(
@@ -6406,6 +6345,102 @@ internal fun DetailsStatusSheet(
         confirmButton = {},
         dismissButton = {}
     )
+}
+
+
+/**
+ * The Details actions row (Play full-width on phone;
+ * Library/status + Trailer sharing the line below),
+ * extracted from the phone LazyColumn item so the REAL
+ * wiring — FlowRow, weighted Row, the status button's
+ * touch road into the sheet — is directly testable with
+ * real touch input (row 305: the button's onClick was
+ * never the fault; the sheet could be dismissed by the
+ * opening press itself, see
+ * [detailsStatusSheetDismissAllowed]). Presentation is
+ * the shipped row exactly.
+ */
+@Composable
+internal fun DetailsActionsRow(
+    isTv: Boolean,
+    playLabel: String,
+    inLibrary: Boolean,
+    libraryStatus: String?,
+    hasTrailer: Boolean,
+    sidePad: androidx.compose.ui.unit.Dp,
+    sheetColor: Color,
+    onPlay: () -> Unit,
+    onOpenStatusSheet: () -> Unit,
+    onTrailer: () -> Unit
+) {
+    // Library + Trailer are built once here so the phone
+    // face can put them in a Row with weight(1f) each —
+    // truly sharing the line at any width — while TV keeps
+    // their natural width in the FlowRow.
+    val libraryButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+        OutlinedButton(
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
+            // Status picker on BOTH faces: opens the My
+            // List sheet — Watching / Plan to Watch /
+            // Completed / On Hold / Rewatching / Dropped /
+            // Remove — and the label names the current
+            // status.
+            onClick = onOpenStatusSheet,
+            shape = RoundedCornerShape(10.dp),
+            modifier = buttonModifier.height(56.dp)
+                .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
+        ) {
+            Text(
+                if (inLibrary) prettyLibraryStatus(libraryStatus) else "Add to Library",
+                fontSize = 16.sp, maxLines = 1, softWrap = false
+            )
+        }
+    }
+    val trailerButton: @Composable (Modifier) -> Unit = { buttonModifier ->
+        OutlinedButton(
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceVariantDark),
+            onClick = onTrailer,
+            shape = RoundedCornerShape(10.dp),
+            modifier = buttonModifier.height(56.dp).tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f)
+        ) {
+            Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Trailer", fontSize = 16.sp, maxLines = 1, softWrap = false)
+        }
+    }
+    androidx.compose.foundation.layout.FlowRow(
+        modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 16.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Button(
+            onClick = onPlay,
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .then(if (!isTv) Modifier.fillMaxWidth() else Modifier)
+                .height(56.dp)
+                .tvFocus(isTv, RoundedCornerShape(10.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+        ) {
+            Text(playLabel, color = MaterialTheme.colorScheme.onPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+        }
+        if (!isTv) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                libraryButton(Modifier.weight(1f))
+                if (hasTrailer) {
+                    trailerButton(Modifier.weight(1f))
+                }
+            }
+        } else {
+            libraryButton(Modifier)
+            if (hasTrailer) {
+                trailerButton(Modifier)
+            }
+        }
+    }
 }
 
 /** A library status, in plain words for the TV pane + sheets. */

@@ -1015,7 +1015,14 @@ fun HomeScreen(
     // status change during a check sweep.
     val healthState = com.xanyme.app.data.SourceHealth.statuses
         .collectAsState()
-    val allSourcesDown by remember {
+    // Registry revision (patch5 reviewer): enabled() is a
+    // plain list, not snapshot state — without this key
+    // the banner only recomputed when a health status
+    // changed, so installing/removing/toggling a source
+    // could leave all-sources-down stale either way.
+    val registryRevision by com.xanyme.app.data.LoadedExtensions
+        .revision.collectAsState()
+    val allSourcesDown by remember(registryRevision) {
         derivedStateOf {
             // Enabled sources only (1.17.11, audit B1): a
             // source the viewer switched off is not "down"

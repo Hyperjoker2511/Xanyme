@@ -42,7 +42,11 @@ object SourceWebUnlock {
         val sourceName: String,
         /** Page the WebView opens — the source's home/base. */
         val url: String,
-        val host: String
+        val host: String,
+        /** Session identity: a new unlock of the same
+         *  source is a new session (fresh panel state),
+         *  while rotation keeps this same request. */
+        val session: Long = 0L
     )
 
     /** A finished unlock: which source, how many cookies
@@ -67,6 +71,41 @@ object SourceWebUnlock {
 
     private var nonce = 0L
 
+    // One unlock session's memory (patch5 reviewer): the
+    // stale-clearance snapshot taken before the site first
+    // loaded, and every URL the WebView visited. Both live
+    // HERE, not in the panel's remember, so a rotation /
+    // activity recreation mid-session neither re-clears a
+    // clearance already earned this session nor forgets
+    // the gateway hops whose cookies capture must probe.
+    // A genuinely new request (different source/url, or
+    // after dismiss/complete) starts a fresh session.
+    private var sessionUrl: String? = null
+    private var sessionStale: Map<String, Set<Int>>? = null
+    private val sessionVisited = LinkedHashSet<String>()
+
+    private fun beginSession(url: String) {
+        if (sessionUrl == url && _pending.value != null) return
+        sessionUrl = url
+        sessionStale = null
+        sessionVisited.clear()
+        sessionVisited += url
+    }
+
+    private fun endSession() {
+        sessionUrl = null
+        sessionStale = null
+        sessionVisited.clear()
+    }
+
+    /** The panel reports each URL the WebView visits. */
+    fun noteVisited(url: String) {
+        if (url.isNotBlank()) sessionVisited += url
+    }
+
+    /** Every URL visited this session, for cookie capture. */
+    fun visitedUrls(): Set<String> = sessionVisited.toSet()
+
     /** Ask for the unlock overlay for [source]. Returns
      *  false when the source has no web address to open
      *  (not an HTTP source, or a blank/garbled base URL) —
@@ -74,11 +113,16 @@ object SourceWebUnlock {
     fun request(source: AnimeCatalogueSource): Boolean {
         val url = unlockUrlFor(source) ?: return false
         val parsed = url.toHttpUrlOrNull() ?: return false
+        val continuing = _pending.value?.takeIf {
+            it.sourceId == source.id && it.url == url
+        }
+        beginSession(url)
         _pending.value = UnlockRequest(
             sourceId = source.id,
             sourceName = source.name,
             url = url,
-            host = parsed.host
+            host = parsed.host,
+            session = continuing?.session ?: ++nonce
         )
         return true
     }
@@ -88,6 +132,7 @@ object SourceWebUnlock {
      *  the panel captures before calling this). */
     fun dismiss() {
         _pending.value = null
+        endSession()
     }
 
     /** The viewer solved the check (or tapped Done):
@@ -108,6 +153,7 @@ object SourceWebUnlock {
             host = request.host
         )
         if (_pending.value == request) _pending.value = null
+        endSession()
     }
 
     /** The page to open for [source]: its home URL when it
@@ -174,32 +220,47 @@ object SourceWebUnlock {
     }
 
     /**
-     * Hash of the clearance cookies in [cookieHeader]
-     * (name=value pairs, order-independent), or null when
-     * none carry a value. The unlock gate compares hashes
-     * only — a clearance value itself is never stored,
-     * logged, or shown. A changed hash means the site
-     * issued/rotated clearance this session; an unchanged
-     * hash matching the pre-session snapshot means the
-     * stale cookie is still the one sitting there.
+     * Per-name hashes of the clearance cookies in
+     * [cookieHeader]: cookie name -> fingerprints of its
+     * values. The unlock gate judges freshness NAME BY
+     * NAME (patch5 reviewer P1) — a combined hash let a
+     * stale subset read as fresh (jar held cf+ddg, only
+     * the stale cf survived, hash changed) and let one
+     * variant's stale copy mask another variant's fresh
+     * twin. Values themselves are never stored or logged.
      */
-    internal fun clearanceFingerprint(
+    internal fun clearanceFingerprints(
         cookieHeader: String?
-    ): Int? {
-        if (cookieHeader.isNullOrBlank()) return null
-        val pairs = cookieHeader.split(';').mapNotNull { part ->
+    ): Map<String, Set<Int>> {
+        if (cookieHeader.isNullOrBlank()) return emptyMap()
+        val out = mutableMapOf<String, MutableSet<Int>>()
+        for (part in cookieHeader.split(';')) {
             val eq = part.indexOf('=')
-            if (eq <= 0) return@mapNotNull null
+            if (eq <= 0) continue
             val name = part.substring(0, eq).trim().lowercase()
             val value = part.substring(eq + 1).trim()
             if (name in CLEARANCE_COOKIES && value.isNotEmpty()) {
-                "$name=$value"
-            } else {
-                null
+                out.getOrPut(name) { mutableSetOf() } +=
+                    "$name=$value".hashCode()
             }
         }
-        if (pairs.isEmpty()) return null
-        return pairs.sorted().joinToString(";").hashCode()
+        return out
+    }
+
+    /** Merge per-name fingerprints from several headers /
+     *  URL variants into one name -> values map, so a
+     *  fresh twin on any spelling is seen beside (never
+     *  masked by) a stale copy on another. */
+    internal fun mergeFingerprints(
+        maps: Iterable<Map<String, Set<Int>>>
+    ): Map<String, Set<Int>> {
+        val out = mutableMapOf<String, MutableSet<Int>>()
+        for (map in maps) {
+            for ((name, values) in map) {
+                out.getOrPut(name) { mutableSetOf() } += values
+            }
+        }
+        return out
     }
 
     /**
@@ -213,10 +274,16 @@ object SourceWebUnlock {
      * clearance fingerprints seen before clearing — the
      * gate refuses to count those values as a pass even
      * if an expire lags or a domain spelling was missed.
+     * Judged per cookie name across the jar and BOTH host
+     * spellings. Idempotent within a session: a rotation
+     * recomposing the panel gets the same snapshot back
+     * WITHOUT re-clearing — clearance earned this session
+     * is never wiped by the panel merely reappearing.
      */
-    fun clearStaleClearance(url: String): Set<Int> {
-        val parsed = url.toHttpUrlOrNull() ?: return emptySet()
-        val stale = mutableSetOf<Int>()
+    fun clearStaleClearance(url: String): Map<String, Set<Int>> {
+        sessionStale?.let { if (sessionUrl == url) return it }
+        val parsed = url.toHttpUrlOrNull() ?: return emptyMap()
+        val staleMaps = mutableListOf<Map<String, Set<Int>>>()
         val jar = runCatching { NetworkHelper.get().cookieJar }
             .getOrNull()
         if (jar != null) {
@@ -228,7 +295,7 @@ object SourceWebUnlock {
                     }
                     .joinToString("; ") { "${it.name}=${it.value}" }
             }.getOrNull()
-            clearanceFingerprint(jarHeader)?.let { stale += it }
+            staleMaps += clearanceFingerprints(jarHeader)
             runCatching {
                 jar.removeNamedCookies(parsed.host, CLEARANCE_COOKIES)
             }
@@ -237,10 +304,10 @@ object SourceWebUnlock {
             .getOrNull()
         if (manager != null) {
             for (variant in hostVariants(url)) {
-                clearanceFingerprint(
+                staleMaps += clearanceFingerprints(
                     runCatching { manager.getCookie(variant) }
                         .getOrNull()
-                )?.let { stale += it }
+                )
                 val variantHost = variant.toHttpUrlOrNull()?.host
                     ?: continue
                 for (name in CLEARANCE_COOKIES) {
@@ -267,6 +334,8 @@ object SourceWebUnlock {
             }
             runCatching { manager.flush() }
         }
+        val stale = mergeFingerprints(staleMaps)
+        if (sessionUrl == url) sessionStale = stale
         return stale
     }
 

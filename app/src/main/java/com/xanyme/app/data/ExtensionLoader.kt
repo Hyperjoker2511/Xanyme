@@ -883,6 +883,19 @@ object LoadedExtensions {
     // the source it belongs to.
     private val pkgById = mutableMapOf<Long, String>()
 
+    // Registry revision (patch5 reviewer): bumped whenever
+    // the loaded/enabled set changes, so derived UI over
+    // enabled() (Home's all-sources-down banner) recomputes
+    // on install/uninstall/enable-toggle too — before, it
+    // only moved when a health status happened to change,
+    // and a banner could sit stale over a changed set.
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    private fun bumpRevision() {
+        _revision.value += 1
+    }
+
     private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** Per-package load failures (package name → plain reason), so a
@@ -960,6 +973,7 @@ object LoadedExtensions {
                 disabledIds += s.id
             }
         }
+        bumpRevision()
     }
 
     @Synchronized
@@ -977,6 +991,7 @@ object LoadedExtensions {
             pkgById.remove(s.id)
             disabledIds.remove(s.id)
         }
+        bumpRevision()
     }
 
     // The viewer's Enabled/Disabled switch (1.17.11, audit B1).
@@ -1002,6 +1017,7 @@ object LoadedExtensions {
         for (s in sources) {
             if (s.name.lowercase() in disabledNames) disabledIds += s.id
         }
+        bumpRevision()
     }
 
     @Synchronized
@@ -1041,6 +1057,7 @@ object LoadedExtensions {
         pkgById.clear()
         disabledIds.clear()
         disabledNames = emptySet()
+        bumpRevision()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()
     }
