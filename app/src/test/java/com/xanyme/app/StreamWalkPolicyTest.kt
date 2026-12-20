@@ -22,7 +22,53 @@ class StreamWalkPolicyTest {
         val sub720 = key("Soft sub · 720p · Yameii")
         val dub = key("Dub · English · 1080p · Yameii")
         assertEquals(sub1080, sub720)
-        assertEquals(sub1080, dub)
+        // Side is part of the key: a Sub failure never
+        // skips the Dub sibling of the same provider.
+        assertTrue(sub1080 != dub)
+    }
+
+    @Test
+    fun languageAndSideSeparateDomainGroups() {
+        val site = "https://site.example/ep"
+        // Abyss Hindi != Abyss Japanese.
+        assertTrue(
+            key("Hindi Dub - Abyss", site) !=
+                key("Japanese Dub - Abyss", site)
+        )
+        assertEquals(
+            key("Hindi Dub - Abyss", site),
+            key("Hindi Dub - Abyss 720p", site)
+        )
+        // AnimeX shape: Sub and Dub of one provider
+        // (hosterUrl slug|ep|type|provider) separate.
+        assertTrue(
+            StreamWalkPolicy.domainKey(
+                7L, "ProviderA (Sub)", "slug|1|sub|providera"
+            ) != StreamWalkPolicy.domainKey(
+                7L, "ProviderA (Dub)", "slug|1|dub|providera"
+            )
+        )
+        // Repo shape: Filemoon per language separates.
+        assertTrue(
+            key("Filemoon - Hindi", site) !=
+                key("Filemoon - English", site)
+        )
+        // Unnamed/generic never collapse unrelated rows.
+        assertTrue(
+            StreamWalkPolicy.domainKey(
+                7L, "", "https://a.example/embed/1"
+            ) != StreamWalkPolicy.domainKey(
+                7L, "", "https://b.example/embed/2"
+            )
+        )
+        assertTrue(
+            key("Server", "https://site.example/embed/1") !=
+                key("Server", "https://site.example/embed/2")
+        )
+        assertTrue(
+            key("Default", "https://site.example/embed/1") !=
+                key("Mirror", "https://site.example/embed/2")
+        )
     }
 
     @Test
@@ -124,17 +170,45 @@ class StreamWalkPolicyTest {
     @Test
     fun budgetsFitInsideEachOther() {
         val p = StreamWalkPolicy
-        assertTrue(p.CLEARANCE_FAST_BAIL_MS < p.FIRST_CANDIDATE_MS)
-        assertTrue(p.FIRST_CANDIDATE_MS <= 12_500L)
-        assertTrue(
+        // Manual room: list 12 + first 18 + later 15 +
+        // later 15 = 60 total, 48 extraction walk — at
+        // least three full tries.
+        assertEquals(12_000L, p.HOSTER_LIST_MS)
+        assertEquals(18_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(48_000L, p.WALK_MANUAL_MS)
+        assertEquals(
+            p.WALK_MANUAL_MS,
+            p.FIRST_CANDIDATE_MS + 2 * p.LATER_CANDIDATE_MS
+        )
+        assertEquals(
+            p.WALK_EXTENDED_MS,
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
-                p.LATER_CANDIDATE_MS < p.WALK_EXTENDED_MS
+                2 * p.LATER_CANDIDATE_MS
         )
         assertTrue(p.WALK_EXTENDED_MS < p.BRIDGE_MANUAL_MS)
         assertTrue(p.BRIDGE_MANUAL_MS < p.PLAYER_VIDEO_ATTEMPT_MS)
+        assertTrue(
+            p.TITLE_MATCH_MS + p.PLAYER_VIDEO_ATTEMPT_MS <
+                p.RESOLVE_TOTAL_MANUAL_MS
+        )
+        // Background/self-test stays short, unchanged.
+        assertEquals(8_000L, p.HOSTER_LIST_BACKGROUND_MS)
+        assertEquals(12_500L, p.FIRST_CANDIDATE_BACKGROUND_MS)
+        assertEquals(11_000L, p.LATER_CANDIDATE_BACKGROUND_MS)
+        assertEquals(24_000L, p.WALK_BACKGROUND_MS)
         assertTrue(p.WALK_BACKGROUND_MS < p.BRIDGE_BACKGROUND_MS)
-        assertTrue(p.RESOLVE_SHARE_MS < p.FIRST_CANDIDATE_MS)
-        assertTrue(p.REMAINING_HOSTER_MS <= p.FIRST_CANDIDATE_MS)
+        assertTrue(
+            p.BRIDGE_BACKGROUND_MS <
+                p.PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS
+        )
+        // Resolve share: 8s manual, 5s background.
+        assertEquals(8_000L, p.resolveShareMs(true))
+        assertEquals(5_000L, p.resolveShareMs(false))
+        // Manual pending pick: fresh full 18s budget.
+        assertEquals(18_000L, p.MANUAL_PENDING_MS)
+        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
+        assertTrue(p.CLEARANCE_FAST_BAIL_MS < p.FIRST_CANDIDATE_MS)
     }
 
     @Test
@@ -219,8 +293,10 @@ class StreamWalkPolicyTest {
     fun mirrorAndQualityNamesGroup() {
         val base = key("Yameii · Soft sub · 1080p")
         assertEquals(base, key("Yameii mirror · Soft sub · FHD"))
-        assertEquals(base, key("Yameii2 · Dub · HD"))
-        assertEquals(base, key("Mirror Yameii · SD"))
+        assertEquals(base, key("Yameii2 · Soft sub · HD"))
+        // Dub side and unstated side are other groups.
+        assertTrue(base != key("Yameii2 · Dub · HD"))
+        assertTrue(base != key("Mirror Yameii · SD"))
         // cdn subdomain is the same road.
         assertEquals(
             StreamWalkPolicy.domainKey(
@@ -303,7 +379,10 @@ class StreamWalkPolicyTest {
                 "a|b", emptySet(), 0L, p.DRAIN_MAX_HOSTERS
             )
         )
-        assertTrue(p.DRAIN_TOTAL_MS <= 30_000L)
+        // Manual panel drain: 60s / 8 hosters / 18s each.
+        assertEquals(60_000L, p.DRAIN_TOTAL_MS)
+        assertEquals(8, p.DRAIN_MAX_HOSTERS)
+        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
         assertTrue(
             p.RESOLVE_TOTAL_MANUAL_MS >
                 p.TITLE_MATCH_MS + p.PLAYER_VIDEO_ATTEMPT_MS
@@ -472,9 +551,10 @@ class StreamWalkPolicyTest {
     @Test
     fun budgetArithmeticSourceFitsEveryLeg() {
         val p = StreamWalkPolicy
-        // Source extraction bound (9.5s shape).
+        // Source extraction bound (9.5s shape) fits
+        // every leg, manual and background.
         val sourceMs = 9_500L
-        assertEquals(11_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
         // First / later / drain legs, lazy (no
         // reserve) and reserve shapes all fit 9.5s.
@@ -498,39 +578,44 @@ class StreamWalkPolicyTest {
             p.extractionLegMs(p.REMAINING_HOSTER_MS, true) >=
                 sourceMs
         )
-        // Walk nesting still fits.
-        assertTrue(
+        // Walk nesting: three full manual tries fit.
+        assertEquals(
+            p.WALK_EXTENDED_MS,
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
-                p.LATER_CANDIDATE_MS < p.WALK_EXTENDED_MS
+                2 * p.LATER_CANDIDATE_MS
         )
         // Nested remaining: match leg then videos leg
         // share ONE total, recomputed at leg start.
-        val total = 90_000L
+        val total = p.RESOLVE_TOTAL_MANUAL_MS
         val match = p.nestedLegMs(20_000L, total, 0L)
         assertEquals(20_000L, match)
-        // Match actually took 20s: videos get 36s cap
-        // inside the 70s left, sum never past total.
-        val videos = p.nestedLegMs(36_000L, total, 20_000L)
-        assertEquals(36_000L, videos)
+        val videos = p.nestedLegMs(
+            p.PLAYER_VIDEO_ATTEMPT_MS, total, 20_000L
+        )
+        assertEquals(p.PLAYER_VIDEO_ATTEMPT_MS, videos)
         assertTrue(20_000L + videos <= total)
         // Late in the total: leg shrinks to remaining.
         assertEquals(
-            5_000L, p.nestedLegMs(36_000L, total, 85_000L)
+            5_000L,
+            p.nestedLegMs(
+                p.PLAYER_VIDEO_ATTEMPT_MS, total, total - 5_000L
+            )
         )
         assertEquals(
-            0L, p.nestedLegMs(36_000L, total, 95_000L)
+            0L,
+            p.nestedLegMs(
+                p.PLAYER_VIDEO_ATTEMPT_MS, total, total + 5_000L
+            )
         )
     }
 
     @Test
     fun mirrorAndServerQualityGrouping() {
         val site = "https://site.example/ep"
-        assertEquals(
-            key("Mirror 1", site), key("Mirror 2", site)
-        )
-        assertEquals(
-            key("Mirror1", site), key("Mirror 2", site)
-        )
+        // Generic mirrors never collapse: each may hide
+        // a different embed road.
+        assertTrue(key("Mirror 1", site) != key("Mirror 2", site))
+        assertTrue(key("Mirror1", site) != key("Mirror 2", site))
         assertEquals(
             key("Server 1 FHD", site),
             key("Server 1 HD", site)
@@ -635,5 +720,358 @@ class StreamWalkPolicyTest {
         assertEquals(8_888L, decoded[4])
         val old = p.decodeBreaker("42|stream|9999|2", 1_000L)!!
         assertEquals(9_999L, old[4])
+    }
+
+    @Test
+    fun plainErrorIsItemAndSiblingTries() {
+        val p = StreamWalkPolicy
+        // Every private-source / repo plain error shape.
+        for (msg in listOf(
+            "Multi Audio (Ravok) did not return a stream",
+            "could not extract stream from Server 2",
+            "Hindi (Abyss) stream could not be extracted",
+            "VidStream did not return a stream",
+            "Server didn't answer. Choose another server",
+            "unexpected answer from the site",
+            "Failed to extract video from Filemoon",
+            "something entirely unrecognised"
+        )) {
+            assertEquals(
+                msg, p.FailureKind.ITEM,
+                p.classifyFailure(
+                    "IllegalStateException", msg, null
+                )
+            )
+        }
+        // Walk: plain failure, sibling still tried.
+        val gate = p.WalkGate("dub")
+        val hindi = key(
+            "Hindi Dub - Abyss", "https://site.example/ep"
+        )
+        gate.recordFailure(
+            hindi,
+            p.classifyFailure(
+                "IllegalStateException",
+                "Hindi (Abyss) stream could not be extracted",
+                null
+            )
+        )
+        assertEquals(
+            p.Decision.TRY,
+            gate.decide(
+                key(
+                    "Japanese Dub - Abyss",
+                    "https://site.example/ep"
+                ),
+                "dub"
+            )
+        )
+        assertEquals(
+            p.Decision.TRY, gate.decide(hindi, "dub")
+        )
+    }
+
+    @Test
+    fun classifyOutcomeScopedDomain() {
+        val p = StreamWalkPolicy
+        fun e(name: String, msg: String, code: Int? = null) =
+            Triple(name, msg, code)
+        // All proven domain evidence: DOMAIN.
+        assertEquals(
+            p.FailureKind.DOMAIN,
+            p.classifyOutcome(
+                listOf(
+                    e("TimeoutException", "timed out"),
+                    e("HttpException", "HTTP 503", 503)
+                )
+            )
+        )
+        // One plain error beside a timeout: road
+        // answered something, sibling may try.
+        assertEquals(
+            p.FailureKind.ITEM,
+            p.classifyOutcome(
+                listOf(
+                    e("TimeoutException", "timed out"),
+                    e(
+                        "IllegalStateException",
+                        "could not extract stream"
+                    )
+                )
+            )
+        )
+        // 429 / challenge anywhere: DOMAIN at once.
+        assertEquals(
+            p.FailureKind.DOMAIN,
+            p.classifyOutcome(
+                listOf(
+                    e(
+                        "IllegalStateException",
+                        "could not extract stream"
+                    ),
+                    e("HttpException", "HTTP 429", 429)
+                )
+            )
+        )
+        assertEquals(
+            p.FailureKind.DOMAIN,
+            p.classifyOutcome(
+                listOf(
+                    e(
+                        "HttpException",
+                        "cf-mitigated: challenge", 403
+                    ),
+                    e(
+                        "IllegalStateException",
+                        "could not extract stream"
+                    )
+                )
+            )
+        )
+        assertEquals(
+            p.FailureKind.ITEM, p.classifyOutcome(emptyList())
+        )
+        // "cloudflare" alone and "rate limit" text alone
+        // are not proven evidence.
+        assertEquals(
+            p.FailureKind.ITEM,
+            p.classifyFailure(
+                "IllegalStateException",
+                "cloudflare rate limit page", null
+            )
+        )
+    }
+
+    @Test
+    fun abandonRefusalNeverPoisons() {
+        val p = StreamWalkPolicy
+        val refusal = Triple(
+            "AbandonCapRefusalException",
+            "server X not started (earlier calls inside " +
+                "this source are still running; not " +
+                "starting another)",
+            null
+        )
+        assertTrue(
+            p.isAbandonRefusal(refusal.first, refusal.second)
+        )
+        assertEquals(
+            p.FailureKind.ITEM,
+            p.classifyFailure(
+                refusal.first, refusal.second, null
+            )
+        )
+        // Refusal alone, and refusal beside a plain
+        // error: never DOMAIN. Beside proven evidence
+        // it neither poisons nor dilutes.
+        assertEquals(
+            p.FailureKind.ITEM,
+            p.classifyOutcome(listOf(refusal))
+        )
+        assertEquals(
+            p.FailureKind.ITEM,
+            p.classifyOutcome(
+                listOf(
+                    refusal,
+                    Triple(
+                        "IllegalStateException",
+                        "could not extract stream", null
+                    )
+                )
+            )
+        )
+        assertEquals(
+            p.FailureKind.DOMAIN,
+            p.classifyOutcome(
+                listOf(
+                    refusal,
+                    Triple(
+                        "TimeoutException", "timed out", null
+                    )
+                )
+            )
+        )
+        // Drain never retains on a refusal.
+        assertTrue(!p.drainRetains(listOf(refusal)))
+    }
+
+    @Test
+    fun drainRetainsOnlyChallengeOr429() {
+        val p = StreamWalkPolicy
+        fun e(name: String, msg: String, code: Int? = null) =
+            Triple(name, msg, code)
+        assertTrue(
+            p.drainRetains(
+                listOf(e("HttpException", "HTTP 429", 429))
+            )
+        )
+        assertTrue(
+            p.drainRetains(
+                listOf(
+                    e(
+                        "HttpException",
+                        "cf-mitigated: challenge", 403
+                    )
+                )
+            )
+        )
+        // Timeout/403/5xx/plain siblings drain and try.
+        assertTrue(
+            !p.drainRetains(
+                listOf(e("TimeoutException", "timed out"))
+            )
+        )
+        assertTrue(
+            !p.drainRetains(
+                listOf(e("HttpException", "HTTP 403", 403))
+            )
+        )
+        assertTrue(
+            !p.drainRetains(
+                listOf(e("HttpException", "HTTP 503", 503))
+            )
+        )
+        assertTrue(
+            !p.drainRetains(
+                listOf(
+                    e(
+                        "IllegalStateException",
+                        "could not extract stream"
+                    )
+                )
+            )
+        )
+    }
+
+    @Test
+    fun background429DoesNotBlockFirstManual() {
+        val p = StreamWalkPolicy
+        val now = 1_000_000L
+        val until = now + 60_000L
+        // Background strike, first try unused: manual
+        // Play goes through.
+        assertTrue(
+            !p.breakerBlocksManual(
+                until, now,
+                manualStrike = false, manualTryUsed = false
+            )
+        )
+        // First try spent: blocks until expiry.
+        assertTrue(
+            p.breakerBlocksManual(
+                until, now,
+                manualStrike = false, manualTryUsed = true
+            )
+        )
+        // Manual strike blocks at once.
+        assertTrue(
+            p.breakerBlocksManual(
+                until, now,
+                manualStrike = true, manualTryUsed = false
+            )
+        )
+        // Expired never blocks.
+        assertTrue(
+            !p.breakerBlocksManual(
+                now - 1, now,
+                manualStrike = true, manualTryUsed = true
+            )
+        )
+        // Origin persists honestly across restart.
+        val line = p.encodeBreaker(
+            42L, "stream", until, 2, now,
+            manualStrike = false, manualTryUsed = true
+        )
+        val decoded = p.decodeBreaker(line, now)!!
+        assertEquals(false, decoded[5])
+        assertEquals(true, decoded[6])
+        val manualLine = p.encodeBreaker(
+            42L, "stream", until, 1, now,
+            manualStrike = true, manualTryUsed = false
+        )
+        assertEquals(
+            true, p.decodeBreaker(manualLine, now)!![5]
+        )
+        // Legacy line: unknown origin, one manual try.
+        val legacy = p.decodeBreaker(
+            "42|stream|$until|2|$now", now
+        )!!
+        assertEquals(false, legacy[5])
+        assertEquals(false, legacy[6])
+    }
+
+    @Test
+    fun abandonCapLaneIsolation() {
+        val cap = StreamWalkPolicy.AbandonCap()
+        // Background lane fills its own tolerance.
+        assertTrue(cap.tryReserve(manual = false))
+        assertTrue(cap.tryReserve(manual = false))
+        cap.onAbandon(manual = false)
+        cap.onAbandon(manual = false)
+        // Background refused now...
+        assertTrue(!cap.tryReserve(manual = false))
+        // ...but manual foreground still has headroom.
+        assertTrue(cap.tryReserve(manual = true))
+        cap.onComplete(wasAbandoned = false, manual = true)
+        // Manual tolerance: 3 manual lingering / 6 total.
+        repeat(3) {
+            assertTrue(cap.tryReserve(manual = true))
+            cap.onAbandon(manual = true)
+        }
+        assertTrue(!cap.tryReserve(manual = true))
+        // A manual lingering call dying frees the lane.
+        cap.onComplete(wasAbandoned = true, manual = true)
+        assertTrue(cap.tryReserve(manual = true))
+    }
+
+    @Test
+    fun preferenceDominatesOrdering() {
+        val p = StreamWalkPolicy
+        // User Dub preference: Dub leads, Hard last —
+        // no hard-sub priority over the viewer.
+        assertTrue(p.typeRank("dub", "dub") < p.typeRank("hard", "dub"))
+        assertTrue(p.typeRank("soft", "soft") < p.typeRank("dub", "soft"))
+        assertTrue(p.typeRank("hard", "hard") < p.typeRank("soft", "hard"))
+        assertEquals(0, p.typeRank("dub", null))
+        // Preferred language leads inside the side.
+        assertEquals(
+            0,
+            p.languageRank("Hindi Dub - Abyss", emptyList(), "Hindi")
+        )
+        assertEquals(
+            1,
+            p.languageRank(
+                "Japanese Dub - Abyss", emptyList(), "Hindi"
+            )
+        )
+        assertEquals(
+            0,
+            p.languageRank("Hindi Dub - Abyss", emptyList(), "hi")
+        )
+        assertEquals(
+            0,
+            p.languageRank("Hindi Dub - Abyss", emptyList(), null)
+        )
+        // Primary side from preference, not first hoster.
+        assertEquals("dub", p.primaryTypeOf("dub", "soft"))
+        assertEquals("soft", p.primaryTypeOf(null, "soft"))
+        assertEquals("hard", p.primaryTypeOf("hard", "dub"))
+    }
+
+    @Test
+    fun blankPlaceholderHandling() {
+        val p = StreamWalkPolicy
+        assertTrue(p.isBlankPlaceholderUrl(""))
+        assertTrue(p.isBlankPlaceholderUrl("  "))
+        assertTrue(p.isBlankPlaceholderUrl("about:blank"))
+        assertTrue(p.isBlankPlaceholderUrl("null"))
+        // Local-proxy placeholder is playable after
+        // rewrite — never blank.
+        assertTrue(
+            !p.isBlankPlaceholderUrl("http://localhost:1/x")
+        )
+        assertTrue(
+            !p.isBlankPlaceholderUrl("https://cdn.example/v.m3u8")
+        )
     }
 }

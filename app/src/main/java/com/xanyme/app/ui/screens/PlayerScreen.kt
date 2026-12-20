@@ -2114,6 +2114,29 @@ internal fun instantSourceOptions(): List<PlayerSourceOption> =
         )
     }
 
+/** The viewer's preferred hoster language for server
+ *  ordering: the audio language on the Dub side, the
+ *  subtitle language on the Sub side, falling back to
+ *  the other when the side's own is unset. "" = no
+ *  preference; source order then stands. */
+internal fun preferredHosterLanguage(
+    context: android.content.Context,
+    preferredType: String?
+): String {
+    @Suppress("DEPRECATION")
+    val prefs = android.preference.PreferenceManager
+        .getDefaultSharedPreferences(context)
+    val audio = prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "")
+        .orEmpty()
+    val sub = prefs.getString(PlayerPrefs.KEY_SUB_LANG, "")
+        .orEmpty()
+    return if (preferredType?.lowercase() == "dub") {
+        audio.ifBlank { sub }
+    } else {
+        sub.ifBlank { audio }
+    }
+}
+
 /**
  * Staged resolver for the AniList road. Tries the preferred source
  * first, then the rest; per source the title match goes through
@@ -2145,6 +2168,10 @@ object VideoResolver {
         // Settings choice orders the link list, both faces;
         // hard-sub first is the default.
         preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE,
+        // Preferred hoster language (audio on Dub side,
+        // subtitle on Sub side): orders the serial walk
+        // inside the preferred side. "" = source order.
+        preferredLanguage: String = "",
         // Exclusive = a manual Source pick: ONLY that source
         // may serve. The old road fell through to other
         // sources and then persisted/labelled the pick as if
@@ -2251,10 +2278,11 @@ object VideoResolver {
                 // a hanging source fails over to the next instead
                 // of holding playback (and every later source)
                 // behind it forever.
-                // 1.22.44 budgets fit inside each other:
-                // title match 20s; videos attempt 36s manual
-                // (bridge bound 35s inside it) / 28s
-                // background (bridge 27s inside it). A 429
+                // Budgets fit inside each other:
+                // title match 20s; videos attempt 64s manual
+                // (bridge bound 63s, walk total 60s inside
+                // it) / 28s background (bridge 27s inside
+                // it). A 429
                 // no longer waits in-line — the host breaker
                 // fails fast with a plain wait message and
                 // the resolver moves to the next source.
@@ -2304,7 +2332,9 @@ object VideoResolver {
                                 .StreamWalkPolicy
                                 .PLAYER_VIDEO_ATTEMPT_MS
                         } else {
-                            28_000L
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS
                         },
                         resolveTotalMs,
                         System.currentTimeMillis() -
@@ -2320,6 +2350,8 @@ object VideoResolver {
                     ExtensionBridge.videos(
                         source, ep, manual,
                         preferredType = preferredSubType,
+                        preferredLanguage =
+                            preferredLanguage.ifBlank { null },
                         recordDoor = recordDoor,
                         doorMediaId = mediaId,
                         // Pre-extraction type gate on
@@ -4131,6 +4163,10 @@ fun PlayerScreen(
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, preferred, db,
                 preferredSubType = PlaybackSettings.preferredSubType(context),
+                preferredLanguage = preferredHosterLanguage(
+                    context,
+                    PlaybackSettings.preferredSubType(context)
+                ),
                 recordDoor = true
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
@@ -4151,6 +4187,10 @@ fun PlayerScreen(
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, null, db, exclude = triedSourceIds,
                 preferredSubType = PlaybackSettings.preferredSubType(context),
+                preferredLanguage = preferredHosterLanguage(
+                    context,
+                    PlaybackSettings.preferredSubType(context)
+                ),
                 recordDoor = true
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
@@ -4205,6 +4245,12 @@ fun PlayerScreen(
                 // Settings default (reviewer P1).
                 preferredSubType = unlockPreferredType
                     ?: PlaybackSettings.preferredSubType(context),
+                preferredLanguage = preferredHosterLanguage(
+                    context,
+                    unlockPreferredType
+                        ?: PlaybackSettings
+                            .preferredSubType(context)
+                ),
                 // Manual pick is EXCLUSIVE: only the picked
                 // source may serve, or the switch fails
                 // plainly and playback stays where it was.
@@ -4239,7 +4285,11 @@ fun PlayerScreen(
                         ?.takeUnless { it == "auto" }
                 when (val out = VideoResolver.resolveDetailed(
                     mediaId, episode + 1, preferred, db, manual = false,
-                    preferredSubType = PlaybackSettings.preferredSubType(context)
+                    preferredSubType = PlaybackSettings.preferredSubType(context),
+                    preferredLanguage = preferredHosterLanguage(
+                        context,
+                        PlaybackSettings.preferredSubType(context)
+                    )
                 )) {
                     is ResolveOutcome.Success -> LoadedLinks(
                         out.videos, out.dropped,
@@ -4532,15 +4582,22 @@ fun SessionPlayerScreen(
         val preferredType = preferredTypeOverride
             ?: PlaybackSettings.preferredSubType(context)
         val videos = try {
-            if (legMs(36_000L) < 1_000L) {
+            // Manual attempt cap coherent with the
+            // bridge/walk budgets (64 > 63 > 60).
+            val attemptMs = com.xanyme.app.data
+                .StreamWalkPolicy.PLAYER_VIDEO_ATTEMPT_MS
+            if (legMs(attemptMs) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
                 )
             }
-            withTimeoutOrNull(legMs(36_000L)) {
+            withTimeoutOrNull(legMs(attemptMs)) {
                 ExtensionBridge.videos(
                     source, epObj, manual = true,
                     preferredType = preferredType,
+                    preferredLanguage = preferredHosterLanguage(
+                        context, preferredType
+                    ).ifBlank { null },
                     autoTypeGate = autoTypeGate,
                     recordDoor = true,
                     doorMediaId = sessionMediaId
@@ -4620,6 +4677,12 @@ fun SessionPlayerScreen(
                 preferredSubType = preferredTypeOverride
                     ?: PlaybackSettings
                         .preferredSubType(context),
+                preferredLanguage = preferredHosterLanguage(
+                    context,
+                    preferredTypeOverride
+                        ?: PlaybackSettings
+                            .preferredSubType(context)
+                ),
                 exclusive = key != null && key != "auto",
                 recordDoor = true
             )
@@ -4768,6 +4831,10 @@ fun SessionPlayerScreen(
                     req.source, ep,
                     preferredType =
                         PlaybackSettings.preferredSubType(context),
+                    preferredLanguage = preferredHosterLanguage(
+                        context,
+                        PlaybackSettings.preferredSubType(context)
+                    ).ifBlank { null },
                     recordDoor = true,
                     doorMediaId = sessionMediaId
                 )
@@ -4833,7 +4900,13 @@ fun SessionPlayerScreen(
                     val videos = ExtensionBridge.videos(
                         navSource, nObj, manual = false,
                         preferredType =
-                            PlaybackSettings.preferredSubType(context)
+                            PlaybackSettings.preferredSubType(context),
+                        preferredLanguage =
+                            preferredHosterLanguage(
+                                context,
+                                PlaybackSettings
+                                    .preferredSubType(context)
+                            ).ifBlank { null }
                     )
                     val dropped = ExtensionBridge.takeDropped(navSource, nObj)
                     if (dropped.isNotEmpty()) {
@@ -5880,6 +5953,18 @@ private fun PlayerCore(
     var currentDroppedHosters by remember {
         mutableStateOf<List<ExtensionBridge.DroppedHoster>>(emptyList())
     }
+    // Servers the walk skipped/left untried, still
+    // pending in the bridge: Quality shows them as
+    // tappable rows (a hand pick extracts exactly that
+    // server, bypassing the walk gates). Busy name =
+    // the pick in flight; closing the panel stops the
+    // drain, never the pick.
+    var pendingServerNames by remember {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    var pendingPickBusy by remember {
+        mutableStateOf<String?>(null)
+    }
     // Source generation token (row 193): EVERY resolve road
     // — Stage 2 first load, automatic cross-source failover,
     // manual Source pick — captures ++generation when it
@@ -6077,6 +6162,25 @@ private fun PlayerCore(
                     }
             }
         }
+    }
+    // Pending-server rows refresh: panel open, drain
+    // arrivals (videos/dropped change) and pick
+    // completion all re-read the bridge's pending set.
+    LaunchedEffect(
+        settingsOpen, settingsSection,
+        servingSourceId, servingEpisodeUrl,
+        videos.size, currentDroppedHosters, pendingPickBusy
+    ) {
+        pendingServerNames =
+            if (servingSourceId != 0L &&
+                servingEpisodeUrl.isNotBlank()
+            ) {
+                ExtensionBridge.pendingServerNames(
+                    servingSourceId, servingEpisodeUrl
+                )
+            } else {
+                emptyList()
+            }
     }
     // Quality-on-open (serial lazy extraction): the resolve
     // extracted only the first answering server; the rest
@@ -14042,6 +14146,130 @@ private fun PlayerCore(
                 )
             }
         }
+        // Hand pick of a pending/skipped server from
+        // Quality: extract exactly that server (18s,
+        // walk gates bypassed in the bridge) and play
+        // it at the carried place. Runs in the core
+        // scope, not the drain job — closing the panel
+        // stops the drain, never this pick.
+        fun pickPendingServer(name: String) {
+            if (pendingPickBusy != null) return
+            val sid = servingSourceId
+            val epUrl = servingEpisodeUrl
+            if (sid == 0L || epUrl.isBlank()) return
+            pendingPickBusy = name
+            scope.launch {
+                var played = false
+                try {
+                    val fetched = ExtensionBridge
+                        .fetchPendingManual(
+                            sid, epUrl, name, mediaId
+                        )
+                    when {
+                        fetched == null -> playerNote =
+                            "$name is already loaded — " +
+                                "pick it in Quality above"
+                        fetched.isEmpty() -> playerNote =
+                            "$name didn't answer — the " +
+                                "servers below still play"
+                        else -> {
+                            val baseUrl = (LoadedExtensions
+                                .byId(sid) as?
+                                eu.kanade.tachiyomi.animesource
+                                    .online.AnimeHttpSource)
+                                ?.baseUrl
+                            val incoming = fetched.toLinks(
+                                baseUrl,
+                                PlaybackSettings
+                                    .preferredSubType(context)
+                            )
+                            if (incoming.isEmpty()) {
+                                playerNote =
+                                    "$name gave no usable link"
+                            } else {
+                                val knownUrls =
+                                    videos.map { it.url }.toSet()
+                                val fresh = incoming.filter {
+                                    it.url !in knownUrls
+                                }
+                                val target = if (
+                                    fresh.isNotEmpty()
+                                ) {
+                                    videos = videos + fresh
+                                    videos.size - fresh.size
+                                } else {
+                                    videos.indexOfFirst {
+                                        it.url ==
+                                            incoming.first().url
+                                    }
+                                }
+                                if (target >= 0) {
+                                    val link = videos[target]
+                                    val dubLang = videos
+                                        .getOrNull(currentIndex)
+                                        ?.audioUrls
+                                        ?.map { it.first }
+                                        ?.elementAtOrNull(
+                                            audioPick
+                                        )
+                                    currentIndex = target
+                                    applyServerAudioIntent(
+                                        link, dubLang
+                                    )
+                                    recordManualQualityIntent(
+                                        link,
+                                        effectiveTypeForLink(link)
+                                    )
+                                    prepare(
+                                        link,
+                                        maxOf(
+                                            exoPlayer
+                                                .currentPosition
+                                                .coerceAtLeast(0L),
+                                            if (pendingSeekMs >
+                                                exoPlayer
+                                                    .currentPosition +
+                                                2_000L
+                                            ) {
+                                                pendingSeekMs
+                                            } else {
+                                                0L
+                                            }
+                                        ),
+                                        exoPlayer.playWhenReady
+                                    )
+                                    played = true
+                                    playerNote = "Playing $name"
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    playerNote = t.plainUserReason()
+                } finally {
+                    pendingPickBusy = null
+                    pendingServerNames = ExtensionBridge
+                        .pendingServerNames(sid, epUrl)
+                    // The pick cancelled the drain to stay
+                    // serial; a successful pick resumes it
+                    // behind the still-open panel. A failed
+                    // pick does not restart it (no hammering
+                    // a challenged road).
+                    if (played && settingsOpen &&
+                        settingsSection == "quality"
+                    ) {
+                        ExtensionBridge.fetchRemaining(
+                            sid, epUrl,
+                            preferredType = PlaybackSettings
+                                .preferredSubType(context),
+                            mediaId = mediaId
+                        )
+                    }
+                }
+            }
+        }
         // 1.22.6: settings / sources / episodes panels are their
         // OWN layer on BOTH faces, outside the chrome. Before,
         // the phone panel composed only inside chromeMounted, so
@@ -14232,6 +14460,9 @@ private fun PlayerCore(
                             .map { it.hosterName.trim() }
                             .filter { it.isNotBlank() }
                             .distinct(),
+                    qualityPendingServers = pendingServerNames,
+                    qualityPendingBusy = pendingPickBusy,
+                    onPendingServer = { pickPendingServer(it) },
                     currentQuality = qualityRowIdx
                         .indexOf(currentIndex).coerceAtLeast(0),
                     onQuality = { idx ->
@@ -15308,6 +15539,11 @@ private fun PlayerSettingsPanel(
     // Quality header — aggregate, never just the first.
     qualityDroppedNote: String? = null,
     qualityDroppedServers: List<String> = emptyList(),
+    // Pending/skipped servers, tappable: a hand pick
+    // extracts exactly that server and plays it.
+    qualityPendingServers: List<String> = emptyList(),
+    qualityPendingBusy: String? = null,
+    onPendingServer: (String) -> Unit = {},
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     // Resolution variants of the PLAYING stream (HLS master
@@ -15652,6 +15888,69 @@ private fun PlayerSettingsPanel(
                                     item(key = "q:dropped") {
                                         PlayerSettingsNote(note, isTv)
                                     }
+                                }
+                            }
+                            // Pending/skipped servers are
+                            // tappable rows, never dead
+                            // names: tapping one extracts
+                            // exactly that server (walk
+                            // gates bypassed) and plays it.
+                            if (qualityPendingServers
+                                    .isNotEmpty()
+                            ) {
+                                item(key = "q:pending-head") {
+                                    PlayerSettingsGroupHeader(
+                                        "NOT TRIED YET — " +
+                                            qualityPendingServers
+                                                .size,
+                                        isTv
+                                    )
+                                }
+                                items(
+                                    qualityPendingServers.size,
+                                    key = { "q:pending:$it" }
+                                ) { pi ->
+                                    val pendingName =
+                                        qualityPendingServers[pi]
+                                    val busy =
+                                        qualityPendingBusy ==
+                                            pendingName
+                                    PlayerSettingsRow(
+                                        label = pendingName,
+                                        selected = busy,
+                                        detail = when {
+                                            busy ->
+                                                "Loading this " +
+                                                    "server…"
+                                            qualityPendingBusy !=
+                                                null ->
+                                                "Wait for the " +
+                                                    "loading server"
+                                            else ->
+                                                "Tap to load and " +
+                                                    "play this server"
+                                        },
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = {
+                                            if (qualityPendingBusy ==
+                                                null
+                                            ) {
+                                                focusRestore
+                                                    .onRowSelected(
+                                                        "q:pending:$pi"
+                                                    )
+                                                onPendingServer(
+                                                    pendingName
+                                                )
+                                            }
+                                        },
+                                        focusKey = "q:pending:$pi",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor(
+                                            "q:pending:$pi"
+                                        )
+                                    )
                                 }
                             }
                             // Resolution variants of the playing

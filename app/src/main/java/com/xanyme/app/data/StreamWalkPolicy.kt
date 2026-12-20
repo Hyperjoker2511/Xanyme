@@ -15,16 +15,22 @@ package com.xanyme.app.data
  *   1. the host of hosterUrl (or of a carried video URL),
  *      www. stripped;
  *   2. plus the server-family tokens left in hosterName
- *      after type / language / quality words are removed
- *      ("Soft sub · 1080p · Yameii" and "Dub · English ·
- *      720p · Yameii" both read family "yameii").
- * Such a source's qualities therefore share one group
- * (host|yameii — every quality extracts through
- * the same road), while a source whose servers are named
+ *      after type / language / quality words are removed,
+ *   3. plus the stated language token(s) and the stated
+ *      Sub/Dub side: root|family|language|side. Abyss
+ *      Hindi and Abyss Japanese are different groups, and
+ *      Sub and Dub of one provider are different groups —
+ *      one side/language failing never skips the other.
+ * Such a source's same-side same-language qualities share
+ * one group (every quality extracts through the same
+ * road), while a source whose servers are named
  * differently (Vid / Bird) keeps separate groups even on
- * one site domain. Limit: two truly different embed
- * domains hidden behind one identical server name would
- * group together and a domain failure would skip a
+ * one site domain. Unnamed/generic servers never collapse
+ * into one group: they key by their own name + URL (or
+ * instance identity), so unrelated generic servers each
+ * get their own try. Limit: two truly different embed
+ * domains hidden behind one identical named server would
+ * group together and a proven domain failure would skip a
  * sibling that might have worked; that sibling stays
  * pending for Quality/manual pick, it is never deleted.
  * The reverse (one domain, many names) can under-group;
@@ -32,57 +38,77 @@ package com.xanyme.app.data
  */
 object StreamWalkPolicy {
 
-    // ---- Budgets that fit inside each other (1.22.44) ----
-    // No inversion: every inner deadline is shorter than
-    // the budget that contains it, and the sum of the
-    // parts the viewer can wait through fits the walk.
-    //   hoster list 8s + first candidate 12.5s
-    //   + one later candidate 11s = 31.5s < 32s walk
-    //   (1.22.46: later raised 8s -> 11s so a source
-    //   extraction bounded at 9.5s fits a later /
-    //   manual-pick leg, not only the first)
-    //   < 35s bridge bound < 36s player attempt.
-    // A source-side clearance (WebView security check)
-    // the host cannot see inside gets a fast bail: the
-    // host cancels the extraction attempt at the first-
-    // candidate budget, and past [CLEARANCE_FAST_BAIL_MS]
-    // the stage line says the site may be verifying
-    // security instead of sitting on silent Loading.
-    // 12.5s is the host's extraction deadline for the
-    // first candidate — shorter than every outer bound,
-    // so a 30s source clearance can no longer invert
-    // against a 15s host budget and look like a hang.
-    const val HOSTER_LIST_MS = 8_000L
-    const val FIRST_CANDIDATE_MS = 12_500L
-    const val LATER_CANDIDATE_MS = 11_000L
+    // ---- Budgets that fit inside each other ----
+    // Manual room restored (universal resolver repair):
+    // the viewer's own Play gets list 12s + first 18s +
+    // later 15s + later 15s = 60s total deadline, i.e. an
+    // extraction walk of 48s (18+15+15) — at least THREE
+    // full extraction tries even when the list and the
+    // first two servers burn their whole caps. The old
+    // 8+12.5+11 inside 32s allowed effectively two tries
+    // and slow extractors (Filemoon/VidHide/StreamWish/
+    // Byse/Ravok/Abyss) died cold.
+    // Background / self-test probe budgets stay short and
+    // unchanged: list 8s, first 12.5s, later 11s, walk
+    // 24s. Nested, no inversion:
+    //   manual walk total 60 < bridge 63 < player 64
+    //     < resolve total 120 (title 20 + attempt 64
+    //     still leaves failover room)
+    //   background walk 24 < bridge 27 < player 28
+    //     < resolve total 60.
+    // A source-side clearance the host cannot see inside
+    // gets a fast bail: past [CLEARANCE_FAST_BAIL_MS] the
+    // stage line says the site may be verifying security
+    // instead of sitting on silent Loading.
+    const val HOSTER_LIST_MS = 12_000L
+    const val HOSTER_LIST_BACKGROUND_MS = 8_000L
+    const val FIRST_CANDIDATE_MS = 18_000L
+    const val FIRST_CANDIDATE_BACKGROUND_MS = 12_500L
+    const val LATER_CANDIDATE_MS = 15_000L
+    const val LATER_CANDIDATE_BACKGROUND_MS = 11_000L
     const val CLEARANCE_FAST_BAIL_MS = 9_000L
-    const val RESOLVE_SHARE_MS = 5_000L
-    const val WALK_EXTENDED_MS = 32_000L
+    const val RESOLVE_SHARE_MS = 8_000L
+    const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
+    /** Manual extraction walk (after the list): 18+15+15. */
+    const val WALK_MANUAL_MS = 48_000L
+    /** Manual total deadline incl. the 12s list. */
+    const val WALK_EXTENDED_MS =
+        HOSTER_LIST_MS + WALK_MANUAL_MS
     const val WALK_BACKGROUND_MS = 24_000L
-    const val BRIDGE_MANUAL_MS = 35_000L
+    const val BRIDGE_MANUAL_MS = 63_000L
     const val BRIDGE_BACKGROUND_MS = 27_000L
-    const val PLAYER_VIDEO_ATTEMPT_MS = 36_000L
-    const val REMAINING_HOSTER_MS = 12_500L
-    // 1.22.45 nested budgets, 1.22.46 reserve shape:
-    // post-processing (track recovery / strip / auto
-    // expansion) lives INSIDE the candidate budget,
-    // but the reserve is left ONLY when post-
-    // processing will actually run (Quality-drain
-    // auto expansion, or carried videos already
-    // showing a missing/separate track leg). A lazy
-    // walk extraction (one HLS, no
-    // separate legs stated) gets the whole candidate
-    // leg; post-processing then uses whatever
-    // remains under its shared deadline and skips
-    // when spent — playback never waits for it.
-    // Extraction legs vs a 9.5s source bound:
-    //   first 12.5 (lazy) / 11.0 (reserve) >= 9.5
-    //   later 11.0 (lazy) /  9.5 (reserve) >= 9.5
-    //   drain 12.5-1.5 = 11.0 >= 9.5 (cold manual
-    //   Dub pick fits; warm cache ~3s fits easily;
-    //   a drain-total-truncated budget fails plain
-    //   and bounded inside the source deadline)
+    const val PLAYER_VIDEO_ATTEMPT_MS = 64_000L
+    const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
+    /** Per-server budget on the manual Quality surface
+     *  (drain + hand pick of a pending server). */
+    const val REMAINING_HOSTER_MS = 18_000L
+    const val MANUAL_PENDING_MS = 18_000L
+    // Post-processing (track recovery / strip / auto
+    // expansion) lives INSIDE the candidate budget, but
+    // the reserve is left ONLY when post-processing will
+    // actually run (Quality-drain auto expansion, or
+    // carried videos already showing a missing/separate
+    // track leg). A lazy walk extraction gets the whole
+    // candidate leg; post-processing then uses whatever
+    // remains under its shared deadline and skips when
+    // spent — playback never waits for it.
     const val POST_PROCESS_RESERVE_MS = 1_500L
+
+    fun hosterListMs(manual: Boolean): Long =
+        if (manual) HOSTER_LIST_MS
+        else HOSTER_LIST_BACKGROUND_MS
+
+    fun firstCandidateMs(manual: Boolean): Long =
+        if (manual) FIRST_CANDIDATE_MS
+        else FIRST_CANDIDATE_BACKGROUND_MS
+
+    fun laterCandidateMs(manual: Boolean): Long =
+        if (manual) LATER_CANDIDATE_MS
+        else LATER_CANDIDATE_BACKGROUND_MS
+
+    fun resolveShareMs(manual: Boolean): Long =
+        if (manual) RESOLVE_SHARE_MS
+        else RESOLVE_SHARE_BACKGROUND_MS
 
     /** Extraction leg inside a candidate budget:
      *  the reserve is subtracted only when post-
@@ -105,14 +131,18 @@ object StreamWalkPolicy {
         capMs: Long, totalMs: Long, elapsedMs: Long
     ): Long = minOf(capMs, totalMs - elapsedMs)
         .coerceAtLeast(0L)
-    // Quality drain total bound (was 12.5s x pending,
-    // unbounded, running on after the panel closed).
-    const val DRAIN_TOTAL_MS = 30_000L
-    const val DRAIN_MAX_HOSTERS = 6
+    // Quality drain bounds (manual panel): 60s total,
+    // at most 8 hosters, 18s each — the panel is the
+    // viewer's hand-pick surface and gets manual room;
+    // closing the panel stops the drain.
+    const val DRAIN_TOTAL_MS = 60_000L
+    const val DRAIN_MAX_HOSTERS = 8
     // Whole-resolve deadline across sources (title
     // match + videos per source used to stack with no
-    // total cap): manual / background.
-    const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
+    // total cap): manual / background. Manual 120s so
+    // title 20 + player attempt 64 still leaves a
+    // failover source real room.
+    const val RESOLVE_TOTAL_MANUAL_MS = 120_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
     const val TITLE_MATCH_MS = 20_000L
 
@@ -152,6 +182,129 @@ object StreamWalkPolicy {
         if (types.isEmpty()) return ""
         val sides = types.map { sideOf(it) }.toSet()
         return if (sides.size > 1) "" else types.first()
+    }
+
+    /** Canonical language for a name token or a viewer
+     *  preference value ("Hindi", "hin", "hi" all read
+     *  "hindi"), or "" when the token names no known
+     *  language. Two-letter codes are accepted only as a
+     *  whole preference value, never inside a server name
+     *  (a name token "hi" is not evidence). */
+    private val LANGUAGE_TOKENS = mapOf(
+        "hindi" to "hindi", "hin" to "hindi",
+        "english" to "english", "eng" to "english",
+        "telugu" to "telugu", "tel" to "telugu",
+        "tamil" to "tamil", "tam" to "tamil",
+        "malayalam" to "malayalam", "mal" to "malayalam",
+        "kannada" to "kannada", "kan" to "kannada",
+        "bengali" to "bengali", "ben" to "bengali",
+        "marathi" to "marathi", "mar" to "marathi",
+        "punjabi" to "punjabi", "pan" to "punjabi",
+        "urdu" to "urdu", "urd" to "urdu",
+        "gujarati" to "gujarati", "guj" to "gujarati",
+        "japanese" to "japanese", "jpn" to "japanese",
+        "korean" to "korean", "kor" to "korean",
+        "chinese" to "chinese", "chi" to "chinese",
+        "spanish" to "spanish", "spa" to "spanish",
+        "portuguese" to "portuguese", "por" to "portuguese",
+        "french" to "french", "fra" to "french",
+        "german" to "german", "deu" to "german",
+        "arabic" to "arabic", "ara" to "arabic"
+    )
+
+    private val LANGUAGE_CODES = mapOf(
+        "hi" to "hindi", "en" to "english",
+        "te" to "telugu", "ta" to "tamil",
+        "ml" to "malayalam", "kn" to "kannada",
+        "bn" to "bengali", "mr" to "marathi",
+        "pa" to "punjabi", "ur" to "urdu",
+        "gu" to "gujarati", "ja" to "japanese",
+        "ko" to "korean", "zh" to "chinese",
+        "es" to "spanish", "pt" to "portuguese",
+        "fr" to "french", "de" to "german",
+        "ar" to "arabic"
+    )
+
+    /** Every language a text states, canonical, sorted
+     *  (a multi-audio row states several). */
+    fun statedLanguages(text: String): List<String> =
+        text.lowercase().split(Regex("[^a-z]+"))
+            .mapNotNull { LANGUAGE_TOKENS[it] }
+            .distinct().sorted()
+
+    /** Canonical form of a viewer language preference,
+     *  or "" for none/unknown. */
+    fun canonicalLanguage(preference: String?): String {
+        val v = preference?.trim()?.lowercase().orEmpty()
+        if (v.isBlank()) return ""
+        return LANGUAGE_TOKENS[v] ?: LANGUAGE_CODES[v]
+            ?: statedLanguages(v).firstOrNull().orEmpty()
+    }
+
+    /** Language segment of a domain key: the hoster
+     *  name's stated languages win; carried video titles
+     *  speak only when the name states none. "-" when
+     *  unstated, so the key shape never shifts. */
+    fun languageSegment(
+        hosterName: String,
+        videoTitles: List<String> = emptyList()
+    ): String {
+        val fromName = statedLanguages(hosterName)
+        val langs = fromName.ifEmpty {
+            videoTitles.flatMap { statedLanguages(it) }
+                .distinct().sorted()
+        }
+        return langs.joinToString("+").ifBlank { "-" }
+    }
+
+    /** Ordering rank of one hoster for the viewer's
+     *  preferred type/language (lower leads). Type rank
+     *  follows the settled shape (preferred side first,
+     *  unstated last); language rank 0 only when the
+     *  hoster states the preferred language. The caller
+     *  applies each rank only when it actually separates
+     *  the list, so source order survives otherwise. */
+    fun typeRank(statedType: String, preferredType: String?): Int =
+        when (preferredType?.lowercase()) {
+            "dub" -> when (statedType) {
+                "dub" -> 0; "soft" -> 1; "hard" -> 2; else -> 3
+            }
+            "soft" -> when (statedType) {
+                "soft" -> 0; "hard" -> 1; "dub" -> 2; else -> 3
+            }
+            "hard" -> when (statedType) {
+                "hard" -> 0; "soft" -> 1; "dub" -> 2; else -> 3
+            }
+            else -> 0
+        }
+
+    fun languageRank(
+        hosterName: String,
+        videoTitles: List<String>,
+        preferredLanguage: String?
+    ): Int {
+        val want = canonicalLanguage(preferredLanguage)
+        if (want.isBlank()) return 0
+        val stated = statedLanguages(hosterName).ifEmpty {
+            videoTitles.flatMap { statedLanguages(it) }
+        }
+        return if (want in stated) 0 else 1
+    }
+
+    /** The walk's primary type: the viewer's preference
+     *  when stated, never the first hoster's accident of
+     *  ordering. The first hoster's type is only the
+     *  fallback when no preference exists at all. */
+    fun primaryTypeOf(
+        preferredType: String?,
+        firstStatedType: String
+    ): String {
+        val pref = preferredType?.lowercase()
+        return if (pref in setOf("hard", "soft", "dub")) {
+            pref!!
+        } else {
+            firstStatedType
+        }
     }
 
     private val FAMILY_DROP = setOf(
@@ -204,16 +357,27 @@ object StreamWalkPolicy {
     }
 
     /**
-     * The domain group one hoster belongs to. Same group
-     * = same extraction road as far as host-side evidence
-     * can tell; a domain failure in the group skips the
-     * rest of the group at once.
+     * The domain group one hoster belongs to:
+     * root|family|language|side. Same group = same
+     * extraction road as far as host-side evidence can
+     * tell; a proven domain failure in the group skips
+     * the rest of the group at once. Language and side
+     * are part of the identity: Abyss Hindi never skips
+     * Abyss Japanese, and a Sub failure never skips the
+     * Dub sibling of the same provider. Unnamed/generic
+     * hosters never collapse into one group — they key
+     * by their own stated name plus [uniqueId] (the
+     * caller passes the hoster URL, or instance identity
+     * when the URL is blank/placeholder), so unrelated
+     * generic servers behind one site root each try.
      */
     fun domainKey(
         sourceId: Long,
         hosterName: String,
         hosterUrl: String,
-        carriedVideoUrls: List<String> = emptyList()
+        carriedVideoUrls: List<String> = emptyList(),
+        videoTitles: List<String> = emptyList(),
+        uniqueId: String = ""
     ): String {
         val host = urlHost(hosterUrl)
             .ifBlank {
@@ -222,60 +386,44 @@ object StreamWalkPolicy {
                 }.orEmpty()
             }
         val family = serverFamily(hosterName)
-        val root = hostRoot(host)
-        return when {
-            root.isNotBlank() && family.isNotBlank() ->
-                "$root|$family"
-            // Generic name (family empty: "Server 1",
-            // "1080p", "FHD"): the site host alone used
-            // to group EVERY generic server, so one
-            // domain failure skipped a working sibling.
-            // Generic servers key by their own stated
-            // name — distinct names may try (one extra
-            // bounded attempt), identical names group.
-            root.isNotBlank() ->
-                "$root|generic:" + genericKey(hosterName)
-            family.isNotBlank() -> "src$sourceId|$family"
-            else -> "src$sourceId|${hosterName.lowercase().trim()}"
+        val root = hostRoot(host).ifBlank { "src$sourceId" }
+        val language = languageSegment(hosterName, videoTitles)
+        val side = sideOf(statedTypeOf(hosterName, videoTitles))
+            .ifBlank { "-" }
+        val familySegment = if (family.isNotBlank()) {
+            family
+        } else {
+            // Generic/unnamed: never one shared group.
+            // Identical name + identical URL is the same
+            // road; anything else is its own group.
+            val unique = uniqueId.ifBlank { hosterUrl.trim() }
+            "generic:" + genericKey(hosterName) +
+                if (unique.isNotBlank()) ":$unique" else ""
         }
+        return "$root|$familySegment|$language|$side"
     }
 
-    /** Generic-name key (1.22.46): quality words are
-     *  not a different server ("Server 1 FHD" ==
-     *  "Server 1 HD"), and mirror/backup copy indexes
-     *  are one road ("Mirror 1" == "Mirror 2" ==
-     *  "Mirror1"). Server 1 vs Server 2 stay distinct
-     *  — numbered servers may be different roads. */
+    /** Generic-name key: quality words are not a
+     *  different server ("Server 1 FHD" == "Server 1
+     *  HD" at the same URL). The domain key still adds
+     *  the hoster's own URL/identity, so generic rows
+     *  at different addresses never collapse — Mirror 1
+     *  and Mirror 2 behind different embeds each try. */
     fun genericKey(hosterName: String): String {
         val quality = setOf(
             "fhd", "hd", "sd", "uhd", "4k", "2k"
         )
-        var tokens = hosterName.lowercase()
+        // Quality words go; every other token — mirror /
+        // server copy indexes included — stays, so
+        // Mirror 1 and Mirror 2 are different generic
+        // servers, never one collapsed group.
+        return hosterName.lowercase()
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotBlank() }
             .filter { it !in quality }
             .filter { !Regex("""\d{3,4}p?""").matches(it) }
-        // "mirror1" one-token copy index.
-        tokens = tokens.map { token ->
-            val base = token.trimEnd { it.isDigit() }
-            if (base in setOf("mirror", "backup", "alt") &&
-                base != token
-            ) base else token
-        }
-        // "mirror 1" / "backup 2": drop the copy index
-        // after a mirror-class word only.
-        val out = mutableListOf<String>()
-        for ((i, token) in tokens.withIndex()) {
-            val prev = tokens.getOrNull(i - 1)
-            if (token.all { it.isDigit() } &&
-                prev in setOf("mirror", "backup", "alt")
-            ) {
-                continue
-            }
-            out += token
-        }
-        return out.joinToString("-")
-            .ifBlank { hosterName.lowercase().trim() }
+            .joinToString("-")
+            .ifBlank { "unnamed" }
     }
 
     /** Registrable-ish host root: cdn./embed./www.
@@ -302,26 +450,77 @@ object StreamWalkPolicy {
 
     enum class FailureKind { DOMAIN, ITEM }
 
+    /** Our own AbandonCap refusal (earlier abandoned
+     *  blocking calls still lingering): it is NOT site
+     *  evidence at all. It never classifies DOMAIN and
+     *  never poisons a group — the refusal started no
+     *  call, so siblings may still be asked (each is
+     *  refused just as cheaply while the cap is full,
+     *  and a hand pick succeeds once a lingering call
+     *  dies). */
+    fun isAbandonRefusal(errorName: String, message: String): Boolean =
+        errorName.lowercase().contains("abandoncaprefusal") ||
+            message.lowercase().contains(
+                "earlier calls inside this source are still running"
+            )
+
+    /** Challenge evidence only: the cf-mitigated signal
+     *  or an explicit challenge/check wording. The word
+     *  "cloudflare" alone is just the CDN answering and
+     *  proves nothing. */
+    fun isChallengeEvidence(message: String): Boolean {
+        val msg = message.lowercase()
+        return msg.contains("cf-mitigated") ||
+            msg.contains("challenge") ||
+            msg.contains("cloudflare check") ||
+            msg.contains("security check") ||
+            msg.contains("verify you are human")
+    }
+
+    /** Rate-limit evidence: a real 429 code or a typed
+     *  rate-limit exception. "rate limit" text alone in
+     *  a page body is not proof. */
+    fun isRateLimitEvidence(
+        errorName: String, message: String, httpCode: Int?
+    ): Boolean {
+        if (httpCode == 429) return true
+        val name = errorName.lowercase()
+        if (name.contains("ratelimit") ||
+            name.contains("toomanyrequests")
+        ) {
+            return true
+        }
+        return Regex("""\bhttp\s*(?:error\s*)?429\b""")
+            .containsMatchIn(message.lowercase())
+    }
+
     /**
-     * Domain failure (the road itself is down: timeout,
-     * challenge, rate-limit, connect/DNS/TLS, 5xx, stale
-     * session 419) vs item failure (this one item is
-     * gone/empty: 404/410, no videos, resolve gave
-     * nothing). Only an item failure may try a sibling
-     * quality. Anything unrecognised reads DOMAIN: the
-     * spec's fail-fast shape — an unknown extraction
-     * error on the same road is not evidence the next
-     * quality on that road will answer, and stacking
-     * bounded timeouts is the defect being removed.
+     * Domain failure (the road itself is down) vs item
+     * failure (this one server/item gave nothing; a
+     * sibling may answer). DOMAIN needs PROVEN domain
+     * evidence only: timeout, connect/DNS/TLS/socket,
+     * HTTP 403/419/429/5xx, or challenge evidence.
+     * Everything else — including every plain human
+     * extraction error our sources and repo extractors
+     * throw ("did not return a stream", "could not
+     * extract stream", "didn't answer") and anything
+     * unrecognised — is ITEM: the sibling server gets
+     * its try, exactly as before the domain
+     * short-circuit existed. Unknown-as-DOMAIN was the
+     * universal regression: the first plain failure
+     * poisoned its whole group untried.
      */
     fun classifyFailure(
         errorName: String,
         message: String,
         httpCode: Int?
     ): FailureKind {
+        if (isAbandonRefusal(errorName, message)) {
+            return FailureKind.ITEM
+        }
         val name = errorName.lowercase()
         val msg = message.lowercase()
-        // Domain evidence FIRST (1.22.45): a challenge /
+        // Proven domain evidence FIRST: a challenge /
         // 429 / timeout page whose body also says
         // "not found" is a domain failure — item words
         // inside it must not stack sibling tries.
@@ -331,58 +530,55 @@ object StreamWalkPolicy {
         ) {
             return FailureKind.DOMAIN
         }
+        if (isChallengeEvidence(msg) ||
+            isRateLimitEvidence(errorName, message, httpCode)
+        ) {
+            return FailureKind.DOMAIN
+        }
         if (name.contains("timeout") ||
             name.contains("unknownhost") ||
             name.contains("connect") ||
             name.contains("socket") ||
             name.contains("ssl") ||
             name.contains("certificate") ||
-            name.contains("ratelimit") ||
-            name.contains("toomanyrequests") ||
-            name.contains("cloudflare") ||
             msg.contains("timed out") ||
             msg.contains("took too long") ||
-            msg.contains("rate-limit") ||
-            msg.contains("rate limit") ||
-            msg.contains("too many requests") ||
-            msg.contains("cloudflare") ||
-            msg.contains("cf-mitigated") ||
-            msg.contains("challenge") ||
-            msg.contains("http 429") ||
-            msg.contains("http 403") ||
-            msg.contains("http 419") ||
-            msg.contains("http 503")
+            Regex(
+                """\bhttp\s*(?:error\s*)?(403|419|5\d\d)\b"""
+            ).containsMatchIn(msg)
         ) {
             return FailureKind.DOMAIN
         }
-        // Item evidence: a plain 404 on one quality
-        // must not poison its siblings.
-        if (httpCode == 404 || httpCode == 410) {
-            return FailureKind.ITEM
-        }
-        if (msg.contains("no videos") ||
-            msg.contains("no playable") ||
-            msg.contains("gave no servers") ||
-            msg.contains("resolvevideo returned nothing") ||
-            msg.contains("resolved to a blank") ||
-            msg.contains("could not resolve") ||
-            msg.contains("not found") ||
-            msg.contains("no stream")
-        ) {
-            return FailureKind.ITEM
-        }
-        // Unknown: DOMAIN (fail-fast, documented above).
-        return FailureKind.DOMAIN
+        // Item evidence and everything unrecognised:
+        // 404/410, no videos, plain extraction errors.
+        return FailureKind.ITEM
     }
 
-    /** Classify a whole error list: one domain failure
-     *  anywhere in the outcome poisons the group; only
-     *  an all-item outcome lets a sibling quality try. */
+    /**
+     * Classify a whole error list. DOMAIN only when
+     * every (non-refusal) error carries proven domain
+     * evidence, or when any error is a 429/challenge
+     * (stop hammering that road at once). One plain
+     * error beside a timeout means the road answered
+     * something — a sibling may try. AbandonCap
+     * refusals are excluded entirely: they neither
+     * poison nor dilute proven evidence.
+     */
     fun classifyOutcome(
         errors: List<Triple<String, String, Int?>>
     ): FailureKind {
-        if (errors.isEmpty()) return FailureKind.ITEM
-        return if (errors.any {
+        val real = errors.filterNot {
+            isAbandonRefusal(it.first, it.second)
+        }
+        if (real.isEmpty()) return FailureKind.ITEM
+        if (real.any {
+                isRateLimitEvidence(it.first, it.second, it.third) ||
+                    isChallengeEvidence(it.second)
+            }
+        ) {
+            return FailureKind.DOMAIN
+        }
+        return if (real.all {
                 classifyFailure(it.first, it.second, it.third) ==
                     FailureKind.DOMAIN
             }
@@ -393,12 +589,39 @@ object StreamWalkPolicy {
         }
     }
 
+    /** Quality-drain retention: only challenge/429
+     *  siblings stay retained untried behind the panel
+     *  (hammering a challenged/rate-limited road helps
+     *  nobody); every other failure's siblings drain
+     *  and get their manual-panel try. A success beside
+     *  a 429 video is the caller's guard — it never
+     *  reaches retention or the breaker. */
+    fun drainRetains(
+        errors: List<Triple<String, String, Int?>>
+    ): Boolean = errors.any {
+        !isAbandonRefusal(it.first, it.second) &&
+            (isRateLimitEvidence(it.first, it.second, it.third) ||
+                isChallengeEvidence(it.second))
+    }
+
+    /** Blank/placeholder video address: nothing playable
+     *  rides it, so it is never kept as a "playable"
+     *  link when resolve fails. A local-proxy
+     *  placeholder URL (http://localhost:1…) is NOT
+     *  blank — the proxy rewrite makes it playable. */
+    fun isBlankPlaceholderUrl(url: String): Boolean {
+        val v = url.trim().lowercase()
+        return v.isBlank() || v == "about:blank" ||
+            v == "null" || v == "undefined" || v == "-"
+    }
+
     enum class Decision { TRY, SKIP_DOMAIN, SKIP_OTHER_TYPE }
 
     /**
-     * One walk's gate. [primaryType] is the stated type
-     * of the first ordered hoster (the viewer's preferred
-     * side after ordering); hosters stating the OTHER
+     * One walk's gate. [primaryType] is the viewer's
+     * preferred type (see [primaryTypeOf] — preference
+     * first, first hoster only when no preference
+     * exists); hosters stating the OTHER
      * SIDE are never auto-tried — the walk does not cross
      * Sub/Dub silently. Hard<->Soft is the SAME side
      * (1.22.46: exact-type compare blocked a Soft
@@ -502,8 +725,9 @@ object StreamWalkPolicy {
     }
 
     /** Quality-drain gate: total time + count bound,
-     *  failed-domain siblings are RETAINED pending
-     *  (never popped permanently), same-side servers
+     *  challenge/429-retained siblings stay pending
+     *  (never popped permanently; see [drainRetains]),
+     *  same-side servers
      *  drain before other-side ones (order applied by
      *  the caller while the panel is open — Quality is
      *  the viewer's manual pick surface, so other-side
@@ -539,34 +763,65 @@ object StreamWalkPolicy {
     }
 
     /** Breaker persistence shape (pure): one line per
-     *  source+road, "id|road|untilMs|strikes|lastMs".
-     *  The 4-field 1.22.45 shape still decodes
-     *  (lastMs = until). Expired lines with no
-     *  strikes decode to nothing; strikes decay
+     *  source+road,
+     *  "id|road|untilMs|strikes|lastMs|manualStrike|tryUsed".
+     *  The strike ORIGIN persists honestly: a background
+     *  strike stays background across a restart (it does
+     *  not block the first manual Play, and the consumed
+     *  first-try does not refresh on restart), and a
+     *  manual strike stays blocking. Legacy 4/5-field
+     *  lines decode with unknown origin read as
+     *  background + first try unused — one manual try is
+     *  granted, background stays blocked, and a fresh
+     *  429 on that try strikes as manual. Expired lines
+     *  with no strikes decode to nothing; strikes decay
      *  (below) instead of living forever. */
     fun encodeBreaker(
         sourceId: Long, road: String,
         untilMs: Long, strikes: Int,
-        lastStrikeAtMs: Long = 0L
+        lastStrikeAtMs: Long = 0L,
+        manualStrike: Boolean = false,
+        manualTryUsed: Boolean = false
     ): String =
-        "$sourceId|$road|$untilMs|$strikes|$lastStrikeAtMs"
+        "$sourceId|$road|$untilMs|$strikes|$lastStrikeAtMs" +
+            "|${if (manualStrike) 1 else 0}" +
+            "|${if (manualTryUsed) 1 else 0}"
 
     fun decodeBreaker(
         line: String, nowMs: Long
     ): List<Any>? {
         val parts = line.split('|')
-        if (parts.size !in 4..5) return null
+        if (parts.size !in listOf(4, 5, 7)) return null
         val id = parts[0].toLongOrNull() ?: return null
         val until = parts[2].toLongOrNull() ?: return null
         val strikes = parts[3].toIntOrNull() ?: return null
-        val lastMs = if (parts.size == 5) {
+        val lastMs = if (parts.size >= 5) {
             parts[4].toLongOrNull() ?: return null
         } else {
             until
         }
+        val manualStrike = parts.size == 7 && parts[5] == "1"
+        val manualTryUsed = parts.size == 7 && parts[6] == "1"
         if (until <= nowMs && strikes <= 0) return null
-        return listOf(id, parts[1], until, strikes, lastMs)
+        return listOf(
+            id, parts[1], until, strikes, lastMs,
+            manualStrike, manualTryUsed
+        )
     }
+
+    /** Does this breaker block a MANUAL attempt now?
+     *  A manual strike blocks. A background-only strike
+     *  does not block the FIRST manual Play (the
+     *  viewer's hand gets one try; background work
+     *  stays blocked for the whole cooldown either
+     *  way). Once that first try is used, the
+     *  background strike blocks manual too until it
+     *  expires or a success clears it. */
+    fun breakerBlocksManual(
+        untilMs: Long, nowMs: Long,
+        manualStrike: Boolean, manualTryUsed: Boolean
+    ): Boolean =
+        untilMs > nowMs && (manualStrike || manualTryUsed)
 
     /** Strike decay (1.22.46): a strike older than
      *  24h no longer escalates the next cooldown —
@@ -629,41 +884,84 @@ object StreamWalkPolicy {
             epoch != 0L && epoch == current(key)
     }
 
-    /** Abandoned-call cap (1.22.46): admission is
+    /** Abandoned-call cap, lane-isolated: admission is
      *  one atomic decision counting in-flight AND
-     *  abandoned-lingering calls together — the old
-     *  check-then-abandon count let concurrent starts
-     *  all pass and all linger past the cap. At most
-     *  [maxAbandoned] lingering abandoned calls are
-     *  tolerated before new work is plainly refused,
-     *  and in-flight + abandoned never exceeds
-     *  [maxTotal]. */
+     *  abandoned-lingering calls together. Background
+     *  work (self-test, Quality drain, prefetch)
+     *  tolerates 2 lingering / 4 total IN ITS OWN LANE
+     *  and can never consume the manual foreground's
+     *  headroom: the viewer's manual road tolerates 3
+     *  manual-lane lingering / 6 total, so background
+     *  timed-out extractors never starve or refuse the
+     *  hand pick / Play that follows. A refusal is our
+     *  own admission decision, never site evidence
+     *  (see [isAbandonRefusal]). */
     class AbandonCap(
         private val maxAbandoned: Int = 2,
-        private val maxTotal: Int = 4
+        private val maxTotal: Int = 4,
+        private val manualMaxAbandoned: Int = 3,
+        private val manualMaxTotal: Int = 6
     ) {
         private var inFlight = 0
         private var abandoned = 0
+        private var manualAbandoned = 0
+        private var backgroundAbandoned = 0
+        private var backgroundInFlight = 0
         @Synchronized
-        fun tryReserve(): Boolean {
-            if (abandoned >= maxAbandoned) return false
-            if (inFlight + abandoned >= maxTotal) {
-                return false
+        fun tryReserve(manual: Boolean = false): Boolean {
+            if (manual) {
+                if (manualAbandoned >= manualMaxAbandoned) {
+                    return false
+                }
+                if (inFlight + abandoned >= manualMaxTotal) {
+                    return false
+                }
+            } else {
+                if (backgroundAbandoned >= maxAbandoned) {
+                    return false
+                }
+                if (backgroundInFlight +
+                    backgroundAbandoned >= maxTotal
+                ) {
+                    return false
+                }
             }
             inFlight++
+            if (!manual) backgroundInFlight++
             return true
         }
+        // Lane of each admitted call is remembered by
+        // the caller through onAbandon/onComplete flags.
         @Synchronized
-        fun onAbandon() {
+        fun onAbandon(manual: Boolean = false) {
             if (inFlight > 0) inFlight--
             abandoned++
+            if (manual) {
+                manualAbandoned++
+            } else {
+                backgroundAbandoned++
+                if (backgroundInFlight > 0) {
+                    backgroundInFlight--
+                }
+            }
         }
         @Synchronized
-        fun onComplete(wasAbandoned: Boolean) {
+        fun onComplete(
+            wasAbandoned: Boolean,
+            manual: Boolean = false
+        ) {
             if (wasAbandoned) {
                 if (abandoned > 0) abandoned--
-            } else if (inFlight > 0) {
-                inFlight--
+                if (manual) {
+                    if (manualAbandoned > 0) manualAbandoned--
+                } else if (backgroundAbandoned > 0) {
+                    backgroundAbandoned--
+                }
+            } else {
+                if (inFlight > 0) inFlight--
+                if (!manual && backgroundInFlight > 0) {
+                    backgroundInFlight--
+                }
             }
         }
         @Synchronized
