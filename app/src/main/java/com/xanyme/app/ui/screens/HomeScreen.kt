@@ -5168,7 +5168,7 @@ fun HeroBanner(
                             } else {
                                 dragOffset.animateTo(
                                     0f,
-                                    spring(dampingRatio = 0.82f, stiffness = 320f)
+                                    spring(dampingRatio = 0.9f, stiffness = 320f) // row 327: no zoom-big overshoot
                                 )
                             }
                         }
@@ -5181,7 +5181,7 @@ fun HeroBanner(
                             } else {
                                 dragOffset.animateTo(
                                     0f,
-                                    spring(dampingRatio = 0.82f, stiffness = 320f)
+                                    spring(dampingRatio = 0.9f, stiffness = 320f) // row 327: no zoom-big overshoot
                                 )
                             }
                         }
@@ -5198,12 +5198,17 @@ fun HeroBanner(
             backdrop = { stageMedia ->
                 // Premium art (1.22.2): new art settles from
                 // 1.06 scale while crossfading (transform only).
+                // Row 327: settle 1.02 over 450 ms
+                // (was 1.05 / 900 ms full-backdrop
+                // rescale every hero change — GPU
+                // cost + zoom-big read at dropped
+                // frames). Same premium settle, less.
                 val artScale = remember(stageMedia.id) {
-                    Animatable(if (TvMotion.reduced) 1f else 1.05f)
+                    Animatable(if (TvMotion.reduced) 1f else 1.02f)
                 }
                 LaunchedEffect(stageMedia.id) {
                     if (!TvMotion.reduced) {
-                        artScale.animateTo(1f, tween(900, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                        artScale.animateTo(1f, tween(450, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
                     }
                 }
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -5494,7 +5499,7 @@ fun HeroBanner(
                                 animationSpec = if (TvMotion.reduced) {
                                     androidx.compose.animation.core.snap()
                                 } else {
-                                    spring(dampingRatio = 0.85f, stiffness = 380f)
+                                    spring(dampingRatio = 0.9f, stiffness = 380f) // row 327
                                 },
                                 label = "heroDotMorph"
                             )

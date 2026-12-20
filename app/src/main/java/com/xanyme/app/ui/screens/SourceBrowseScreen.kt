@@ -697,11 +697,12 @@ fun SourceBrowseScreen(
                         if (isSeanime &&
                             activeQuery.isBlank()
                         ) {
-                            "Search above to find a show " +
-                                "on ${source.name}. This " +
-                                "source has no Popular or " +
-                                "Latest list — searching " +
-                                "is how it works."
+                            // One plain line (row 329):
+                            // long explanatory text
+                            // reads as a problem.
+                            "Search above — this source " +
+                                "has no Popular or " +
+                                "Latest list."
                         } else {
                             "This source returned " +
                                 "nothing here."

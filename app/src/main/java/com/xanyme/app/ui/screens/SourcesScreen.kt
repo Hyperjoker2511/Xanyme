@@ -1261,20 +1261,35 @@ private fun SourcesScreenBody(
     // that repo's install list from Repositories) and its
     // installed sources vanish from this page too.
     val enabledRepos = RepoSettings.enabledRepos(context)
-    val availableShown = catalogueAvailable(available, installed)
-        .filter { row ->
-            RepoSettings.isCatalogueVisible(
-                row.repoUrl, enabledRepos, initialRepo
-            ) && (
-                row.repoUrl == initialRepoUrl ||
-                    row.repoUrl !in
-                    com.xanyme.app.data.CustomRepos
-                        .list(context) ||
-                    RepoSettings.isCustomEnabled(
-                        context, row.repoUrl
+    // Row 327 recomposition: the catalogue derivations
+    // below ran on EVERY recomposition over hundreds
+    // of rows, including a SharedPreferences read
+    // (CustomRepos.list) inside the per-row filter.
+    // Hoist the repo state once and remember the
+    // derived lists on their real inputs; repo
+    // switches still apply at once because their
+    // state is a key.
+    val customRepoStates = com.xanyme.app.data.CustomRepos
+        .list(context)
+        .map { it to RepoSettings.isCustomEnabled(context, it) }
+    val availableShown = remember(
+        available, installed, enabledRepos,
+        initialRepo, initialRepoUrl, customRepoStates
+    ) {
+        val customUrls = customRepoStates.map { it.first }
+        val customEnabled = customRepoStates
+            .filter { it.second }.map { it.first }.toSet()
+        catalogueAvailable(available, installed)
+            .filter { row ->
+                RepoSettings.isCatalogueVisible(
+                    row.repoUrl, enabledRepos, initialRepo
+                ) && (
+                    row.repoUrl == initialRepoUrl ||
+                        row.repoUrl !in customUrls ||
+                        row.repoUrl in customEnabled
                     )
-                )
-        }
+            }
+    }
 
     // Repo is the TOP-LEVEL split (owner, 1.1.1): the repos never
     // merge into one list. Built-in first (the owner's test
@@ -1284,19 +1299,23 @@ private fun SourcesScreenBody(
     // start-here pick leads, the shortlist order is preserved after
     // it, and the language grouping that already existed is kept as
     // the sub-grouping inside the repo section.
-    val byRepo = availableShown.groupBy { it.repoUrl }
-    val repoOrder = listOf(
-        REPO_BUILTIN, REPO_YUZONO, REPO_SALMAN,
-        com.xanyme.app.data.REPO_SEANIME
-    ).filter { byRepo.containsKey(it) } +
-        byRepo.keys.filter {
-            it != REPO_BUILTIN && it != REPO_YUZONO &&
-                it != REPO_SALMAN &&
-                it != com.xanyme.app.data.REPO_SEANIME
+    val repoSections: List<Pair<String, List<SourceInfo>>> =
+        remember(availableShown) {
+            val byRepo = availableShown.groupBy { it.repoUrl }
+            val repoOrder = listOf(
+                REPO_BUILTIN, REPO_YUZONO, REPO_SALMAN,
+                com.xanyme.app.data.REPO_SEANIME
+            ).filter { byRepo.containsKey(it) } +
+                byRepo.keys.filter {
+                    it != REPO_BUILTIN && it != REPO_YUZONO &&
+                        it != REPO_SALMAN &&
+                        it != com.xanyme.app.data.REPO_SEANIME
+                }
+            repoOrder.map { repo ->
+                repo to byRepo.getValue(repo)
+                    .sortedBy { if (isStartHere(it)) 0 else 1 }
+            }
         }
-    val repoSections: List<Pair<String, List<SourceInfo>>> = repoOrder.map { repo ->
-        repo to byRepo.getValue(repo).sortedBy { if (isStartHere(it)) 0 else 1 }
-    }
 
     // Repo tabs (1.1.4): the list shows ONE repo at a time — the
     // viewer switches repos with the tabs at the top of Available
@@ -1859,7 +1878,11 @@ private fun SourcesScreenBody(
                 }
             }
         }
-    val visibleRepoSources = dedupeSources(when {
+    val visibleRepoSources = remember(
+        repoSections, availableShown, manageFilter,
+        searching, query, effectiveRepoUrl
+    ) {
+        dedupeSources(when {
         manageFilter == ManageFilter.Installed ||
             manageFilter == ManageFilter.Storage ->
             emptyList()
@@ -1874,8 +1897,14 @@ private fun SourcesScreenBody(
             repoSections.firstOrNull { it.first == effectiveRepoUrl }
                 ?.second ?: emptyList()
         else -> repoSections.flatMap { it.second }
-    })
-    val installedShown = installed.filter {
+        })
+    }
+    val installedShown = remember(
+        installed, searching, query, manageFilter,
+        effectiveRepoUrl, isTv, enabledRepos,
+        customRepoStates
+    ) {
+        installed.filter {
         RepoSettings.isRowVisible(context, it) &&
         (!searching ||
             it.name.contains(query.trim(), ignoreCase = true)) &&
@@ -1901,6 +1930,7 @@ private fun SourcesScreenBody(
             "id|" + it.id
         } else {
             sourceIdentityKey(it.pkg, it.name)
+        }
         }
     }
     // Neighbour focus (1.17.9): uninstalling the row that
@@ -2270,6 +2300,15 @@ private fun SourcesScreenBody(
     // Patch 1: header as one block — fixed above the
     // list on TV (unchanged), first scrolling item
     // on phone (whole page scrolls, no fixed top).
+    // Build version in the Manage header (row 328):
+    // every proof photo self-identifies its build.
+    val appVersion = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(
+                context.packageName, 0
+            ).versionName.orEmpty()
+        }.getOrDefault("")
+    }
     val manageHeader: @Composable () -> Unit = {
             if (isTv) {
                 Row(
@@ -2282,7 +2321,11 @@ private fun SourcesScreenBody(
                     // unbounded, it could push Add Repo /
                     // Refresh off the safe frame.
                     Text(
-                        "Manage Sources",
+                        if (appVersion.isBlank()) {
+                            "Manage Sources"
+                        } else {
+                            "Manage Sources  ·  v$appVersion"
+                        },
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold,
@@ -2414,8 +2457,11 @@ private fun SourcesScreenBody(
                     Text(
                         if (installedOrNull == null) {
                             "Loading…"
-                        } else {
+                        } else if (appVersion.isBlank()) {
                             "${installed.size} installed"
+                        } else {
+                            "${installed.size} installed" +
+                                "  ·  v$appVersion"
                         },
                         color = MaterialTheme.colorScheme
                             .onSurfaceVariant,
