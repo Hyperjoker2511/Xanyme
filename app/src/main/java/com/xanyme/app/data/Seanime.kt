@@ -358,7 +358,12 @@ fun seanimeHostIsPrivate(hostRaw: String): Boolean {
         return true
     }
     // IPv6 literals: loopback, link-local, unique-local.
+    // IPv4-mapped (::ffff:127.0.0.1) judges as its IPv4.
     if (host.contains(':')) {
+        val mapped = host.removePrefix("::ffff:")
+        if (mapped != host && mapped.contains('.')) {
+            return seanimeHostIsPrivate(mapped)
+        }
         return host == "::1" || host == "::" ||
             host.startsWith("fe8") ||
             host.startsWith("fe9") ||

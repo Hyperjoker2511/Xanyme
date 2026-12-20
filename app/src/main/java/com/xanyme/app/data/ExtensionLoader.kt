@@ -989,10 +989,16 @@ object LoadedExtensions {
                 sources += s
                 byId[s.id] = s
                 byName[s.name.lowercase()] = s
-                if (s.name.lowercase() in disabledNames) {
+                if (RepoSettings.isHiddenByRows(
+                        pkg, s.name, disabledRows, allRows
+                    )
+                ) {
                     disabledIds += s.id
                 }
-                if (s.name.lowercase() in repoHiddenNames) {
+                if (RepoSettings.isHiddenByRows(
+                        pkg, s.name, repoHiddenRows, allRows
+                    )
+                ) {
                     repoHiddenIds += s.id
                 }
                 continue
@@ -1030,11 +1036,17 @@ object LoadedExtensions {
             byName[s.name.lowercase()] = s
             pkgById[s.id] = pkg!!
             disabledIds.remove(s.id)
-            if (s.name.lowercase() in disabledNames) {
+            if (RepoSettings.isHiddenByRows(
+                    pkg, s.name, disabledRows, allRows
+                )
+            ) {
                 disabledIds += s.id
             }
             repoHiddenIds.remove(s.id)
-            if (s.name.lowercase() in repoHiddenNames) {
+            if (RepoSettings.isHiddenByRows(
+                    pkg, s.name, repoHiddenRows, allRows
+                )
+            ) {
                 repoHiddenIds += s.id
             }
         }
@@ -1071,7 +1083,13 @@ object LoadedExtensions {
     // Installed) must still see a disabled source to show it, test
     // it by hand and switch it back on.
     private val disabledIds = mutableSetOf<Long>()
-    private var disabledNames: Set<String> = emptySet()
+    // Patch 4 reviewer: hiding keys on package+name
+    // identity, never the bare name — a same-named twin
+    // (our pack copy beside the repo copy) must not be
+    // hidden/disabled by the other copy's switch.
+    private var disabledRows: List<InstalledSource> =
+        emptyList()
+    private var allRows: List<InstalledSource> = emptyList()
 
     // Patch 2: sources installed from a switched-off
     // repository (Yuzono/Salman/Seanime) vanish from
@@ -1080,17 +1098,23 @@ object LoadedExtensions {
     // Management roads that must still see them use
     // [all]; Repositories is the way back on.
     private val repoHiddenIds = mutableSetOf<Long>()
-    private var repoHiddenNames: Set<String> = emptySet()
+    private var repoHiddenRows: List<InstalledSource> =
+        emptyList()
 
     /** Recompute the disabled set from the DB rows. Called at
      *  startup after registration and whenever the rows change. */
     @Synchronized
     fun applyEnabledStates(rows: List<InstalledSource>) {
-        disabledNames = rows.filter { !it.enabled }
-            .map { it.name.lowercase() }.toSet()
+        allRows = rows
+        disabledRows = rows.filter { !it.enabled }
         disabledIds.clear()
         for (s in sources) {
-            if (s.name.lowercase() in disabledNames) disabledIds += s.id
+            if (RepoSettings.isHiddenByRows(
+                    pkgById[s.id], s.name, disabledRows, rows
+                )
+            ) {
+                disabledIds += s.id
+            }
         }
         bumpRevision()
     }
@@ -1104,12 +1128,16 @@ object LoadedExtensions {
         rows: List<InstalledSource>,
         context: android.content.Context
     ) {
-        repoHiddenNames = rows.filter {
+        repoHiddenRows = rows.filter {
             !RepoSettings.isRowVisible(context, it)
-        }.map { it.name.lowercase() }.toSet()
+        }
         repoHiddenIds.clear()
         for (s in sources) {
-            if (s.name.lowercase() in repoHiddenNames) {
+            if (RepoSettings.isHiddenByRows(
+                    pkgById[s.id], s.name,
+                    repoHiddenRows, rows
+                )
+            ) {
                 repoHiddenIds += s.id
             }
         }
@@ -1159,9 +1187,10 @@ object LoadedExtensions {
         byName.clear()
         pkgById.clear()
         disabledIds.clear()
-        disabledNames = emptySet()
+        disabledRows = emptyList()
+        allRows = emptyList()
         repoHiddenIds.clear()
-        repoHiddenNames = emptySet()
+        repoHiddenRows = emptyList()
         bumpRevision()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()

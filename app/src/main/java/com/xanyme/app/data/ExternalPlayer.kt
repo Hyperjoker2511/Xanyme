@@ -2232,6 +2232,17 @@ object ExternalPlayer {
      * bounce failure, or an explicit "choose another"
      * shows the picker once. Pure, contract-tested.
      */
+    /** Auto-next after an external finish: the next
+     *  episode goes external again only when External
+     *  was the standing choice (External mode, or the
+     *  viewer hand-picked External in Our-player mode).
+     *  Ask mode asks EVERY time — carrying the choice
+     *  over silently turned Ask into External from the
+     *  second episode on. Pure, contract-tested. */
+    internal fun continueExternalOnAutoNext(
+        mode: String
+    ): Boolean = mode != MODE_ASK
+
     internal fun mustPickPlayer(
         mode: String,
         forcePicker: Boolean,

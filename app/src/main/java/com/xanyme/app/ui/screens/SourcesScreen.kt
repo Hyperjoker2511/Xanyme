@@ -1021,7 +1021,7 @@ private fun SourcesScreenBody(
                     Dispatchers.IO
                 ) {
                     com.xanyme.app.data.SeanimeStore
-                        .install(context, repo.apkUrl)
+                        .install(context, repo.apkUrl, pkg)
                 }
                 LoadedExtensions.unregister(
                     LoadedExtensions.sourcesOfPkg(pkg)
@@ -1042,6 +1042,9 @@ private fun SourcesScreenBody(
                     )
                 }
                 LoadedExtensions.clearLoadError(pkg)
+                LoadedExtensions.applyEnabledStates(
+                    installed, context
+                )
                 SourceHealth.launchSelfTests(
                     listOf(installedNow.source),
                     db, manual = false
@@ -1142,6 +1145,9 @@ private fun SourcesScreenBody(
                     // last verdict until the paced probe
                     // actually starts, then Testing… ->
                     // verdict when it lands.
+                    LoadedExtensions.applyEnabledStates(
+                        installed, context
+                    )
                     SourceHealth.launchSelfTests(
                         loaded, db, manual = false
                     )
@@ -3242,7 +3248,8 @@ private fun SourcesScreenBody(
                                                     .SeanimeStore
                                                     .install(
                                                         context,
-                                                        src.apkUrl
+                                                        src.apkUrl,
+                                                        src.pkg
                                                     )
                                             }
                                         LoadedExtensions
@@ -3308,6 +3315,28 @@ private fun SourcesScreenBody(
                                                     )
                                             }
                                         }
+                                        // Off-repo install
+                                        // stays vanished:
+                                        // apply switches
+                                        // incl. the new row
+                                        // before any probe.
+                                        LoadedExtensions
+                                            .applyEnabledStates(
+                                                installed +
+                                                    InstalledSource(
+                                                        id = src.id,
+                                                        name = src.name,
+                                                        language =
+                                                            src.language,
+                                                        version =
+                                                            src.version,
+                                                        repoUrl =
+                                                            src.repoUrl,
+                                                        enabled = true,
+                                                        pkg = src.pkg
+                                                    ),
+                                                context
+                                            )
                                         SourceHealth
                                             .launchSelfTests(
                                                 listOf(
@@ -3519,6 +3548,23 @@ private fun SourcesScreenBody(
                                         // A failure shows on that
                                         // row, never as a stale
                                         // install error here.
+                                        LoadedExtensions
+                                            .applyEnabledStates(
+                                                installed +
+                                                    InstalledSource(
+                                                        id = src.id,
+                                                        name = src.name,
+                                                        language =
+                                                            src.language,
+                                                        version =
+                                                            src.version,
+                                                        repoUrl =
+                                                            src.repoUrl,
+                                                        enabled = true,
+                                                        pkg = src.pkg
+                                                    ),
+                                                context
+                                            )
                                         SourceHealth.launchSelfTests(
                                             loaded, db, manual = false
                                         )

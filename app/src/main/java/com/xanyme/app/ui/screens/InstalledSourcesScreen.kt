@@ -300,7 +300,22 @@ fun InstalledSourcesScreen(
     val enabledRepos = com.xanyme.app.data.RepoSettings
         .enabledRepos(context)
     val rows = loaded.distinctBy { it.id }.map { source ->
-        source to installed.firstOrNull { it.name.equals(source.name, ignoreCase = true) }
+        // Join by IDENTITY (registry package + name),
+        // never name-first (Patch 4 reviewer): a pack
+        // twin and a repo twin share a name, and the
+        // wrong row decided visibility, origin and the
+        // "Installed from storage" label. Name-only is
+        // the last resort, and only when unique.
+        val pkg = LoadedExtensions.pkgOf(source.id)
+        val row = installed.firstOrNull {
+            !pkg.isNullOrBlank() && it.pkg == pkg &&
+                it.name.equals(source.name, true)
+        } ?: installed.firstOrNull {
+            it.id == source.id.toString()
+        } ?: installed.filter {
+            it.name.equals(source.name, true)
+        }.singleOrNull()
+        source to row
     }.filter { (_, row) ->
         row == null || com.xanyme.app.data.RepoSettings
             .isRowVisible(context, row)

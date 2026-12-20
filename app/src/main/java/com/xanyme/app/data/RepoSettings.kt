@@ -103,14 +103,19 @@ object RepoSettings {
     fun repoOfUrl(repoUrl: String?): RepoId? {
         val url = repoUrl?.trim().orEmpty()
         if (url.isEmpty()) return null
+        // Exact index, or the named owner's own path —
+        // never a bare word: a custom repo whose link
+        // merely mentions yuzono/salman/seanime (a fork,
+        // a mirror list) is the viewer's own repo and
+        // must not hide/show with a named switch.
+        val lower = url.lowercase()
         return when {
             url.equals(REPO_YUZONO, true) ||
-                url.contains("yuzono", ignoreCase = true) ->
-                RepoId.YUZONO
+                "/yuzono/" in lower -> RepoId.YUZONO
             url.equals(REPO_SALMAN, true) ||
-                url.contains("salmanbappi", ignoreCase = true) ->
-                RepoId.SALMAN
-            url.contains("seanime", ignoreCase = true) ->
+                "/salmanbappi/" in lower -> RepoId.SALMAN
+            url.equals(REPO_SEANIME, true) ||
+                "seanime-marketplace" in lower ->
                 RepoId.SEANIME
             else -> null
         }
@@ -136,6 +141,52 @@ object RepoSettings {
         row: InstalledSource,
         enabled: Set<RepoId>
     ): Boolean = isVisible(repoOf(row), enabled)
+
+    /** Registry identity of one row/source: package +
+     *  normalised name (the catalogue identity). Hiding
+     *  keys on THIS, never on the bare name — our pack
+     *  twin and the repo twin share a name (KickAssAnime
+     *  all.* beside en.*), and turning the repo off must
+     *  hide only the repo copy, never ours. Pure. */
+    fun identityKey(pkg: String?, name: String): String =
+        pkg.orEmpty().trim().lowercase() + "|" +
+            name.lowercase().filter { it.isLetterOrDigit() }
+
+    /** Is a loaded source hidden by [hiddenRows] (the
+     *  switched-off / disabled rows), given every row
+     *  for the visible-name guard? Package-known sources
+     *  match by identity only. A package-unknown source
+     *  falls back to its name, but only when no visible
+     *  row carries that name — a visible twin proves
+     *  the name alone cannot decide. Pure. */
+    fun isHiddenByRows(
+        sourcePkg: String?,
+        sourceName: String,
+        hiddenRows: List<InstalledSource>,
+        allRows: List<InstalledSource>
+    ): Boolean {
+        if (hiddenRows.isEmpty()) return false
+        if (!sourcePkg.isNullOrBlank()) {
+            val key = identityKey(sourcePkg, sourceName)
+            return hiddenRows.any {
+                it.pkg.isNotBlank() &&
+                    identityKey(it.pkg, it.name) == key
+            }
+        }
+        val name = sourceName.lowercase()
+        if (hiddenRows.none {
+                it.name.lowercase() == name
+            }
+        ) {
+            return false
+        }
+        val hiddenKeys = hiddenRows
+            .map { identityKey(it.pkg, it.name) }.toSet()
+        return allRows.none {
+            it.name.lowercase() == name &&
+                identityKey(it.pkg, it.name) !in hiddenKeys
+        }
+    }
 
     fun visibleRows(
         rows: List<InstalledSource>,

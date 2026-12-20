@@ -37,7 +37,12 @@ object SourceDomain {
     // interceptor. Keyed by host because that is all a
     // request carries; two sources on the SAME host share
     // one rewrite (stated limit, last save wins).
-    private val rewrites = ConcurrentHashMap<String, String>()
+    // host -> (original base, mirror). The original
+    // base rides along so a base PATH is stripped
+    // before the mirror path joins (Patch 4 reviewer:
+    // host-only registry doubled the path).
+    private val rewrites =
+        ConcurrentHashMap<String, Pair<String, String>>()
 
     /** Validate + normalize a typed mirror. Returns the
      *  canonical "https://host[:port][/path]" or null.
@@ -58,6 +63,14 @@ object SourceDomain {
         val host = uri.host?.lowercase()?.trimEnd('.')
             ?: return null
         if (!isValidHost(host)) return null
+        // A mirror is where source traffic is SENT:
+        // private/loopback/reserved hosts are refused,
+        // same rule as Unlock/Seanime (a typed LAN or
+        // metadata address must never become a source's
+        // site). Patch 4 reviewer.
+        if (UnlockHostMarker.isPrivateOrLoopbackHost(host)) {
+            return null
+        }
         val port = uri.port
         if (port != -1 && port !in 1..65535) return null
         val path = (uri.path ?: "").trimEnd('/')
@@ -218,7 +231,7 @@ object SourceDomain {
      *  Called at startup and after every save/reset. */
     fun reload(context: Context) {
         val all = prefs(context).all
-        val next = HashMap<String, String>()
+        val next = HashMap<String, Pair<String, String>>()
         for ((key, value) in all) {
             if (!key.startsWith("mirror_")) continue
             val id = key.removePrefix("mirror_")
@@ -227,10 +240,11 @@ object SourceDomain {
             val original = all["original_$id"] as? String
                 ?: continue
             val host = hostOf(original) ?: continue
-            next[host] = mirror
-            next[host.removePrefix("www.")] = mirror
+            val entry = original to mirror
+            next[host] = entry
+            next[host.removePrefix("www.")] = entry
             if (!host.startsWith("www.")) {
-                next["www.$host"] = mirror
+                next["www.$host"] = entry
             }
         }
         rewrites.clear()
@@ -242,8 +256,8 @@ object SourceDomain {
     fun rewriteRequestUrl(url: String): String {
         if (rewrites.isEmpty()) return url
         val host = hostOf(url) ?: return url
-        val mirror = rewrites[host] ?: return url
-        return rewriteUrl(url, "https://$host", mirror)
+        val (original, mirror) = rewrites[host] ?: return url
+        return rewriteUrl(url, original, mirror)
     }
 
     fun hasRewriteFor(host: String): Boolean =

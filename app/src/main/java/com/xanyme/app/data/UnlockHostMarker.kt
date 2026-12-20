@@ -308,6 +308,12 @@ object UnlockHostMarker {
             return true
         }
         if (h.contains(':')) {
+            // IPv4-mapped IPv6 (::ffff:127.0.0.1) is the
+            // IPv4 address it carries.
+            val mapped = h.removePrefix("::ffff:")
+            if (mapped != h && mapped.contains('.')) {
+                return isPrivateOrLoopbackHost(mapped)
+            }
             // IPv6 literal: loopback, unspecified,
             // link-local fe80::/10, unique-local fc00::/7.
             return h == "::1" || h == "::" ||
@@ -608,7 +614,13 @@ object UnlockHostMarker {
         if (!isMarkerHostOrTwin(target.host, current.host)) {
             return false
         }
-        return current.path == target.path
+        if (current.path != target.path) return false
+        // The query is part of the exact page (embed
+        // id/token): landing on the same path with a
+        // different or missing query is a different
+        // page, not the failing one probing clean.
+        return target.query.isNullOrEmpty() ||
+            current.query == target.query
     }
 
     /**

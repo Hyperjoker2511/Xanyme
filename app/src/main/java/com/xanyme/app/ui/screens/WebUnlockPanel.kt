@@ -294,10 +294,27 @@ private fun WebUnlockPanel(
             // name: a stale www copy must not mask a fresh
             // bare-host twin, and a stale subset must not
             // read as fresh (patch5 reviewer P1).
-            val fingerprints = SourceWebUnlock.mergeFingerprints(
-                (listOf(currentUrl) +
+            // Patch 4 reviewer: on the video-server
+            // road the gate may only read clearance
+            // from the marker host (request URL + its
+            // www/bare variants). Reading the CURRENT
+            // page's host let a gateway/other-host
+            // clearance auto-pass the door while the
+            // marker host earned nothing — capture then
+            // saved no clearance and the retry failed:
+            // a false pass. The catalog road keeps
+            // reading the page it is verifying.
+            val probeUrls = if (
+                request.videoServerHost != null
+            ) {
+                listOf(request.url) +
+                    SourceWebUnlock.hostVariants(request.url)
+            } else {
+                listOf(currentUrl) +
                     SourceWebUnlock.hostVariants(currentUrl)
-                    ).map { probe ->
+            }
+            val fingerprints = SourceWebUnlock.mergeFingerprints(
+                probeUrls.map { probe ->
                     SourceWebUnlock.clearanceFingerprints(
                         runCatching {
                             CookieManager.getInstance()
@@ -540,20 +557,26 @@ private fun WebUnlockPanel(
                                     ) {
                                         return true
                                     }
-                                    // Video-server road guard:
-                                    // no redirect to a
+                                    // Navigation guard, BOTH
+                                    // roads (Patch 4 reviewer:
+                                    // the catalog road had
+                                    // none): no redirect to a
                                     // private/loopback host,
                                     // no http downgrade off
-                                    // the marker host. The
-                                    // catalog road keeps its
-                                    // existing shape.
-                                    val markerHost =
+                                    // the anchor host (marker
+                                    // host, else the catalog
+                                    // request host). Https
+                                    // gateway hops stay open.
+                                    val anchorHost =
                                         request.videoServerHost
-                                    if (markerHost != null &&
+                                            ?: android.net.Uri
+                                                .parse(request.url)
+                                                .host
+                                    if (anchorHost != null &&
                                         !com.xanyme.app.data
                                             .UnlockHostMarker
                                             .videoServerNavigationAllowed(
-                                                markerHost,
+                                                anchorHost,
                                                 scheme,
                                                 req.url.host
                                             )

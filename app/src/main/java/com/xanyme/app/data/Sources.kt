@@ -77,9 +77,20 @@ object CustomRepos {
                 trimmed
             else -> trimmed + "/index.min.json"
         }
-        val host = withIndex.removePrefix("https://")
+        val authority = withIndex.removePrefix("https://")
             .substringBefore('/')
+        // Credentials in the link (user:pass@host) are
+        // refused: they would be stored in prefs and
+        // shown in repo rows. Private/loopback hosts
+        // are refused too — an index is executable
+        // metadata, never fetched from the LAN.
+        if ('@' in authority) return null
+        val host = authority.substringBefore(':')
+            .lowercase().trimEnd('.')
         if (host.isBlank() || !host.contains('.')) return null
+        if (UnlockHostMarker.isPrivateOrLoopbackHost(host)) {
+            return null
+        }
         return if (query.isBlank()) withIndex
         else "$withIndex?$query"
     }

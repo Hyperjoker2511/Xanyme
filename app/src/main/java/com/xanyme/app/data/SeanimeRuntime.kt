@@ -316,11 +316,19 @@ class SeanimeSession(
             key: String,
             value: String
         ): String {
+            // Bounded store (Patch 4 reviewer): per-value
+            // cap alone let unlimited keys fill the disk.
+            val prefs = storePrefs()
+            val existing = prefs.all
+            val totalChars = existing.values.sumOf {
+                (it as? String)?.length ?: 0
+            }
             if (key.length <= 200 &&
-                value.length <= 256 * 1024
+                value.length <= 256 * 1024 &&
+                (key in existing || existing.size < 64) &&
+                totalChars + value.length <= 1024 * 1024
             ) {
-                storePrefs().edit()
-                    .putString(key, value).apply()
+                prefs.edit().putString(key, value).apply()
             }
             return "{\"ok\":true}"
         }
@@ -371,6 +379,11 @@ class SeanimeSession(
             val bodyText = req.get("body")
                 ?.takeIf { it.isJsonPrimitive }
                 ?.asString
+            if ((bodyText?.length ?: 0) > 1024 * 1024) {
+                return errorJson(
+                    "fetch refused an oversized body"
+                )
+            }
             val parsed = runCatching {
                 okhttp3.HttpUrl.Builder()
                     .scheme(
@@ -593,8 +606,13 @@ class SeanimeSession(
                         // OpenSSL EVP_BytesToKey (MD5).
                         val password = b64("password")
                         val salt = b64("salt")
+                        // Bounded derivation (Patch 4
+                        // reviewer): unbounded lengths
+                        // looped MD5 into an OOM.
                         val keyLen = req.int("keyLen", 32)
+                            .coerceIn(0, 64)
                         val ivLen = req.int("ivLen", 16)
+                            .coerceIn(0, 64)
                         val derived =
                             java.io.ByteArrayOutputStream()
                         var prev = ByteArray(0)

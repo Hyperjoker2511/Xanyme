@@ -9497,8 +9497,16 @@ private fun PlayerCore(
                         kotlinx.coroutines.NonCancellable
                     ) { markWatchedFromExternal() }
                     if (autoNext) {
-                        ExternalPlayer
-                            .continueExternalNext(mediaId)
+                        // Ask asks every time: no carry-over
+                        // into the next episode's core.
+                        if (ExternalPlayer
+                                .continueExternalOnAutoNext(
+                                    playerChoice
+                                )
+                        ) {
+                            ExternalPlayer
+                                .continueExternalNext(mediaId)
+                        }
                         onNext?.invoke()
                     }
                 }

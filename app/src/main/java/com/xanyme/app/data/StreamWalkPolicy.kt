@@ -151,13 +151,24 @@ object StreamWalkPolicy {
      *  only; the player's parse stays display truth. */
     fun statedType(text: String): String {
         val lower = text.lowercase()
+        val hard = Regex("""\b(h-?sub|hard\s?-?sub)""")
+            .containsMatchIn(lower)
+        val dub = Regex("""\bdub(bed)?\b""")
+            .containsMatchIn(lower)
+        val soft = Regex(
+            """\b(soft\s?-?sub|sub(bed|s)?)\b"""
+        ).containsMatchIn(lower)
+        // Both sides stated ("Sub/Dub · Server", a
+        // Seanime both-provider, a dual hoster) is
+        // MIXED, never whichever word matched first:
+        // reading it as Dub made the walk skip it for a
+        // Sub viewer (and vice versa) though it carries
+        // their side. Unstated = always may try.
+        if (dub && (hard || soft)) return ""
         return when {
-            Regex("""\b(h-?sub|hard\s?-?sub)""")
-                .containsMatchIn(lower) -> "hard"
-            Regex("""\bdub(bed)?\b""")
-                .containsMatchIn(lower) -> "dub"
-            Regex("""\b(soft\s?-?sub|sub(bed|s)?)\b""")
-                .containsMatchIn(lower) -> "soft"
+            hard -> "hard"
+            dub -> "dub"
+            soft -> "soft"
             else -> ""
         }
     }

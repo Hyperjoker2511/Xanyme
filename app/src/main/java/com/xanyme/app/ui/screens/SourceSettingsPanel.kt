@@ -535,9 +535,29 @@ private fun SourceDomainSection(
                         runCatching { domainPref.value = match }
                             .onFailure { saved = false }
                     }
-                    else -> SourceDomain.save(
-                        context, sourceId, baseUrl, mirror
-                    )
+                    else -> {
+                        // No known original site host
+                        // (e.g. a Seanime provider whose
+                        // site is not learned yet): a
+                        // rewrite cannot be registered,
+                        // so saving would claim a mirror
+                        // that does nothing. Refuse
+                        // plainly instead.
+                        if (SourceDomain.hostOf(baseUrl) ==
+                            null
+                        ) {
+                            note = "This source has not " +
+                                "stated its site address " +
+                                "yet, so a mirror cannot " +
+                                "be set for it. Open the " +
+                                "source once, then try " +
+                                "again."
+                            return@Button
+                        }
+                        SourceDomain.save(
+                            context, sourceId, baseUrl, mirror
+                        )
+                    }
                 }
                 if (!saved) {
                     note = "The source refused that mirror."

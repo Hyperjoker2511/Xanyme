@@ -374,7 +374,16 @@ object SourceHealth {
         // the process-start one and must not re-arm it.
         installQuiet: Boolean = !manual
     ): Job {
+        // Patch 4 reviewer: a background sweep never
+        // probes a switched-off source (disabled, or
+        // its repository off — installing from an
+        // explicitly opened off repo must not wake it).
+        // A hand test (manual) still may: management
+        // roads test a disabled source on purpose.
         val distinct = sources.distinctBy { it.id }
+            .filter {
+                manual || LoadedExtensions.isEnabled(it)
+            }
         if (manual) {
             distinct.forEach { beginManualTesting(it.id) }
         } else if (installQuiet && distinct.isNotEmpty()) {

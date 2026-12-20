@@ -607,17 +607,30 @@ object SeanimeStore {
                         "(HTTP ${response.code})"
                 )
             }
-            val bytes = response.body?.bytes()
+            // Streamed with the cap enforced WHILE
+            // reading: reading the whole body first and
+            // checking after let a hostile/huge answer
+            // exhaust a 2 GB box before the cap spoke.
+            val body = response.body
                 ?: throw SeanimeProviderException(
                     "$what came back empty"
                 )
-            if (bytes.size > maxBytes) {
-                throw SeanimeProviderException(
-                    "$what is too large to be a " +
-                        "Seanime provider"
-                )
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > maxBytes) {
+                        throw SeanimeProviderException(
+                            "$what is too large to be a " +
+                                "Seanime provider"
+                        )
+                    }
+                    out.write(buffer, 0, read)
+                }
             }
-            return String(bytes, Charsets.UTF_8)
+            return String(out.toByteArray(), Charsets.UTF_8)
         }
     }
 
@@ -646,7 +659,8 @@ object SeanimeStore {
      */
     fun install(
         context: Context,
-        manifestUri: String
+        manifestUri: String,
+        expectedPkg: String? = null
     ): Installed {
         val manifestBody = fetchText(
             manifestUri, 256 * 1024, "Provider manifest"
@@ -657,6 +671,21 @@ object SeanimeStore {
             "That manifest is not a Seanime streaming " +
                 "provider the app can install"
         )
+        // Identity: the row the viewer tapped is keyed
+        // by the catalogue package; the files land
+        // under the manifest's own id. When they
+        // disagree the source plays once, then vanishes
+        // on restart (load looks under the row's
+        // package). Refuse plainly instead.
+        if (!expectedPkg.isNullOrBlank() &&
+            seanimePkg(manifest.id) != expectedPkg
+        ) {
+            throw SeanimeProviderException(
+                "That manifest belongs to a different " +
+                    "provider than the one listed — " +
+                    "not installed"
+            )
+        }
         if (seanimeIsNsfw(
                 manifest.id, manifest.name, ""
             )
