@@ -6,10 +6,20 @@
          pre-Android-13 boxes, listing Downloads/USB .apk
          files needs this; requested at runtime only when
          the TV browser opens. Phone uses the system picker
-         and never asks. No broad storage access. -->
+         and never asks. -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Row 306: on Android 11+ TV boxes scoped storage
+         hides other apps' APKs (the sent sources pack)
+         from the TV browser's automatic scan until the
+         viewer grants all-files access. Declared so that
+         one settings toggle exists; it is only ever
+         offered inside the TV Add-source sheet when the
+         scan cannot see files, never requested on phone,
+         and the manual system picker works without it. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- External-player proxy guard (row 191): while VLC/MX
          plays a stream Xanyme re-serves on loopback, a

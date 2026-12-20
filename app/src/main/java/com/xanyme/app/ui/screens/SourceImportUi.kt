@@ -226,8 +226,15 @@ fun ImportBrowserDialog(
     candidates: List<SourcePackImport.ImportFileCandidate>,
     loading: Boolean,
     focusEpoch: Int = 0,
+    // Row 306: Android 11+ boxes hide other apps' APKs
+    // from the automatic scan until all-files access is
+    // granted — the sheet offers that one settings road
+    // plainly instead of just saying "no APK found".
+    needsStorageAccess: Boolean = false,
+    storageFocusEpoch: Int = 0,
     onPick: (SourcePackImport.ImportFileCandidate) -> Unit,
     onSystemPicker: () -> Unit,
+    onAllowStorageAccess: () -> Unit = {},
     onRefresh: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -242,11 +249,15 @@ fun ImportBrowserDialog(
     var initialClaimed by remember { mutableStateOf(false) }
     val firstGate = remember { FocusGate() }
     val systemGate = remember { FocusGate() }
+    val allowGate = remember { FocusGate() }
+    var claimedStorageEpoch by remember { mutableStateOf(0) }
     LaunchedEffect(loading, candidates.isEmpty()) {
         if (isTv && !loading && !initialClaimed && !focusSeen) {
             initialClaimed = true
             if (candidates.isNotEmpty()) {
                 firstGate.claim(1_500L)
+            } else if (needsStorageAccess) {
+                allowGate.claim(1_500L)
             } else {
                 systemGate.claim(1_500L)
             }
@@ -257,11 +268,30 @@ fun ImportBrowserDialog(
             systemGate.claim(1_500L)
         }
     }
+    // Back from the all-files settings screen: the list
+    // rescans, then focus lands on the first file found
+    // (or back on the Allow button if still hidden) —
+    // never nowhere, never a jump to an unrelated stop.
+    LaunchedEffect(
+        storageFocusEpoch, loading, candidates.isEmpty()
+    ) {
+        if (isTv && storageFocusEpoch > 0 && !loading &&
+            claimedStorageEpoch != storageFocusEpoch
+        ) {
+            claimedStorageEpoch = storageFocusEpoch
+            initialClaimed = true
+            when {
+                candidates.isNotEmpty() -> firstGate.claim(1_500L)
+                needsStorageAccess -> allowGate.claim(1_500L)
+                else -> systemGate.claim(1_500L)
+            }
+        }
+    }
     ImportSheet(isTv, onClose) {
         SheetTitle(
             isTv,
             "Add source from files",
-            "Pick our sources pack, or one source APK, from Downloads or a USB drive."
+            "Pick our sources pack, or one source APK, from this TV's storage or a USB drive."
         )
         Spacer(modifier = Modifier.height(12.dp))
         when {
@@ -275,20 +305,62 @@ fun ImportBrowserDialog(
                     strokeWidth = 2.5.dp
                 )
                 Text(
-                    "Looking in Downloads and USB…",
+                    "Looking in Downloads, storage and USB…",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(start = 12.dp)
                 )
             }
-            candidates.isEmpty() -> Text(
-                "No APK file found in Downloads or on a USB drive. " +
-                    "Send the pack file to this TV's Downloads (or plug in a USB stick with it), " +
-                    "then tap Refresh — or use the system picker below.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(vertical = 10.dp)
-            )
+            candidates.isEmpty() -> Column {
+                Text(
+                    if (needsStorageAccess) {
+                        "No APK file can be seen yet. This TV's Android " +
+                            "hides files sent by other apps until storage " +
+                            "access is allowed — tap Allow storage access, " +
+                            "turn it on for Xanyme, and come back. The " +
+                            "system picker below works without it."
+                    } else {
+                        "No APK file found in Downloads, storage or on a " +
+                            "USB drive. Send the pack file to this TV " +
+                            "(or plug in a USB stick with it), then tap " +
+                            "Refresh — or use the system picker below."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 10.dp)
+                )
+                if (needsStorageAccess) {
+                    Button(
+                        onClick = onAllowStorageAccess,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .height(48.dp)
+                            .then(
+                                if (isTv) {
+                                    Modifier.focusGate(allowGate)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .onFocusChanged {
+                                if (it.isFocused) focusSeen = true
+                            }
+                            .tvFocus(
+                                isTv, RoundedCornerShape(12.dp),
+                                focusedScale = 1.02f,
+                                ringColor = MaterialTheme
+                                    .colorScheme.onPrimary
+                            )
+                    ) {
+                        Text(
+                            "Allow storage access",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
             else -> LazyColumn(
                 modifier = Modifier.heightIn(max = 320.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -369,6 +441,41 @@ fun ImportBrowserDialog(
                         )
                     }
                 }
+            }
+        }
+        if (!loading && candidates.isNotEmpty() &&
+            needsStorageAccess
+        ) {
+            // Some files are visible but the pack may still
+            // be hidden by scoped storage — same road,
+            // one plain D-pad stop under the list.
+            OutlinedButton(
+                onClick = onAllowStorageAccess,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .height(44.dp)
+                    .then(
+                        if (isTv) {
+                            Modifier.focusGate(allowGate)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .onFocusChanged {
+                        if (it.isFocused) focusSeen = true
+                    }
+                    .tvFocus(
+                        isTv, RoundedCornerShape(12.dp),
+                        focusedScale = 1.02f
+                    )
+            ) {
+                Text(
+                    "Can't see your file? Allow storage access",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
         Row(

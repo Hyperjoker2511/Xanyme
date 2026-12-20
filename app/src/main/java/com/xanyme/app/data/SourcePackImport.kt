@@ -325,6 +325,185 @@ fun parsePackJson(text: String): PackIndex {
     )
 }
 
+/**
+ * Row 306 (TV Add source from files said "no APK found"
+ * with the pack sitting in storage, manual pick fine):
+ * the old scan listed only the TOP level of Downloads and
+ * volume roots, never recursed into the folders files
+ * actually arrive in (Send files to TV, Telegram,
+ * WhatsApp Documents, a subfolder of Downloads or USB),
+ * skipped /storage/emulated/0's own root before
+ * Android 11, and on Android 11+ boxes scoped storage
+ * hides other apps' files from both the plain-folder and
+ * MediaStore roads until the viewer grants all-files
+ * access — so the scan must look in every common place,
+ * recursively but bounded, and the sheet must offer that
+ * one settings road plainly when the box hides files.
+ * The helpers below are pure java.io so the scan rules
+ * are unit-tested on the JVM with real temp folders.
+ */
+
+/** One folder the TV APK scan walks: [place] is the plain
+ *  label its rows carry, [maxDepth] how many folder
+ *  levels below [dir] the walk may go. */
+data class ApkScanRoot(
+    val dir: File,
+    val place: String,
+    val maxDepth: Int
+)
+
+fun isApkFileName(name: String): Boolean =
+    name.length > 4 && name.endsWith(".apk", ignoreCase = true)
+
+private val SCAN_SKIP_DIR_NAMES = setOf(
+    ".thumbnails", ".trash", ".Trash", "cache", "Cache",
+    "code_cache", "no_backup"
+)
+
+/** Folders never worth walking for a pack APK: other
+ *  apps' private data/obb (huge, and scoped storage
+ *  blocks them anyway), caches and hidden folders. The
+ *  scan root itself is always walked, whatever its name. */
+fun isSkippedApkScanDir(dir: File): Boolean {
+    val name = dir.name
+    if (name.startsWith(".") || name in SCAN_SKIP_DIR_NAMES) {
+        return true
+    }
+    val parent = dir.parentFile?.name
+    return parent == "Android" && (name == "data" || name == "obb")
+}
+
+/**
+ * Bounded recursive .apk walk over [roots], in priority
+ * order (Downloads first, whole-volume roots last), so a
+ * tight budget is spent where a sent pack actually
+ * lands. Bounds: [maxDirs] folders listed, [maxFound]
+ * candidates collected, [deadlineMs] wall clock — a slow
+ * USB stick can never hang the sheet. Canonical paths
+ * are visited once, so symlink loops and overlapping
+ * roots (Downloads inside the volume root) cost nothing.
+ * Zero-byte files are not real APKs and are skipped.
+ */
+fun scanApkFiles(
+    roots: List<ApkScanRoot>,
+    maxDirs: Int = 6_000,
+    maxFound: Int = 400,
+    deadlineMs: Long = System.currentTimeMillis() + 9_000L
+): List<SourcePackImport.ImportFileCandidate> {
+    val found = mutableListOf<SourcePackImport.ImportFileCandidate>()
+    val visited = mutableSetOf<String>()
+    // dir, its root (for the place label), depth below root
+    val queue = ArrayDeque<Triple<File, ApkScanRoot, Int>>()
+    for (root in roots) queue.addLast(Triple(root.dir, root, 0))
+    var dirsListed = 0
+    while (queue.isNotEmpty()) {
+        if (dirsListed >= maxDirs || found.size >= maxFound) break
+        if (System.currentTimeMillis() > deadlineMs) break
+        val (dir, root, depth) = queue.removeFirst()
+        val canonical = runCatching { dir.canonicalPath }
+            .getOrDefault(dir.absolutePath)
+        if (!visited.add(canonical)) continue
+        val children = runCatching { dir.listFiles() }
+            .getOrNull() ?: continue
+        dirsListed++
+        val subDirs = mutableListOf<File>()
+        for (child in children) {
+            when {
+                child.isFile && isApkFileName(child.name) -> {
+                    val size = runCatching { child.length() }
+                        .getOrDefault(0L)
+                    if (size > 0L) {
+                        found += SourcePackImport.ImportFileCandidate(
+                            name = child.name,
+                            size = size,
+                            modifiedMs = child.lastModified(),
+                            place = if (depth == 0) {
+                                root.place
+                            } else {
+                                root.place + " › " + dir.name
+                            },
+                            file = child
+                        )
+                        if (found.size >= maxFound) break
+                    }
+                }
+                child.isDirectory && depth < root.maxDepth &&
+                    !isSkippedApkScanDir(child) -> subDirs += child
+            }
+        }
+        // Newest folders first: the pack was sent recently,
+        // and the budget should reach it before old trees.
+        subDirs.sortByDescending {
+            runCatching { it.lastModified() }.getOrDefault(0L)
+        }
+        for (sub in subDirs) {
+            queue.addLast(Triple(sub, root, depth + 1))
+        }
+    }
+    return found
+}
+
+/**
+ * One row per real file, newest first. The same pack is
+ * routinely seen twice — once through MediaStore (a
+ * content Uri, modified time in whole seconds) and once
+ * as a plain file (exact milliseconds) — so identity is
+ * the Uri/path OR name+size+modified-second, and the
+ * plain-file row wins (it opens directly, no provider
+ * permission in the way). Same name with a different
+ * size is a different file and stays.
+ */
+fun dedupeAndSortApkCandidates(
+    candidates: List<SourcePackImport.ImportFileCandidate>,
+    limit: Int = 100
+): List<SourcePackImport.ImportFileCandidate> {
+    val out = mutableListOf<SourcePackImport.ImportFileCandidate>()
+    val indexByKey = mutableMapOf<String, Int>()
+    fun keysOf(
+        c: SourcePackImport.ImportFileCandidate
+    ): List<String> {
+        val keys = mutableListOf(
+            "name|" + c.name.lowercase() + "|" + c.size +
+                "|" + (c.modifiedMs / 1000L)
+        )
+        c.uri?.let { keys += "uri|$it" }
+        c.file?.let {
+            keys += "path|" + runCatching { it.canonicalPath }
+                .getOrDefault(it.absolutePath)
+        }
+        return keys
+    }
+    for (candidate in candidates) {
+        val keys = keysOf(candidate)
+        val existingAt = keys.firstNotNullOfOrNull {
+            indexByKey[it]
+        }
+        if (existingAt == null) {
+            val at = out.size
+            out += candidate
+            keys.forEach { indexByKey[it] = at }
+        } else {
+            val existing = out[existingAt]
+            val better = when {
+                existing.file == null && candidate.file != null ->
+                    candidate
+                candidate.file == null && existing.file != null ->
+                    existing
+                candidate.modifiedMs > existing.modifiedMs ->
+                    candidate
+                else -> existing
+            }
+            out[existingAt] = better
+            keys.forEach { indexByKey[it] = existingAt }
+        }
+    }
+    return out.sortedWith(
+        compareByDescending<SourcePackImport.ImportFileCandidate> {
+            it.modifiedMs
+        }.thenBy { it.name.lowercase() }
+    ).take(limit)
+}
+
 object SourcePackImport {
     /** Container package of our sources pack. */
     const val PACK_PACKAGE = "com.xanyme.sources.private"
@@ -1247,97 +1426,215 @@ object SourcePackImport {
 
     // ---- TV file browser candidates ----
 
+    /** Android 11+ scoped storage: without all-files
+     *  access the box hides other apps' APKs from every
+     *  automatic road (plain folders AND MediaStore show
+     *  only our own files) — the manual system picker
+     *  still works, which is exactly row 306. The sheet
+     *  offers the one settings toggle when this is false;
+     *  phone never asks (it uses the picker). */
+    fun hasAllFilesAccess(): Boolean =
+        Build.VERSION.SDK_INT < 30 ||
+            runCatching { Environment.isExternalStorageManager() }
+                .getOrDefault(false)
+
     /**
-     * .apk files the TV browser can offer: MediaStore
-     * Downloads/files (the scoped-storage road that works
-     * without broad permissions) plus plain folders —
-     * Downloads and any USB/storage volume the box lets
-     * the app read. Deduplicated, newest first. An empty
-     * list is honest: the screen then points at the system
-     * picker and says where to put the file.
+     * .apk files the TV browser can offer, newest first:
+     * MediaStore Downloads/files on EVERY volume (USB
+     * included) plus a bounded recursive walk of the
+     * places a pack actually lands — Downloads, Documents,
+     * the phone-transfer folders (Send files to TV,
+     * Telegram, WhatsApp…), internal storage and every
+     * USB/storage volume the box exposes. Deduplicated.
+     * An empty list is honest: the sheet then offers the
+     * all-files settings road and the system picker.
      */
     fun listTvCandidates(context: Context): List<ImportFileCandidate> {
-        val out = mutableListOf<ImportFileCandidate>()
-        val seen = mutableSetOf<String>()
-        fun add(candidate: ImportFileCandidate) {
-            val key = candidate.uri?.toString()
-                ?: candidate.file?.absolutePath
-                ?: (candidate.name + "|" + candidate.size)
-            val nameKey = candidate.name.lowercase() + "|" +
-                candidate.size + "|" + candidate.modifiedMs
-            if (seen.add(key) && seen.add(nameKey)) out += candidate
-        }
+        val found = mutableListOf<ImportFileCandidate>()
+        found += mediaStoreCandidates(context)
+        found += scanApkFiles(scanRoots(context))
+        return dedupeAndSortApkCandidates(found)
+    }
 
-        // MediaStore road (Android 10+ Downloads collection,
-        // plus the files collection filtered to .apk).
+    private fun mediaStoreCandidates(
+        context: Context
+    ): List<ImportFileCandidate> {
+        val out = mutableListOf<ImportFileCandidate>()
+        // (collection, fallback place) per volume: the
+        // Downloads collection and the files collection,
+        // on internal storage and each USB volume alike.
+        val collections = mutableListOf<Pair<Uri, String>>()
         if (Build.VERSION.SDK_INT >= 29) {
-            val collections = listOf(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI to "Downloads",
-                MediaStore.Files.getContentUri("external") to "Storage"
-            )
-            for ((collection, place) in collections) {
+            val volumes = runCatching {
+                MediaStore.getExternalVolumeNames(context)
+            }.getOrDefault(setOf(MediaStore.VOLUME_EXTERNAL))
+            for (volume in volumes) {
+                val place = if (
+                    volume == MediaStore.VOLUME_EXTERNAL_PRIMARY ||
+                    volume == MediaStore.VOLUME_EXTERNAL
+                ) {
+                    "Downloads"
+                } else {
+                    "USB"
+                }
                 runCatching {
-                    val projection = arrayOf(
-                        MediaStore.MediaColumns._ID,
-                        MediaStore.MediaColumns.DISPLAY_NAME,
-                        MediaStore.MediaColumns.SIZE,
+                    collections +=
+                        MediaStore.Downloads.getContentUri(volume) to
+                        place
+                }
+                runCatching {
+                    collections +=
+                        MediaStore.Files.getContentUri(volume) to
+                        if (place == "Downloads") "Storage" else place
+                }
+            }
+        } else {
+            // Pre-Android-10 boxes: the files collection
+            // with READ_EXTERNAL_STORAGE sees Downloads
+            // and USB alike.
+            runCatching {
+                collections +=
+                    MediaStore.Files.getContentUri("external") to
+                    "Storage"
+            }
+        }
+        for ((collection, fallbackPlace) in collections) {
+            runCatching {
+                val projection = mutableListOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED
+                )
+                if (Build.VERSION.SDK_INT >= 29) {
+                    projection += MediaStore.MediaColumns.RELATIVE_PATH
+                }
+                context.contentResolver.query(
+                    collection,
+                    projection.toTypedArray(),
+                    // Name in either case, or the APK mime
+                    // type for files a sender renamed.
+                    "(${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?" +
+                        " OR ${MediaStore.MediaColumns.DISPLAY_NAME}" +
+                        " LIKE ? OR " +
+                        "${MediaStore.MediaColumns.MIME_TYPE} = ?)",
+                    arrayOf(
+                        "%.apk", "%.APK",
+                        "application/vnd.android.package-archive"
+                    ),
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val idAt = c.getColumnIndexOrThrow(
+                        MediaStore.MediaColumns._ID
+                    )
+                    val nameAt = c.getColumnIndexOrThrow(
+                        MediaStore.MediaColumns.DISPLAY_NAME
+                    )
+                    val sizeAt = c.getColumnIndexOrThrow(
+                        MediaStore.MediaColumns.SIZE
+                    )
+                    val dateAt = c.getColumnIndexOrThrow(
                         MediaStore.MediaColumns.DATE_MODIFIED
                     )
-                    context.contentResolver.query(
-                        collection,
-                        projection,
-                        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-                        arrayOf("%.apk"),
-                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-                    )?.use { c ->
-                        val idAt = c.getColumnIndexOrThrow(
-                            MediaStore.MediaColumns._ID
+                    val pathAt = if (Build.VERSION.SDK_INT >= 29) {
+                        c.getColumnIndex(
+                            MediaStore.MediaColumns.RELATIVE_PATH
                         )
-                        val nameAt = c.getColumnIndexOrThrow(
-                            MediaStore.MediaColumns.DISPLAY_NAME
-                        )
-                        val sizeAt = c.getColumnIndexOrThrow(
-                            MediaStore.MediaColumns.SIZE
-                        )
-                        val dateAt = c.getColumnIndexOrThrow(
-                            MediaStore.MediaColumns.DATE_MODIFIED
-                        )
-                        while (c.moveToNext()) {
-                            val name = c.getString(nameAt) ?: continue
-                            if (!name.endsWith(".apk", ignoreCase = true)) {
-                                continue
-                            }
-                            add(
-                                ImportFileCandidate(
-                                    name = name,
-                                    size = c.getLong(sizeAt),
-                                    modifiedMs = c.getLong(dateAt) * 1000L,
-                                    place = place,
-                                    uri = Uri.withAppendedPath(
-                                        collection,
-                                        c.getLong(idAt).toString()
-                                    )
-                                )
-                            )
+                    } else {
+                        -1
+                    }
+                    var rows = 0
+                    while (c.moveToNext() && rows < 200) {
+                        rows++
+                        val name = c.getString(nameAt) ?: continue
+                        if (!isApkFileName(name)) continue
+                        val size = c.getLong(sizeAt)
+                        if (size <= 0L) continue
+                        val relative = if (pathAt >= 0) {
+                            c.getString(pathAt).orEmpty()
+                                .trim('/').substringBefore('/')
+                        } else {
+                            ""
                         }
+                        out += ImportFileCandidate(
+                            name = name,
+                            size = size,
+                            modifiedMs = c.getLong(dateAt) * 1000L,
+                            place = relative.ifBlank { fallbackPlace },
+                            uri = Uri.withAppendedPath(
+                                collection,
+                                c.getLong(idAt).toString()
+                            )
+                        )
                     }
                 }
             }
         }
+        return out
+    }
 
-        // Plain-folder road: Downloads + storage volumes
-        // (USB sticks on TV boxes often read directly).
-        val dirs = mutableListOf<Pair<File, String>>()
+    /** Every folder worth walking, in priority order:
+     *  Downloads and the transfer folders first (where a
+     *  sent pack lands), whole-volume roots last. The
+     *  same folder reached by two roads keeps the deeper
+     *  walk and the first, plainest label. */
+    private fun scanRoots(context: Context): List<ApkScanRoot> {
+        val roots = LinkedHashMap<String, ApkScanRoot>()
+        fun add(dir: File?, place: String, maxDepth: Int) {
+            dir ?: return
+            val key = runCatching { dir.canonicalPath }
+                .getOrDefault(dir.absolutePath)
+            val existing = roots[key]
+            if (existing == null) {
+                roots[key] = ApkScanRoot(dir, place, maxDepth)
+            } else if (maxDepth > existing.maxDepth) {
+                roots[key] = existing.copy(maxDepth = maxDepth)
+            }
+        }
+
+        val primary = runCatching {
+            Environment.getExternalStorageDirectory()
+        }.getOrNull()
+        // Downloads, both spellings, public road first.
         runCatching {
             Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS
             )
-        }.getOrNull()?.let { dirs += it to "Downloads" }
-        runCatching { Environment.getExternalStorageDirectory() }
-            .getOrNull()?.let { root ->
-                dirs += File(root, "Download") to "Downloads"
-                dirs += File(root, "Downloads") to "Downloads"
+        }.getOrNull()?.let { add(it, "Downloads", 4) }
+        primary?.let { root ->
+            add(File(root, "Download"), "Downloads", 4)
+            add(File(root, "Downloads"), "Downloads", 4)
+            // Where files sent from a phone actually land.
+            for (folder in listOf(
+                "Send files to TV", "Telegram", "WhatsApp",
+                "WhatsApp Business", "Documents", "Bluetooth",
+                "SHAREit", "ShareMe", "Xender", "Movies"
+            )) {
+                add(File(root, folder), folder, 4)
             }
+            // Messaging media moved under Android/media on
+            // newer Android: known apps deep, the rest
+            // shallower, both bounded by the walk budget.
+            val media = File(root, "Android/media")
+            for (pkg in listOf(
+                "com.whatsapp", "com.whatsapp.w4b",
+                "org.telegram.messenger", "org.thunderdog.challegram"
+            )) {
+                add(File(media, pkg), "Storage", 6)
+            }
+            add(media, "Storage", 5)
+        }
+        runCatching {
+            Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOCUMENTS
+            )
+        }.getOrNull()?.let { add(it, "Documents", 4) }
+
+        // Every storage volume: StorageManager on
+        // Android 11+, app-specific dirs on older boxes
+        // (their path reveals the volume root), and the
+        // plain mount points TV firmware loves.
+        val volumeRoots = mutableListOf<Pair<File, String>>()
         if (Build.VERSION.SDK_INT >= 30) {
             runCatching {
                 val manager = context.getSystemService(
@@ -1345,47 +1642,94 @@ object SourcePackImport {
                 )
                 manager?.storageVolumes?.forEach { volume ->
                     volume.directory?.let { dir ->
-                        val label = if (volume.isRemovable) {
-                            "USB"
-                        } else {
-                            "Storage"
-                        }
-                        dirs += dir to label
-                        dirs += File(dir, "Download") to label
-                        dirs += File(dir, "Downloads") to label
+                        volumeRoots += dir to
+                            if (volume.isRemovable) "USB" else "Storage"
                     }
                 }
             }
+        }
+        val appDirs = mutableListOf<File>()
+        runCatching {
+            context.getExternalFilesDirs(null)
+                .filterNotNull().forEach { appDirs += it }
         }
         runCatching {
-            File("/storage").listFiles()?.forEach { dir ->
-                if (dir.isDirectory && dir.name != "emulated" &&
-                    dir.name != "self"
-                ) {
-                    dirs += dir to "USB"
-                    dirs += File(dir, "Download") to "USB"
-                }
-            }
+            context.getExternalMediaDirs
+                .filterNotNull().forEach { appDirs += it }
         }
-        for ((dir, place) in dirs.distinctBy { it.first.absolutePath }) {
-            runCatching {
-                dir.listFiles()?.forEach { file ->
-                    if (file.isFile &&
-                        file.name.endsWith(".apk", ignoreCase = true)
+        for (appDir in appDirs) {
+            // App-accessible on every box, no permission:
+            // a pack copied here is always findable.
+            add(appDir, "Storage", 3)
+            val path = appDir.absolutePath
+            for (marker in listOf("/Android/data/", "/Android/media/")) {
+                val at = path.indexOf(marker)
+                if (at > 0) {
+                    val volumeRoot = File(path.substring(0, at))
+                    val label = if (
+                        primary != null &&
+                        volumeRoot.absolutePath == primary.absolutePath
                     ) {
-                        add(
-                            ImportFileCandidate(
-                                name = file.name,
-                                size = file.length(),
-                                modifiedMs = file.lastModified(),
-                                place = place,
-                                file = file
-                            )
-                        )
+                        "Storage"
+                    } else {
+                        "USB"
                     }
+                    volumeRoots += volumeRoot to label
                 }
             }
         }
-        return out.sortedByDescending { it.modifiedMs }.take(100)
+        for (mount in listOf(
+            "/storage", "/mnt/media_rw", "/mnt/usb_storage",
+            "/mnt/usb", "/mnt/sdcard", "/udisk", "/mnt/udisk"
+        )) {
+            runCatching {
+                val dir = File(mount)
+                if (mount == "/storage" || mount == "/mnt/media_rw") {
+                    dir.listFiles()?.forEach { child ->
+                        if (child.isDirectory &&
+                            child.name != "self"
+                        ) {
+                            // emulated/0 is internal storage:
+                            // its own root was the old scan's
+                            // blind spot, so it is walked too.
+                            val root = if (child.name == "emulated") {
+                                File(child, "0")
+                            } else {
+                                child
+                            }
+                            val label = if (
+                                primary != null &&
+                                root.absolutePath ==
+                                primary.absolutePath
+                            ) {
+                                "Storage"
+                            } else {
+                                "USB"
+                            }
+                            volumeRoots += root to label
+                        }
+                    }
+                } else if (dir.isDirectory) {
+                    volumeRoots += dir to "USB"
+                }
+            }
+        }
+        runCatching { add(File("/sdcard"), "Storage", 3) }
+        // USB Downloads/Documents before whole roots, then
+        // every volume root (internal included) shallow —
+        // the priority folders above already went deep.
+        for ((root, label) in volumeRoots) {
+            if (label == "USB") {
+                add(File(root, "Download"), "USB", 4)
+                add(File(root, "Downloads"), "USB", 4)
+                add(File(root, "Documents"), "USB", 4)
+                add(File(root, "Send files to TV"), "USB", 4)
+            }
+        }
+        for ((root, label) in volumeRoots) {
+            add(root, label, 3)
+        }
+        primary?.let { add(it, "Storage", 3) }
+        return roots.values.toList()
     }
 }

@@ -1231,6 +1231,13 @@ private fun SourcesScreenBody(
     var importGeneration by remember { mutableStateOf(0) }
     var importStopRequested by remember { mutableStateOf(false) }
     var browserFocusEpoch by remember { mutableStateOf(0) }
+    // Row 306: Android 11+ scoped storage can hide the
+    // sent pack from the automatic scan; the sheet then
+    // offers the all-files settings road and rescans on
+    // return, focus landing back in the list.
+    var needsStorageAccess by remember { mutableStateOf(false) }
+    var storageFocusEpoch by remember { mutableStateOf(0) }
+    var tvCandidatesGeneration by remember { mutableStateOf(0) }
     val removePackGate = remember { FocusGate() }
     var removePackArmedPressDownTime by remember {
         mutableStateOf(-1L)
@@ -1344,13 +1351,71 @@ private fun SourcesScreenBody(
     }
     fun loadTvCandidates() {
         tvCandidatesLoading = true
+        needsStorageAccess = isTv &&
+            !com.xanyme.app.data.SourcePackImport
+                .hasAllFilesAccess()
+        val generation = ++tvCandidatesGeneration
         scope.launch {
-            tvCandidates = withContext(Dispatchers.IO) {
+            val found = withContext(Dispatchers.IO) {
                 com.xanyme.app.data.SourcePackImport
                     .listTvCandidates(context)
             }
-            tvCandidatesLoading = false
+            // A slower older scan (open + permission grant
+            // racing) never overwrites a fresher list.
+            if (generation == tvCandidatesGeneration) {
+                tvCandidates = found
+                tvCandidatesLoading = false
+                needsStorageAccess = isTv &&
+                    !com.xanyme.app.data.SourcePackImport
+                        .hasAllFilesAccess()
+            }
         }
+    }
+    val allFilesSettings = androidx.activity.compose
+        .rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts
+                .StartActivityForResult()
+        ) {
+            // Back from settings: rescan, and the sheet
+            // re-lands focus on the first file (or back
+            // on Allow if still hidden).
+            storageFocusEpoch++
+            loadTvCandidates()
+        }
+    fun launchAllFilesSettings() {
+        // TV only — phone keeps the system picker and is
+        // never asked for storage access.
+        if (!isTv) return
+        val intents = listOf(
+            android.content.Intent(
+                android.provider.Settings
+                    .ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                android.net.Uri.parse(
+                    "package:" + context.packageName
+                )
+            ),
+            android.content.Intent(
+                android.provider.Settings
+                    .ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+            ),
+            android.content.Intent(
+                android.provider.Settings
+                    .ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse(
+                    "package:" + context.packageName
+                )
+            )
+        )
+        for (intent in intents) {
+            if (runCatching {
+                    allFilesSettings.launch(intent)
+                }.isSuccess
+            ) {
+                return
+            }
+        }
+        // No settings screen on this box: stay in the
+        // sheet — Refresh and the system picker remain.
     }
     val storagePermission = androidx.activity.compose
         .rememberLauncherForActivityResult(
@@ -3358,6 +3423,9 @@ private fun SourcesScreenBody(
             candidates = tvCandidates,
             loading = tvCandidatesLoading,
             focusEpoch = browserFocusEpoch,
+            needsStorageAccess = needsStorageAccess,
+            storageFocusEpoch = storageFocusEpoch,
+            onAllowStorageAccess = { launchAllFilesSettings() },
             onPick = { candidate ->
                 startPrepare {
                     com.xanyme.app.data.SourcePackImport
