@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -596,7 +597,13 @@ private fun SourcesScreenBody(
             }
         }
     }
-    val healthStatuses by SourceHealth.statuses.collectAsState()
+    // Row 307 per-row collection: whole-map States held
+    // unread at screen root; each row derives only its own
+    // source's health/test slice, so one source's update
+    // recomposes one row, not the whole Manage screen.
+    val healthState = SourceHealth.statuses.collectAsState()
+    val testState = com.xanyme.app.data.SourceTestStore.results
+        .collectAsState()
     // 1.22.9: start from the process catalogue cache so a
     // re-entry paints the list immediately; loading only
     // when there is nothing cached to show.
@@ -704,16 +711,20 @@ private fun SourcesScreenBody(
     // Bounded self-tests (reviewer P1): a pack install
     // lands up to 8 sources; checking them all at once
     // (each a four-leg network probe) bursts strict
-    // sources and the 2 GB box. Same bound as startup:
-    // 1 at a time on TV, 2 on phone, sequential beyond.
+    // sources and the 2 GB box. Row 307: 1 at a time on
+    // phone AND TV (2-wide phone probes fought navigation
+    // right after install), and a background batch first
+    // notes the install so pacing gives the viewer a
+    // quiet window; manual taps stay unpaced.
     suspend fun runSelfTestsBounded(
         sources: List<eu.kanade.tachiyomi.animesource.AnimeCatalogueSource>,
         manual: Boolean = false
     ) {
         if (sources.isEmpty()) return
-        val gate = kotlinx.coroutines.sync.Semaphore(
-            if (isTv) 1 else 2
-        )
+        if (!manual) {
+            com.xanyme.app.data.SelfTestPacing.noteInstall()
+        }
+        val gate = kotlinx.coroutines.sync.Semaphore(1)
         coroutineScope {
             sources.map { src ->
                 async(Dispatchers.IO) {
@@ -2695,9 +2706,18 @@ private fun SourcesScreenBody(
                 val sectionsOfRow = LoadedExtensions.all()
                     .filter { it.name.equals(src.name, ignoreCase = true) }
                     .distinctBy { it.id }
-                val health = loadedSource?.let { healthStatuses[it.id] } ?: SourceStatus.Unknown
-                val storedTest = com.xanyme.app.data.SourceTestStore
-                    .of(loadedSource?.id ?: -1)
+                val health by remember(loadedSource?.id) {
+                    derivedStateOf {
+                        loadedSource?.let {
+                            healthState.value[it.id]
+                        } ?: SourceStatus.Unknown
+                    }
+                }
+                val storedTest by remember(loadedSource?.id) {
+                    derivedStateOf {
+                        testState.value[loadedSource?.id ?: -1]
+                    }
+                }
                 val updateRepo = updateRepoFor(src)
               Column {
                 // The row itself is InstalledSourceRow (1.2.0):
@@ -2786,10 +2806,20 @@ private fun SourcesScreenBody(
                 // removable — it is one file.
                 if (sectionsOfRow.size > 1) {
                     for (section in sectionsOfRow) {
-                        val sHealth = healthStatuses[section.id] ?: SourceStatus.Unknown
+                        val sHealth by remember(section.id) {
+                            derivedStateOf {
+                                healthState.value[section.id]
+                                    ?: SourceStatus.Unknown
+                            }
+                        }
+                        val sTest by remember(section.id) {
+                            derivedStateOf {
+                                testState.value[section.id]
+                            }
+                        }
                         val sLine = when (sHealth) {
                             is SourceStatus.Working ->
-                                com.xanyme.app.data.SourceTestStore.of(section.id)?.summaryLine() ?: "Working"
+                                sTest?.summaryLine() ?: "Working"
                             is SourceStatus.Failed -> sHealth.reason
                             is SourceStatus.Testing -> "Checking…"
                             // Stored verdict speaks (Round 1):
@@ -2797,12 +2827,11 @@ private fun SourcesScreenBody(
                             // status to Unknown (grace) but its
                             // result still shows.
                             SourceStatus.Unknown ->
-                                com.xanyme.app.data.SourceTestStore
-                                    .of(section.id)?.summaryLine()
+                                sTest?.summaryLine()
                                     ?: "Not checked yet"
                         }
                         val sFailed = sHealth is SourceStatus.Failed ||
-                            (com.xanyme.app.data.SourceTestStore.of(section.id)?.allOk == false)
+                            (sTest?.allOk == false)
                         // Section row: one
                         // row both faces, health merged into
                         // the meta line, opaque fill.

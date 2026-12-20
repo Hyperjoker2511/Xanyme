@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -657,7 +658,11 @@ fun DetailsScreen(
     }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val autoRowGate = remember { FocusGate() }
-    val healthStatuses by SourceHealth.statuses.collectAsState()
+    // Row 307: whole-map State held unread at screen root;
+    // only the failed-ids slice for THIS title's matches is
+    // derived below, so an unrelated source's status change
+    // never recomposes Details (README geometry untouched).
+    val healthState = SourceHealth.statuses.collectAsState()
     // AniList sync state for the TV Tracking sheet (1.15.0) —
     // the same flow Settings' Account section renders.
     val syncUiState by AniListSync.uiState.collectAsState()
@@ -903,10 +908,21 @@ fun DetailsScreen(
     // `matches` once per source and SourceHealth emits per phase,
     // so this derivation — and the chunking/counting below — must
     // not re-run on every unrelated recomposition of the body.
-    val displayMatches = remember(matches, healthStatuses) {
+    val failedSourceIds by remember(matches) {
+        derivedStateOf {
+            matches.filterIsInstance<SourceMatch.Has>()
+                .filter {
+                    healthState.value[it.source.id] is
+                        SourceStatus.Failed
+                }
+                .map { it.source.id }
+                .toSet()
+        }
+    }
+    val displayMatches = remember(matches, failedSourceIds) {
         matches.map { match ->
             if (match is SourceMatch.Has &&
-                healthStatuses[match.source.id] is SourceStatus.Failed &&
+                match.source.id in failedSourceIds &&
                 !match.checkFailed
             ) {
                 match.copy(checkFailed = true)
@@ -936,7 +952,7 @@ fun DetailsScreen(
     val autoResolvedMatch = hasList.getOrNull(
         autoPickIndex(
             hasList.map {
-                it.checkFailed || healthStatuses[it.source.id] is SourceStatus.Failed
+                it.checkFailed || it.source.id in failedSourceIds
             }
         )
     )

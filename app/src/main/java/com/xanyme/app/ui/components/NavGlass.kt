@@ -56,6 +56,11 @@ fun Modifier.navGlass(
     tier: NavGlassTier,
     hazeState: HazeState?,
     shape: Shape,
+    // Row 307: during a route transition the blur freezes
+    // to the flat frosted fill (same shape/tint/border) so
+    // the backdrop is not re-blurred on every fade frame;
+    // real blur resumes the moment the transition ends.
+    frozen: Boolean = false,
     base: Color = if (
         com.xanyme.app.ui.theme.AppearanceStore.darkActive
     ) {
@@ -67,9 +72,14 @@ fun Modifier.navGlass(
     // Glass intensity (1.22.7): 0 soft / 1 standard (shipped
     // values) / 2 strong — blur radius + tint alpha scale.
     val intensity = com.xanyme.app.ui.theme.AppearanceStore.glassIntensity
-    val blurDp = when (intensity) { 0 -> 14.dp; 2 -> 48.dp; else -> 32.dp }
+    // Row 307 blur budget: capped at 18 dp (was 32 standard
+    // / 48 strong). On the M31-class GPU the full-radius
+    // re-blur of the whole backdrop every scroll/transition
+    // frame ate the frame budget; 18 dp keeps the visible
+    // frost. Strong still reads stronger via its tint.
+    val blurDp = when (intensity) { 0 -> 12.dp; else -> 18.dp }
     val tintAlpha = when (intensity) { 0 -> 0.45f; 2 -> 0.88f; else -> 0.72f }
-    val glass = if (tier == NavGlassTier.Liquid && hazeState != null) {
+    val glass = if (tier == NavGlassTier.Liquid && hazeState != null && !frozen) {
         Modifier.hazeEffect(state = hazeState) {
             blurRadius = blurDp
             noiseFactor = 0.04f

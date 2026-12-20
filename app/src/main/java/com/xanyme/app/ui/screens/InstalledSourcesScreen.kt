@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,9 +133,15 @@ fun InstalledSourcesScreen(
     }
     val context = LocalContext.current
     val installed by db.source().all().collectAsState(initial = emptyList())
-    val healthStatuses by SourceHealth.statuses.collectAsState()
-    val streamStatuses by SourceHealth.streamStatuses.collectAsState()
-    val testResults by SourceTestStore.results.collectAsState()
+    // Row 307 per-row collection: the whole-map States are
+    // held WITHOUT reading them at screen root (a `by` read
+    // here recomposed the entire screen — every row and
+    // image — on any single source's status change). Each
+    // row derives only its own source's slice below, so one
+    // source's update recomposes one row.
+    val healthState = SourceHealth.statuses.collectAsState()
+    val streamState = SourceHealth.streamStatuses.collectAsState()
+    val testState = SourceTestStore.results.collectAsState()
     val scope = rememberCoroutineScope()
     // The extension whose Uninstall is being confirmed — opened
     // by the row's visible Uninstall button, or by the remote
@@ -356,8 +363,17 @@ fun InstalledSourcesScreen(
     // from the 1.1.9 row body — same words, same colours.)
     @Composable
     fun sectionHealth(source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource): Pair<String, Color> {
-        val health = healthStatuses[source.id] ?: SourceStatus.Unknown
-        val test = testResults[source.id]
+        val health by remember(source.id) {
+            derivedStateOf {
+                healthState.value[source.id] ?: SourceStatus.Unknown
+            }
+        }
+        val test by remember(source.id) {
+            derivedStateOf { testState.value[source.id] }
+        }
+        val stream by remember(source.id) {
+            derivedStateOf { streamState.value[source.id] }
+        }
         return when {
             // Round 1: a check RUNNING now outranks the stored
             // verdict — the row must say "Checking…" while it
@@ -372,7 +388,7 @@ fun InstalledSourcesScreen(
             health is SourceStatus.Working -> {
                 // Catalog Working != stream ready (1.22.44).
                 val streamWords = (
-                    streamStatuses[source.id] as?
+                    stream as?
                         com.xanyme.app.data.StreamStatus.Failing
                     )?.let { "Working · stream failing" }
                 (streamWords ?: "Working") to
@@ -383,7 +399,7 @@ fun InstalledSourcesScreen(
                 // (1.22.45 P2): a passed check never hides
                 // a failing stream road.
                 val streamWords = (
-                    streamStatuses[source.id] as?
+                    stream as?
                         com.xanyme.app.data.StreamStatus.Failing
                     )?.let { " · stream failing" }.orEmpty()
                 ("Working — passed its check$streamWords") to
@@ -469,7 +485,7 @@ fun InstalledSourcesScreen(
                 OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
                         if (loaded.isEmpty() ||
-                            healthStatuses.values.any {
+                            healthState.value.values.any {
                                 it is SourceStatus.Testing
                             }
                         ) {
@@ -486,8 +502,10 @@ fun InstalledSourcesScreen(
                             // time on TV, 2 on phone — a
                             // full parallel sweep bursts
                             // strict sources and the box.
+                            // Row 307: 1-wide on phone too —
+                            // parallel probes fought navigation.
                             val gate = kotlinx.coroutines.sync
-                                .Semaphore(if (isTv) 1 else 2)
+                                .Semaphore(1)
                             coroutineScope {
                                 LoadedExtensions.all().map { source ->
                                     async(Dispatchers.IO) {
@@ -518,11 +536,18 @@ fun InstalledSourcesScreen(
                         .focusGate(checkGate)
                         .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) {
-                    Text(
-                        if (healthStatuses.values.any {
+                    // Derived boolean: this label recomposes
+                    // only when checking starts/stops, not on
+                    // every source's status change (row 307).
+                    val anyTesting by remember {
+                        derivedStateOf {
+                            healthState.value.values.any {
                                 it is SourceStatus.Testing
                             }
-                        ) {
+                        }
+                    }
+                    Text(
+                        if (anyTesting) {
                             "Checking…"
                         } else {
                             "Check all"
@@ -698,20 +723,32 @@ fun InstalledSourcesScreen(
                     healthColor = h.second
                 } else {
                     subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections"
-                    var working = 0
-                    var failed = 0
-                    for ((s, _) in group.sections) {
-                        val t = testResults[s.id]
-                        val h = healthStatuses[s.id]
-                        when {
-                            h is SourceStatus.Working || (t != null && t.allOk) -> working++
-                            (t != null && !t.allOk) || h is SourceStatus.Failed -> failed++
+                    // This group's slice only (row 307): the
+                    // summary recomposes when THIS group's
+                    // counts change, not on any source update.
+                    val sectionIds = group.sections.map { it.first.id }
+                    val summary by remember(sectionIds) {
+                        derivedStateOf {
+                            var working = 0
+                            var failed = 0
+                            for (id in sectionIds) {
+                                val t = testState.value[id]
+                                val h = healthState.value[id]
+                                when {
+                                    h is SourceStatus.Working ||
+                                        (t != null && t.allOk) -> working++
+                                    (t != null && !t.allOk) ||
+                                        h is SourceStatus.Failed -> failed++
+                                }
+                            }
+                            val streamFailing = sectionIds.count {
+                                streamState.value[it] is
+                                    com.xanyme.app.data.StreamStatus.Failing
+                            }
+                            Triple(working, failed, streamFailing)
                         }
                     }
-                    val streamFailing = group.sections.count {
-                        streamStatuses[it.first.id] is
-                            com.xanyme.app.data.StreamStatus.Failing
-                    }
+                    val (working, failed, streamFailing) = summary
                     healthText = extensionCheckSummary(
                         group.sections.size, working, failed
                     ) + if (streamFailing > 0) {

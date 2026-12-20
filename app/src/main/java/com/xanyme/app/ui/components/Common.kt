@@ -346,7 +346,10 @@ fun Modifier.tvFocus(
         },
         animationSpec = when {
             reduced -> androidx.compose.animation.core.snap()
-            focused -> spring(dampingRatio = 0.8f, stiffness = 420f)
+            // Row 307: damping 0.9 — bounce kept, no visible
+            // overshoot past 1.05 for a dropped frame to catch
+            // as "zoomed big".
+            focused -> spring(dampingRatio = 0.9f, stiffness = 420f)
             else -> spring(dampingRatio = 1f, stiffness = 600f)
         },
         label = "tvFocusScale"
@@ -921,7 +924,7 @@ fun PosterCard(
         animationSpec = if (AppearanceStore.reduceAnimations) {
             androidx.compose.animation.core.snap()
         } else {
-            spring(dampingRatio = 0.72f, stiffness = 420f)
+            spring(dampingRatio = 0.9f, stiffness = 420f) // row 307
         },
         label = "posterFocusScale"
     )

@@ -650,7 +650,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
             kotlinx.coroutines.withTimeoutOrNull(90_000L) {
-                val gate = kotlinx.coroutines.sync.Semaphore(if (isTv()) 1 else 2)
+                // Row 307: 1-wide on phone too (the central
+                // SelfTestPacing gate also serialises across
+                // callers); 2-wide probes fought navigation.
+                val gate = kotlinx.coroutines.sync.Semaphore(1)
                 coroutineScope {
                     toTest.map { source ->
                         async {
@@ -834,6 +837,10 @@ fun XanymeApp(db: AppDatabase) {
         }
         homeEntryGuard.prevRoute = currentRouteBase
         homeEntryGuard.route = currentRouteBase
+        // Row 307: background self-tests pace against
+        // navigation (idle window + drill/player pause).
+        com.xanyme.app.data.SelfTestPacing
+            .noteNavigation(currentRouteBase)
         currentRouteBase
     }
     fun homeActivationAllowed(): Boolean =
@@ -900,7 +907,7 @@ fun XanymeApp(db: AppDatabase) {
         phoneSeenEntry[0] = entryId
         phoneTransitionBlock = true
         try {
-            kotlinx.coroutines.delay(if (springy) 220L else 150L)
+            kotlinx.coroutines.delay(if (springy) 160L else 110L)
         } finally {
             phoneTransitionBlock = false
         }
@@ -915,11 +922,15 @@ fun XanymeApp(db: AppDatabase) {
     // page fades out in 90 ms FIRST, the new page's fade starts
     // only after that (delay = exit length) over the opaque root
     // background, while its spring rise/slide runs underneath the
-    // fade. No frame ever shows two readable pages. NO slide/
+    // fade. No frame ever shows two readable pages — the
+    // enter delay EQUALS the exit length, so even a stalled
+    // frame freezes both clocks together and the entering
+    // page is still at alpha 0 (row 307: exit 50 / enter
+    // 110 after 50, reduced 40 / 70 after 40). NO slide/
     // rise at all (owner ghosting proof): a translating page
     // printed its text over the page beneath during scroll-
     // heavy screens (Manage/Details) — fade-through only.
-    // Reduced motion keeps the same sequencing at 60/90 ms.
+    // Reduced motion keeps the same sequencing at 40/70 ms.
     // TV stays Enter/Exit None (1.17.10 dual-tree
     // focus rule); its single-tree wrapper below is opaque and
     // overshoot-free, so TV cannot ghost either.
@@ -928,14 +939,14 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 140, delayMillis = 70,
+                        durationMillis = 110, delayMillis = 50,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 90, delayMillis = 60
+                        durationMillis = 70, delayMillis = 40
                     )
                 )
             }
@@ -944,7 +955,7 @@ fun XanymeApp(db: AppDatabase) {
         if (isTv) ({ ExitTransition.None }) else ({
             androidx.compose.animation.fadeOut(
                 androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 70 else 60,
+                    durationMillis = if (springy) 50 else 40,
                     easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
                 )
             )
@@ -956,14 +967,14 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 140, delayMillis = 70,
+                        durationMillis = 110, delayMillis = 50,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 90, delayMillis = 60
+                        durationMillis = 70, delayMillis = 40
                     )
                 )
             }
@@ -972,7 +983,7 @@ fun XanymeApp(db: AppDatabase) {
         if (isTv) ({ ExitTransition.None }) else ({
             androidx.compose.animation.fadeOut(
                 androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 70 else 60,
+                    durationMillis = if (springy) 50 else 40,
                     easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
                 )
             )
@@ -984,14 +995,14 @@ fun XanymeApp(db: AppDatabase) {
             if (springy) {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 140, delayMillis = 70,
+                        durationMillis = 110, delayMillis = 50,
                         easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                     )
                 )
             } else {
                 androidx.compose.animation.fadeIn(
                     androidx.compose.animation.core.tween(
-                        durationMillis = 90, delayMillis = 60
+                        durationMillis = 70, delayMillis = 40
                     )
                 )
             }
@@ -1664,7 +1675,10 @@ fun XanymeApp(db: AppDatabase) {
                     .navigationBarsPadding()
                     .padding(bottom = ad.navBottomMargin)
                     .shadow(18.dp, barShape)
-                    .navGlass(glassTier, hazeState, barShape)
+                    .navGlass(
+                        glassTier, hazeState, barShape,
+                        frozen = phoneTransitionBlock
+                    )
                     .height(ad.navHeight)
                     .padding(
                         horizontal = if (ad.compact) 5.dp else 6.dp,

@@ -208,6 +208,27 @@ fun TvRail(
     hazeState: dev.chrisbanes.haze.HazeState? = null
 ) {
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
+    // Row 307: freeze the rail's Liquid blur briefly on a
+    // route change (flat frosted fill, same shape/tint) so
+    // a Liquid TV does not re-blur the whole backdrop while
+    // the new page composes cold. Frosted boxes pay nothing
+    // either way; focus/geometry are untouched.
+    var glassFrozen by remember { mutableStateOf(false) }
+    val seenRoute = remember { arrayOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(currentRoute) {
+        if (seenRoute[0] == null) {
+            seenRoute[0] = currentRoute
+            return@LaunchedEffect
+        }
+        if (seenRoute[0] == currentRoute) return@LaunchedEffect
+        seenRoute[0] = currentRoute
+        glassFrozen = true
+        try {
+            kotlinx.coroutines.delay(160L)
+        } finally {
+            glassFrozen = false
+        }
+    }
     // No canFocus gating (1.22.21 root-cause round): the
     // doors are always focusable, every rail key is
     // explicit (TvNavLogic), and the page host's exit
@@ -317,7 +338,7 @@ fun TvRail(
             // brighter border, top highlight. The selected
             // (current-route) pill rests on the accent over
             // the glass; focus adds ring + label (below).
-            .navGlass(glassTier, hazeState, barShape),
+            .navGlass(glassTier, hazeState, barShape, frozen = glassFrozen),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(

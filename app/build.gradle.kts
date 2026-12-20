@@ -313,6 +313,17 @@ dependencies {
 
     implementation("dev.chrisbanes.haze:haze:1.5.1")
 
+    // Baseline profile (row 307): profileinstaller ships
+    // the hand-listed startup/navigation classes in
+    // src/main/baselineProfiles/baseline-prof.txt as an
+    // AOT-compiled profile, so first entry to Home /
+    // Details / Sources stops paying JIT-cold composition.
+    // No R8/minify change (owner rule stands — profile
+    // rules name unobfuscated classes, which is exactly
+    // what this unminified build ships). The AAR's own
+    // manifest merges its installer receiver/provider.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 

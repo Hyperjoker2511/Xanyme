@@ -70,6 +70,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1009,15 +1010,23 @@ fun HomeScreen(
     )
     // All-sources-down state (1.2.0, R4): at least one source is
     // loaded and EVERY loaded source's last check failed.
-    val healthStatuses by com.xanyme.app.data.SourceHealth.statuses
+    // Row 307: derived boolean only — Home recomposes when
+    // the all-down verdict flips, not on every source's
+    // status change during a check sweep.
+    val healthState = com.xanyme.app.data.SourceHealth.statuses
         .collectAsState()
-    val allSourcesDown = run {
-        // Enabled sources only (1.17.11, audit B1): a source the
-        // viewer switched off is not "down" and must not feed the
-        // banner — nor hide it when every live source failed.
-        val loaded = com.xanyme.app.data.LoadedExtensions.enabled()
-        loaded.isNotEmpty() && loaded.all {
-            healthStatuses[it.id] is com.xanyme.app.data.SourceStatus.Failed
+    val allSourcesDown by remember {
+        derivedStateOf {
+            // Enabled sources only (1.17.11, audit B1): a
+            // source the viewer switched off is not "down"
+            // and must not feed the banner — nor hide it
+            // when every live source failed.
+            val loaded =
+                com.xanyme.app.data.LoadedExtensions.enabled()
+            loaded.isNotEmpty() && loaded.all {
+                healthState.value[it.id] is
+                    com.xanyme.app.data.SourceStatus.Failed
+            }
         }
     }
     // The some-sources-down line is GONE from Home (owner

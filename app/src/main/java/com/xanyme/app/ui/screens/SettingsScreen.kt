@@ -78,6 +78,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -3010,7 +3011,9 @@ private fun TvSettingsHub(
     // A failed check must READ as failed (1.17.11, audit D5),
     // never as "Up to date".
     var updateFailed by remember { mutableStateOf(false) }
-    val health by SourceHealth.statuses.collectAsState()
+    // Row 307 per-row: whole-map State unread at root;
+    // each source row derives only its own status.
+    val healthState = SourceHealth.statuses.collectAsState()
     // The account cards' Sync pills + last-sync lines read the
     // same facade state the phone doors read.
     val aniListSyncState by AniListSync.uiState.collectAsState()
@@ -3481,8 +3484,12 @@ private fun TvSettingsHub(
                                     } else {
                                         loaded.forEachIndexed { index, source ->
                                             if (index > 0) TvSettingDivider()
-                                            val status = health[source.id]
-                                                ?: SourceStatus.Unknown
+                                            val status by remember(source.id) {
+                                                derivedStateOf {
+                                                    healthState.value[source.id]
+                                                        ?: SourceStatus.Unknown
+                                                }
+                                            }
                                             val words = tvHealthWords(status)
                                             TvSettingRow(
                                                 icon = Icons.Filled.Extension,

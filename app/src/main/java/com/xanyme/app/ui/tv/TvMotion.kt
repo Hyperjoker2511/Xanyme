@@ -115,12 +115,13 @@ object TvMotion {
 
     /**
      * Focus gains use a spring with a whisper of overshoot
-     * (damping 0.8) — it reads as physical and, being
+     * (damping 0.9, row 307 — bounce kept, no zoom-big
+     * catch-frame at dropped fps) — it reads as physical and, being
      * velocity-based, retargets cleanly when the viewer flicks
      * through a row. ~260 ms to settle at stiffness 420.
      */
     val FocusIn: FiniteAnimationSpec<Float>
-        get() = if (reduced) snap() else spring(dampingRatio = 0.82f, stiffness = 420f)
+        get() = if (reduced) snap() else spring(dampingRatio = 0.9f, stiffness = 420f)
 
     /** Focus loss is a quick, non-bouncy tween so the previous
      *  item is never still "hot" after focus has moved on. */

@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -329,8 +330,14 @@ fun SourceBrowseScreen(
         return
     }
 
-    val statuses by SourceHealth.statuses.collectAsState()
-    val health = statuses[sourceId] ?: SourceStatus.Unknown
+    // Row 307: only this source's slice is derived, so
+    // other sources' checks never recompose this page.
+    val healthState = SourceHealth.statuses.collectAsState()
+    val health by remember(sourceId) {
+        derivedStateOf {
+            healthState.value[sourceId] ?: SourceStatus.Unknown
+        }
+    }
 
     var searchText by remember { mutableStateOf("") }
     var activeQuery by remember { mutableStateOf("") }

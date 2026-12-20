@@ -113,7 +113,9 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
         ) {
             androidx.compose.animation.core.snap()
         } else {
-            spring(dampingRatio = 0.62f, stiffness = 420f)
+            // Row 307: damping 0.75 — press bounce kept, no
+            // overshoot past 1.0 on release.
+            spring(dampingRatio = 0.75f, stiffness = 420f)
         },
         label = "packPress"
     )
@@ -135,7 +137,7 @@ fun MobileSpringIn(content: @Composable () -> Unit) {
         } else {
             fadeIn(animationSpec = spring(dampingRatio = 0.85f, stiffness = 220f)) +
                 slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 200f),
+                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 200f),
                     initialOffsetY = { 24 }
                 )
         }

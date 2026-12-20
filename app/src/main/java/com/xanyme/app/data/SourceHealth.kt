@@ -256,7 +256,18 @@ object SourceHealth {
         db: AppDatabase? = null,
         manual: Boolean = false
     ): SourceStatus {
-        SourceSelfTest.run(source, db, manual)
+        // Row 307 pacing: background checks (startup /
+        // install / pack / update) wait for navigation
+        // idle, run 1-wide on phone and TV, and never
+        // start while a drill-in or the player is in
+        // front. A manual tap runs at once, unpaced.
+        if (manual) {
+            SourceSelfTest.run(source, db, manual = true)
+        } else {
+            SelfTestPacing.runBackground {
+                SourceSelfTest.run(source, db, manual = false)
+            }
+        }
         return statusOf(source.id)
     }
 }
