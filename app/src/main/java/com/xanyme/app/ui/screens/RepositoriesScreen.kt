@@ -24,6 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,6 +73,31 @@ fun RepositoriesScreen(
     }
     val scope =
         androidx.compose.runtime.rememberCoroutineScope()
+    // Row 331 (DIAG-TV-REPO-SWITCH): explicit Down walk
+    // name -> switch -> next name for named AND custom
+    // rows. Spatial search alone skipped the switch
+    // (next wide name column is nearer below).
+    val customRepos by remember {
+        mutableStateOf(
+            com.xanyme.app.data.CustomRepos.list(context)
+        )
+    }
+    var customTick by remember { mutableStateOf(0) }
+    val repoRowCount = RepoId.entries.size + customRepos.size
+    val nameRequesters = remember(repoRowCount) {
+        List(repoRowCount) { FocusRequester() }
+    }
+    val switchRequesters = remember(repoRowCount) {
+        List(repoRowCount) { FocusRequester() }
+    }
+    androidx.compose.runtime.LaunchedEffect(isTv) {
+        if (isTv) {
+            // Deterministic start from both doors
+            // (Sources -> Repositories and Manage ->
+            // Repositories are this same page).
+            runCatching { nameRequesters.firstOrNull()?.requestFocus() }
+        }
+    }
     Column(
         modifier = Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -94,7 +122,7 @@ fun RepositoriesScreen(
             fontSize = 14.sp,
             modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)
         )
-        for (repo in RepoId.entries) {
+        for ((repoIndex, repo) in RepoId.entries.withIndex()) {
             val isOn = repo in enabled
             val count = installed.count {
                 RepoSettings.repoOf(it) == repo
@@ -130,9 +158,20 @@ fun RepositoriesScreen(
                 Column(
                     modifier = Modifier.weight(1f).then(
                         if (isTv) {
-                            Modifier.clickable {
-                                onOpenRepo(repo)
-                            }
+                            Modifier
+                                .focusRequester(nameRequesters[repoIndex])
+                                .focusProperties {
+                                    right = switchRequesters[repoIndex]
+                                    down = switchRequesters[repoIndex]
+                                    up = if (repoIndex > 0) {
+                                        switchRequesters[repoIndex - 1]
+                                    } else {
+                                        nameRequesters[repoIndex]
+                                    }
+                                }
+                                .clickable {
+                                    onOpenRepo(repo)
+                                }
                         } else {
                             Modifier
                         }
@@ -234,9 +273,29 @@ fun RepositoriesScreen(
                             installed, context
                         )
                     },
-                    modifier = Modifier.tvFocus(
-                        isTv, RoundedCornerShape(12.dp)
-                    )
+                    modifier = Modifier
+                        .then(
+                            if (isTv) {
+                                Modifier
+                                    .focusRequester(switchRequesters[repoIndex])
+                                    .focusProperties {
+                                        left = nameRequesters[repoIndex]
+                                        right = nameRequesters[repoIndex]
+                                        up = nameRequesters[repoIndex]
+                                        down = nameRequesters.getOrElse(repoIndex + 1) {
+                                            switchRequesters[repoIndex]
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        // Distinct ring, no grow: a scaling
+                        // switch read as page zoom (row 330).
+                        .tvFocus(
+                            isTv, RoundedCornerShape(12.dp),
+                            focusedScale = 1f
+                        )
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -245,13 +304,8 @@ fun RepositoriesScreen(
         // appear here with the same switch road — off
         // hides their installed sources everywhere, on
         // brings them back; tap opens the install list.
-        val customRepos by remember {
-            mutableStateOf(
-                com.xanyme.app.data.CustomRepos.list(context)
-            )
-        }
-        var customTick by remember { mutableStateOf(0) }
-        for (url in customRepos) {
+        for ((customIndex, url) in customRepos.withIndex()) {
+            val repoIndex = RepoId.entries.size + customIndex
             val isOn = customTick.let {
                 RepoSettings.isCustomEnabled(context, url)
             }
@@ -283,9 +337,16 @@ fun RepositoriesScreen(
                 Column(
                     modifier = Modifier.weight(1f).then(
                         if (isTv) {
-                            Modifier.clickable {
-                                onOpenCustomRepo(url)
-                            }
+                            Modifier
+                                .focusRequester(nameRequesters[repoIndex])
+                                .focusProperties {
+                                    right = switchRequesters[repoIndex]
+                                    down = switchRequesters[repoIndex]
+                                    up = switchRequesters[repoIndex - 1]
+                                }
+                                .clickable {
+                                    onOpenCustomRepo(url)
+                                }
                         } else {
                             Modifier
                         }
@@ -336,9 +397,27 @@ fun RepositoriesScreen(
                             installed, context
                         )
                     },
-                    modifier = Modifier.tvFocus(
-                        isTv, RoundedCornerShape(12.dp)
-                    )
+                    modifier = Modifier
+                        .then(
+                            if (isTv) {
+                                Modifier
+                                    .focusRequester(switchRequesters[repoIndex])
+                                    .focusProperties {
+                                        left = nameRequesters[repoIndex]
+                                        right = nameRequesters[repoIndex]
+                                        up = nameRequesters[repoIndex]
+                                        down = nameRequesters.getOrElse(repoIndex + 1) {
+                                            switchRequesters[repoIndex]
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .tvFocus(
+                            isTv, RoundedCornerShape(12.dp),
+                            focusedScale = 1f
+                        )
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
