@@ -156,7 +156,7 @@ object SourceWebUnlock {
      * those finish on the viewer's Done tap, which captures
      * whatever the site set.
      */
-    private val CLEARANCE_COOKIES = setOf(
+    internal val CLEARANCE_COOKIES = setOf(
         "cf_clearance", "__ddg1_", "__ddg2_", "__ddg10_"
     )
 
@@ -171,6 +171,103 @@ object SourceWebUnlock {
                 CLEARANCE_COOKIES &&
                 part.substring(eq + 1).trim().isNotEmpty()
         }
+    }
+
+    /**
+     * Hash of the clearance cookies in [cookieHeader]
+     * (name=value pairs, order-independent), or null when
+     * none carry a value. The unlock gate compares hashes
+     * only — a clearance value itself is never stored,
+     * logged, or shown. A changed hash means the site
+     * issued/rotated clearance this session; an unchanged
+     * hash matching the pre-session snapshot means the
+     * stale cookie is still the one sitting there.
+     */
+    internal fun clearanceFingerprint(
+        cookieHeader: String?
+    ): Int? {
+        if (cookieHeader.isNullOrBlank()) return null
+        val pairs = cookieHeader.split(';').mapNotNull { part ->
+            val eq = part.indexOf('=')
+            if (eq <= 0) return@mapNotNull null
+            val name = part.substring(0, eq).trim().lowercase()
+            val value = part.substring(eq + 1).trim()
+            if (name in CLEARANCE_COOKIES && value.isNotEmpty()) {
+                "$name=$value"
+            } else {
+                null
+            }
+        }
+        if (pairs.isEmpty()) return null
+        return pairs.sorted().joinToString(";").hashCode()
+    }
+
+    /**
+     * Clear this host's stale clearance BEFORE a fresh
+     * unlock session loads the site (row 304): remove it
+     * from the shared jar and expire it in the WebView's
+     * CookieManager under both host spellings, so the
+     * check must be earned again instead of coasting on a
+     * dead cookie that the catalog already 403'd with.
+     * Session/login cookies are kept. Returns the stale
+     * clearance fingerprints seen before clearing — the
+     * gate refuses to count those values as a pass even
+     * if an expire lags or a domain spelling was missed.
+     */
+    fun clearStaleClearance(url: String): Set<Int> {
+        val parsed = url.toHttpUrlOrNull() ?: return emptySet()
+        val stale = mutableSetOf<Int>()
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull()
+        if (jar != null) {
+            val jarHeader = runCatching {
+                jar.cookiesFor(parsed)
+                    .filter {
+                        it.name.lowercase() in CLEARANCE_COOKIES &&
+                            it.value.isNotBlank()
+                    }
+                    .joinToString("; ") { "${it.name}=${it.value}" }
+            }.getOrNull()
+            clearanceFingerprint(jarHeader)?.let { stale += it }
+            runCatching {
+                jar.removeNamedCookies(parsed.host, CLEARANCE_COOKIES)
+            }
+        }
+        val manager = runCatching { CookieManager.getInstance() }
+            .getOrNull()
+        if (manager != null) {
+            for (variant in hostVariants(url)) {
+                clearanceFingerprint(
+                    runCatching { manager.getCookie(variant) }
+                        .getOrNull()
+                )?.let { stale += it }
+                val variantHost = variant.toHttpUrlOrNull()?.host
+                    ?: continue
+                for (name in CLEARANCE_COOKIES) {
+                    // Expire host-only and both Domain
+                    // spellings: CookieManager files a
+                    // Domain=.example.com clearance where a
+                    // host-only expire cannot reach it.
+                    val expired = "$name=; Path=/; " +
+                        "Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                    runCatching { manager.setCookie(variant, expired) }
+                    runCatching {
+                        manager.setCookie(
+                            variant, "$expired; Domain=$variantHost"
+                        )
+                    }
+                    runCatching {
+                        manager.setCookie(
+                            variant,
+                            "$expired; Domain=." +
+                                variantHost.removePrefix("www.")
+                        )
+                    }
+                }
+            }
+            runCatching { manager.flush() }
+        }
+        return stale
     }
 
     /**
@@ -253,7 +350,10 @@ object SourceWebUnlock {
      * Main-thread friendly: CookieManager reads are cheap
      * and the jar write is a small SharedPreferences edit.
      */
-    fun captureCookies(urls: Collection<String>): Int {
+    fun captureCookies(
+        urls: Collection<String>,
+        includeClearance: Boolean = true
+    ): Int {
         val jar = runCatching { NetworkHelper.get().cookieJar }
             .getOrNull() ?: return 0
         val manager = runCatching { CookieManager.getInstance() }
@@ -266,8 +366,24 @@ object SourceWebUnlock {
         }
         for (probe in probes) {
             val parsed = probe.toHttpUrlOrNull() ?: continue
-            val header = runCatching { manager.getCookie(probe) }
+            var header = runCatching { manager.getCookie(probe) }
                 .getOrNull()
+            if (!includeClearance && header != null) {
+                // Closing before a true pass must not import
+                // an unverified clearance into the jar (it
+                // would also refresh its 30-day TTL and be
+                // replayed as if earned — row 304). Ordinary
+                // cookies still ride in.
+                header = header.split(';')
+                    .map { it.trim() }
+                    .filter { part ->
+                        val eq = part.indexOf('=')
+                        eq <= 0 || part.substring(0, eq).trim()
+                            .lowercase() !in CLEARANCE_COOKIES
+                    }
+                    .joinToString("; ")
+                    .ifBlank { null }
+            }
             stored += jar.importCookieHeader(parsed, header)
         }
         runCatching { manager.flush() }
@@ -276,9 +392,15 @@ object SourceWebUnlock {
 
     /**
      * Seed the WebView with cookies the jar already holds
-     * for [url], so re-opening the unlock for a site solved
-     * earlier (or logged into through extension HTTP) does
-     * not start from a blank browser.
+     * for [url], so a site logged into through extension
+     * HTTP does not start from a blank browser. Clearance
+     * cookies are NEVER seeded (row 304): the panel only
+     * opens because the catalog was just blocked, so any
+     * clearance in the jar is the dead one — seeding it
+     * made the old panel auto-close on the first poll as
+     * if the check had passed. Clearance is earned fresh
+     * in the WebView, then captured back into the same
+     * jar under the same User-Agent extension HTTP uses.
      */
     fun seedWebViewCookies(url: String) {
         val parsed = url.toHttpUrlOrNull() ?: return
@@ -287,6 +409,9 @@ object SourceWebUnlock {
         val manager = runCatching { CookieManager.getInstance() }
             .getOrNull() ?: return
         for (cookie in jar.cookiesFor(parsed)) {
+            if (cookie.name.lowercase() in CLEARANCE_COOKIES) {
+                continue
+            }
             // CookieManager wants a Set-Cookie shaped value;
             // name=value + Domain/Path is enough for it to
             // file the cookie where getCookie will find it.

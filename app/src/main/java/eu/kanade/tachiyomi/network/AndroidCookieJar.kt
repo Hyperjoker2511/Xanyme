@@ -114,6 +114,37 @@ class AndroidCookieJar(context: Context) : CookieJar {
      *  unlocked in the jar opens unlocked there too. */
     fun cookiesFor(url: HttpUrl): List<Cookie> = loadForRequest(url)
 
+    /**
+     * Remove cookies named in [names] (case-insensitive)
+     * stored for [host] under every key they could live
+     * under (host, parents, www/bare twin — see
+     * [removalKeysFor]). The WebView unlock clears a host's
+     * stale clearance this way before a fresh earn: a dead
+     * clearance left in the jar would be replayed into the
+     * next 403 and, seeded into the WebView, would make
+     * the check look already passed (row 304). Other
+     * cookies (session, login) are untouched. Returns how
+     * many were removed.
+     */
+    fun removeNamedCookies(host: String, names: Set<String>): Int {
+        if (names.isEmpty()) return 0
+        val wanted = names.map { it.lowercase() }.toSet()
+        var removed = 0
+        synchronized(prefs) {
+            for (key in removalKeysFor(host)) {
+                val stored = loadStored(key)
+                val kept = stored.filter {
+                    it.name.lowercase() !in wanted
+                }
+                if (kept.size != stored.size) {
+                    removed += stored.size - kept.size
+                    persist(key, kept)
+                }
+            }
+        }
+        return removed
+    }
+
     private fun loadStored(key: String): List<Cookie> {
         val raw = prefs.getStringSet(key, emptySet()).orEmpty()
         if (raw.isEmpty()) return emptyList()
@@ -176,6 +207,27 @@ class AndroidCookieJar(context: Context) : CookieJar {
             } else {
                 clean
             }
+        }
+
+        /**
+         * Storage keys a cookie for [host] could be filed
+         * under: the host's own parent walk plus its
+         * www/bare twin's walk. A clearance solved on
+         * www.example.com is imported under example.com,
+         * but a server-set Domain=www.example.com cookie
+         * files under the www key — removal must sweep
+         * both spellings or the stale copy survives.
+         */
+        internal fun removalKeysFor(host: String): List<String> {
+            val clean = host.trim().trim('.').lowercase()
+            if (clean.isEmpty()) return emptyList()
+            val twin = if (clean.startsWith("www.")) {
+                clean.removePrefix("www.")
+            } else {
+                "www.$clean"
+            }
+            return (domainKeysFor(clean) + domainKeysFor(twin))
+                .distinct()
         }
 
         /**

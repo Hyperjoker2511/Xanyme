@@ -37,10 +37,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xanyme.app.data.SourceWebUnlock
+import com.xanyme.app.data.UnlockGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * The WebView unlock overlay (Cloudflare / gateway solver),
@@ -52,16 +54,29 @@ import kotlinx.coroutines.delay
  * cookies earned are captured into the shared extension
  * cookie jar so the source's HTTP reuses them.
  *
- * Finish rules:
- *  - A known clearance cookie (cf_clearance, __ddg*) seen
- *    on a page that is no longer the check page finishes
- *    by itself — "solve once" should feel like once.
- *  - Any other gate finishes on the viewer's Done tap,
- *    which captures whatever cookies the site set.
- *  - Close/Back captures too (a half-finished login may
- *    already have set the cookie that matters) but does
- *    not mark the source unlocked, so no screen retries
- *    into the same wall unasked.
+ * Finish rules (row 304 — the old panel auto-closed on a
+ * stale seeded clearance before the site's verification
+ * loop had earned anything, and the catalog 403'd again):
+ *  - Before the site loads, the host's stale clearance is
+ *    cleared from jar + CookieManager and never seeded
+ *    back in; only clearance freshly earned this session
+ *    counts.
+ *  - [com.xanyme.app.data.UnlockGate] decides the pass:
+ *    fresh clearance held unchanged on a loaded non-check
+ *    page for its stability window. A check page coming
+ *    back (success → verifying again) restarts the wait.
+ *    Only then are cookies captured and the panel closes
+ *    by itself, after showing the plain result.
+ *  - Done before a pass warns first ("still verifying,
+ *    no clearance yet"); a second tap finishes anyway,
+ *    honestly labelled, for gates with no clearance
+ *    cookie. Past the gate's bounded wait the panel says
+ *    "still not passed" and leaves the choice open — it
+ *    never auto-closes or reloads by itself.
+ *  - Close/Back cancels: ordinary cookies are captured
+ *    (a half-finished login may matter) but an unverified
+ *    clearance is not, and the source is not marked
+ *    unlocked, so no screen retries into the same wall.
  *
  * The WebView runs with the SAME User-Agent extension
  * requests carry: clearance cookies are bound to the UA
@@ -88,75 +103,163 @@ private fun WebUnlockPanel(
 ) {
     var status by remember {
         mutableStateOf(
-            "If the site shows a check, pass it here — " +
-                "the app remembers it for this source."
+            "Verifying with the site — please wait. " +
+                "This can take up to a minute."
         )
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var webViewFailed by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
+    var warned by remember { mutableStateOf(false) }
+    var pageLoading by remember { mutableStateOf(true) }
     // Every URL the page has visited: a gateway may bounce
     // www → bare → check host → back, and the cookie that
     // unlocks can be set on any hop. Capture probes all.
     val visited = remember {
         LinkedHashSet<String>().apply { add(request.url) }
     }
+    // Row 304: clear the host's stale clearance BEFORE the
+    // site loads (remember runs in composition, ahead of
+    // the AndroidView factory), and hand the gate the
+    // stale fingerprints so a leftover copy can never be
+    // mistaken for a fresh pass.
+    val gate = remember {
+        UnlockGate(SourceWebUnlock.clearStaleClearance(request.url))
+    }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
-    fun capture(): Int = SourceWebUnlock.captureCookies(visited)
-
-    fun finishUnlocked() {
+    // Capture into the shared jar (same UA the WebView
+    // earned clearance under — extension HTTP replays
+    // from this jar), show the plain result, then close
+    // and let the blocked screen retry once.
+    fun finishUnlocked(verified: Boolean) {
         if (finished) return
         finished = true
-        val count = capture()
-        status = if (count > 0) {
-            "Unlocked — the app saved this site's cookies."
-        } else {
-            "Done — no cookies were set, so the site may " +
-                "check again next time."
+        webView?.url?.let { visited += it }
+        val count = SourceWebUnlock.captureCookies(
+            visited, includeClearance = true
+        )
+        val clearance = SourceWebUnlock.clearanceFor(request.url)
+        status = when {
+            verified ->
+                "Check passed — saved $count cookies " +
+                    "(clearance: ${if (clearance) "yes" else "no"}). " +
+                    "Retrying this source…"
+            clearance ->
+                "Saved $count cookies (clearance: yes), but " +
+                    "the check had not fully passed — the " +
+                    "site may check again. Retrying…"
+            else ->
+                "No clearance yet — saved $count cookies " +
+                    "(clearance: no). The site may still " +
+                    "block this source. Retrying…"
         }
-        SourceWebUnlock.complete(request, count)
+        scope.launch {
+            // Long enough to read the result; the retry
+            // waits for it instead of closing unseen.
+            delay(1_400)
+            SourceWebUnlock.complete(request, count)
+        }
+    }
+
+    fun onDoneTapped() {
+        if (finished) return
+        when (gate.doneDecision()) {
+            UnlockGate.DoneDecision.WARN -> {
+                warned = true
+                status =
+                    "Still verifying — the check hasn't " +
+                        "fully passed yet, so Done now " +
+                        "would likely fail again. " +
+                        "Keep waiting, or tap \"Use anyway\" " +
+                        "to try with what the site set so far."
+            }
+            UnlockGate.DoneDecision.FINISH ->
+                finishUnlocked(verified = true)
+            UnlockGate.DoneDecision.FINISH_ANYWAY ->
+                finishUnlocked(verified = false)
+        }
     }
 
     fun closeWithoutUnlock() {
         if (finished) return
         finished = true
-        capture()
+        // Cancel keeps ordinary cookies but never imports
+        // an unverified clearance as if it were earned.
+        SourceWebUnlock.captureCookies(
+            visited, includeClearance = false
+        )
         SourceWebUnlock.dismiss()
     }
 
-    // Back closes the overlay FIRST (the sign-in panels'
-    // rule) — never the screen underneath it.
+    // Back cancels the overlay FIRST (the sign-in panels'
+    // rule) — never the screen underneath it. The screen
+    // underneath stays composed, so focus returns to the
+    // control that opened Unlock.
     BackHandler { closeWithoutUnlock() }
 
-    // Poll for a clearance cookie while the panel is up.
-    // CookieManager is the live truth; page callbacks alone
-    // miss cookies set by the check's own script between
-    // navigations.
+    // Poll the gate while the panel is up. CookieManager
+    // is the live truth; page callbacks alone miss cookies
+    // set by the check's own script between navigations.
+    // One read per 900 ms tick, no reloads, no retries —
+    // waiting is the whole job here.
     LaunchedEffect(Unit) {
+        val startedAt = System.currentTimeMillis()
         while (!finished) {
             delay(900)
+            if (finished) break
             val view = webView ?: continue
             val currentUrl = view.url ?: continue
             visited += currentUrl
-            val header = runCatching {
-                CookieManager.getInstance().getCookie(currentUrl)
-            }.getOrNull()
-            val cleared = SourceWebUnlock.hasClearance(header) ||
-                SourceWebUnlock.hostVariants(currentUrl).any { variant ->
-                    SourceWebUnlock.hasClearance(
+            val elapsedMs = System.currentTimeMillis() - startedAt
+            val elapsedSec = (elapsedMs / 1_000).toInt()
+            val fingerprint = (
+                listOf(currentUrl) +
+                    SourceWebUnlock.hostVariants(currentUrl)
+                ).firstNotNullOfOrNull { probe ->
+                    SourceWebUnlock.clearanceFingerprint(
                         runCatching {
-                            CookieManager.getInstance().getCookie(variant)
+                            CookieManager.getInstance()
+                                .getCookie(probe)
                         }.getOrNull()
                     )
                 }
-            if (cleared &&
-                !SourceWebUnlock.isChallengePage(currentUrl, view.title)
+            val challenge = SourceWebUnlock.isChallengePage(
+                currentUrl, view.title
+            )
+            when (
+                gate.observe(
+                    elapsedMs = elapsedMs,
+                    clearanceFingerprint = fingerprint,
+                    challengePage = challenge,
+                    pageLoaded = !pageLoading
+                )
             ) {
-                // Let the landing page settle a beat so its
-                // own cookies are in before capture+close.
-                delay(700)
-                view.url?.let { visited += it }
-                finishUnlocked()
+                UnlockGate.Phase.PASSED ->
+                    finishUnlocked(verified = true)
+                UnlockGate.Phase.TIMED_OUT -> if (!warned) {
+                    status =
+                        "Still not passed after ${elapsedSec}s. " +
+                            "You can keep waiting, tap Done to " +
+                            "try anyway, or Close — nothing " +
+                            "was saved as unlocked."
+                }
+                UnlockGate.Phase.VERIFYING -> if (!warned) {
+                    status = when {
+                        gate.confirming ->
+                            "Check looks passed — confirming " +
+                                "it stays passed… (${elapsedSec}s)"
+                        challenge ->
+                            "The site is verifying your " +
+                                "browser — please wait, this " +
+                                "can take up to a minute. " +
+                                "(${elapsedSec}s)"
+                        else ->
+                            "Verifying with the site — " +
+                                "please wait, don't tap Done " +
+                                "yet. (${elapsedSec}s)"
+                    }
+                }
             }
         }
     }
@@ -206,8 +309,13 @@ private fun WebUnlockPanel(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(shape = RoundedCornerShape(12.dp), 
-                onClick = { webView?.reload() },
+            TextButton(shape = RoundedCornerShape(12.dp),
+                onClick = {
+                    // Manual only, never automatic: a reload
+                    // restarts the gate's stability window.
+                    gate.resetStability()
+                    webView?.reload()
+                },
                 enabled = !webViewFailed,
                 modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
             ) {
@@ -226,7 +334,7 @@ private fun WebUnlockPanel(
                     .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) { Text("Close", maxLines = 1, softWrap = false) }
             Button(
-                onClick = { finishUnlocked() },
+                onClick = { onDoneTapped() },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
@@ -243,7 +351,9 @@ private fun WebUnlockPanel(
                     )
             ) {
                 Text(
-                    "Done — use this site",
+                    // Same button, same focus: the warn step
+                    // relabels it instead of moving focus.
+                    if (warned) "Use anyway" else "Done — use this site",
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false
@@ -314,31 +424,40 @@ private fun WebUnlockPanel(
                                     return false
                                 }
 
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: android.graphics.Bitmap?
+                                ) {
+                                    super.onPageStarted(
+                                        view, url, favicon
+                                    )
+                                    if (url != null) visited += url
+                                    pageLoading = true
+                                }
+
                                 override fun onPageFinished(
                                     view: WebView?,
                                     url: String?
                                 ) {
                                     super.onPageFinished(view, url)
                                     if (url != null) visited += url
-                                    // Capture on every landing:
-                                    // if the viewer closes right
-                                    // after solving, the cookies
-                                    // are already in the jar.
-                                    capture()
-                                    if (SourceWebUnlock.isChallengePage(
-                                            url, view?.title
-                                        )
-                                    ) {
-                                        status =
-                                            "The site is checking " +
-                                                "your browser — wait " +
-                                                "for it to finish, or " +
-                                                "tap the box it shows."
-                                    }
+                                    pageLoading = false
+                                    // No capture on landing
+                                    // (row 304): cookies are
+                                    // captured only after the
+                                    // gate's true pass, an
+                                    // honest Done-anyway, or a
+                                    // cancel without clearance.
+                                    // Capturing here imported
+                                    // stale/unverified clearance
+                                    // and refreshed its TTL.
                                 }
                             }
-                            // Already-unlocked cookies ride in,
-                            // so a re-open starts solved.
+                            // Session/login cookies ride in;
+                            // clearance never does — it was
+                            // cleared above and must be earned
+                            // fresh this session (row 304).
                             SourceWebUnlock.seedWebViewCookies(request.url)
                             loadUrl(request.url)
                             webView = this
