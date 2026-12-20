@@ -741,6 +741,264 @@ class DomainProfileContractTest {
     }
 
     @Test
+    fun panelDeclaredBaseTypeFirst() {
+        // Row 339 replacement-4 P1: the panel read
+        // AnimeHttpSource.baseUrl for every source;
+        // Seanime's baseUrl is the EFFECTIVE
+        // main/mirror, so a blank-stated Seanime
+        // source showed its new domain as declared.
+        assertNull(
+            SourceDomain.panelDeclaredBase(
+                isSeanime = true, statedBaseUrl = "",
+                httpBaseUrl = "https://new.example"
+            )
+        )
+        assertNull(
+            SourceDomain.panelDeclaredBase(
+                isSeanime = true, statedBaseUrl = null,
+                httpBaseUrl = "https://old.example"
+            )
+        )
+        assertEquals(
+            "https://old.example",
+            SourceDomain.panelDeclaredBase(
+                isSeanime = true,
+                statedBaseUrl = "https://old.example",
+                httpBaseUrl = "https://new.example"
+            )
+        )
+        assertEquals(
+            "https://old.example",
+            SourceDomain.panelDeclaredBase(
+                isSeanime = false, statedBaseUrl = null,
+                httpBaseUrl = "https://old.example"
+            )
+        )
+        assertNull(
+            SourceDomain.panelDeclaredBase(
+                isSeanime = false, statedBaseUrl = null,
+                httpBaseUrl = "  "
+            )
+        )
+    }
+
+    @Test
+    fun stagedInitialOldValueShape() {
+        // Poisoned saved profile: declared == main
+        // == typed new (www twin), stated blank.
+        // Initial old is UNKNOWN — refresh may learn
+        // it, else the verdict cap, never success.
+        assertNull(
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://www.new.example",
+                panelDeclaredBase = null,
+                mainBase = "https://new.example",
+                mirrors = emptyList(),
+                newBase = "https://new.example"
+            )
+        )
+        // Poisoned declared == mirror, typed a
+        // different new host: still unknown, not
+        // the mirror host as "old".
+        assertNull(
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://mirror.example",
+                panelDeclaredBase = null,
+                mainBase = null,
+                mirrors = listOf(
+                    "https://mirror.example"
+                ),
+                newBase = "https://new.example"
+            )
+        )
+        // Poisoned saved, but stated base known:
+        // the stated old domain wins.
+        assertEquals(
+            "https://old.example",
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://new.example",
+                panelDeclaredBase =
+                    "https://old.example",
+                mainBase = "https://new.example",
+                mirrors = emptyList(),
+                newBase = "https://new.example"
+            )
+        )
+        // Genuine saved declared (non-effective
+        // evidence) with a saved main: old known.
+        assertEquals(
+            "https://old.example",
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://old.example",
+                panelDeclaredBase = null,
+                mainBase = "https://new.example",
+                mirrors = emptyList(),
+                newBase = "https://new.example"
+            )
+        )
+        // Testing the declared domain itself:
+        // saved declared non-effective evidence,
+        // old == new genuinely known.
+        assertEquals(
+            "https://old.example",
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://old.example",
+                panelDeclaredBase = null,
+                mainBase = null,
+                mirrors = emptyList(),
+                newBase = "https://www.old.example"
+            )
+        )
+        // Genuinely stated old == main == new:
+        // stated evidence corroborates, known.
+        assertEquals(
+            "https://new.example",
+            SourceDomain.initialOldBase(
+                savedDeclaredBase =
+                    "https://new.example",
+                panelDeclaredBase =
+                    "https://new.example",
+                mainBase = "https://new.example",
+                mirrors = emptyList(),
+                newBase = "https://www.new.example"
+            )
+        )
+        // Unknown initial caps the verdict.
+        val v = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = false,
+            oldHostKnown = SourceDomain.initialOldBase(
+                "https://new.example", null,
+                "https://new.example", emptyList(),
+                "https://new.example"
+            ) != null
+        )
+        assertFalse(v.contains("Works through"))
+        assertTrue(v.contains("cannot prove"))
+        // Genuine old == new: api.new is not
+        // still-old; old != new still flags api.old.
+        assertFalse(
+            SourceDomain.stillCallsOld(
+                setOf("new.example", "api.new.example"),
+                "new.example", "new.example"
+            )
+        )
+        assertTrue(
+            SourceDomain.stillCallsOld(
+                setOf("new.example", "api.old.example"),
+                "old.example", "new.example"
+            )
+        )
+    }
+
+    @Test
+    fun domainChangeGuardsAndRemoveOldTarget() {
+        // One guard shape for Set as main / Save as
+        // mirror / Clone: known old domain, or a
+        // native domain preference, else refused.
+        assertFalse(
+            SourceDomain.domainChangeAllowed(null, false)
+        )
+        assertFalse(
+            SourceDomain.domainChangeAllowed("", false)
+        )
+        assertTrue(
+            SourceDomain.domainChangeAllowed(null, true)
+        )
+        assertTrue(
+            SourceDomain.domainChangeAllowed(
+                "https://old.example", false
+            )
+        )
+        // Remove old: genuine old target stands.
+        assertEquals(
+            "old.example",
+            SourceDomain.removeOldTarget(
+                "https://www.old.example",
+                "https://new.example",
+                listOf("https://mirror.example"),
+                "https://new.example"
+            )
+        )
+        // Never main, mirror, or typed new (www
+        // twins included), never unknown.
+        assertNull(
+            SourceDomain.removeOldTarget(
+                "https://new.example",
+                "https://www.new.example",
+                emptyList(), null
+            )
+        )
+        assertNull(
+            SourceDomain.removeOldTarget(
+                "https://www.mirror.example",
+                null,
+                listOf("https://mirror.example"),
+                null
+            )
+        )
+        assertNull(
+            SourceDomain.removeOldTarget(
+                "https://new.example", null,
+                emptyList(),
+                "https://www.new.example"
+            )
+        )
+        assertNull(
+            SourceDomain.removeOldTarget(
+                null, "https://new.example",
+                emptyList(), "https://new.example"
+            )
+        )
+        // Poisoned removed hosts targeting
+        // main/mirror/new are dropped, old stands.
+        assertEquals(
+            setOf("old.example"),
+            SourceDomain.sanitizedRemovedHosts(
+                setOf(
+                    "old.example", "new.example",
+                    "www.mirror.example",
+                    "typed.example"
+                ),
+                "https://new.example",
+                listOf("https://mirror.example"),
+                "https://typed.example"
+            )
+        )
+        // Sanitized declared: poisoned saved drops
+        // to stated/unknown, genuine saved stands.
+        assertNull(
+            SourceDomain.sanitizedDeclaredBase(
+                "https://new.example", null,
+                "https://new.example", emptyList()
+            )
+        )
+        assertEquals(
+            "https://old.example",
+            SourceDomain.sanitizedDeclaredBase(
+                "https://new.example",
+                "https://old.example",
+                "https://new.example", emptyList()
+            )
+        )
+        assertEquals(
+            "https://old.example",
+            SourceDomain.sanitizedDeclaredBase(
+                "https://old.example", null,
+                "https://new.example", emptyList()
+            )
+        )
+    }
+
+    @Test
     fun catalogCloudflareVerdictGuidance() {
         val v = SourceDomain.stagedVerdict(
             siteAnswered = true, catalogOk = false,
