@@ -601,6 +601,32 @@ class MainActivity : ComponentActivity() {
             for (ext in installed) {
                 com.xanyme.app.data.LoadedExtensions.register(ext.sources, ext.pkg)
             }
+            // Seanime providers (Patch 3): installed
+            // manifest+payload copies load like repo
+            // extensions — but only while the Seanime
+            // repository is ON. Off = not loaded at
+            // all (rows/files kept; turning it on in
+            // Repositories loads them then).
+            if (com.xanyme.app.data.RepoSettings.isEnabled(
+                    this@MainActivity,
+                    com.xanyme.app.data.RepoId.SEANIME
+                )
+            ) {
+                val seanimeSources =
+                    com.xanyme.app.data.SeanimeStore
+                        .loadAllInstalled(
+                            this@MainActivity, originRows
+                        )
+                for (source in seanimeSources) {
+                    com.xanyme.app.data.LoadedExtensions
+                        .register(
+                            listOf(source),
+                            com.xanyme.app.data.seanimePkg(
+                                source.manifest.id
+                            )
+                        )
+                }
+            }
             // Startup load failures keep their FULL detail in
             // Diagnostics (1.3.0, C6): a source that failed to
             // load at startup can be reported exactly from

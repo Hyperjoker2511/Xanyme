@@ -35,6 +35,7 @@ import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
+import kotlinx.coroutines.launch
 
 /**
  * Repositories (Patch 2): a separate, clean page with
@@ -44,9 +45,11 @@ import com.xanyme.app.ui.theme.SurfaceVariantDark
  * turns the whole repo on/off. Off hides every source
  * installed from it everywhere (Sources, search,
  * Details, failover) while keeping the installed data;
- * on brings them back. Seanime is off by default and
- * not connected yet (its adapter is Patch 3) — its row
- * is present, plainly labelled, and opens no list.
+ * on brings them back. Seanime is off by default
+ * (Patch 3): turning it on connects its marketplace
+ * list; tapping its row browses/installs like the
+ * other two, and its installed sources hide while
+ * it is off.
  */
 @Composable
 fun RepositoriesScreen(
@@ -65,6 +68,8 @@ fun RepositoriesScreen(
     var enabled by remember {
         mutableStateOf(RepoSettings.enabledRepos(context))
     }
+    val scope =
+        androidx.compose.runtime.rememberCoroutineScope()
     Column(
         modifier = Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -100,11 +105,7 @@ fun RepositoriesScreen(
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark)
                     .tvRowFocus(isTv, RoundedCornerShape(16.dp))
-                    .clickable {
-                        if (repo.repoUrl != null) {
-                            onOpenRepo(repo)
-                        }
-                    }
+                    .clickable { onOpenRepo(repo) }
                     .padding(
                         horizontal = 18.dp,
                         vertical = if (isTv) 18.dp else 16.dp
@@ -120,8 +121,9 @@ fun RepositoriesScreen(
                     )
                     Text(
                         when {
-                            repo == RepoId.SEANIME ->
-                                repo.note
+                            !isOn && repo == RepoId.SEANIME &&
+                                count == 0 ->
+                                repo.note + " Tap to browse."
                             !isOn ->
                                 "Off — its $count installed " +
                                     "source(s) are hidden. " +
@@ -155,7 +157,53 @@ fun RepositoriesScreen(
                         enabled = RepoSettings
                             .enabledRepos(context)
                         // Take effect everywhere at once,
-                        // no restart.
+                        // no restart. Seanime loads its
+                        // installed providers when turned
+                        // on (startup skips them while
+                        // off) and closes their isolates
+                        // when turned off.
+                        if (repo == RepoId.SEANIME) {
+                            if (on) {
+                                scope.launch(
+                                    kotlinx.coroutines
+                                        .Dispatchers.IO
+                                ) {
+                                    val rows = installed
+                                    val loaded =
+                                        com.xanyme.app.data
+                                            .SeanimeStore
+                                            .loadAllInstalled(
+                                                context, rows
+                                            )
+                                    for (source in loaded) {
+                                        LoadedExtensions
+                                            .register(
+                                                listOf(source),
+                                                com.xanyme.app
+                                                    .data
+                                                    .seanimePkg(
+                                                        source
+                                                            .manifest
+                                                            .id
+                                                    )
+                                            )
+                                    }
+                                    LoadedExtensions
+                                        .applyEnabledStates(
+                                            rows, context
+                                        )
+                                }
+                            } else {
+                                LoadedExtensions.all()
+                                    .filterIsInstance<
+                                        com.xanyme.app.data
+                                            .SeanimeSource
+                                        >()
+                                    .forEach {
+                                        it.closeSession()
+                                    }
+                            }
+                        }
                         LoadedExtensions.applyEnabledStates(
                             installed, context
                         )
@@ -171,7 +219,7 @@ fun RepositoriesScreen(
         // appear here with the same switch road — off
         // hides their installed sources everywhere, on
         // brings them back; tap opens the install list.
-        val customRepos = remember {
+        val customRepos by remember {
             mutableStateOf(
                 com.xanyme.app.data.CustomRepos.list(context)
             )

@@ -339,13 +339,17 @@ fun SourceBrowseScreen(
         }
     }
 
+    // Seanime providers (Patch 3) have no Popular /
+    // Latest catalogue — search only, plainly noted.
+    val isSeanime =
+        source is com.xanyme.app.data.SeanimeSource
     var searchText by remember { mutableStateOf("") }
     var activeQuery by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(0) } // 0 = Popular, 1 = Latest
     var items by remember { mutableStateOf<List<SAnime>>(emptyList()) }
     var page by remember { mutableStateOf(1) }
     var hasNext by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(!isSeanime) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var moreError by remember { mutableStateOf<String?>(null) }
@@ -464,6 +468,13 @@ fun SourceBrowseScreen(
     }
 
     suspend fun loadPage(p: Int, reset: Boolean) {
+        if (isSeanime && activeQuery.isBlank()) {
+            items = emptyList()
+            hasNext = false
+            loading = false
+            loadError = null
+            return
+        }
         if (reset) {
             loading = true; loadError = null; moreError = null
         } else {
@@ -620,7 +631,8 @@ fun SourceBrowseScreen(
             sidePad = sidePad,
             isTv = isTv,
             searchModifier = searchFocus,
-            onBack = onBack
+            onBack = onBack,
+            showTabs = !isSeanime
         )
 
         when {
@@ -682,7 +694,18 @@ fun SourceBrowseScreen(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        "This source returned nothing here.",
+                        if (isSeanime &&
+                            activeQuery.isBlank()
+                        ) {
+                            "Search above to find a show " +
+                                "on ${source.name}. This " +
+                                "source has no Popular or " +
+                                "Latest list — searching " +
+                                "is how it works."
+                        } else {
+                            "This source returned " +
+                                "nothing here."
+                        },
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium
@@ -787,7 +810,8 @@ internal fun SourceBrowseHeader(
     sidePad: Dp,
     isTv: Boolean,
     searchModifier: Modifier,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    showTabs: Boolean = true
 ) {
     // One small plain line (owner, 1.22.27): the failed
     // check's full reason used to wrap into a huge banner
@@ -840,7 +864,7 @@ internal fun SourceBrowseHeader(
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
-                if (!searching) {
+                if (!searching && showTabs) {
                     com.xanyme.app.ui.components.TvChip(
                         label = "Popular",
                         selected = tab == 0,
@@ -967,7 +991,7 @@ internal fun SourceBrowseHeader(
             // 1.2.0: the Material FilterChips were pointer-sized
             // with no visible focus state, which is why "Latest"
             // felt unselectable by remote (owner, hygiene item 4).
-            if (!searching) {
+            if (!searching && showTabs) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = ad.dp(4f)),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

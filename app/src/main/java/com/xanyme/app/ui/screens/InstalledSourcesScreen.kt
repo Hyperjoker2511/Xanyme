@@ -182,7 +182,23 @@ fun InstalledSourcesScreen(
             pullRefreshing = true
             pullStatus = "Checking for source updates…"
             val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context), context) }
-            val fetched = outcome.rows
+            // Seanime update check rides the same pull
+            // when its repo is ON (Patch 3); off = no
+            // fetch, like everywhere else.
+            val seanimeRows = if (
+                com.xanyme.app.data.RepoSettings.isEnabled(
+                    context,
+                    com.xanyme.app.data.RepoId.SEANIME
+                )
+            ) {
+                withContext(Dispatchers.IO) {
+                    com.xanyme.app.data.SeanimeStore
+                        .fetchCatalogue()
+                }.orEmpty()
+            } else {
+                emptyList()
+            }
+            val fetched = outcome.rows + seanimeRows
             pullStatus = if (fetched.isEmpty()) {
                 "Couldn't check for updates — check the connection and pull down again"
             } else {
@@ -745,7 +761,18 @@ fun InstalledSourcesScreen(
                 val healthColor: Color
                 if (single != null) {
                     val (source, row) = single
-                    subLine = "${languageName(row?.language ?: source.lang)}  \u00b7  v${row?.version ?: "?"}"
+                    subLine = "${languageName(row?.language ?: source.lang)}  \u00b7  v${row?.version ?: "?"}" +
+                        // Storage installs say so under
+                        // the name (owner, Patch 3);
+                        // pack/repo sources normal.
+                        if (row?.origin ==
+                            com.xanyme.app.data
+                                .SourceOrigin.FILE
+                        ) {
+                            "  \u00b7  Installed from storage"
+                        } else {
+                            ""
+                        }
                     val h = sectionHealth(source)
                     healthText = h.first
                     healthColor = h.second
@@ -1048,7 +1075,7 @@ internal fun InstalledEntryRow(
     onContentClick: () -> Unit,
     onUninstallRequest: (() -> Unit)?,
     claimGate: com.xanyme.app.ui.components.FocusGate? = null,
-    // Our built-in source: small "Ours" mark only,
+    // Pack sources show like any other source,
     // same as Manage.
     isOurSource: Boolean = false
 ) {
@@ -1167,11 +1194,6 @@ internal fun InstalledEntryRow(
                         fontSize = if (isTv) 13.sp else ad.sp(14f),
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isOurSource) {
-                        OurSourceChip(
-                            Modifier.padding(start = 8.dp)
-                        )
-                    }
                 }
                 // Health on its own third line, wraps in
                 // full — "Working \u2014 passed its check"
@@ -1333,11 +1355,6 @@ internal fun InstalledSectionRow(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isOurSource) {
-                        OurSourceChip(
-                            Modifier.padding(start = 8.dp)
-                        )
-                    }
                 }
                 Text(
                     healthText,

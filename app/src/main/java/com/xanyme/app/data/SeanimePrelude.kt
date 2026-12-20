@@ -1,0 +1,640 @@
+package com.xanyme.app.data
+
+/**
+ * JavaScript prelude for the Seanime sandbox
+ * (Patch 3), clean-room from the documented host
+ * contract: fetch, LoadDoc, CryptoJS subset,
+ * $getUserPreference, $store, $sleep, console,
+ * ChromeDP (plain unsupported), $habari basics.
+ * Everything is synchronous — host answers are
+ * values, not promises (see SeanimeTsStrip).
+ *
+ * The section sign stands in for the dollar sign in
+ * host names so Kotlin string templates stay out of
+ * the script; it is replaced before evaluation.
+ */
+internal val SEANIME_PRELUDE: String =
+    SEANIME_PRELUDE_RAW.replace("§", "$")
+
+private const val SEANIME_PRELUDE_RAW = """
+var globalThis = this;
+var self = globalThis;
+var window = globalThis;
+var navigator = { userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36" };
+
+function __xanymeCall(method, arg, arg2) {
+  try {
+    var fn = __provider[method];
+    if (typeof fn !== "function") {
+      return JSON.stringify({ ok: false, error: "Provider has no " + method + " method" });
+    }
+    var value = (arg === undefined) ? fn.call(__provider)
+      : (arg2 === undefined ? fn.call(__provider, arg)
+                            : fn.call(__provider, arg, arg2));
+    if (value && typeof value.then === "function") {
+      var settled = undefined, failed = undefined, done = false;
+      value.then(function (v) { settled = v; done = true; },
+                 function (e) { failed = e; done = true; });
+      if (!done) {
+        return JSON.stringify({ ok: false, error: method + " did not finish (async work the sandbox cannot wait for)" });
+      }
+      if (failed !== undefined) throw failed;
+      value = settled;
+    }
+    return JSON.stringify({ ok: true, value: value === undefined ? null : value });
+  } catch (e) {
+    var msg = (e && e.message) ? e.message : String(e);
+    return JSON.stringify({ ok: false, error: msg });
+  }
+}
+
+// Synchronous Promise shim: explicit Promise use in
+// provider code settles immediately on sync host
+// answers. Native async functions are stripped to
+// plain functions before evaluation.
+function __SyncPromise(executor) {
+  this._state = "pending"; this._value = undefined; this._error = undefined;
+  var selfP = this;
+  function resolve(v) {
+    if (selfP._state !== "pending") return;
+    if (v && typeof v.then === "function" && v !== selfP) {
+      v.then(resolve, reject); return;
+    }
+    selfP._state = "fulfilled"; selfP._value = v;
+  }
+  function reject(e) {
+    if (selfP._state !== "pending") return;
+    selfP._state = "rejected"; selfP._error = e;
+  }
+  try { executor(resolve, reject); } catch (e) { reject(e); }
+}
+__SyncPromise.prototype.then = function (onOk, onErr) {
+  var selfP = this;
+  return new __SyncPromise(function (resolve, reject) {
+    try {
+      if (selfP._state === "fulfilled") {
+        resolve(typeof onOk === "function" ? onOk(selfP._value) : selfP._value);
+      } else if (selfP._state === "rejected") {
+        if (typeof onErr === "function") resolve(onErr(selfP._error));
+        else reject(selfP._error);
+      } else {
+        reject(new Error("Promise did not settle in the sandbox"));
+      }
+    } catch (e) { reject(e); }
+  });
+};
+__SyncPromise.prototype.catch = function (onErr) { return this.then(null, onErr); };
+__SyncPromise.prototype.finally = function (cb) {
+  return this.then(function (v) { if (cb) cb(); return v; },
+                   function (e) { if (cb) cb(); throw e; });
+};
+__SyncPromise.resolve = function (v) {
+  if (v && typeof v.then === "function") return v;
+  return new __SyncPromise(function (r) { r(v); });
+};
+__SyncPromise.reject = function (e) {
+  return new __SyncPromise(function (r, j) { j(e); });
+};
+__SyncPromise.all = function (items) {
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    var v = items[i], got = false, err = undefined;
+    __SyncPromise.resolve(v).then(function (x) { out.push(x); got = true; },
+                                  function (e) { err = e; });
+    if (err !== undefined) return __SyncPromise.reject(err);
+    if (!got) return __SyncPromise.reject(new Error("Promise.all did not settle"));
+  }
+  return __SyncPromise.resolve(out);
+};
+__SyncPromise.race = function (items) {
+  if (!items.length) return __SyncPromise.reject(new Error("Promise.race with nothing"));
+  return __SyncPromise.resolve(items[0]);
+};
+__SyncPromise.allSettled = function (items) {
+  var out = [];
+  for (var i = 0; i < items.length; i++) {
+    __SyncPromise.resolve(items[i]).then(
+      function (v) { out.push({ status: "fulfilled", value: v }); },
+      function (e) { out.push({ status: "rejected", reason: e }); });
+  }
+  return __SyncPromise.resolve(out);
+};
+var Promise = __SyncPromise;
+
+function setTimeout(cb, ms) {
+  if (typeof cb === "function") {
+    if (ms && ms > 0) __xanymeHost.sleepMs(Math.min(ms, 10000));
+    cb();
+  }
+  return 1;
+}
+function clearTimeout(id) {}
+function setInterval(cb, ms) { return 0; }
+function clearInterval(id) {}
+function queueMicrotask(cb) { if (cb) cb(); }
+
+var console = {
+  log: function () { __xanymeHost.log("log", Array.prototype.join.call(arguments, " ")); },
+  info: function () { __xanymeHost.log("info", Array.prototype.join.call(arguments, " ")); },
+  warn: function () { __xanymeHost.log("warn", Array.prototype.join.call(arguments, " ")); },
+  error: function () { __xanymeHost.log("error", Array.prototype.join.call(arguments, " ")); },
+  debug: function () { __xanymeHost.log("debug", Array.prototype.join.call(arguments, " ")); }
+};
+
+function §sleep(ms) { __xanymeHost.sleepMs(ms | 0); }
+function §getUserPreference(name) {
+  var out = JSON.parse(__xanymeHost.pref(String(name)));
+  return out.value;
+}
+var §store = {
+  get: function (key) {
+    var out = JSON.parse(__xanymeHost.storeGet(String(key)));
+    if (out.value === null || out.value === undefined) return undefined;
+    try { return JSON.parse(out.value); } catch (e) { return out.value; }
+  },
+  set: function (key, value) {
+    __xanymeHost.storeSet(String(key), JSON.stringify(value === undefined ? null : value));
+  },
+  remove: function (key) { __xanymeHost.storeSet(String(key), "null"); }
+};
+var ChromeDP = {
+  newBrowser: function () {
+    throw new Error("ChromeDP needs a desktop browser — not supported on Android");
+  }
+};
+function §habari(title) {
+  var text = String(title || "");
+  var ep = text.match(/[- ](\d{1,4})(?:v\d)?\s*(?:\[|\()/);
+  return { title: text, episodeNumber: ep ? parseInt(ep[1], 10) : undefined };
+}
+
+// fetch: synchronous host road, shared cookie jar
+// and User-Agent, private hosts refused host-side.
+function fetch(url, opts) {
+  opts = opts || {};
+  var headers = {};
+  var rawHeaders = opts.headers || {};
+  if (rawHeaders && typeof rawHeaders.forEach === "function") {
+    rawHeaders.forEach(function (v, k) { headers[k] = v; });
+  } else {
+    for (var k in rawHeaders) headers[k] = String(rawHeaders[k]);
+  }
+  var body = null;
+  if (opts.body !== undefined && opts.body !== null) {
+    body = (typeof opts.body === "string") ? opts.body : JSON.stringify(opts.body);
+  }
+  var res = JSON.parse(__xanymeHost.fetch(JSON.stringify({
+    url: String(url),
+    method: String(opts.method || "GET"),
+    headers: headers,
+    body: body
+  })));
+  if (res.error) throw new Error(res.error);
+  var headerMap = res.headers || {};
+  return {
+    ok: res.status >= 200 && res.status < 300,
+    status: res.status,
+    statusText: "",
+    url: res.url,
+    headers: {
+      get: function (name) {
+        var v = headerMap[String(name).toLowerCase()];
+        return v === undefined ? null : v;
+      },
+      has: function (name) {
+        return headerMap[String(name).toLowerCase()] !== undefined;
+      },
+      forEach: function (cb) {
+        for (var name in headerMap) cb(headerMap[name], name);
+      }
+    },
+    text: function () { return res.body; },
+    json: function () { return JSON.parse(res.body); },
+    clone: function () { return this; }
+  };
+}
+
+// LoadDoc: jQuery/goquery-shaped subset over jsoup.
+function __docElements(html, selector) {
+  var rows = JSON.parse(__xanymeHost.docQuery(html, selector));
+  return rows.map(function (r) { return __docElement(r); });
+}
+function __docElement(row) {
+  return {
+    _row: row,
+    tagName: row.tag,
+    attr: function (name) {
+      var v = row.attrs[String(name).toLowerCase()];
+      if (v === undefined) v = row.attrs[String(name)];
+      return v === undefined ? undefined : v;
+    },
+    text: function () { return row.text; },
+    html: function () { return row.html; },
+    outerHtml: function () { return row.outer; },
+    find: function (selector) {
+      return __docCollection(__docElements(row.outer, selector));
+    },
+    children: function (selector) {
+      return __docCollection(__docElements(row.outer, selector ? ("> " + selector) : "> *"));
+    }
+  };
+}
+function __docCollection(elements) {
+  var col = { length: elements.length, _els: elements };
+  for (var i = 0; i < elements.length; i++) col[i] = elements[i];
+  col.each = function (cb) {
+    for (var i = 0; i < elements.length; i++) {
+      if (cb(i, elements[i]) === false) break;
+    }
+    return col;
+  };
+  col.map = function (cb) {
+    var out = [];
+    for (var i = 0; i < elements.length; i++) out.push(cb(i, elements[i]));
+    return out;
+  };
+  col.first = function () {
+    return __docCollection(elements.length ? [elements[0]] : []);
+  };
+  col.last = function () {
+    return __docCollection(elements.length ? [elements[elements.length - 1]] : []);
+  };
+  col.eq = function (i) {
+    var idx = i < 0 ? elements.length + i : i;
+    return __docCollection(elements[idx] ? [elements[idx]] : []);
+  };
+  col.get = function (i) { return elements[i]; };
+  col.toArray = function () { return elements.slice(); };
+  col.text = function () {
+    return elements.map(function (e) { return e.text(); }).join("");
+  };
+  col.html = function () {
+    return elements.length ? elements[0].html() : undefined;
+  };
+  col.attr = function (name) {
+    return elements.length ? elements[0].attr(name) : undefined;
+  };
+  col.find = function (selector) {
+    var out = [];
+    elements.forEach(function (e) {
+      e.find(selector)._els.forEach(function (x) { out.push(x); });
+    });
+    return __docCollection(out);
+  };
+  col.children = function (selector) {
+    var out = [];
+    elements.forEach(function (e) {
+      e.children(selector)._els.forEach(function (x) { out.push(x); });
+    });
+    return __docCollection(out);
+  };
+  col.parent = function () { return __docCollection([]); };
+  return col;
+}
+function LoadDoc(html) {
+  var source = String(html || "");
+  var doc = function (selector) {
+    return __docCollection(__docElements(source, String(selector)));
+  };
+  doc.find = function (selector) {
+    return __docCollection(__docElements(source, String(selector)));
+  };
+  doc.html = function () { return source; };
+  doc.text = function () {
+    var rows = JSON.parse(__xanymeHost.docQuery(source, "body"));
+    return rows.length ? rows[0].text : "";
+  };
+  return doc;
+}
+
+// base64 + UTF-8 helpers (QuickJS has no atob/btoa
+// or TextEncoder in this version).
+var __B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function btoa(input) {
+  var str = String(input), out = "", i = 0;
+  while (i < str.length) {
+    var a = str.charCodeAt(i++) & 0xFF;
+    var b = i < str.length ? str.charCodeAt(i++) & 0xFF : NaN;
+    var c = i < str.length ? str.charCodeAt(i++) & 0xFF : NaN;
+    out += __B64.charAt(a >> 2);
+    out += __B64.charAt(((a & 3) << 4) | (isNaN(b) ? 0 : b >> 4));
+    out += isNaN(b) ? "=" : __B64.charAt(((b & 15) << 2) | (isNaN(c) ? 0 : c >> 6));
+    out += isNaN(c) ? "=" : __B64.charAt(c & 63);
+  }
+  return out;
+}
+function atob(input) {
+  var str = String(input).replace(/[^A-Za-z0-9+\/=]/g, ""), out = "", i = 0;
+  while (i < str.length) {
+    var a = __B64.indexOf(str.charAt(i++));
+    var b = __B64.indexOf(str.charAt(i++));
+    var c = __B64.indexOf(str.charAt(i++));
+    var d = __B64.indexOf(str.charAt(i++));
+    out += String.fromCharCode((a << 2) | (b >> 4));
+    if (c >= 0 && str.charAt(i - 2) !== "=") {
+      out += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+    }
+    if (d >= 0 && str.charAt(i - 1) !== "=") {
+      out += String.fromCharCode(((c & 3) << 6) | d);
+    }
+  }
+  return out;
+}
+function __utf8Bytes(str) {
+  var encoded = unescape(encodeURIComponent(String(str)));
+  var bytes = [];
+  for (var i = 0; i < encoded.length; i++) bytes.push(encoded.charCodeAt(i) & 0xFF);
+  return bytes;
+}
+function __utf8String(bytes) {
+  var encoded = "";
+  for (var i = 0; i < bytes.length; i++) encoded += String.fromCharCode(bytes[i] & 0xFF);
+  try { return decodeURIComponent(escape(encoded)); } catch (e) { return encoded; }
+}
+function TextEncoder() {}
+TextEncoder.prototype.encode = function (str) {
+  var bytes = __utf8Bytes(str || "");
+  var out = new Uint8Array(bytes.length);
+  for (var i = 0; i < bytes.length; i++) out[i] = bytes[i];
+  return out;
+};
+function TextDecoder() {}
+TextDecoder.prototype.decode = function (input) {
+  var bytes = [];
+  if (input) for (var i = 0; i < input.length; i++) bytes.push(input[i]);
+  return __utf8String(bytes);
+};
+
+// URL / URLSearchParams subset.
+function URLSearchParams(init) {
+  this._pairs = [];
+  if (typeof init === "string") {
+    var q = init.replace(/^\?/, "");
+    if (q) q.split("&").forEach(function (part) {
+      var eq = part.indexOf("=");
+      var k = eq >= 0 ? part.substring(0, eq) : part;
+      var v = eq >= 0 ? part.substring(eq + 1) : "";
+      this._pairs.push([decodeURIComponent(k.replace(/\+/g, " ")),
+                        decodeURIComponent(v.replace(/\+/g, " "))]);
+    }, this);
+  } else if (init && typeof init === "object") {
+    for (var key in init) this._pairs.push([key, String(init[key])]);
+  }
+}
+URLSearchParams.prototype.get = function (name) {
+  for (var i = 0; i < this._pairs.length; i++) {
+    if (this._pairs[i][0] === name) return this._pairs[i][1];
+  }
+  return null;
+};
+URLSearchParams.prototype.has = function (name) { return this.get(name) !== null; };
+URLSearchParams.prototype.set = function (name, value) {
+  this.delete(name); this._pairs.push([name, String(value)]);
+};
+URLSearchParams.prototype.append = function (name, value) {
+  this._pairs.push([name, String(value)]);
+};
+URLSearchParams.prototype.delete = function (name) {
+  this._pairs = this._pairs.filter(function (p) { return p[0] !== name; });
+};
+URLSearchParams.prototype.toString = function () {
+  return this._pairs.map(function (p) {
+    return encodeURIComponent(p[0]) + "=" + encodeURIComponent(p[1]);
+  }).join("&");
+};
+URLSearchParams.prototype.forEach = function (cb) {
+  this._pairs.forEach(function (p) { cb(p[1], p[0]); });
+};
+function URL(url, base) {
+  var href = String(url);
+  if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(href)) {
+    var b = new URL(base);
+    if (href.indexOf("//") === 0) href = b.protocol + href;
+    else if (href.charAt(0) === "/") href = b.origin + href;
+    else href = b.origin + b.pathname.replace(/[^/]*$/, "") + href;
+  }
+  var m = href.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+  if (!m) throw new Error("Invalid URL: " + href);
+  this.protocol = m[1].toLowerCase();
+  this.host = m[2];
+  var colon = this.host.lastIndexOf(":");
+  this.hostname = colon >= 0 ? this.host.substring(0, colon) : this.host;
+  this.port = colon >= 0 ? this.host.substring(colon + 1) : "";
+  this.pathname = m[3] || "/";
+  this.search = m[4] || "";
+  this.hash = m[5] || "";
+  this.origin = this.protocol + "//" + this.host;
+  this.href = href;
+  this.searchParams = new URLSearchParams(this.search);
+}
+URL.prototype.toString = function () {
+  var q = this.searchParams.toString();
+  return this.origin + this.pathname + (q ? "?" + q : "") + this.hash;
+};
+
+// CryptoJS subset: encoders, digests, HMAC, AES
+// CBC/ECB with Pkcs7/Zero/No padding, OpenSSL
+// passphrase format. Other modes/paddings fail
+// plainly instead of guessing.
+function __WordArray(bytes) {
+  this._bytes = bytes || [];
+  this.sigBytes = this._bytes.length;
+  this.words = [];
+  for (var i = 0; i < this._bytes.length; i += 4) {
+    var w = 0;
+    for (var j = 0; j < 4; j++) {
+      w = (w << 8) | (this._bytes[i + j] || 0);
+    }
+    this.words.push(w | 0);
+  }
+}
+__WordArray.prototype.toString = function (encoder) {
+  if (encoder && encoder.stringify) return encoder.stringify(this);
+  return __encHex.stringify(this);
+};
+__WordArray.prototype.concat = function (other) {
+  return new __WordArray(this._bytes.concat(__toBytes(other)));
+};
+function __toBytes(value) {
+  if (value === null || value === undefined) return [];
+  if (value instanceof __WordArray) return value._bytes.slice();
+  if (typeof value === "string") return __utf8Bytes(value);
+  if (value && value._bytes) return value._bytes.slice();
+  return __utf8Bytes(String(value));
+}
+function __bytesToB64(bytes) {
+  var bin = "";
+  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] & 0xFF);
+  return btoa(bin);
+}
+function __b64ToBytes(b64) {
+  var bin = atob(String(b64).replace(/\s/g, ""));
+  var bytes = [];
+  for (var i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i) & 0xFF);
+  return bytes;
+}
+var __encHex = {
+  stringify: function (wa) {
+    return __toBytes(wa).map(function (b) {
+      return ("0" + (b & 0xFF).toString(16)).slice(-2);
+    }).join("");
+  },
+  parse: function (hex) {
+    var bytes = [], str = String(hex);
+    for (var i = 0; i + 1 < str.length; i += 2) {
+      bytes.push(parseInt(str.substring(i, i + 2), 16));
+    }
+    return new __WordArray(bytes);
+  }
+};
+var __encBase64 = {
+  stringify: function (wa) { return __bytesToB64(__toBytes(wa)); },
+  parse: function (b64) { return new __WordArray(__b64ToBytes(b64)); }
+};
+var __encUtf8 = {
+  stringify: function (wa) { return __utf8String(__toBytes(wa)); },
+  parse: function (str) { return new __WordArray(__utf8Bytes(str)); }
+};
+var __encLatin1 = {
+  stringify: function (wa) {
+    return __toBytes(wa).map(function (b) {
+      return String.fromCharCode(b & 0xFF);
+    }).join("");
+  },
+  parse: function (str) {
+    var bytes = [];
+    for (var i = 0; i < String(str).length; i++) {
+      bytes.push(String(str).charCodeAt(i) & 0xFF);
+    }
+    return new __WordArray(bytes);
+  }
+};
+function __cryptoCall(req) {
+  var res = JSON.parse(__xanymeHost.crypto(JSON.stringify(req)));
+  if (res.error) throw new Error(res.error);
+  return res;
+}
+function __digest(algo) {
+  return function (message) {
+    var res = __cryptoCall({ op: "digest", algo: algo,
+      data: __bytesToB64(__toBytes(message)) });
+    return new __WordArray(__b64ToBytes(res.b64));
+  };
+}
+function __hmac(algo) {
+  return function (message, key) {
+    var res = __cryptoCall({ op: "hmac", algo: algo,
+      key: __bytesToB64(__toBytes(key)),
+      data: __bytesToB64(__toBytes(message)) });
+    return new __WordArray(__b64ToBytes(res.b64));
+  };
+}
+var CryptoJS = {
+  enc: { Hex: __encHex, Base64: __encBase64, Utf8: __encUtf8,
+         Latin1: __encLatin1 },
+  lib: { WordArray: { create: function (words) {
+    if (words instanceof __WordArray) return words;
+    if (typeof words === "string") return __encUtf8.parse(words);
+    return new __WordArray([]);
+  } } },
+  mode: { CBC: "CBC", ECB: "ECB", CFB: "CFB", OFB: "OFB", CTR: "CTR" },
+  pad: { Pkcs7: "Pkcs7", NoPadding: "NoPadding",
+         ZeroPadding: "ZeroPadding" },
+  MD5: __digest("MD5"),
+  SHA1: __digest("SHA-1"),
+  SHA256: __digest("SHA-256"),
+  SHA512: __digest("SHA-512"),
+  SHA384: __digest("SHA-384"),
+  HmacMD5: __hmac("HmacMD5"),
+  HmacSHA1: __hmac("HmacSHA1"),
+  HmacSHA256: __hmac("HmacSHA256"),
+  HmacSHA512: __hmac("HmacSHA512"),
+  AES: {
+    encrypt: function (message, key, cfg) {
+      cfg = cfg || {};
+      var data = __toBytes(message);
+      var keyBytes, ivBytes = cfg.iv ? __toBytes(cfg.iv) : [], salt = null;
+      if (typeof key === "string") {
+        salt = [];
+        for (var i = 0; i < 8; i++) salt.push((Math.random() * 256) | 0);
+        var derived = __cryptoCall({ op: "evp",
+          password: __bytesToB64(__utf8Bytes(key)),
+          salt: __bytesToB64(salt), keyLen: 32, ivLen: 16 });
+        keyBytes = __b64ToBytes(derived.key);
+        ivBytes = __b64ToBytes(derived.iv);
+      } else {
+        keyBytes = __toBytes(key);
+      }
+      var res = __cryptoCall({ op: "aes", encrypt: true,
+        mode: cfg.mode || "CBC", pad: cfg.padding || "Pkcs7",
+        key: __bytesToB64(keyBytes), iv: __bytesToB64(ivBytes),
+        data: __bytesToB64(data) });
+      var cipherBytes = __b64ToBytes(res.b64);
+      return {
+        ciphertext: new __WordArray(cipherBytes),
+        key: new __WordArray(keyBytes),
+        iv: new __WordArray(ivBytes),
+        salt: salt ? new __WordArray(salt) : undefined,
+        toString: function () {
+          if (salt) {
+            return __bytesToB64(__utf8Bytes("Salted__").concat(salt).concat(cipherBytes));
+          }
+          return __bytesToB64(cipherBytes);
+        }
+      };
+    },
+    decrypt: function (cipher, key, cfg) {
+      cfg = cfg || {};
+      var cipherBytes, salt = null;
+      if (typeof cipher === "string") {
+        cipherBytes = __b64ToBytes(cipher);
+      } else if (cipher && cipher.ciphertext) {
+        cipherBytes = __toBytes(cipher.ciphertext);
+        if (cipher.salt) salt = __toBytes(cipher.salt);
+      } else {
+        cipherBytes = __toBytes(cipher);
+      }
+      if (cipherBytes.length > 16 &&
+          __utf8String(cipherBytes.slice(0, 8)) === "Salted__") {
+        salt = cipherBytes.slice(8, 16);
+        cipherBytes = cipherBytes.slice(16);
+      }
+      var keyBytes, ivBytes = cfg.iv ? __toBytes(cfg.iv) : [];
+      if (typeof key === "string") {
+        if (!salt) throw new Error("CryptoJS passphrase decrypt needs the OpenSSL salted format");
+        var derived = __cryptoCall({ op: "evp",
+          password: __bytesToB64(__utf8Bytes(key)),
+          salt: __bytesToB64(salt), keyLen: 32, ivLen: 16 });
+        keyBytes = __b64ToBytes(derived.key);
+        ivBytes = __b64ToBytes(derived.iv);
+      } else {
+        keyBytes = __toBytes(key);
+      }
+      var res = __cryptoCall({ op: "aes", encrypt: false,
+        mode: cfg.mode || "CBC", pad: cfg.padding || "Pkcs7",
+        key: __bytesToB64(keyBytes), iv: __bytesToB64(ivBytes),
+        data: __bytesToB64(cipherBytes) });
+      return new __WordArray(__b64ToBytes(res.b64));
+    }
+  }
+};
+// Explicit globals: later evaluate() calls must
+// find these whatever the engine's script
+// scoping does with top-level declarations.
+globalThis.fetch = fetch;
+globalThis.LoadDoc = LoadDoc;
+globalThis.CryptoJS = CryptoJS;
+globalThis.console = console;
+globalThis.Promise = __SyncPromise;
+globalThis.setTimeout = setTimeout;
+globalThis.setInterval = setInterval;
+globalThis.clearTimeout = clearTimeout;
+globalThis.clearInterval = clearInterval;
+globalThis.§getUserPreference = §getUserPreference;
+globalThis.§store = §store;
+globalThis.§sleep = §sleep;
+globalThis.§habari = §habari;
+globalThis.ChromeDP = ChromeDP;
+globalThis.__xanymeCall = __xanymeCall;
+
+"""

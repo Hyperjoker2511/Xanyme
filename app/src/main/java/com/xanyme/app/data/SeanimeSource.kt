@@ -1,0 +1,861 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
+import androidx.preference.PreferenceScreen
+import androidx.preference.SwitchPreferenceCompat
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.network.NetworkHelper
+import okhttp3.Headers
+import okhttp3.Request
+import okhttp3.Response
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Seanime source + install store (Patch 3).
+ *
+ * A Seanime provider becomes a normal catalogue
+ * source: search (AniList-media matching on the
+ * Details road, plain query elsewhere), episodes,
+ * servers grouped Sub/Dub in plain words, HLS/MP4
+ * + subtitle languages into the existing Quality /
+ * player / external roads. Popular/Latest are not
+ * provided by this extension kind — the source page
+ * is search-only with a plain note, and Details art
+ * is AniList's. Install = manifest + payload into
+ * app-private storage with a SHA-256 pin; no APK,
+ * works on the Jio box like source files do.
+ */
+
+/** AniList media for the Details matching road:
+ *  TitleMatcher deposits it before searching a
+ *  Seanime source, so the provider's search receives
+ *  the real media object (titles, synonyms, year),
+ *  not just a query string. Short-lived, per source. */
+object SeanimeMediaHint {
+    private data class Hint(val media: Media, val at: Long)
+    private val hints = ConcurrentHashMap<Long, Hint>()
+
+    fun put(sourceId: Long, media: Media) {
+        hints[sourceId] = Hint(media, System.currentTimeMillis())
+    }
+
+    fun consume(sourceId: Long): Media? {
+        val hint = hints.remove(sourceId) ?: return null
+        return if (System.currentTimeMillis() - hint.at <
+            120_000L
+        ) {
+            hint.media
+        } else {
+            null
+        }
+    }
+}
+
+private const val SEANIME_REF_PREFIX = "seanime-ref:"
+
+private fun encodeRef(obj: JsonObject): String =
+    SEANIME_REF_PREFIX + Gson().toJson(obj)
+
+private fun decodeRef(url: String): JsonObject? {
+    if (!url.startsWith(SEANIME_REF_PREFIX)) return null
+    return runCatching {
+        JsonParser.parseString(
+            url.removePrefix(SEANIME_REF_PREFIX)
+        ).asJsonObject
+    }.getOrNull()
+}
+
+private fun JsonObject.s(key: String): String =
+    runCatching {
+        get(key)?.takeIf { it.isJsonPrimitive }
+            ?.asString.orEmpty()
+    }.getOrDefault("")
+
+class SeanimeSource(
+    private val context: Context,
+    val manifest: SeanimeManifest,
+    private val payload: String
+) : AnimeHttpSource(), ConfigurableAnimeSource {
+
+    override val name: String = manifest.name
+    override val lang: String =
+        manifest.lang.lowercase().ifBlank { "multi" }
+    override val id: Long = seanimeSourceId(manifest.id)
+    override val supportsLatest: Boolean = false
+
+    /** Site home for the Unlock door, when the author
+     *  declared one; learned from search results
+     *  otherwise (first result URL's origin). */
+    @Volatile
+    private var learnedBaseUrl: String =
+        manifest.website.takeIf {
+            it.startsWith("https://", true) ||
+                it.startsWith("http://", true)
+        }.orEmpty()
+
+    override val baseUrl: String
+        get() = learnedBaseUrl
+
+    private var session: SeanimeSession? = null
+    private var settingsCache: Pair<List<String>, Boolean>? =
+        null
+
+    @Synchronized
+    private fun session(): SeanimeSession {
+        session?.let { return it }
+        val stripped = SeanimeTsStrip.strip(payload)
+        val created = SeanimeSession(
+            context, manifest, id, stripped
+        )
+        session = created
+        return created
+    }
+
+    @Synchronized
+    fun closeSession() {
+        runCatching { session?.close() }
+        session = null
+        settingsCache = null
+    }
+
+    private fun settings(): Pair<List<String>, Boolean> {
+        settingsCache?.let { return it }
+        val result = try {
+            val value = session().call("getSettings", null)
+            val obj = value?.takeIf { it.isJsonObject }
+                ?.asJsonObject
+            val servers = obj?.getAsJsonArray("episodeServers")
+                ?.mapNotNull {
+                    it.takeIf { e -> e.isJsonPrimitive }
+                        ?.asString?.trim()
+                        ?.takeIf { s -> s.isNotBlank() }
+                }?.distinct().orEmpty()
+            val dub = obj?.get("supportsDub")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asBoolean ?: false
+            servers to dub
+        } catch (t: Throwable) {
+            if (t is SourceCloudflareChallengeException) {
+                throw t
+            }
+            emptyList<String>() to false
+        }
+        settingsCache = result
+        return result
+    }
+
+    // ---- Catalogue: search only ----
+
+    override suspend fun getPopularAnime(
+        page: Int
+    ): AnimesPage = AnimesPage(emptyList(), false)
+
+    override suspend fun getLatestUpdates(
+        page: Int
+    ): AnimesPage = AnimesPage(emptyList(), false)
+
+    override suspend fun getSearchAnime(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList
+    ): AnimesPage {
+        if (page > 1 || query.isBlank()) {
+            return AnimesPage(emptyList(), false)
+        }
+        val media = SeanimeMediaHint.consume(id)
+        val results = mutableListOf<SAnime>()
+        val seen = mutableSetOf<String>()
+        fun collect(dub: Boolean) {
+            val opts = JsonObject()
+            opts.add("media", mediaJson(media, query))
+            opts.addProperty("query", query)
+            opts.addProperty("dub", dub)
+            opts.addProperty(
+                "year", media?.seasonYear ?: 0
+            )
+            val value = session().call(
+                "search", Gson().toJson(opts)
+            )
+            val array = value?.takeIf { it.isJsonArray }
+                ?.asJsonArray ?: return
+            for (el in array) {
+                val obj = el.takeIf { it.isJsonObject }
+                    ?.asJsonObject ?: continue
+                val resultId = obj.s("id")
+                val title = obj.s("title").trim()
+                if (resultId.isBlank() || title.isBlank()) {
+                    continue
+                }
+                val subOrDub = obj.s("subOrDub")
+                    .ifBlank { if (dub) "dub" else "sub" }
+                if (!seen.add(
+                        resultId + "|" +
+                            subOrDub.lowercase()
+                    )
+                ) {
+                    continue
+                }
+                val ref = JsonObject()
+                ref.addProperty("id", resultId)
+                ref.addProperty("title", title)
+                ref.addProperty("url", obj.s("url"))
+                ref.addProperty("subOrDub", subOrDub)
+                learnBaseUrl(obj.s("url"))
+                results += SAnime.create().apply {
+                    url = encodeRef(ref)
+                    this.title = title
+                    description =
+                        seanimeSubOrDubWords(subOrDub)
+                            .takeIf { it.isNotBlank() }
+                            ?.let { "$it · $name" }
+                    initialized = true
+                }
+            }
+        }
+        collect(dub = false)
+        // Dub is its own search in this contract; a
+        // provider that supports it gets asked for
+        // both sides so Quality can group Sub/Dub.
+        if (settings().second) {
+            runCatching { collect(dub = true) }
+                .onFailure {
+                    if (results.isEmpty()) throw it
+                }
+        }
+        return AnimesPage(results, false)
+    }
+
+    private fun mediaJson(
+        media: Media?,
+        query: String
+    ): JsonObject {
+        val obj = JsonObject()
+        obj.addProperty("id", media?.id ?: 0)
+        obj.addProperty("idMal", media?.idMal ?: 0)
+        obj.addProperty(
+            "englishTitle",
+            media?.title?.english ?: query
+        )
+        obj.addProperty(
+            "romajiTitle",
+            media?.title?.romaji ?: query
+        )
+        val synonyms = JsonArray()
+        val names = listOfNotNull(
+            media?.title?.english,
+            media?.title?.romaji,
+            media?.title?.native
+        ) + media?.synonyms.orEmpty() + query
+        names.map { it.trim() }.filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .forEach { synonyms.add(it) }
+        obj.add("synonyms", synonyms)
+        obj.addProperty(
+            "episodeCount", media?.episodes ?: 0
+        )
+        obj.addProperty("year", media?.seasonYear ?: 0)
+        obj.addProperty("isAdult", media?.isAdult ?: false)
+        obj.addProperty(
+            "format", media?.format.orEmpty()
+        )
+        obj.addProperty(
+            "status", media?.status.orEmpty()
+        )
+        return obj
+    }
+
+    private fun learnBaseUrl(url: String) {
+        if (learnedBaseUrl.isNotBlank()) return
+        val match = Regex(
+            """^(https?://[^/]+)""", RegexOption.IGNORE_CASE
+        ).find(url.trim()) ?: return
+        val origin = match.groupValues[1]
+        val host = origin.substringAfter("://")
+            .substringBefore(":")
+        if (!seanimeHostIsPrivate(host)) {
+            learnedBaseUrl = origin
+        }
+    }
+
+    // ---- Details / episodes ----
+
+    override suspend fun getAnimeDetails(
+        anime: SAnime
+    ): SAnime {
+        // No poster/description in this contract:
+        // AniList art and details carry the page.
+        anime.initialized = true
+        return anime
+    }
+
+    override suspend fun getEpisodeList(
+        anime: SAnime
+    ): List<SEpisode> {
+        val ref = decodeRef(anime.url)
+            ?: throw SeanimeProviderException(
+                "$name could not open this show " +
+                    "(its saved link is not a $name link)"
+            )
+        val value = session().call(
+            "findEpisodes",
+            Gson().toJson(ref.s("id"))
+        )
+        val array = value?.takeIf { it.isJsonArray }
+            ?.asJsonArray ?: return emptyList()
+        val subOrDub = ref.s("subOrDub")
+        return array.mapNotNull { el ->
+            val obj = el.takeIf { it.isJsonObject }
+                ?.asJsonObject ?: return@mapNotNull null
+            val epId = obj.s("id")
+            if (epId.isBlank()) return@mapNotNull null
+            val number = runCatching {
+                obj.get("number")?.asFloat
+            }.getOrNull() ?: 0f
+            val epRef = JsonObject()
+            epRef.addProperty("id", epId)
+            epRef.addProperty("number", number)
+            epRef.addProperty("url", obj.s("url"))
+            epRef.addProperty("title", obj.s("title"))
+            epRef.addProperty("subOrDub", subOrDub)
+            SEpisode.create().apply {
+                url = encodeRef(epRef)
+                name = obj.s("title").trim().ifBlank {
+                    "Episode " +
+                        number.toInt().takeIf { it > 0 }
+                            ?.toString().orEmpty()
+                }.trim()
+                episode_number = number
+                scanlator =
+                    seanimeSubOrDubWords(subOrDub)
+                        .takeIf { it.isNotBlank() }
+            }
+        }.sortedBy { it.episode_number }
+    }
+
+    override suspend fun getSeasonList(
+        anime: SAnime
+    ): List<SAnime> = emptyList()
+
+    // ---- Servers / videos ----
+
+    override suspend fun getHosterList(
+        episode: SEpisode
+    ): List<Hoster> {
+        val ref = decodeRef(episode.url)
+            ?: throw SeanimeProviderException(
+                "$name could not open this episode"
+            )
+        val servers = settings().first
+            .ifEmpty { listOf("Default") }
+        return servers.map { server ->
+            Hoster(
+                hosterUrl = episode.url,
+                hosterName = seanimeServerName(
+                    ref.s("subOrDub"), server
+                ),
+                internalData = server
+            )
+        }
+    }
+
+    override suspend fun getVideoList(
+        hoster: Hoster
+    ): List<Video> {
+        hoster.videoList?.let { return it }
+        val ref = decodeRef(hoster.hosterUrl)
+            ?: throw SeanimeProviderException(
+                "$name could not open this episode"
+            )
+        val episodeObj = JsonObject()
+        episodeObj.addProperty("id", ref.s("id"))
+        episodeObj.addProperty(
+            "number",
+            runCatching { ref.get("number")?.asFloat }
+                .getOrNull() ?: 0f
+        )
+        episodeObj.addProperty("url", ref.s("url"))
+        if (ref.s("title").isNotBlank()) {
+            episodeObj.addProperty("title", ref.s("title"))
+        }
+        val server = hoster.internalData
+            .ifBlank { "Default" }
+        val value = session().call(
+            "findEpisodeServer",
+            Gson().toJson(episodeObj),
+            Gson().toJson(server)
+        )
+        val obj = value?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: throw SeanimeProviderException(
+                "Server $server returned no playable video"
+            )
+        val headers = Headers.Builder().apply {
+            val headerObj = runCatching {
+                obj.getAsJsonObject("headers")
+            }.getOrNull()
+            if (headerObj != null) {
+                for ((key, v) in headerObj.entrySet()) {
+                    val valueText = v.takeIf {
+                        it.isJsonPrimitive
+                    }?.asString ?: continue
+                    if (key.equals("host", true) ||
+                        key.equals("cookie", true)
+                    ) {
+                        continue
+                    }
+                    runCatching { add(key, valueText) }
+                }
+            }
+        }.build()
+        val subOrDub = ref.s("subOrDub")
+        val sources = obj.getAsJsonArray("videoSources")
+            ?: JsonArray()
+        val videos = sources.mapNotNull { el ->
+            val src = el.takeIf { it.isJsonObject }
+                ?.asJsonObject ?: return@mapNotNull null
+            val url = src.s("url").trim()
+            if (!url.startsWith("https://", true) &&
+                !url.startsWith("http://", true)
+            ) {
+                return@mapNotNull null
+            }
+            val quality = src.s("quality")
+            val label = src.s("label")
+            val subs = mutableListOf<Track>()
+            val subArray = src.getAsJsonArray("subtitles")
+            if (subArray != null) {
+                val parsed = subArray.mapNotNull { subEl ->
+                    val sub = subEl.takeIf { it.isJsonObject }
+                        ?.asJsonObject
+                        ?: return@mapNotNull null
+                    val subUrl = sub.s("url").trim()
+                    if (!subUrl.startsWith("https://", true) &&
+                        !subUrl.startsWith("http://", true)
+                    ) {
+                        return@mapNotNull null
+                    }
+                    val language = sub.s("language")
+                        .trim().ifBlank { "Subtitles" }
+                    val isDefault = runCatching {
+                        sub.get("isDefault")?.asBoolean
+                    }.getOrNull() ?: false
+                    Track(subUrl, language) to isDefault
+                }
+                subs += parsed.sortedByDescending { it.second }
+                    .map { it.first }
+            }
+            Video(
+                videoUrl = url,
+                videoTitle = seanimeVideoTitle(
+                    subOrDub, quality, label
+                ),
+                resolution = seanimeResolutionOf(
+                    quality + " " + label
+                ),
+                headers = headers,
+                subtitleTracks = subs
+            )
+        }
+        if (videos.isEmpty()) {
+            throw SeanimeProviderException(
+                "Server $server returned no playable video"
+            )
+        }
+        return videos
+    }
+
+    // ---- userConfig -> Source settings ----
+
+    override fun setupPreferenceScreen(
+        screen: PreferenceScreen
+    ) {
+        val ctx = screen.context
+        for (field in manifest.userConfig) {
+            val pref = when (field.type) {
+                "switch" -> SwitchPreferenceCompat(ctx)
+                    .apply {
+                        setDefaultValue(
+                            field.defaultValue.equals(
+                                "true", true
+                            )
+                        )
+                    }
+                "select" -> ListPreference(ctx).apply {
+                    entries = field.options
+                        .map { it.second }.toTypedArray()
+                    entryValues = field.options
+                        .map { it.first }.toTypedArray()
+                    setDefaultValue(field.defaultValue)
+                    summary = "%s"
+                }
+                else -> EditTextPreference(ctx).apply {
+                    setDefaultValue(field.defaultValue)
+                    summary = "%s"
+                }
+            }
+            pref.key = field.name
+            pref.title = field.label
+            screen.addPreference(pref)
+        }
+    }
+
+    // ---- AnimeHttpSource abstract stubs ----
+    // Every road above is overridden; these exist
+    // only because the base class declares them.
+
+    private fun unsupported(): Nothing =
+        throw UnsupportedOperationException(
+            "$name is a Seanime provider (search only)"
+        )
+
+    override fun popularAnimeRequest(page: Int): Request =
+        unsupported()
+    override fun popularAnimeParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun searchAnimeRequest(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList
+    ): Request = unsupported()
+    override fun searchAnimeParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun latestUpdatesRequest(page: Int): Request =
+        unsupported()
+    override fun latestUpdatesParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun animeDetailsParse(
+        response: Response
+    ): SAnime = unsupported()
+    override fun episodeListParse(
+        response: Response
+    ): List<SEpisode> = unsupported()
+    override fun seasonListParse(
+        response: Response
+    ): List<SAnime> = unsupported()
+    override fun hosterListParse(
+        response: Response
+    ): List<Hoster> = unsupported()
+}
+
+/** Install / load / update / uninstall store. */
+object SeanimeStore {
+
+    data class Installed(
+        val source: SeanimeSource,
+        val manifest: SeanimeManifest,
+        val hashChanged: Boolean
+    )
+
+    private fun root(context: Context): File =
+        File(context.filesDir, "seanime")
+
+    private fun dirFor(
+        context: Context,
+        providerId: String
+    ): File = File(
+        root(context),
+        seanimeProviderIdOfPkg(seanimePkg(providerId))
+    )
+
+    fun isInstalled(
+        context: Context,
+        providerId: String
+    ): Boolean =
+        File(dirFor(context, providerId), "payload.txt")
+            .exists()
+
+    /** Fetch a URL as text with caps. HTTPS only. */
+    private fun fetchText(
+        url: String,
+        maxBytes: Int,
+        what: String
+    ): String {
+        require(url.startsWith("https://", true)) {
+            "$what address is not https"
+        }
+        val client = NetworkHelper.get().sourceClient
+            .newBuilder()
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw SeanimeProviderException(
+                    "$what could not be downloaded " +
+                        "(HTTP ${response.code})"
+                )
+            }
+            val bytes = response.body?.bytes()
+                ?: throw SeanimeProviderException(
+                    "$what came back empty"
+                )
+            if (bytes.size > maxBytes) {
+                throw SeanimeProviderException(
+                    "$what is too large to be a " +
+                        "Seanime provider"
+                )
+            }
+            return String(bytes, Charsets.UTF_8)
+        }
+    }
+
+    /** Live marketplace catalogue rows. Fetched from
+     *  Bas1874's raw URL every time; never bundled,
+     *  never written to disk as a copy. Null when
+     *  the marketplace did not answer. */
+    fun fetchCatalogue(): List<SourceInfo>? {
+        val body = runCatching {
+            fetchText(
+                REPO_SEANIME,
+                4 * 1024 * 1024,
+                "Seanime marketplace"
+            )
+        }.getOrNull() ?: return null
+        return parseSeanimeMarketplace(body)
+            ?.map { it.toSourceInfo() }
+    }
+
+    /**
+     * Install (or update) one provider from its
+     * manifest URL: manifest + payload into private
+     * storage, hash-pinned, compile-checked before
+     * anything is written. ChromeDP and un-strippable
+     * TypeScript are refused in plain words.
+     */
+    fun install(
+        context: Context,
+        manifestUri: String
+    ): Installed {
+        val manifestBody = fetchText(
+            manifestUri, 256 * 1024, "Provider manifest"
+        )
+        val manifest = parseSeanimeManifest(
+            manifestBody, manifestUri
+        ) ?: throw SeanimeProviderException(
+            "That manifest is not a Seanime streaming " +
+                "provider the app can install"
+        )
+        if (seanimeIsNsfw(
+                manifest.id, manifest.name, ""
+            )
+        ) {
+            throw SeanimeProviderException(
+                "That provider is not listed in Xanyme"
+            )
+        }
+        val payload = if (manifest.payload.isNotBlank()) {
+            manifest.payload
+        } else {
+            fetchText(
+                manifest.payloadUri,
+                SEANIME_MAX_PAYLOAD_BYTES,
+                manifest.name
+            )
+        }
+        if (payload.toByteArray(Charsets.UTF_8).size >
+            SEANIME_MAX_PAYLOAD_BYTES
+        ) {
+            throw SeanimeProviderException(
+                manifest.name + " is too large to be a " +
+                    "Seanime provider"
+            )
+        }
+        if (seanimeUsesChromeDp(payload)) {
+            throw SeanimeProviderException(
+                manifest.name + " needs ChromeDP (a " +
+                    "desktop browser) — not supported " +
+                    "on Android"
+            )
+        }
+        val stripped = SeanimeTsStrip.strip(payload)
+        val compileError = SeanimeSession.compileCheck(
+            stripped, manifest.name
+        )
+        if (compileError != null) {
+            throw SeanimeProviderException(
+                if (manifest.isTypeScript) {
+                    manifest.name + " is a TypeScript " +
+                        "provider the app cannot run " +
+                        "yet: " + compileError
+                } else {
+                    compileError
+                }
+            )
+        }
+        val dir = dirFor(context, manifest.id)
+        val previousHash = readMeta(context, manifest.id)
+            ?.s("sha256").orEmpty()
+        val hash = seanimeSha256(payload)
+        dir.mkdirs()
+        writeAtomic(File(dir, "manifest.json"), manifestBody)
+        writeAtomic(File(dir, "payload.txt"), payload)
+        val meta = JsonObject()
+        meta.addProperty("sha256", hash)
+        meta.addProperty("version", manifest.version)
+        meta.addProperty(
+            "manifestUri", manifest.manifestUri
+        )
+        meta.addProperty(
+            "installedAt", System.currentTimeMillis()
+        )
+        writeAtomic(
+            File(dir, "meta.json"), Gson().toJson(meta)
+        )
+        return Installed(
+            source = SeanimeSource(
+                context.applicationContext,
+                manifest, payload
+            ),
+            manifest = manifest,
+            hashChanged = previousHash.isNotBlank() &&
+                previousHash != hash
+        )
+    }
+
+    /** Update check against the author's manifest:
+     *  the newer version string, or null when the
+     *  installed copy is current / cannot be checked. */
+    fun checkUpdate(
+        context: Context,
+        providerId: String
+    ): String? {
+        val meta = readMeta(context, providerId)
+            ?: return null
+        val manifestUri = meta.s("manifestUri")
+        if (!manifestUri.startsWith("https://", true)) {
+            return null
+        }
+        val body = runCatching {
+            fetchText(
+                manifestUri, 256 * 1024, "Provider manifest"
+            )
+        }.getOrNull() ?: return null
+        val fresh = parseSeanimeManifest(body, manifestUri)
+            ?: return null
+        val installedVersion = meta.s("version")
+        return fresh.version.takeIf {
+            SourceUpdates.compareVersionNames(
+                it, installedVersion
+            ) > 0
+        }
+    }
+
+    private fun readMeta(
+        context: Context,
+        providerId: String
+    ): JsonObject? {
+        val file = File(
+            dirFor(context, providerId), "meta.json"
+        )
+        if (!file.exists()) return null
+        return runCatching {
+            JsonParser.parseString(file.readText())
+                .asJsonObject
+        }.getOrNull()
+    }
+
+    private fun writeAtomic(file: File, text: String) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    /** Load one installed provider from private
+     *  storage, verifying its hash pin. */
+    fun load(
+        context: Context,
+        providerId: String
+    ): SeanimeSource {
+        val dir = dirFor(context, providerId)
+        val manifestFile = File(dir, "manifest.json")
+        val payloadFile = File(dir, "payload.txt")
+        if (!manifestFile.exists() || !payloadFile.exists()) {
+            throw SeanimeProviderException(
+                "This Seanime source's files are missing " +
+                    "— install it again from Manage sources"
+            )
+        }
+        val manifest = parseSeanimeManifest(
+            manifestFile.readText(Charsets.UTF_8), ""
+        ) ?: throw SeanimeProviderException(
+            "This Seanime source's manifest cannot be read"
+        )
+        val payload = payloadFile.readText(Charsets.UTF_8)
+        val pinned = readMeta(context, providerId)
+            ?.s("sha256").orEmpty()
+        if (pinned.isNotBlank() &&
+            pinned != seanimeSha256(payload)
+        ) {
+            throw SeanimeProviderException(
+                manifest.name + " changed on disk since " +
+                    "install — install it again so the " +
+                    "app runs the copy you chose"
+            )
+        }
+        return SeanimeSource(
+            context.applicationContext, manifest, payload
+        )
+    }
+
+    /** Load every installed Seanime row at startup.
+     *  Failures land in the registry's load errors
+     *  with plain reasons, like extension failures. */
+    fun loadAllInstalled(
+        context: Context,
+        rows: List<InstalledSource>
+    ): List<SeanimeSource> {
+        val out = mutableListOf<SeanimeSource>()
+        for (row in rows) {
+            if (!isSeanimePkg(row.pkg)) continue
+            val providerId = seanimeProviderIdOfPkg(row.pkg)
+            try {
+                out += load(context, providerId)
+            } catch (t: Throwable) {
+                LoadedExtensions.recordLoadError(
+                    row.pkg,
+                    t.message ?: "Could not load",
+                    t.stackTraceToString()
+                )
+            }
+        }
+        return out
+    }
+
+    fun uninstall(context: Context, pkg: String) {
+        if (!isSeanimePkg(pkg)) return
+        val providerId = seanimeProviderIdOfPkg(pkg)
+        LoadedExtensions.sourcesOfPkg(pkg)
+            .filterIsInstance<SeanimeSource>()
+            .forEach { it.closeSession() }
+        dirFor(context, providerId).deleteRecursively()
+        context.getSharedPreferences(
+            "seanime_store_$providerId", Context.MODE_PRIVATE
+        ).edit().clear().apply()
+        LoadedExtensions.clearLoadError(pkg)
+    }
+}

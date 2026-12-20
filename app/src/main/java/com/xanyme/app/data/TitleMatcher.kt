@@ -148,6 +148,12 @@ object TitleMatcher {
             for ((index, variant) in variants.withIndex()) {
                 if (index >= 3) break
                 if (weak != null && index >= 2) break
+                // Seanime providers match on the AniList
+                // media object itself (Patch 3): deposit
+                // it for the search road to consume.
+                if (source is SeanimeSource) {
+                    SeanimeMediaHint.put(source.id, media)
+                }
                 val results = ExtensionBridge.search(source, variant, manual)
                 if (results.isEmpty()) continue
                 val exact = results.firstOrNull { r ->

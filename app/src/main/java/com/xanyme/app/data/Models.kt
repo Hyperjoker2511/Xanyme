@@ -199,7 +199,11 @@ data class SourceInfo(
     val implemented: Boolean = false, // true only for sources provided by an installed extension
     val pkg: String = "",    // extension package, e.g. "eu.kanade.tachiyomi.animeextension.en.example"
     val apkUrl: String = "",  // direct download URL for the extension APK (from the repo index)
-    val versionCode: Int = 0 // the repo index's numeric `code` for the extension (== the extension APK's own versionCode)
+    val versionCode: Int = 0, // the repo index's numeric `code` for the extension (== the extension APK's own versionCode)
+    // Plain catalogue note (Patch 3 Seanime: payload
+    // kind + marketplace broken/deprecated tags).
+    // Shown on the install row, never hidden.
+    val note: String = ""
 )
 
 // A playable video link from a source

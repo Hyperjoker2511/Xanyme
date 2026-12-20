@@ -123,10 +123,12 @@ fun languageName(code: String): String = when (code.lowercase()) {
  *  source installs from (plan Step 2). */
 fun repoDisplayName(repoUrl: String): String = when {
     repoUrl == REPO_BUILTIN -> "Built-in"
-    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Our pack"
-    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "From file"
+    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Sources pack"
+    repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "Installed from storage"
     repoUrl.contains("yuzono", ignoreCase = true) -> "Yuzono"
     repoUrl.contains("salmanbappi", ignoreCase = true) -> "Salman"
+    repoUrl == com.xanyme.app.data.REPO_SEANIME -> "Seanime"
+    repoUrl.contains("aniyomiorg", ignoreCase = true) -> "Aniyomi"
     else -> {
         // Custom repo: host alone collides when two repos
         // share a host — name owner/repo path parts too.
@@ -195,42 +197,20 @@ internal fun isOurSource(
 /** Opaque card fill for Manage rows (ghosting fix): the old
  *  translucent SurfaceFill let text beneath print through
  *  while scrolling. One clean neutral fill for every row —
- *  our sources carry only the small "Ours" mark, no violet
+ *  pack sources show like any other source, no violet
  *  tinted row (owner: previous clean style, 1.22.27). The
  *  parameter stays so callers read the same either way. */
 internal fun manageCardColor(isOur: Boolean): Color =
     SurfaceVariantDark
 
-/** Small plain "Ours" mark — the only sign of a built-in
- *  source, same in Manage, Installed and search results.
- *  Neutral, never a solid violet badge (owner, 1.22.27). */
-@Composable
-internal fun OurSourceChip(modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                MaterialTheme.colorScheme.onBackground
-                    .copy(alpha = 0.12f)
-            )
-            .padding(horizontal = 7.dp, vertical = 2.dp)
-    ) {
-        Text(
-            "Ours",
-            color = MaterialTheme.colorScheme.onBackground,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
-/** Manage filter — ONE pill row (owner, 1.22.27):
- *  All / Ours / Installed / Yuzono / Salman (plus any added
- *  repo, full name), scrollable. Repo picks the repo named
- *  by selectedRepo; there is no second repo pill row. */
-internal enum class ManageFilter { All, Our, Installed, Repo }
+/** Manage filter — ONE pill row: All / Installed /
+ *  From storage / Yuzono / Salman / Seanime (plus any
+ *  added repo, full name), scrollable. No "Ours" tab
+ *  (owner, Patch 3): pack sources list normal like
+ *  every other source. Sources installed from a file
+ *  in storage get their own section. Repo picks the
+ *  repo named by selectedRepo. */
+internal enum class ManageFilter { All, Installed, Storage, Repo }
 
 /** One full-name repo/filter pill, 36dp, count badge — the
  *  old equal-weight Row crushed "Built-in/Yuzono/Salman"
@@ -855,7 +835,27 @@ private fun SourcesScreenBody(
             // catalogue when there is nothing cached to show.
             loading = true
             val outcome = withContext(Dispatchers.IO) { RepoIndex.fetchAll(com.xanyme.app.data.CustomRepos.list(context), context) }
-            val fetched = outcome.allRows
+            // Seanime (Patch 3): fetched LIVE from the
+            // marketplace raw URL, never bundled — and
+            // only while its repo is ON, or when this
+            // visit explicitly opened its list from
+            // Repositories. Off + not opened = no fetch.
+            val seanimeWanted =
+                com.xanyme.app.data.RepoSettings.isEnabled(
+                    context, RepoId.SEANIME
+                ) || initialRepo == RepoId.SEANIME
+            val seanimeRows = if (seanimeWanted) {
+                withContext(Dispatchers.IO) {
+                    com.xanyme.app.data.SeanimeStore
+                        .fetchCatalogue()
+                }
+            } else {
+                null
+            }
+            val seanimeAnswered =
+                !seanimeWanted || seanimeRows != null
+            val fetched = outcome.allRows +
+                seanimeRows.orEmpty()
             // Show the V1 shortlist first, then the rest from the repos.
             // A shortlist entry only survives if a repo really has it —
             // merged with that repo's own pkg/apkUrl/id/language/version
@@ -900,7 +900,8 @@ private fun SourcesScreenBody(
             // it never stamps the cache fresh, so the next
             // entry retries the missing repo.
             when {
-                outcome.complete && fetched.isNotEmpty() -> {
+                outcome.complete && seanimeAnswered &&
+                    fetched.isNotEmpty() -> {
                     available = shortlist + rest
                     SourcesCatalogueCache.available = available
                     SourcesCatalogueCache.fetchedAtMs =
@@ -926,7 +927,15 @@ private fun SourcesScreenBody(
                         .mergePartialCatalogue(
                             available,
                             shortlist + rest,
-                            outcome.answeredRepoUrls
+                            outcome.answeredRepoUrls +
+                                if (seanimeRows != null) {
+                                    listOf(
+                                        com.xanyme.app.data
+                                            .REPO_SEANIME
+                                    )
+                                } else {
+                                    emptyList()
+                                }
                         )
                     SourcesCatalogueCache.available = available
                 }
@@ -960,10 +969,14 @@ private fun SourcesScreenBody(
             }
             healStranded(available)
             lastChecked = when {
-                fetched.isEmpty() && outcome.complete ->
+                fetched.isEmpty() && outcome.complete &&
+                    seanimeAnswered ->
                     "Check failed — repos returned no sources"
                 fetched.isEmpty() ->
                     "Check failed — repos didn't answer"
+                !seanimeAnswered && outcome.complete ->
+                    "Couldn't load the Seanime marketplace" +
+                        " — tap Refresh to try again"
                 !outcome.complete ->
                     "Couldn't load " +
                         outcome.failedRepoUrls.joinToString(
@@ -997,6 +1010,56 @@ private fun SourcesScreenBody(
         val repo = repoByPkg[pkg] ?: return
         val rows = installed.filter { it.pkg == pkg }
         if (rows.isEmpty()) return
+        // Seanime update (Patch 3): re-install from
+        // the author's manifest (hash-pinned again),
+        // swap the registered source, move the rows.
+        if (com.xanyme.app.data.isSeanimePkg(pkg)) {
+            updatingPkgs = updatingPkgs + pkg
+            updateErrors = updateErrors - pkg
+            try {
+                val installedNow = withContext(
+                    Dispatchers.IO
+                ) {
+                    com.xanyme.app.data.SeanimeStore
+                        .install(context, repo.apkUrl)
+                }
+                LoadedExtensions.unregister(
+                    LoadedExtensions.sourcesOfPkg(pkg)
+                )
+                LoadedExtensions.register(
+                    listOf(installedNow.source), pkg
+                )
+                for (row in rows) {
+                    db.source().upsert(
+                        row.copy(
+                            version = repo.version,
+                            versionCode = repo.versionCode,
+                            repoUrl = repo.repoUrl,
+                            apkUrl = repo.apkUrl,
+                            origin = com.xanyme.app.data
+                                .SourceOrigin.REPO
+                        )
+                    )
+                }
+                LoadedExtensions.clearLoadError(pkg)
+                SourceHealth.launchSelfTests(
+                    listOf(installedNow.source),
+                    db, manual = false
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                com.xanyme.app.data.Diagnostics.record(
+                    db, pkg, pkg, "Source update", t
+                )
+                updateErrors =
+                    updateErrors + (pkg to t.userReason())
+            } finally {
+                updatingPkgs = updatingPkgs - pkg
+            }
+            return
+        }
         // Repo twin beside our built-in (reviewer P0,
         // 1.22.40): never update the twin back to life;
         // the built-in owns this source.
@@ -1116,7 +1179,18 @@ private fun SourcesScreenBody(
     // (repoByPkg / updatePkgs above, disk codes below) —
     // neither is skipped by a fresh entry.
     LaunchedEffect(Unit) {
-        if (SourcesCatalogueCache.isFresh(System.currentTimeMillis())) {
+        val seanimeWanted =
+            com.xanyme.app.data.RepoSettings.isEnabled(
+                context, RepoId.SEANIME
+            ) || initialRepo == RepoId.SEANIME
+        val cacheHasSeanime =
+            SourcesCatalogueCache.available.any {
+                it.repoUrl ==
+                    com.xanyme.app.data.REPO_SEANIME
+            }
+        if (SourcesCatalogueCache.isFresh(System.currentTimeMillis()) &&
+            (!seanimeWanted || cacheHasSeanime)
+        ) {
             healStranded(SourcesCatalogueCache.available)
         } else {
             refresh()
@@ -1126,7 +1200,11 @@ private fun SourcesScreenBody(
     // Installed versionCodes read from the APK files themselves, for
     // installs whose DB record predates versionCode recording.
     LaunchedEffect(installed) {
-        val pkgs = installed.map { it.pkg }.filter { it.isNotBlank() }.distinct()
+        val pkgs = installed.map { it.pkg }
+            .filter {
+                it.isNotBlank() &&
+                    !com.xanyme.app.data.isSeanimePkg(it)
+            }.distinct()
         if (pkgs.isNotEmpty()) {
             diskCodes = withContext(Dispatchers.IO) {
                 pkgs.associateWith { ExtensionLoader.installedApkVersionCode(context, it) }
@@ -1175,8 +1253,15 @@ private fun SourcesScreenBody(
     // it, and the language grouping that already existed is kept as
     // the sub-grouping inside the repo section.
     val byRepo = availableShown.groupBy { it.repoUrl }
-    val repoOrder = listOf(REPO_BUILTIN, REPO_YUZONO, REPO_SALMAN).filter { byRepo.containsKey(it) } +
-        byRepo.keys.filter { it != REPO_BUILTIN && it != REPO_YUZONO && it != REPO_SALMAN }
+    val repoOrder = listOf(
+        REPO_BUILTIN, REPO_YUZONO, REPO_SALMAN,
+        com.xanyme.app.data.REPO_SEANIME
+    ).filter { byRepo.containsKey(it) } +
+        byRepo.keys.filter {
+            it != REPO_BUILTIN && it != REPO_YUZONO &&
+                it != REPO_SALMAN &&
+                it != com.xanyme.app.data.REPO_SEANIME
+        }
     val repoSections: List<Pair<String, List<SourceInfo>>> = repoOrder.map { repo ->
         repo to byRepo.getValue(repo).sortedBy { if (isStartHere(it)) 0 else 1 }
     }
@@ -1268,9 +1353,6 @@ private fun SourcesScreenBody(
         .collectAsState(initial = null)
     val packInstalledCount = installed.count {
         it.origin == com.xanyme.app.data.SourceOrigin.PACK
-    }
-    val oursInstalledCount = installed.count {
-        isOurSource(it.repoUrl, it.pkg, it.origin)
     }
     var importPhase by remember { mutableStateOf<ImportPhase?>(null) }
     var importPreview by remember {
@@ -1721,18 +1803,16 @@ private fun SourcesScreenBody(
             }
         }
     val visibleRepoSources = dedupeSources(when {
-        manageFilter == ManageFilter.Installed -> emptyList()
+        manageFilter == ManageFilter.Installed ||
+            manageFilter == ManageFilter.Storage ->
+            emptyList()
         searching -> availableShown.filter {
             it.name.contains(query.trim(), ignoreCase = true) &&
                 when (manageFilter) {
-                    ManageFilter.Our -> isOurSourceRepo(it.repoUrl)
                     ManageFilter.Repo -> it.repoUrl == selectedRepoUrl
                     else -> true
                 }
         }
-        manageFilter == ManageFilter.Our ->
-            repoSections.firstOrNull { it.first == REPO_BUILTIN }
-                ?.second ?: emptyList()
         manageFilter == ManageFilter.Repo ->
             repoSections.firstOrNull { it.first == selectedRepoUrl }
                 ?.second ?: emptyList()
@@ -1742,10 +1822,12 @@ private fun SourcesScreenBody(
         RepoSettings.isRowVisible(context, it) &&
         (!searching ||
             it.name.contains(query.trim(), ignoreCase = true)) &&
-            // Installed stays on top in every view but Ours
-            // (the previous behaviour); only Ours narrows it.
-            (manageFilter != ManageFilter.Our ||
-                isOurSource(it.repoUrl, it.pkg, it.origin))
+            // Installed stays on top in every view;
+            // only From storage narrows it to sources
+            // installed from a file in storage.
+            (manageFilter != ManageFilter.Storage ||
+                it.origin ==
+                com.xanyme.app.data.SourceOrigin.FILE)
     }.distinctBy {
         // One installed source, one card: a drifted-id twin
         // record for the same package + name is a duplicate
@@ -1897,7 +1979,7 @@ private fun SourcesScreenBody(
     // ONE filter pill row (owner, 1.22.27): All / Ours /
     // Installed / Yuzono / Salman, plus any added repo by
     // its full name — scrollable, pills sized to their
-    // label, never cut. The built-in list is "Ours"; there
+    // label, never cut. There
     // is no second repo row under it.
     val manageFilterRow: @Composable () -> Unit = {
         LazyRow(
@@ -1916,22 +1998,24 @@ private fun SourcesScreenBody(
                     heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.All }
             }
-            // No Ours pill in a public release build with
-            // nothing of ours installed — the private
-            // built-ins are not in that APK (owner order
-            // 2026-12-18). A pack the viewer installed from
-            // a file brings the pill back (1.22.43).
-            if (oursInstalledCount > 0) {
-            item(key = "filter-ours") {
+            // From storage: sources installed from a
+            // single-source APK in storage get their
+            // own section (owner, Patch 3). The pill
+            // appears only when such a source exists —
+            // no empty tab, no clutter.
+            val storageCount = installed.count {
+                it.origin ==
+                    com.xanyme.app.data.SourceOrigin.FILE
+            }
+            if (storageCount > 0) {
+            item(key = "filter-storage") {
                 ManagePill(
-                    "Ours",
-                    availableShown.count { isOurSourceRepo(it.repoUrl) } +
-                        installed.count {
-                            isOurSource(it.repoUrl, it.pkg, it.origin)
-                        },
-                    manageFilter == ManageFilter.Our, isTv,
+                    "From storage",
+                    storageCount,
+                    manageFilter == ManageFilter.Storage,
+                    isTv,
                     heightDp = if (isTv) 42 else 36
-                ) { manageFilter = ManageFilter.Our }
+                ) { manageFilter = ManageFilter.Storage }
             }
             }
             item(key = "filter-installed") {
@@ -2197,7 +2281,7 @@ private fun SourcesScreenBody(
                             softWrap = false
                         )
                         Text(
-                            "Our sources pack or one source APK",
+                            "A sources pack or one source APK",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = ad.sp(12f),
                             maxLines = 1
@@ -2619,9 +2703,9 @@ private fun SourcesScreenBody(
                                 if (packRecord?.version
                                         .isNullOrBlank()
                                     ) {
-                                        "Our sources pack"
+                                        "Sources pack"
                                     } else {
-                                        "Our sources pack " +
+                                        "Sources pack " +
                                             packRecord?.version
                                                 .orEmpty()
                                     },
@@ -2633,7 +2717,6 @@ private fun SourcesScreenBody(
                                     .style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            OurSourceChip(Modifier.padding(start = 8.dp))
                         }
                         Text(
                             "$packInstalledCount source" +
@@ -2850,12 +2933,13 @@ private fun SourcesScreenBody(
                 // tested. See its own comment.
                 InstalledSourceRow(
                     name = src.name,
-                    isOurSource = isOurSource(src.repoUrl, src.pkg, src.origin),
-                    metaLine = if (isOurSource(src.repoUrl, src.pkg, src.origin)) {
-                        "${src.language.uppercase()}  \u2022  v${src.version}"
-                    } else {
-                        "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}"
-                    },
+                    isOurSource = false,
+                    // Normal labels for every origin
+                    // (owner, Patch 3): pack sources
+                    // like repo sources; a storage
+                    // install says "Installed from
+                    // storage" under its name.
+                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}",
                     health = health,
                     // The stored verdict speaks whenever one
                     // exists (Round 1): after a FIRST failed
@@ -3134,6 +3218,133 @@ private fun SourcesScreenBody(
                         )
                         val doInstall: () -> Unit = {
                             scope.launch {
+                                // Seanime install (Patch 3):
+                                // manifest + payload into
+                                // private storage, hash-
+                                // pinned, compile-checked.
+                                // Plain refusal (ChromeDP,
+                                // un-runnable TypeScript)
+                                // lands on the row.
+                                if (com.xanyme.app.data
+                                        .isSeanimePkg(src.pkg)
+                                ) {
+                                    installingIds =
+                                        installingIds + src.id
+                                    installErrors =
+                                        installErrors - src.id
+                                    try {
+                                        val installedNow =
+                                            withContext(
+                                                Dispatchers.IO
+                                            ) {
+                                                com.xanyme.app
+                                                    .data
+                                                    .SeanimeStore
+                                                    .install(
+                                                        context,
+                                                        src.apkUrl
+                                                    )
+                                            }
+                                        LoadedExtensions
+                                            .register(
+                                                listOf(
+                                                    installedNow
+                                                        .source
+                                                ),
+                                                src.pkg
+                                            )
+                                        val myKey =
+                                            sourceIdentityKey(
+                                                src.pkg,
+                                                src.name
+                                            )
+                                        installed.filter {
+                                            it.id != src.id &&
+                                                sourceIdentityKey(
+                                                    it.pkg,
+                                                    it.name
+                                                ) == myKey
+                                        }.forEach {
+                                            db.source()
+                                                .delete(it.id)
+                                        }
+                                        db.source().upsert(
+                                            InstalledSource(
+                                                id = src.id,
+                                                name = src.name,
+                                                language =
+                                                    src.language,
+                                                version =
+                                                    src.version,
+                                                repoUrl =
+                                                    src.repoUrl,
+                                                enabled = true,
+                                                pkg = src.pkg,
+                                                apkUrl =
+                                                    src.apkUrl,
+                                                versionCode =
+                                                    src.versionCode,
+                                                origin =
+                                                    com.xanyme
+                                                        .app.data
+                                                        .SourceOrigin
+                                                        .REPO
+                                            )
+                                        )
+                                        installingIds =
+                                            installingIds -
+                                                src.id
+                                        installErrors =
+                                            installErrors -
+                                                src.id
+                                        if (isTv) {
+                                            scope.launch {
+                                                kotlinx
+                                                    .coroutines
+                                                    .delay(150L)
+                                                refreshGate
+                                                    .claim(
+                                                        1_000L
+                                                    )
+                                            }
+                                        }
+                                        SourceHealth
+                                            .launchSelfTests(
+                                                listOf(
+                                                    installedNow
+                                                        .source
+                                                ),
+                                                db,
+                                                manual = false
+                                            )
+                                    } catch (
+                                        e: CancellationException
+                                    ) {
+                                        throw e
+                                    } catch (t: Throwable) {
+                                        if (t is
+                                            OutOfMemoryError
+                                        ) {
+                                            throw t
+                                        }
+                                        com.xanyme.app.data
+                                            .Diagnostics
+                                            .record(
+                                                db, src.name,
+                                                src.id,
+                                                "Install", t
+                                            )
+                                        installErrors =
+                                            installErrors +
+                                                (src.id to
+                                                    t.userReason())
+                                    } finally {
+                                        installingIds =
+                                            installingIds -
+                                                src.id
+                                    }
+                                    return@launch
+                                }
                                 // Repo-twin suppression
                                 // (reviewer P0, 1.22.40): a
                                 // stale catalogue card for
@@ -3327,7 +3538,7 @@ private fun SourcesScreenBody(
                         }
                         val rowInstalling = src.id in installingIds
                         val rowError = installErrors[src.id]
-                        val isOur = isOurSourceRepo(src.repoUrl)
+                        val isOur = false
                         val cardText: @Composable (Modifier) -> Unit = { blockModifier ->
                             Row(
                                 modifier = blockModifier,
@@ -3373,11 +3584,6 @@ private fun SourcesScreenBody(
                                             modifier = Modifier
                                                 .weight(1f, fill = false)
                                         )
-                                        if (isOur) {
-                                            OurSourceChip(
-                                                Modifier.padding(start = 8.dp)
-                                            )
-                                        }
                                         if (isStartHere(src)) {
                                             Box(
                                                 modifier = Modifier
@@ -3413,11 +3619,12 @@ private fun SourcesScreenBody(
                                     // row height never jumps when
                                     // state words change.
                                     Text(
-                                        if (isOur) {
-                                            "${src.language.uppercase()}  •  v${src.version}"
-                                        } else {
-                                            "${src.language.uppercase()}  •  v${src.version}  •  ${repoDisplayName(src.repoUrl)}"
-                                        },
+                                        "${src.language.uppercase()}  •  v${src.version}  •  ${repoDisplayName(src.repoUrl)}" +
+                                            if (src.note.isNotBlank()) {
+                                                "  •  ${src.note}"
+                                            } else {
+                                                ""
+                                            },
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
                                         fontSize = if (isTv) 11.5.sp else ad.sp(11.5f),
@@ -3870,7 +4077,14 @@ internal suspend fun uninstallExtensionEverywhere(
         }.distinctBy { it.id }
     }
     if (pkg.isNotBlank()) {
-        withContext(Dispatchers.IO) { ExtensionLoader.uninstall(context, pkg) }
+        withContext(Dispatchers.IO) {
+            if (com.xanyme.app.data.isSeanimePkg(pkg)) {
+                com.xanyme.app.data.SeanimeStore
+                    .uninstall(context, pkg)
+            } else {
+                ExtensionLoader.uninstall(context, pkg)
+            }
+        }
         LoadedExtensions.clearLoadError(pkg)
     }
     LoadedExtensions.unregister(loadedOfPkg)
@@ -3932,7 +4146,7 @@ fun InstalledSourceRow(
     updateError: String?,
     enabled: Boolean,
     isTv: Boolean,
-    // Our built-in source: small "Ours" mark only.
+    // Pack sources show like any other source.
     isOurSource: Boolean = false,
     // Neighbour focus (1.17.9): the claim target for this
     // row's primary stop (the name column) — see
@@ -4035,9 +4249,6 @@ fun InstalledSourceRow(
                             maxLines = 2,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (isOurSource) {
-                            OurSourceChip(Modifier.padding(start = 8.dp))
-                        }
                     }
                     // Meta + health. Phone keeps the reserved
                     // one line; TV stacks them (reviewer P2):

@@ -3,11 +3,12 @@ package com.xanyme.app.data
 import android.content.Context
 
 /**
- * The three named repositories (Patch 2): Yuzono and
- * Salman are the existing install lists, Seanime's row
- * is present but OFF by default until its adapter
- * arrives (Patch 3) — it fetches nothing and installs
- * nothing yet. Turning a repo off hides every source
+ * The three named repositories (Patch 2, Seanime
+ * connected in Patch 3): Yuzono and Salman are the
+ * extension install lists; Seanime is OFF by default
+ * and fetches nothing until the viewer turns it on
+ * (or explicitly opens its list to browse/install).
+ * Turning a repo off hides every source
  * installed from it (Sources, search, Details,
  * failover) without deleting anything: the installed
  * rows, APKs, picks and health stay on disk and come
@@ -31,8 +32,9 @@ enum class RepoId(
         "Source list from the Salman repository."
     ),
     SEANIME(
-        "Seanime", null, false,
-        "Coming soon — this list is not connected yet."
+        "Seanime", REPO_SEANIME, false,
+        "Streaming providers from the Seanime " +
+            "marketplace. Off by default."
     );
 
     val prefKey: String get() = "repo_enabled_" + name.lowercase()

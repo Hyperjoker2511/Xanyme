@@ -736,7 +736,7 @@ fun ImportFlowDialog(
                 SheetTitle(
                     isTv,
                     if (pack) {
-                        "Our sources pack ${preview?.packVersion.orEmpty()}"
+                        "Sources pack ${preview?.packVersion.orEmpty()}"
                     } else {
                         preview?.items?.firstOrNull()?.name
                             ?: "Add source from files"
@@ -856,11 +856,6 @@ fun ImportFlowDialog(
                                             1f, fill = false
                                         )
                                     )
-                                    if (pack) {
-                                        OurSourceChip(
-                                            Modifier.padding(start = 8.dp)
-                                        )
-                                    }
                                 }
                                 Text(
                                     stateWords(item) +

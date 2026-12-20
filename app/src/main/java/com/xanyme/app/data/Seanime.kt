@@ -1,0 +1,451 @@
+package com.xanyme.app.data
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.security.MessageDigest
+
+/**
+ * Seanime marketplace adapter (Patch 3) — pure layer.
+ *
+ * Clean-room from the public extension contract only
+ * (manifest shape + onlinestream Provider methods as
+ * documented in FUTURE-SEANIME-MARKETPLACE.md); no
+ * Seanime code is copied (Seanime core is GPL-3.0,
+ * Xanyme is MIT). Provider payloads are user-installed
+ * code fetched at runtime from their authors' own
+ * URLs, exactly like repo APKs — never bundled.
+ *
+ * The Bas1874 marketplace index is fetched LIVE from
+ * its raw URL on every catalogue refresh and is never
+ * bundled, cached to disk as a copy, or re-hosted
+ * (the marketplace's own terms forbid re-hosting).
+ * Phase 1 is onlinestream-provider only; manga /
+ * torrent / plugin / custom-source entries are not
+ * listed. Every language lists as the author intended
+ * (owner ruling: no language-preference filter);
+ * NSFW entries are hidden by denylist (the index has
+ * no nsfw field).
+ */
+
+/** Live marketplace index (Bas1874). Fetched, never
+ *  bundled or re-hosted. */
+const val REPO_SEANIME =
+    "https://raw.githubusercontent.com/Bas1874/" +
+        "Seanime-Marketplace/refs/heads/main/" +
+        "Marketplace/Main.json"
+
+/** Package-shaped identity for a Seanime source, so
+ *  every existing road (identity key, uninstall by
+ *  package, update detection, grouping) works the
+ *  same as for a repo extension. */
+fun seanimePkg(providerId: String): String =
+    "seanime." + providerId.trim().lowercase()
+        .filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+fun isSeanimePkg(pkg: String?): Boolean =
+    pkg != null && pkg.startsWith("seanime.") &&
+        pkg.length > "seanime.".length
+
+fun seanimeProviderIdOfPkg(pkg: String): String =
+    pkg.removePrefix("seanime.")
+
+/** Stable numeric source id (the registry/DB roads
+ *  key on Long ids). MD5 of the provider identity,
+ *  sign bit cleared — same shape AnimeHttpSource
+ *  generates, different namespace so a Seanime source
+ *  never collides with a same-named repo source. */
+fun seanimeSourceId(providerId: String): Long {
+    val key = "seanime/" + providerId.trim().lowercase()
+    val md5 = MessageDigest.getInstance("MD5")
+        .digest(key.toByteArray(Charsets.UTF_8))
+    var id = 0L
+    for (i in 0 until 8) {
+        id = (id shl 8) or (md5[i].toLong() and 0xFF)
+    }
+    return id and Long.MAX_VALUE
+}
+
+/** Dotted version -> comparable code for the existing
+ *  update road ("1.0.3" -> 10003). Non-numeric or
+ *  missing segments count as 0. */
+fun seanimeVersionCode(version: String): Int {
+    val parts = version.trim().split('.', '-', '_')
+        .map { it.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    val major = parts.getOrElse(0) { 0 }.coerceIn(0, 999)
+    val minor = parts.getOrElse(1) { 0 }.coerceIn(0, 99)
+    val patch = parts.getOrElse(2) { 0 }.coerceIn(0, 99)
+    return major * 10_000 + minor * 100 + patch
+}
+
+/** One marketplace entry, the fields Xanyme uses. */
+data class SeanimeEntry(
+    val id: String,
+    val name: String,
+    val version: String,
+    val author: String,
+    val description: String,
+    val language: String, // typescript | javascript
+    val lang: String, // ISO / multi, as authored
+    val manifestUri: String,
+    val payloadUri: String,
+    val website: String,
+    val working: Boolean,
+    val broken: Boolean,
+    val deprecated: Boolean
+) {
+    val isTypeScript: Boolean
+        get() = language.equals("typescript", true)
+
+    /** Plain catalogue note: payload kind always named
+     *  (TypeScript providers run through the type
+     *  stripper — never a silent surprise), plus the
+     *  marketplace's own broken/deprecated tags. */
+    val note: String
+        get() = buildString {
+            append(if (isTypeScript) "TypeScript" else "JavaScript")
+            if (broken) append(" · reported broken")
+            if (deprecated) append(" · deprecated")
+        }
+
+    fun toSourceInfo(): SourceInfo = SourceInfo(
+        id = seanimeSourceId(id).toString(),
+        name = name,
+        language = lang.ifBlank { "multi" },
+        version = version,
+        repoUrl = REPO_SEANIME,
+        implemented = true,
+        pkg = seanimePkg(id),
+        // apkUrl carries the manifest URL: it is the
+        // install road's download address for this
+        // repo kind (manifest + payload, no APK).
+        apkUrl = manifestUri,
+        versionCode = seanimeVersionCode(version),
+        note = note
+    )
+}
+
+// NSFW denylist (owner ruling: hidden always). The
+// index carries no nsfw field, so identity words in
+// id/name decide, with strong words in the
+// description as a second net. Deliberately narrow
+// on description ("adult" alone would hide normal
+// sources that mention adult swim etc.).
+private val SEANIME_NSFW_ID_WORDS = listOf(
+    "hentai", "hanime", "nsfw", "porn", "eporner",
+    "cornhub", "oppai", "rule34", "nhentai", "xxx",
+    "jav", "ecchi-haven", "adult-"
+)
+private val SEANIME_NSFW_DESC_WORDS = listOf(
+    "hentai", "porn", "nsfw", "xxx videos",
+    "adult videos", "erotic anime"
+)
+
+fun seanimeIsNsfw(
+    id: String,
+    name: String,
+    description: String
+): Boolean {
+    val identity = (id + " " + name).lowercase()
+    if (SEANIME_NSFW_ID_WORDS.any { it in identity }) {
+        return true
+    }
+    val desc = description.lowercase()
+    return SEANIME_NSFW_DESC_WORDS.any { it in desc }
+}
+
+private fun JsonObject.str(key: String): String =
+    runCatching {
+        get(key)?.takeIf { it.isJsonPrimitive }
+            ?.asString.orEmpty()
+    }.getOrDefault("")
+
+private fun JsonObject.bool(key: String): Boolean =
+    runCatching {
+        get(key)?.takeIf { it.isJsonPrimitive }
+            ?.asBoolean ?: false
+    }.getOrDefault(false)
+
+/**
+ * Parse the live marketplace index body into the
+ * installable onlinestream entries. Null when the
+ * body is not a JSON array at all (repo didn't
+ * answer in shape); an answered index with no usable
+ * entries is an empty list. Pure, contract-tested.
+ * ALL languages pass; only type, NSFW denylist and
+ * unusable identity/URLs filter.
+ */
+fun parseSeanimeMarketplace(body: String): List<SeanimeEntry>? {
+    val arr = runCatching {
+        JsonParser.parseString(body).asJsonArray
+    }.getOrNull() ?: return null
+    val out = mutableListOf<SeanimeEntry>()
+    val seen = mutableSetOf<String>()
+    for (el in arr) {
+        val obj = runCatching { el.asJsonObject }
+            .getOrNull() ?: continue
+        if (!obj.str("type")
+                .equals("onlinestream-provider", true)
+        ) {
+            continue
+        }
+        val id = obj.str("id").trim()
+        val name = obj.str("name").trim()
+        val manifestUri = obj.str("manifestURI").trim()
+        if (id.isBlank() || name.isBlank()) continue
+        // Manifest is executable-code metadata: HTTPS
+        // only, same rule as repo indexes.
+        if (!manifestUri.startsWith("https://", true)) {
+            continue
+        }
+        if (!seen.add(id.lowercase())) continue
+        val description = obj.str("description")
+        if (seanimeIsNsfw(id, name, description)) continue
+        out += SeanimeEntry(
+            id = id,
+            name = name,
+            version = obj.str("version").trim()
+                .ifBlank { "1.0.0" },
+            author = obj.str("author").trim(),
+            description = description.trim(),
+            language = obj.str("language").trim()
+                .ifBlank { "javascript" },
+            lang = obj.str("lang").trim()
+                .ifBlank { "multi" },
+            manifestUri = manifestUri,
+            payloadUri = obj.str("payloadURI").trim(),
+            website = obj.str("website").trim(),
+            working = obj.bool("workingTag"),
+            broken = obj.bool("brokenTag"),
+            deprecated = obj.bool("deprecatedTag")
+        )
+    }
+    return out.sortedBy { it.name.lowercase() }
+}
+
+/** One userConfig field from a manifest. */
+data class SeanimeUserConfigField(
+    val type: String, // text | switch | select
+    val name: String,
+    val label: String,
+    val defaultValue: String,
+    val options: List<Pair<String, String>> // value to label
+)
+
+/** A provider manifest (the author's own JSON). */
+data class SeanimeManifest(
+    val id: String,
+    val name: String,
+    val version: String,
+    val language: String,
+    val lang: String,
+    val manifestUri: String,
+    val payloadUri: String,
+    val payload: String, // inline code, may be blank
+    val website: String,
+    val userConfig: List<SeanimeUserConfigField>
+) {
+    val isTypeScript: Boolean
+        get() = language.equals("typescript", true) ||
+            payloadUri.endsWith(".ts", true)
+}
+
+/** Parse a manifest body. Null when it is not a
+ *  usable onlinestream manifest. Pure. */
+fun parseSeanimeManifest(
+    body: String,
+    fallbackManifestUri: String
+): SeanimeManifest? {
+    val obj = runCatching {
+        JsonParser.parseString(body).asJsonObject
+    }.getOrNull() ?: return null
+    val type = obj.str("type")
+    if (type.isNotBlank() &&
+        !type.equals("onlinestream-provider", true)
+    ) {
+        return null
+    }
+    val id = obj.str("id").trim()
+    val name = obj.str("name").trim()
+    if (id.isBlank() || name.isBlank()) return null
+    val payload = obj.str("payload")
+    val payloadUri = obj.str("payloadURI").trim()
+    if (payload.isBlank() &&
+        !payloadUri.startsWith("https://", true)
+    ) {
+        return null
+    }
+    val fields = mutableListOf<SeanimeUserConfigField>()
+    val config = runCatching {
+        obj.getAsJsonArray("userConfig")
+    }.getOrNull()
+    if (config != null) {
+        for (el in config) {
+            val f = runCatching { el.asJsonObject }
+                .getOrNull() ?: continue
+            val fieldName = f.str("name").trim()
+            if (fieldName.isBlank()) continue
+            val options = mutableListOf<Pair<String, String>>()
+            val opts = runCatching {
+                f.getAsJsonArray("options")
+            }.getOrNull()
+            if (opts != null) {
+                for (o in opts) {
+                    val oo = runCatching { o.asJsonObject }
+                        .getOrNull() ?: continue
+                    val value = oo.str("value")
+                    if (value.isBlank()) continue
+                    options += value to oo.str("label")
+                        .ifBlank { value }
+                }
+            }
+            fields += SeanimeUserConfigField(
+                type = f.str("type").trim()
+                    .ifBlank { "text" }.lowercase(),
+                name = fieldName,
+                label = f.str("label").trim()
+                    .ifBlank { fieldName },
+                defaultValue = f.str("default"),
+                options = options
+            )
+        }
+    }
+    return SeanimeManifest(
+        id = id,
+        name = name,
+        version = obj.str("version").trim()
+            .ifBlank { "1.0.0" },
+        language = obj.str("language").trim()
+            .ifBlank { "javascript" },
+        lang = obj.str("lang").trim().ifBlank { "multi" },
+        manifestUri = obj.str("manifestURI").trim()
+            .ifBlank { fallbackManifestUri },
+        payloadUri = payloadUri,
+        payload = payload,
+        website = obj.str("website").trim(),
+        userConfig = fields
+    )
+}
+
+/** ChromeDP needs a desktop headless Chrome; on
+ *  Android it can never work. Detected at install so
+ *  the viewer is told plainly instead of installing
+ *  a source that only fails. Pure. */
+fun seanimeUsesChromeDp(payload: String): Boolean =
+    Regex("""\bChromeDP\b""").containsMatchIn(payload)
+
+/** Payload size cap: a provider script is tens of KB;
+ *  anything near this is not a provider. */
+const val SEANIME_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
+
+/** Private / loopback / link-local host test for the
+ *  sandbox fetch road: provider code must never reach
+ *  the viewer's LAN, the TV box itself, or cloud
+ *  metadata addresses. Hostname literals only here;
+ *  the runtime also checks resolved addresses.
+ *  Pure, contract-tested. */
+fun seanimeHostIsPrivate(hostRaw: String): Boolean {
+    val host = hostRaw.trim().lowercase()
+        .removePrefix("[").removeSuffix("]")
+        .trimEnd('.')
+    if (host.isBlank()) return true
+    if (host == "localhost" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        host.endsWith(".home") ||
+        host.endsWith(".lan")
+    ) {
+        return true
+    }
+    // IPv6 literals: loopback, link-local, unique-local.
+    if (host.contains(':')) {
+        return host == "::1" || host == "::" ||
+            host.startsWith("fe8") ||
+            host.startsWith("fe9") ||
+            host.startsWith("fea") ||
+            host.startsWith("feb") ||
+            host.startsWith("fc") ||
+            host.startsWith("fd")
+    }
+    val parts = host.split('.')
+    if (parts.size == 4 &&
+        parts.all { p ->
+            p.isNotEmpty() && p.all { it.isDigit() }
+        }
+    ) {
+        val nums = parts.map { it.toIntOrNull() ?: -1 }
+        if (nums.any { it !in 0..255 }) return true
+        val a = nums[0]
+        val b = nums[1]
+        return a == 0 || a == 10 || a == 127 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254) ||
+            (a == 100 && b in 64..127) ||
+            a >= 224
+    }
+    // A bare name with no dot is a LAN name, not a
+    // public site.
+    if (!host.contains('.')) return true
+    return false
+}
+
+/** Plain Sub/Dub words for a provider's subOrDub, for
+ *  server grouping. "both" stays both — never guessed
+ *  into one side. Pure. */
+fun seanimeSubOrDubWords(subOrDub: String): String =
+    when (subOrDub.trim().lowercase()) {
+        "sub" -> "Sub"
+        "dub" -> "Dub"
+        "both" -> "Sub/Dub"
+        else -> ""
+    }
+
+/** Server row name the player groups by: the plain
+ *  Sub/Dub side first, then the provider's server
+ *  name — the same shape repo sources' hoster names
+ *  carry, so Quality grouping needs no special case. */
+fun seanimeServerName(
+    subOrDub: String,
+    server: String
+): String {
+    val side = seanimeSubOrDubWords(subOrDub)
+    val clean = server.trim().ifBlank { "Server" }
+    return if (side.isBlank()) clean else "$side · $clean"
+}
+
+/** Video row title: side + quality/label as the
+ *  provider stated them, plain. */
+fun seanimeVideoTitle(
+    subOrDub: String,
+    quality: String,
+    label: String
+): String {
+    val side = seanimeSubOrDubWords(subOrDub)
+    val q = quality.trim()
+    val l = label.trim()
+    val main = when {
+        q.isNotBlank() && l.isNotBlank() &&
+            !l.equals(q, true) -> "$q · $l"
+        q.isNotBlank() -> q
+        l.isNotBlank() -> l
+        else -> "Default"
+    }
+    return if (side.isBlank()) main else "$side · $main"
+}
+
+/** Resolution number from a quality/label string
+ *  ("1080p", "720"), else null — never invented. */
+fun seanimeResolutionOf(text: String): Int? {
+    val m = Regex("""(\d{3,4})\s*p\b""", RegexOption.IGNORE_CASE)
+        .find(text)
+    val n = m?.groupValues?.get(1)?.toIntOrNull()
+        ?: text.trim().toIntOrNull()
+    return n?.takeIf { it in 144..4320 }
+}
+
+/** SHA-256 hex pin of an installed payload. */
+fun seanimeSha256(text: String): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
