@@ -504,7 +504,12 @@ class SeanimeSession(
                         "address ($host)"
                 )
             }
-            val builder = Request.Builder().url(url)
+            // Row 333: source-scoped domain rewrite for
+            // Seanime fetch (declared host + confirmed
+            // mappings only; signed/third-party untouched).
+            val effectiveUrl = SourceDomain
+                .rewriteForSource(sourceId, url)
+            val builder = Request.Builder().url(effectiveUrl)
             val headers = runCatching {
                 req.getAsJsonObject("headers")
             }.getOrNull()
@@ -526,7 +531,22 @@ class SeanimeSession(
                     if (key.equals("content-type", true)) {
                         contentType = v
                     }
-                    runCatching { builder.header(key, v) }
+                    if (key.equals("authorization", true) &&
+                        effectiveUrl != url
+                    ) {
+                        continue
+                    }
+                    val hv = if (
+                        key.equals("referer", true) ||
+                        key.equals("origin", true)
+                    ) {
+                        SourceDomain.rewriteHeaderForSource(
+                            sourceId, key, v
+                        )
+                    } else {
+                        v
+                    }
+                    runCatching { builder.header(key, hv) }
                 }
             }
             val needsBody = method in setOf(
@@ -541,6 +561,10 @@ class SeanimeSession(
                 } else {
                     null
                 }
+            )
+            SourceDomain.recordAuditHost(
+                sourceId,
+                SourceDomain.hostOf(effectiveUrl)
             )
             val client = NetworkHelper.get().sourceClient
                 .newBuilder()

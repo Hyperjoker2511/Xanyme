@@ -155,7 +155,12 @@ class SeanimeSource(
         }.orEmpty()
 
     override val baseUrl: String
-        get() = learnedBaseUrl
+        // Row 333: effective domain wins over declared/
+        // learned; changing it closes the session in
+        // Source Settings so userConfig/fetch reload.
+        get() = SourceDomain.effectiveBase(
+            id, learnedBaseUrl
+        ) ?: learnedBaseUrl
 
     private var session: SeanimeSession? = null
     private var settingsCache: Pair<List<String>, Boolean>? =

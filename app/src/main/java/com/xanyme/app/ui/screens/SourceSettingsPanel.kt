@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -372,12 +373,18 @@ private fun SettingRow(
 
 
 /**
- * Domain / mirror for ANY source (Patch 2), clean at the
- * top of Source settings: current site, one mirror field,
- * Test (one bounded request), Save, Reset. Honest tier
- * words say whether the source's own domain setting is
- * written or Xanyme rewrites its site requests, with the
- * limits. Save/reset clear stale cookies + breakers.
+ * Universal domain / mirror / clone for ANY source
+ * (row 333, phone + TV): declared / main / mirrors /
+ * removed old, staged Test through the ACTUAL source
+ * (catalog/search -> details/episodes -> servers, host
+ * audit naming website AND API hosts actually called),
+ * Save as mirror / Set as main / Clone (delete clone =
+ * revert) / Open new site / Unlock new site / Remove
+ * old / Remove mirror / Restore source default.
+ * AniChan gate: website+API share one baseUrl, servers
+ * may need a watch session earned by playing once on
+ * the new origin — Test says so plainly and never
+ * claims stream success from a saved mirror.
  */
 @Composable
 private fun SourceDomainSection(
@@ -392,7 +399,7 @@ private fun SourceDomainSection(
     val source = remember(sourceId) {
         LoadedExtensions.all().firstOrNull { it.id == sourceId }
     }
-    val baseUrl = remember(sourceId) {
+    val declaredBase = remember(sourceId) {
         (source as? eu.kanade.tachiyomi.animesource.online
             .AnimeHttpSource)?.baseUrl
     }
@@ -404,18 +411,34 @@ private fun SourceDomainSection(
             )
     }
     val tier = SourceDomain.tier(domainPref != null)
-    var savedMirror by remember(sourceId) {
+    var profile by remember(sourceId) {
         mutableStateOf(
-            SourceDomain.mirrorFor(context, sourceId)
+            SourceDomain.profileFor(context, sourceId)
+                .let {
+                    if (it.declaredBase.isNullOrBlank()) {
+                        it.copy(declaredBase = declaredBase)
+                    } else {
+                        it
+                    }
+                }
         )
     }
     var text by remember(sourceId) {
-        mutableStateOf(savedMirror.orEmpty())
+        mutableStateOf(
+            profile.mainBase
+                ?: profile.mirrors.firstOrNull().orEmpty()
+        )
     }
     var note by remember(sourceId) {
         mutableStateOf<String?>(null)
     }
     var testing by remember(sourceId) {
+        mutableStateOf(false)
+    }
+    var suggestedMappings by remember(sourceId) {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
+    var confirmMappings by remember(sourceId) {
         mutableStateOf(false)
     }
     var mirrorEditing by remember(sourceId) {
@@ -425,6 +448,9 @@ private fun SourceDomainSection(
         LocalSoftwareKeyboardController.current
     LaunchedEffect(isTv, mirrorEditing) {
         if (isTv && mirrorEditing) mirrorKeyboard?.show()
+    }
+    val openRequester = remember {
+        androidx.compose.ui.focus.FocusRequester()
     }
 
     fun clearStale(vararg hosts: String?) {
@@ -439,19 +465,165 @@ private fun SourceDomainSection(
         SourceHealth.remove(sourceId)
     }
 
+    fun reloadSource() {
+        // Seanime: close session so userConfig + fetch
+        // reload on the new domain. Extension rewrite
+        // road reads the profile live per request; a
+        // native-preference source that cached its old
+        // baseUrl needs an app restart — said plainly.
+        (source as? com.xanyme.app.data.SeanimeSource)
+            ?.closeSession()
+    }
+
+    /** Write native domain preference in its own format
+     *  and read it back. List-only sources that do not
+     *  list the typed domain return false (honest). */
+    fun writeNative(mirror: String): Boolean {
+        return when (val pref = domainPref) {
+            is androidx.preference.EditTextPreference -> {
+                val before = pref.text.orEmpty()
+                val formatted = when {
+                    before.isBlank() -> mirror
+                    before.contains("://") -> mirror
+                    else -> SourceDomain.hostOf(mirror)
+                        ?: mirror
+                }
+                runCatching { pref.text = formatted }
+                    .isSuccess &&
+                    pref.text == formatted
+            }
+            is androidx.preference.ListPreference -> {
+                val values = pref.entryValues
+                    ?.map { it.toString() }.orEmpty()
+                val match = values.firstOrNull {
+                    SourceDomain.normalizeMirror(it) == mirror
+                } ?: return false
+                runCatching { pref.value = match }
+                    .isSuccess && pref.value == match
+            }
+            else -> true
+        }
+    }
+
+    fun nativeBeforeValue(): String? = when (val pref = domainPref) {
+        is androidx.preference.EditTextPreference -> pref.text
+        is androidx.preference.ListPreference -> pref.value
+        else -> null
+    }
+
+    fun restoreNative(value: String?) {
+        when (val pref = domainPref) {
+            is androidx.preference.EditTextPreference ->
+                runCatching { pref.text = value.orEmpty() }
+            is androidx.preference.ListPreference ->
+                runCatching {
+                    if (value == null) {
+                        pref.key?.let { key ->
+                            context.getSharedPreferences(
+                                "source_$sourceId",
+                                android.content.Context.MODE_PRIVATE
+                            ).edit().remove(key).apply()
+                        }
+                    } else {
+                        pref.value = value
+                    }
+                }
+            else -> Unit
+        }
+    }
+
+    fun applyProfile(
+        next: SourceDomain.Profile,
+        successNote: String,
+        nativeMirror: String? = next.mainBase
+            ?: next.mirrors.firstOrNull()
+    ) {
+        val beforeProfile = profile
+        val beforeNative = nativeBeforeValue()
+        if (nativeMirror != null && domainPref != null &&
+            !writeNative(nativeMirror)
+        ) {
+            note = "This source only allows its own " +
+                "listed domains — pick one in its " +
+                "settings below, or the typed domain " +
+                "cannot be saved into it."
+            return
+        }
+        val toSave = next.copy(
+            declaredBase = next.declaredBase
+                ?: declaredBase,
+            nativeKey = domainPref?.key,
+            nativeBefore = beforeNative
+        )
+        runCatching {
+            SourceDomain.saveProfile(context, sourceId, toSave)
+        }.onFailure {
+            // Rollback snapshot on failure.
+            restoreNative(beforeNative)
+            runCatching {
+                SourceDomain.saveProfile(
+                    context, sourceId, beforeProfile
+                )
+            }
+            note = "Saving failed — previous domain " +
+                "settings were restored."
+            return
+        }
+        profile = toSave
+        // Old-host cookies cleared only when old removed;
+        // new-domain clearance/session is PRESERVED.
+        if (toSave.removedHosts.isNotEmpty()) {
+            clearStale(
+                *toSave.removedHosts.toTypedArray()
+            )
+        } else {
+            SourceRateGate.clearBreakers(sourceId)
+            SourceHealth.remove(sourceId)
+        }
+        reloadSource()
+        note = successNote
+        onChanged()
+        if (isTv) {
+            runCatching { openRequester.requestFocus() }
+        }
+    }
+
     Text(
-        "DOMAIN / MIRROR",
+        "SITE DOMAIN",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
     )
     Text(
-        "Site now: " + (savedMirror ?: baseUrl
-            ?: "not stated by this source"),
+        "Main now: " + (profile.mainBase
+            ?: profile.mirrors.firstOrNull()
+            ?: declaredBase ?: "not stated by this source"),
         color = MaterialTheme.colorScheme.onBackground,
-        fontSize = 14.sp
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold
     )
+    Text(
+        "Source default: " + (profile.declaredBase
+            ?: declaredBase ?: "not stated") +
+            if (profile.removedHosts.isNotEmpty()) {
+                " (old removed: " +
+                    profile.removedHosts.joinToString() + ")"
+            } else {
+                ""
+            },
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.5.sp,
+        modifier = Modifier.padding(top = 2.dp)
+    )
+    if (profile.mirrors.isNotEmpty()) {
+        Text(
+            "Mirrors: " + profile.mirrors.joinToString(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.5.sp,
+            modifier = Modifier.padding(top = 2.dp)
+        )
+    }
     Text(
         SourceDomain.tierWords(tier, isOurs),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -463,7 +635,7 @@ private fun SourceDomainSection(
         onValueChange = { text = it; note = null },
         readOnly = isTv && !mirrorEditing,
         singleLine = true,
-        label = { Text("Mirror address (https://…)") },
+        label = { Text("New site address") },
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
             .tvFocus(isTv, RoundedCornerShape(12.dp))
@@ -486,227 +658,450 @@ private fun SourceDomainSection(
         Text(
             it,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.sp,
+            fontSize = 13.5.sp,
             modifier = Modifier.padding(top = 6.dp)
         )
     }
+    if (suggestedMappings.isNotEmpty()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .tvFocus(isTv, RoundedCornerShape(12.dp))
+                .clickable { confirmMappings = !confirmMappings }
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Text(
+                (if (confirmMappings) "✓ " else "") +
+                    "Also move API host: " +
+                    suggestedMappings.entries.joinToString {
+                        "${it.key} → ${it.value}"
+                    },
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 13.5.sp,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    @Composable
+    fun DomainButton(
+        label: String,
+        primary: Boolean = false,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit
+    ) {
+        if (primary) {
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier.tvFocus(
+                    isTv, RoundedCornerShape(12.dp)
+                )
+            ) { Text(label) }
+        } else {
+            OutlinedButton(
+                onClick = onClick,
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier.tvFocus(
+                    isTv, RoundedCornerShape(12.dp)
+                )
+            ) { Text(label) }
+        }
+    }
+
+    // Test: staged, actual source, temporary profile.
     Row(
-        modifier = Modifier.fillMaxWidth()
-            .padding(top = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedButton(
-            onClick = {
-                val mirror = SourceDomain.normalizeMirror(text)
-                if (mirror == null) {
-                    note = "That is not a usable mirror " +
-                        "address. Use https:// followed " +
-                        "by the mirror site's address."
-                    return@OutlinedButton
-                }
-                if (testing) return@OutlinedButton
-                testing = true
-                note = "Testing the mirror — one request…"
-                scope.launch {
-                    // ONE bounded request, no redirect
-                    // chain, no retry.
-                    val result = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val client = okhttp3.OkHttpClient
-                                .Builder()
-                                .connectTimeout(
-                                    8,
-                                    java.util.concurrent
-                                        .TimeUnit.SECONDS
-                                )
-                                .readTimeout(
-                                    8,
-                                    java.util.concurrent
-                                        .TimeUnit.SECONDS
-                                )
-                                .callTimeout(
-                                    10,
-                                    java.util.concurrent
-                                        .TimeUnit.SECONDS
-                                )
-                                .followRedirects(false)
-                                .followSslRedirects(false)
-                                .apply {
-                                    runCatching {
-                                        eu.kanade.tachiyomi
-                                            .network.NetworkHelper
-                                            .get().dns
-                                    }.getOrNull()?.let { dns(it) }
-                                }
-                                .build()
-                            val req = okhttp3.Request.Builder()
-                                .url(mirror)
-                                .header(
-                                    "User-Agent",
-                                    "Mozilla/5.0"
-                                )
-                                .build()
-                            client.newCall(req).execute()
-                                .use { it.code }
-                        }
-                    }
-                    testing = false
-                    note = result.fold(
-                        onSuccess = { code ->
-                            when {
-                                code in 200..299 ->
-                                    "Mirror answered (HTTP " +
-                                        "$code). Save to use it."
-                                code in 300..399 ->
-                                    "Mirror answered with a " +
-                                        "redirect (HTTP $code). " +
-                                        "Save to use it."
-                                code == 403 || code == 503 ->
-                                    "Mirror answered but put " +
-                                        "up a check (HTTP " +
-                                        "$code). You may need " +
-                                        "Unlock site after saving."
-                                else ->
-                                    "Mirror answered HTTP " +
-                                        "$code — it may not " +
-                                        "be the right site."
-                            }
-                        },
-                        onFailure = {
-                            "Mirror did not answer. Check " +
-                                "the address and try again."
+        DomainButton(
+            if (testing) "Testing…" else "Test new site"
+        ) {
+            val mirror = SourceDomain.normalizeMirror(text)
+            if (mirror == null) {
+                note = "That is not a usable site " +
+                    "address. Use https:// followed " +
+                    "by the new site's address."
+                return@DomainButton
+            }
+            if (testing) return@DomainButton
+            val src = source
+            if (src == null) {
+                note = "Source is not loaded yet."
+                return@DomainButton
+            }
+            testing = true
+            note = "Testing through the actual source…"
+            scope.launch {
+                val verdict = withContext(Dispatchers.IO) {
+                    stagedDomainTest(
+                        context, src, sourceId,
+                        declaredBase, mirror,
+                        if (confirmMappings) {
+                            suggestedMappings
+                        } else {
+                            emptyMap()
                         }
                     )
                 }
-            },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.tvFocus(
-                isTv, RoundedCornerShape(12.dp)
-            )
-        ) { Text(if (testing) "Testing…" else "Test mirror") }
+                testing = false
+                note = verdict.first
+                if (verdict.second.isNotEmpty()) {
+                    suggestedMappings = verdict.second
+                }
+            }
+        }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        Button(
-            onClick = {
-                val mirror = SourceDomain.normalizeMirror(text)
-                if (mirror == null) {
-                    note = "That is not a usable mirror " +
-                        "address. Use https:// followed " +
-                        "by the mirror site's address."
-                    return@Button
+        DomainButton("Open new site", modifier = Modifier
+            .then(
+                if (isTv) {
+                    Modifier.focusRequester(openRequester)
+                } else {
+                    Modifier
                 }
-                val oldHost = SourceDomain.hostOf(
-                    savedMirror ?: baseUrl
-                )
-                var saved = true
-                when (domainPref) {
-                    is androidx.preference.EditTextPreference ->
-                        runCatching { domainPref.text = mirror }
-                            .onFailure { saved = false }
-                    is androidx.preference.ListPreference -> {
-                        val values = domainPref.entryValues
-                            ?.map { it.toString() }
-                            .orEmpty()
-                        val match = values.firstOrNull {
-                            SourceDomain.normalizeMirror(it) ==
-                                mirror
-                        }
-                        if (match == null) {
-                            note = "This source only allows " +
-                                "its own listed domains — " +
-                                "pick one in its settings " +
-                                "below instead."
-                            return@Button
-                        }
-                        runCatching { domainPref.value = match }
-                            .onFailure { saved = false }
-                    }
-                    else -> {
-                        // No known original site host
-                        // (e.g. a Seanime provider whose
-                        // site is not learned yet): a
-                        // rewrite cannot be registered,
-                        // so saving would claim a mirror
-                        // that does nothing. Refuse
-                        // plainly instead.
-                        if (SourceDomain.hostOf(baseUrl) ==
-                            null
-                        ) {
-                            note = "This source has not " +
-                                "stated its site address " +
-                                "yet, so a mirror cannot " +
-                                "be set for it. Open the " +
-                                "source once, then try " +
-                                "again."
-                            return@Button
-                        }
-                        SourceDomain.save(
-                            context, sourceId, baseUrl, mirror
-                        )
-                    }
-                }
-                if (!saved) {
-                    note = "The source refused that mirror."
-                    return@Button
-                }
-                if (domainPref != null) {
-                    // Native road still records the choice
-                    // per source (display + reset), but no
-                    // host rewrite is registered for it.
-                    SourceDomain.save(
-                        context, sourceId, null, mirror
-                    )
-                }
-                savedMirror = mirror
-                clearStale(
-                    oldHost, SourceDomain.hostOf(mirror)
-                )
-                note = "Mirror saved. Old cookies and " +
-                    "rate-limit pauses for this source " +
-                    "were cleared."
-                onChanged()
-            },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.tvFocus(
-                isTv, RoundedCornerShape(12.dp)
-            )
-        ) { Text("Save mirror") }
+            )) {
+            val mirror = SourceDomain.normalizeMirror(text)
+                ?: profile.effectiveBase
+            val src = source
+            if (mirror == null || src == null ||
+                !com.xanyme.app.data.SourceWebUnlock
+                    .requestSite(src, mirror)
+            ) {
+                note = "No new site address to open yet."
+            } else {
+                note = "Opening the new site — play an " +
+                    "episode there once if it asks for " +
+                    "its check/session, then Test again."
+            }
+        }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        OutlinedButton(
-            onClick = {
-                val oldHost = SourceDomain.hostOf(
-                    savedMirror ?: baseUrl
-                )
-                when (domainPref) {
-                    is androidx.preference.EditTextPreference ->
-                        runCatching { domainPref.text = "" }
-                    is androidx.preference.ListPreference ->
-                        runCatching {
-                            domainPref.key?.let { key ->
-                                context.getSharedPreferences(
-                                    "source_$sourceId",
-                                    android.content.Context
-                                        .MODE_PRIVATE
-                                ).edit().remove(key).apply()
-                            }
-                        }
-                    else -> Unit
-                }
-                SourceDomain.save(
-                    context, sourceId, baseUrl, null
-                )
-                savedMirror = null
-                text = ""
-                clearStale(oldHost)
-                note = "Mirror removed — back to the " +
-                    "source's own site. Old cookies and " +
-                    "rate-limit pauses were cleared."
-                onChanged()
-            },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.tvFocus(
-                isTv, RoundedCornerShape(12.dp)
+        DomainButton("Unlock new site") {
+            val mirror = SourceDomain.normalizeMirror(text)
+                ?: profile.effectiveBase
+            val src = source
+            if (mirror == null || src == null ||
+                !com.xanyme.app.data.SourceWebUnlock
+                    .requestSite(src, mirror)
+            ) {
+                note = "No new site address to unlock yet."
+            }
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DomainButton("Set as main", primary = true) {
+            val mirror = SourceDomain.normalizeMirror(text)
+            if (mirror == null) {
+                note = "Type the new site address first."
+                return@DomainButton
+            }
+            if (SourceDomain.hostOf(declaredBase) == null &&
+                domainPref == null
+            ) {
+                note = "This source has not stated its " +
+                    "site address yet, so a domain " +
+                    "change cannot be set. Open the " +
+                    "source once, then try again."
+                return@DomainButton
+            }
+            applyProfile(
+                profile.copy(
+                    mainBase = mirror,
+                    mode = SourceDomain.Mode.MAIN,
+                    hostMappings = if (confirmMappings) {
+                        profile.hostMappings +
+                            suggestedMappings
+                    } else {
+                        profile.hostMappings
+                    }
+                ),
+                "Main site is now $mirror. Open new " +
+                    "site to check it, or Unlock if it " +
+                    "shows a check."
             )
-        ) { Text("Reset") }
+        }
+        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+        DomainButton("Save as mirror") {
+            val mirror = SourceDomain.normalizeMirror(text)
+            if (mirror == null) {
+                note = "Type the new site address first."
+                return@DomainButton
+            }
+            applyProfile(
+                profile.copy(
+                    mirrors = (listOf(mirror) +
+                        profile.mirrors).distinct().take(5),
+                    mode = if (profile.mainBase == null) {
+                        SourceDomain.Mode.MIRROR
+                    } else {
+                        profile.mode
+                    },
+                    hostMappings = if (confirmMappings) {
+                        profile.hostMappings +
+                            suggestedMappings
+                    } else {
+                        profile.hostMappings
+                    }
+                ),
+                "Mirror saved: $mirror",
+                nativeMirror = null
+            )
+        }
+        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+        DomainButton("Clone to new domain") {
+            val mirror = SourceDomain.normalizeMirror(text)
+            if (mirror == null) {
+                note = "Type the new site address first."
+                return@DomainButton
+            }
+            // Clone: original profile snapshot kept;
+            // delete clone (Restore) = full revert.
+            applyProfile(
+                profile.copy(
+                    mainBase = mirror,
+                    mode = SourceDomain.Mode.CLONE,
+                    previousEncoded = SourceDomain
+                        .encodeProfile(profile),
+                    hostMappings = if (confirmMappings) {
+                        profile.hostMappings +
+                            suggestedMappings
+                    } else {
+                        profile.hostMappings
+                    }
+                ),
+                "Clone active on $mirror. Original " +
+                    "settings untouched — Restore " +
+                    "deletes the clone and reverts."
+            )
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DomainButton("Remove old") {
+            val oldHost = SourceDomain.hostOf(
+                profile.declaredBase ?: declaredBase
+            )
+            if (oldHost == null) {
+                note = "No old domain stated."
+                return@DomainButton
+            }
+            applyProfile(
+                profile.copy(
+                    removedHosts = profile.removedHosts +
+                        oldHost.removePrefix("www.")
+                ),
+                "Old domain $oldHost removed — it " +
+                    "will not be tried again. Restore " +
+                    "source default brings it back.",
+                nativeMirror = null
+            )
+        }
+        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+        DomainButton("Remove mirror") {
+            val mirror = SourceDomain.normalizeMirror(text)
+                ?: profile.mirrors.firstOrNull()
+            if (mirror == null) {
+                note = "No mirror saved."
+                return@DomainButton
+            }
+            applyProfile(
+                profile.copy(
+                    mirrors = profile.mirrors - mirror,
+                    mainBase = if (profile.mainBase ==
+                        mirror
+                    ) {
+                        null
+                    } else {
+                        profile.mainBase
+                    }
+                ),
+                "Mirror removed: $mirror",
+                nativeMirror = null
+            )
+        }
+        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+        DomainButton("Restore source default") {
+            val previous = profile.previousEncoded
+                ?.let { SourceDomain.decodeProfile(it) }
+            restoreNative(profile.nativeBefore)
+            if (previous != null &&
+                profile.mode == SourceDomain.Mode.CLONE
+            ) {
+                // Delete clone = revert to snapshot.
+                SourceDomain.saveProfile(
+                    context, sourceId, previous
+                )
+                profile = previous
+            } else {
+                SourceDomain.clearProfile(context, sourceId)
+                profile = SourceDomain.Profile(
+                    declaredBase = declaredBase
+                )
+            }
+            text = ""
+            suggestedMappings = emptyMap()
+            confirmMappings = false
+            clearStale(
+                SourceDomain.hostOf(declaredBase)
+            )
+            reloadSource()
+            note = "Restored to the source default. " +
+                "All domain changes reverted."
+            onChanged()
+        }
     }
     Spacer(modifier = Modifier.height(10.dp))
+}
+
+/**
+ * Staged Test through the actual source with a
+ * temporary profile (never persisted): site -> catalog/
+ * search -> details/episodes -> servers, host audit,
+ * plain verdict. Bounded, slow, stop on 429. Returns
+ * verdict + suggested API host mappings from audit.
+ */
+private suspend fun stagedDomainTest(
+    context: android.content.Context,
+    source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource,
+    sourceId: Long,
+    declaredBase: String?,
+    mirror: String,
+    confirmedMappings: Map<String, String>
+): Pair<String, Map<String, String>> {
+    val testProfile = SourceDomain.Profile(
+        declaredBase = declaredBase,
+        mainBase = mirror,
+        hostMappings = confirmedMappings,
+        mode = SourceDomain.Mode.MAIN
+    )
+    SourceDomain.setTestProfile(sourceId, testProfile)
+    SourceDomain.beginAudit(sourceId)
+    SourceDomain.clearRedirectNotes(sourceId)
+    var siteAnswered = false
+    var catalogOk = false
+    var episodesOk: Boolean? = null
+    var serversOk: Boolean? = null
+    var serversError: String? = null
+    var rateLimited = false
+    try {
+        // Stage 1: site answers (one bounded request).
+        siteAnswered = runCatching {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(
+                    8, java.util.concurrent.TimeUnit.SECONDS
+                )
+                .readTimeout(
+                    8, java.util.concurrent.TimeUnit.SECONDS
+                )
+                .callTimeout(
+                    10, java.util.concurrent.TimeUnit.SECONDS
+                )
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .apply {
+                    runCatching {
+                        eu.kanade.tachiyomi.network
+                            .NetworkHelper.get().dns
+                    }.getOrNull()?.let { dns(it) }
+                }
+                .build()
+            val req = okhttp3.Request.Builder().url(mirror)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) rateLimited = true
+                resp.code in 200..499
+            }
+        }.getOrDefault(false)
+        if (rateLimited) {
+            return SourceDomain.stagedVerdict(
+                siteAnswered, false, null, null, null,
+                true, false, false
+            ) to emptyMap()
+        }
+        // Stage 2: actual source catalog/search.
+        val page = runCatching {
+            kotlinx.coroutines.withTimeout(45_000) {
+                val popular = if (source.supportsLatest) {
+                    runCatching {
+                        source.getPopularAnime(1)
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                if (popular?.animes?.isNotEmpty() == true) {
+                    popular
+                } else {
+                    source.getSearchAnime(
+                        1, "demon",
+                        eu.kanade.tachiyomi.animesource
+                            .model.AnimeFilterList()
+                    )
+                }
+            }
+        }.getOrNull()
+        val first = page?.animes?.firstOrNull()
+        catalogOk = first != null
+        if (first != null) {
+            // Stage 3: details/episodes.
+            val episodes = runCatching {
+                kotlinx.coroutines.withTimeout(45_000) {
+                    source.getEpisodeList(first)
+                }
+            }.getOrNull()
+            episodesOk = !episodes.isNullOrEmpty()
+            val episode = episodes?.firstOrNull()
+            if (episode != null) {
+                // Stage 4: servers only, no playback.
+                val hosters = runCatching {
+                    kotlinx.coroutines.withTimeout(60_000) {
+                        source.getHosterList(episode)
+                    }
+                }
+                serversOk = hosters.getOrNull()
+                    ?.isNotEmpty() == true
+                serversError = hosters.exceptionOrNull()
+                    ?.let {
+                        it.message ?: it.javaClass.simpleName
+                    }
+                if (serversError?.contains("429") == true) {
+                    rateLimited = true
+                }
+            }
+        }
+    } finally {
+        SourceDomain.setTestProfile(sourceId, null)
+    }
+    val hosts = SourceDomain.auditHosts(sourceId)
+    SourceDomain.endAudit(sourceId)
+    val oldHost = SourceDomain.hostOf(declaredBase)
+        ?.removePrefix("www.")
+    val newHost = SourceDomain.hostOf(mirror)
+        ?.removePrefix("www.")
+    val stillOldApi = hosts.any { h ->
+        oldHost != null && h != oldHost &&
+            h.endsWith(".$oldHost")
+    }
+    val redirectOld = SourceDomain
+        .redirectsToRemoved(sourceId).isNotEmpty()
+    val verdict = SourceDomain.stagedVerdict(
+        siteAnswered, catalogOk, episodesOk, serversOk,
+        serversError, rateLimited, redirectOld, stillOldApi
+    )
+    val hostLine = if (hosts.isEmpty()) {
+        ""
+    } else {
+        "\nHosts called: " + hosts.sorted()
+            .joinToString(", ") +
+            " (website: ${newHost ?: "?"})"
+    }
+    val suggestions = SourceDomain.suggestHostMappings(
+        declaredBase, mirror, hosts
+    )
+    return (verdict + hostLine) to suggestions
 }

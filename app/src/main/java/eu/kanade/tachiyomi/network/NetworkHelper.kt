@@ -352,6 +352,16 @@ class NetworkHelper(context: Context) {
         } else {
             val rb = originalRequest.newBuilder()
                 .url(rewrittenUrl)
+            // Row 333: no old cookies/Auth/Host cross
+            // to a different domain.
+            if (originalRequest.url.host !=
+                rewrittenUrl.substringAfter("://")
+                    .substringBefore("/").substringBefore(":")
+            ) {
+                rb.removeHeader("Authorization")
+                rb.removeHeader("Cookie")
+                rb.removeHeader("Host")
+            }
             for (name in listOf("Referer", "Origin")) {
                 originalRequest.header(name)?.let { value ->
                     rb.header(
@@ -372,6 +382,10 @@ class NetworkHelper(context: Context) {
             builder = builder.cacheControl(
                 okhttp3.CacheControl.FORCE_NETWORK
             )
+        }
+        runCatching {
+            com.xanyme.app.data.SourceDomain
+                .recordAuditHost(0L, request.url.host)
         }
         val response = chain.proceed(builder.build())
         // Proven check only, GET only (the unlock panel
@@ -531,6 +545,103 @@ class NetworkHelper(context: Context) {
     val sourceClient: OkHttpClient = client.newBuilder()
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    /** Row 333 source-scoped client: rewrite uses ONLY
+     *  this source's domain profile (same-host sources
+     *  cannot collide), Referer/Origin follow it, old
+     *  Cookie/Auth/Host never cross domains, signed
+     *  URLs untouched (SourceDomain rules), hosts
+     *  audited for staged Test, redirect back to a
+     *  removed old host is surfaced. Extensions that
+     *  build their own client or use network.client
+     *  directly bypass this — stated honestly in UI. */
+    fun scopedSourceClient(sourceId: Long): OkHttpClient {
+        val builder = sourceClient.newBuilder()
+        builder.interceptors().clear()
+        builder.addInterceptor { chain ->
+            val original = chain.request()
+            val rewritten = runCatching {
+                com.xanyme.app.data.SourceDomain
+                    .rewriteForSource(
+                        sourceId, original.url.toString()
+                    )
+            }.getOrDefault(original.url.toString())
+            val request = if (rewritten ==
+                original.url.toString()
+            ) {
+                original
+            } else {
+                val rb = original.newBuilder().url(rewritten)
+                val newHost = rewritten
+                    .substringAfter("://")
+                    .substringBefore("/")
+                    .substringBefore(":")
+                if (!newHost.equals(
+                        original.url.host, true
+                    )
+                ) {
+                    rb.removeHeader("Authorization")
+                    rb.removeHeader("Cookie")
+                    rb.removeHeader("Host")
+                }
+                for (name in listOf("Referer", "Origin")) {
+                    original.header(name)?.let { value ->
+                        rb.header(
+                            name,
+                            com.xanyme.app.data.SourceDomain
+                                .rewriteHeaderForSource(
+                                    sourceId, name, value
+                                )
+                        )
+                    }
+                }
+                rb.build()
+            }
+            runCatching {
+                com.xanyme.app.data.SourceDomain
+                    .recordAuditHost(
+                        sourceId, request.url.host
+                    )
+            }
+            val response = chain.proceed(
+                if (request.header("User-Agent") == null) {
+                    request.newBuilder().header(
+                        "User-Agent",
+                        defaultUserAgentProvider()
+                    ).build()
+                } else {
+                    request
+                }
+            )
+            // Redirect chain back to a removed old host:
+            // surface it for the staged verdict.
+            var prior = response.priorResponse
+            while (prior != null) {
+                val hopHost = prior.request.url.host
+                runCatching {
+                    com.xanyme.app.data.SourceDomain
+                        .recordAuditHost(sourceId, hopHost)
+                    val profile = com.xanyme.app.data
+                        .SourceDomain
+                        .profileFor(appContext, sourceId)
+                    if (hopHost.lowercase() in
+                        profile.removedHosts ||
+                        hopHost.lowercase()
+                            .removePrefix("www.") in
+                        profile.removedHosts
+                    ) {
+                        com.xanyme.app.data.SourceDomain
+                            .noteRedirectToRemoved(
+                                sourceId, hopHost
+                            )
+                    }
+                }
+                prior = prior.priorResponse
+            }
+            response
+        }
+        return builder.build()
+    }
 
     // Source road too: same callTimeout bound as sourceClient.
     val cloudflareClient: OkHttpClient = client.newBuilder()

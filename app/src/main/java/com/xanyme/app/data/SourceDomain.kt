@@ -230,7 +230,17 @@ object SourceDomain {
     /** Rebuild the host->mirror registry from storage.
      *  Called at startup and after every save/reset. */
     fun reload(context: Context) {
+        appContext = context.applicationContext
         val all = prefs(context).all
+        // Row 333 profiles into memory for scoped roads.
+        for ((key, value) in all) {
+            if (!key.startsWith("profile_")) continue
+            val id = key.removePrefix("profile_")
+                .toLongOrNull() ?: continue
+            decodeProfile(value as? String)?.let {
+                profiles[id] = it
+            }
+        }
         val next = HashMap<String, Pair<String, String>>()
         for ((key, value) in all) {
             if (!key.startsWith("mirror_")) continue
@@ -262,4 +272,380 @@ object SourceDomain {
 
     fun hasRewriteFor(host: String): Boolean =
         rewrites.containsKey(host.lowercase())
+
+    // ---- Row 333: universal domain profile ----
+    // Declared / main / mirrors / removed / confirmed
+    // host mappings (website AND API hosts separately),
+    // clone snapshot for revert. AniChan gate
+    // (DIAG-ANICHAN-DOMAIN-API-MIRROR): website+API share
+    // one baseUrl, no separate api host, API shape changed
+    // (tier/server names) and servers need a WebView
+    // watch session earned on the NEW origin. So the
+    // effective base must move everywhere host-controlled
+    // (catalog/search/details/episodes/servers/Unlock/
+    // Open/referer) and Test must say "needs Unlock on
+    // new site" when the session gate is what failed —
+    // mirror success is never claimed as stream success.
+    enum class Mode { DEFAULT, MAIN, MIRROR, CLONE }
+
+    data class Profile(
+        val declaredBase: String? = null,
+        val mainBase: String? = null,
+        val mirrors: List<String> = emptyList(),
+        val removedHosts: Set<String> = emptySet(),
+        val hostMappings: Map<String, String> = emptyMap(),
+        val mode: Mode = Mode.DEFAULT,
+        val nativeKey: String? = null,
+        val nativeBefore: String? = null,
+        val previousEncoded: String? = null
+    ) {
+        val effectiveBase: String?
+            get() = mainBase ?: mirrors.firstOrNull()
+                ?: declaredBase
+    }
+
+    // Pure encode/decode (no org.json: JVM-testable).
+    // Fields separated by \u0001, lists by \u0002,
+    // mappings by \u0003 key=value. URLs/hosts never
+    // contain those controls (normalizeMirror refuses
+    // whitespace; hosts are validated).
+    fun encodeProfile(p: Profile): String = listOf(
+        p.declaredBase.orEmpty(), p.mainBase.orEmpty(),
+        p.mirrors.joinToString("\u0002"),
+        p.removedHosts.joinToString("\u0002"),
+        p.hostMappings.entries.joinToString("\u0003") {
+            "${it.key}=${it.value}"
+        },
+        p.mode.name, p.nativeKey.orEmpty(),
+        p.nativeBefore.orEmpty(),
+        p.previousEncoded.orEmpty()
+    ).joinToString("\u0001")
+
+    fun decodeProfile(raw: String?): Profile? {
+        if (raw.isNullOrBlank()) return null
+        val f = raw.split("\u0001")
+        if (f.size < 6) return null
+        fun listAt(i: Int) = f.getOrNull(i).orEmpty()
+            .split("\u0002").filter { it.isNotBlank() }
+        val mappings = f.getOrNull(4).orEmpty()
+            .split("\u0003").filter { it.contains('=') }
+            .associate {
+                it.substringBefore('=') to
+                    it.substringAfter('=')
+            }
+        return Profile(
+            declaredBase = f[0].ifBlank { null },
+            mainBase = f[1].ifBlank { null }
+                ?.let { normalizeMirror(it) },
+            mirrors = listAt(2)
+                .mapNotNull { normalizeMirror(it) }
+                .distinct().take(5),
+            removedHosts = listAt(3)
+                .map { it.lowercase() }.toSet(),
+            hostMappings = mappings.filterKeys {
+                isValidHost(it.lowercase())
+            }.mapValues { it.value.lowercase() },
+            mode = runCatching {
+                Mode.valueOf(f[5])
+            }.getOrDefault(Mode.DEFAULT),
+            nativeKey = f.getOrNull(6)?.ifBlank { null },
+            nativeBefore = f.getOrNull(7)?.ifBlank { null },
+            previousEncoded = f.getOrNull(8)
+                ?.ifBlank { null }
+        )
+    }
+
+    private val profiles =
+        ConcurrentHashMap<Long, Profile>()
+    private val testProfiles =
+        ConcurrentHashMap<Long, Profile>()
+    @Volatile
+    private var appContext: Context? = null
+
+    fun profileFor(
+        context: Context, sourceId: Long
+    ): Profile {
+        profiles[sourceId]?.let { return it }
+        val stored = decodeProfile(
+            prefs(context)
+                .getString("profile_$sourceId", null)
+        )
+        if (stored != null) {
+            profiles[sourceId] = stored
+            return stored
+        }
+        // Legacy one-mirror migration: it was main
+        // replacement behaviour, labelled as such.
+        val legacy = mirrorFor(context, sourceId)
+        val original = originalFor(context, sourceId)
+        return if (legacy != null) {
+            Profile(
+                declaredBase = original,
+                mainBase = legacy, mode = Mode.MAIN
+            ).also { profiles[sourceId] = it }
+        } else {
+            Profile(declaredBase = original)
+        }
+    }
+
+    fun saveProfile(
+        context: Context, sourceId: Long, profile: Profile
+    ) {
+        val editor = prefs(context).edit()
+        editor.putString(
+            "profile_$sourceId", encodeProfile(profile)
+        )
+        // Legacy keys kept in step for older roads.
+        val effective = profile.mainBase
+            ?: profile.mirrors.firstOrNull()
+        if (effective == null) {
+            editor.remove("mirror_$sourceId")
+        } else {
+            editor.putString("mirror_$sourceId", effective)
+        }
+        if (profile.declaredBase.isNullOrBlank()) {
+            editor.remove("original_$sourceId")
+        } else {
+            editor.putString(
+                "original_$sourceId", profile.declaredBase
+            )
+        }
+        editor.apply()
+        profiles[sourceId] = profile
+        reload(context)
+    }
+
+    fun clearProfile(context: Context, sourceId: Long) {
+        prefs(context).edit()
+            .remove("profile_$sourceId")
+            .remove("mirror_$sourceId")
+            .remove("original_$sourceId").apply()
+        profiles.remove(sourceId)
+        reload(context)
+    }
+
+    /** Effective base everywhere host-controlled. */
+    fun effectiveBase(
+        sourceId: Long, declaredBase: String?
+    ): String? {
+        val p = testProfiles[sourceId]
+            ?: profiles[sourceId]
+            ?: appContext?.let {
+                runCatching { profileFor(it, sourceId) }
+                    .getOrNull()
+            }
+        return p?.mainBase ?: p?.mirrors?.firstOrNull()
+            ?: declaredBase ?: p?.declaredBase
+    }
+
+    fun setTestProfile(sourceId: Long, profile: Profile?) {
+        if (profile == null) {
+            testProfiles.remove(sourceId)
+        } else {
+            testProfiles[sourceId] = profile
+        }
+    }
+
+    // Host audit for staged Test: hosts actually called,
+    // host only, never query/token.
+    private val audit =
+        ConcurrentHashMap<Long, MutableSet<String>>()
+
+    fun beginAudit(sourceId: Long) {
+        audit[sourceId] =
+            java.util.Collections.newSetFromMap(
+                ConcurrentHashMap<String, Boolean>()
+            )
+    }
+
+    fun recordAuditHost(sourceId: Long, host: String?) {
+        val h = host?.lowercase()?.trimEnd('.')
+            ?.takeIf { it.isNotBlank() } ?: return
+        audit[sourceId]?.add(h)
+        audit[0L]?.add(h)
+    }
+
+    fun auditHosts(sourceId: Long): Set<String> =
+        (audit[sourceId].orEmpty() +
+            audit[0L].orEmpty()).toSet()
+
+    fun endAudit(sourceId: Long) {
+        audit.remove(sourceId)
+        audit.remove(0L)
+    }
+
+    private val redirectRemoved =
+        ConcurrentHashMap<Long, MutableSet<String>>()
+
+    fun noteRedirectToRemoved(
+        sourceId: Long, host: String
+    ) {
+        redirectRemoved.getOrPut(sourceId) {
+            java.util.Collections.newSetFromMap(
+                ConcurrentHashMap<String, Boolean>()
+            )
+        }.add(host.lowercase())
+    }
+
+    fun redirectsToRemoved(sourceId: Long): Set<String> =
+        redirectRemoved[sourceId].orEmpty().toSet()
+
+    fun clearRedirectNotes(sourceId: Long) {
+        redirectRemoved.remove(sourceId)
+    }
+
+    /** Signed/token URLs are never rewritten (CDN/video/
+     *  subtitle/image roads keep their exact address). */
+    fun looksSigned(url: String): Boolean {
+        val q = url.substringAfter('?', "")
+            .substringBefore('#').lowercase()
+        if (q.isBlank()) return false
+        return listOf(
+            "sig=", "signature=", "token=", "expires=",
+            "auth=", "x-amz-signature", "policy="
+        ).any { it in q }
+    }
+
+    /** Source-scoped rewrite: only THIS source's profile
+     *  moves its declared host + user-confirmed host
+     *  mappings. Same-host sources cannot collide here. */
+    fun rewriteForSource(sourceId: Long, url: String): String {
+        val p = testProfiles[sourceId]
+            ?: profiles[sourceId] ?: return url
+        val main = p.mainBase
+            ?: p.mirrors.firstOrNull() ?: return url
+        val host = hostOf(url) ?: return url
+        // Confirmed API/other host mapping first.
+        val mapped = p.hostMappings[host]
+            ?: p.hostMappings[host.removePrefix("www.")]
+        if (mapped != null) {
+            if (looksSigned(url)) return url
+            return rewriteUrl(
+                url, "https://$host", "https://$mapped"
+            )
+        }
+        val declared = p.declaredBase ?: return url
+        val declaredHost = hostOf(declared) ?: return url
+        if (!sameSiteHost(host, declaredHost) &&
+            host !in p.removedHosts &&
+            host.removePrefix("www.") !in p.removedHosts
+        ) {
+            return url
+        }
+        if (looksSigned(url) &&
+            !url.contains("/api/", ignoreCase = true)
+        ) {
+            return url
+        }
+        return rewriteUrl(url, declared, main)
+    }
+
+    /** Referer/Origin follow the same source profile;
+     *  Origin becomes scheme://host with no path. */
+    fun rewriteHeaderForSource(
+        sourceId: Long, name: String, value: String
+    ): String {
+        val rewritten = rewriteForSource(sourceId, value)
+        return if (name.equals("Origin", true)) {
+            val h = hostOf(rewritten) ?: return rewritten
+            "https://$h"
+        } else {
+            rewritten
+        }
+    }
+
+    /** API-host suggestion from audit evidence only:
+     *  api.old was actually called and a new main exists
+     *  -> offer api.new for user confirmation. Never
+     *  auto-mapped, never wildcard. Pure. */
+    fun suggestHostMappings(
+        declaredBase: String?,
+        newBase: String?,
+        auditHosts: Set<String>
+    ): Map<String, String> {
+        val oldHost = hostOf(declaredBase)
+            ?.removePrefix("www.") ?: return emptyMap()
+        val newHost = hostOf(newBase)
+            ?.removePrefix("www.") ?: return emptyMap()
+        if (oldHost == newHost) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (host in auditHosts) {
+            val h = host.lowercase().removePrefix("www.")
+            if (h == oldHost || h == newHost) continue
+            if (h.endsWith(".$oldHost")) {
+                val prefix = h.removeSuffix(".$oldHost")
+                // Video/image/subtitle CDNs are never
+                // suggested; api-style hosts only.
+                if (prefix in setOf(
+                        "api", "www-api", "backend", "gw"
+                    )
+                ) {
+                    out[h] = "$prefix.$newHost"
+                }
+            }
+        }
+        return out
+    }
+
+    /** Plain staged verdict. [serversError] naming a
+     *  WebView/session/play-once gate (AniChan shape)
+     *  is "needs Unlock on new site", never generic
+     *  failure and never stream success. Pure. */
+    fun stagedVerdict(
+        siteAnswered: Boolean,
+        catalogOk: Boolean,
+        episodesOk: Boolean?,
+        serversOk: Boolean?,
+        serversError: String?,
+        rateLimited: Boolean,
+        redirectToOld: Boolean,
+        stillCallsOldApi: Boolean
+    ): String = when {
+        rateLimited ->
+            "Rate limited (429) — wait and try later. " +
+                "This is not an Unlock check."
+        redirectToOld ->
+            "New site sends back to the old domain."
+        !siteAnswered ->
+            "New site did not answer. Check the address."
+        !catalogOk && stillCallsOldApi ->
+            "Site answers, but this source still calls " +
+                "its old API — a domain change alone " +
+                "cannot fix it."
+        !catalogOk ->
+            "Site answers, but the source catalog did " +
+                "not work through the new domain."
+        serversError != null && (
+            serversError.contains("session", true) ||
+                serversError.contains("WebView", true) ||
+                serversError.contains(
+                    "play an episode", true
+                )
+            ) ->
+            "Catalog works on the new site. Servers " +
+                "need Unlock on new site: open the new " +
+                "site and play an episode there once to " +
+                "earn its watch session, then test again. " +
+                "Mirror saved does not yet mean stream " +
+                "works."
+        episodesOk == false ->
+            "Catalog works, episodes did not answer " +
+                "through the new domain."
+        serversOk == false && stillCallsOldApi ->
+            "Catalog and episodes work, but servers " +
+                "still call the old API — its shape may " +
+                "have changed. Update the source, or " +
+                "confirm the API host mapping."
+        serversOk == false ->
+            "Catalog and episodes work, servers did " +
+                "not answer. Stream is not proved."
+        serversOk == true ->
+            "Works through the new domain: catalog, " +
+                "episodes and servers answered. Play " +
+                "one episode to prove the stream."
+        else ->
+            "Catalog works through the new domain. " +
+                "Servers were not tested."
+    }
+
 }

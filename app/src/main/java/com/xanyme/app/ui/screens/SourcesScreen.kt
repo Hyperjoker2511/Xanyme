@@ -4591,9 +4591,8 @@ private fun SourcesScreenBody(
                             com.xanyme.app.data.SourceDomain
                                 .mirrorFor(context, srcId)
                         )
-                    com.xanyme.app.data.SourceDomain.save(
-                        context, srcId, null, null
-                    )
+                    com.xanyme.app.data.SourceDomain
+                        .clearProfile(context, srcId)
                     mirrorHost?.let { host ->
                         runCatching {
                             eu.kanade.tachiyomi.network

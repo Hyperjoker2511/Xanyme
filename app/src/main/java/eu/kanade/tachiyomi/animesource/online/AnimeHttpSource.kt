@@ -43,7 +43,11 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     val headers: Headers by lazy { headersBuilder().build() }
 
-    open val client: OkHttpClient by lazy { network.sourceClient }
+    // Row 333: source-scoped client so this source's
+    // domain profile (and only its) rewrites requests.
+    open val client: OkHttpClient by lazy {
+        network.scopedSourceClient(id)
+    }
 
     protected fun generateId(name: String, lang: String, versionId: Int): Long {
         val key = "${name.lowercase()}/$lang/$versionId"

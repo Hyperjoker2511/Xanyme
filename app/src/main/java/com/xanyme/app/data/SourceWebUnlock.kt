@@ -278,8 +278,13 @@ object SourceWebUnlock {
         val failing = runCatching {
             NetworkHelper.get().lastChallengedUrlFor(homeHost)
         }.getOrNull()
+        // Exact challenged page remapped onto the
+        // effective domain (same path, new host).
+        val remappedFailing = failing?.let {
+            SourceDomain.rewriteForSource(source.id, it)
+        }
         val target = UnlockHostMarker.catalogTarget(
-            failing, home
+            remappedFailing, home
         )
         val url = target ?: home
         val exact = target?.takeIf {
@@ -407,10 +412,41 @@ object SourceWebUnlock {
      *  when there is nothing web-shaped to open. */
     fun unlockUrlFor(source: AnimeCatalogueSource): String? {
         val http = source as? AnimeHttpSource ?: return null
-        val raw = runCatching { http.getHomeUrl() }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
+        val declared = runCatching { http.getHomeUrl() }
+            .getOrNull()?.takeIf { it.isNotBlank() }
             ?: runCatching { http.baseUrl }.getOrNull()
-        return normalizeUnlockUrl(raw)
+        // Row 333: Unlock/Open always the EFFECTIVE
+        // domain (main/mirror/clone), never the declared
+        // old base. AniChan: the watch session is earned
+        // on the new origin or not at all.
+        val effective = SourceDomain.effectiveBase(
+            source.id, declared
+        )
+        return normalizeUnlockUrl(effective ?: declared)
+    }
+
+    /** Open/Unlock a specific new site for [source]
+     *  (Source Settings Open new site / Unlock new
+     *  site): same panel, true-pass rules unchanged;
+     *  playing an episode there earns that origin's
+     *  session (AniChan watch-session gate). */
+    fun requestSite(
+        source: AnimeCatalogueSource, siteUrl: String
+    ): Boolean {
+        val url = normalizeUnlockUrl(siteUrl)
+            ?: return false
+        val host = url.toHttpUrlOrNull()?.host
+            ?: return false
+        if (UnlockHostMarker.isPrivateOrLoopbackHost(host)) {
+            return false
+        }
+        return openPanel(
+            source, url,
+            videoServerHost = null,
+            doorNonce = 0L,
+            exactTargetUrl = null,
+            homeHost = host
+        )
     }
 
     /**
