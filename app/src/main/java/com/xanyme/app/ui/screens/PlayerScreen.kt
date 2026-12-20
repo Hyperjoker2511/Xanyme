@@ -2212,6 +2212,9 @@ object VideoResolver {
         val failureDetails = mutableListOf<String>()
         for (source in ordered) {
             var stage = "Finding the show"
+            ExtensionBridge.setResolveStage(
+                "Finding the show on ${source.name}…"
+            )
             try {
                 // Round 1: each source attempt is hard-bounded —
                 // a hanging source fails over to the next instead
@@ -2241,10 +2244,17 @@ object VideoResolver {
                         throw out.error
                 }
                 stage = "Loading episodes"
+                ExtensionBridge.setResolveStage(
+                    "Loading episodes from ${source.name}…"
+                )
                 val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
                     ?: match.episodes.getOrNull(episode - 1)
                     ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
+                ExtensionBridge.setResolveStage(
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .stageFetchingServers(source.name)
+                )
                 val videos = withTimeoutOrNull(attemptTimeout) {
                     ExtensionBridge.videos(
                         source, ep, manual,
@@ -11898,6 +11908,37 @@ private fun PlayerCore(
             )
         }
         if (loading) {
+            // Stage message (1.22.44): what it is waiting
+            // on, never silent Loading. A resolving stage
+            // older than the clearance fast-bail reads as
+            // verifying security — the host cannot see
+            // inside a source's WebView check, so the
+            // words say "may be", honestly.
+            val resolveStage by ExtensionBridge.resolveStage
+                .collectAsState()
+            var verifying by remember(resolveStage) {
+                mutableStateOf(false)
+            }
+            LaunchedEffect(resolveStage) {
+                if (resolveStage?.startsWith("Resolving") == true) {
+                    kotlinx.coroutines.delay(
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .CLEARANCE_FAST_BAIL_MS
+                    )
+                    verifying = true
+                }
+            }
+            val stageLine = when {
+                verifying && resolveStage != null ->
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .stageVerifying(
+                            resolveStage!!
+                                .removePrefix("Resolving ")
+                                .removeSuffix("…")
+                        )
+                resolveStage != null -> resolveStage!!
+                else -> "Loading…"
+            }
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -11908,14 +11949,20 @@ private fun PlayerCore(
                         modifier = Modifier.size(du(52f))
                     )
                     Text(
-                        if (title.isNotBlank()) title else episodeLabel,
+                        stageLine,
                         color = Color.White,
-                        fontSize = su(18f),
+                        fontSize = su(16f),
                         modifier = Modifier.padding(top = du(14f))
+                    )
+                    Text(
+                        if (title.isNotBlank()) title else episodeLabel,
+                        color = Color(0xFFCCCCCC),
+                        fontSize = su(14f),
+                        modifier = Modifier.padding(top = du(6f))
                     )
                 } else {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    Text("Loading…", color = Color.White, modifier = Modifier.padding(top = 16.dp))
+                    Text(stageLine, color = Color.White, modifier = Modifier.padding(top = 16.dp))
                     Text(
                         if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
                         color = Color(0xFFCCCCCC),

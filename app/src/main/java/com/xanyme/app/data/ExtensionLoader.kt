@@ -1597,6 +1597,23 @@ object SourceRateGate {
 object ExtensionBridge {
 
     /**
+     * Stage message while a stream resolves (1.22.44):
+     * what it is waiting on — fetching servers, resolving
+     * a named server, verifying security, rate-limited
+     * wait — so Loading never sits silent. One line,
+     * latest wins; the player shows it only while its
+     * own loading state is up, so a stale line after a
+     * finished resolve is never displayed.
+     */
+    private val _resolveStage = MutableStateFlow<String?>(null)
+    val resolveStage: StateFlow<String?> =
+        _resolveStage.asStateFlow()
+
+    fun setResolveStage(stage: String?) {
+        _resolveStage.value = stage
+    }
+
+    /**
      * Stage bound (row 184, source endless loading): every
      * bridge call — the one choke point search/browse/
      * details/episodes/videos all pass — is hard-bounded,
@@ -2247,6 +2264,13 @@ object ExtensionBridge {
                     StreamWalkPolicy.BRIDGE_BACKGROUND_MS
                 }
         ) {
+        SourceRateGate.breakerRemainingSeconds(source)
+            .takeIf { it > 0 }
+            ?.let {
+                setResolveStage(
+                    StreamWalkPolicy.stageRateLimited(it)
+                )
+            }
         SourceRateGate.run(source, manual) {
             val result = withContext(Dispatchers.IO) {
                 videosOnIo(
@@ -2521,6 +2545,9 @@ object ExtensionBridge {
             }
         fun remainingMs(): Long =
             deadlineMs - (System.currentTimeMillis() - startedAt)
+        setResolveStage(
+            StreamWalkPolicy.stageFetchingServers(source.name)
+        )
         val hosters = try {
             withTimeoutOrNull(
                 minOf(
@@ -2617,6 +2644,9 @@ object ExtensionBridge {
                 }
                 StreamWalkPolicy.Decision.TRY -> Unit
             }
+            setResolveStage(
+                StreamWalkPolicy.stageResolving(hoster.hosterName)
+            )
             val outcome = fetchHosterGuarded(
                 source, hoster, budgetFor(triedCount, hoster)
             )
