@@ -518,7 +518,22 @@ private fun SourceDomainSection(
     fun restoreNative(value: String?) {
         when (val pref = domainPref) {
             is androidx.preference.EditTextPreference ->
-                runCatching { pref.text = value.orEmpty() }
+                runCatching {
+                    if (value == null) {
+                        // No original value was stored:
+                        // remove the key so the source's
+                        // own default returns, never write
+                        // an empty domain into it.
+                        pref.key?.let { key ->
+                            context.getSharedPreferences(
+                                "source_$sourceId",
+                                android.content.Context.MODE_PRIVATE
+                            ).edit().remove(key).apply()
+                        }
+                    } else {
+                        pref.text = value
+                    }
+                }
             is androidx.preference.ListPreference ->
                 runCatching {
                     if (value == null) {
@@ -608,6 +623,12 @@ private fun SourceDomainSection(
         "Main now: " + (profile.mainBase
             ?: declaredBase ?: "not stated by this source") +
             if (profile.mainBase == null &&
+                profile.mirrors.isNotEmpty() &&
+                profile.removedHosts.isNotEmpty()
+            ) {
+                " (old removed — mirror used, old " +
+                    "never tried)"
+            } else if (profile.mainBase == null &&
                 profile.mirrors.isNotEmpty()
             ) {
                 " (mirror is fallback only)"
@@ -875,6 +896,13 @@ private fun SourceDomainSection(
                     "Mirror saved as fallback: $mirror " +
                         "is tried only if the main site " +
                         "does not answer."
+                } else if (profile.removedHosts
+                        .isNotEmpty()
+                ) {
+                    "Mirror saved: $mirror is used " +
+                        "instead of the removed old " +
+                        "domain — the old domain is " +
+                        "never tried."
                 } else {
                     "Mirror saved as fallback: $mirror " +
                         "is tried only if the source " +
@@ -1183,6 +1211,7 @@ private suspend fun stagedDomainTest(
         if (rateLimited || redirectToOld) {
             // Still finish through the verdict below.
         } else {
+            SourceDomain.extendTestProfile(sourceId)
             // Stage 2: actual source catalog/search.
             // Seanime has no catalog: search is its road.
             val pageResult = runCatching {
@@ -1215,6 +1244,7 @@ private suspend fun stagedDomainTest(
                 ?.animes?.firstOrNull()
             catalogOk = first != null
             if (first != null && !rateLimited) {
+                SourceDomain.extendTestProfile(sourceId)
                 // Stage 3: details/episodes.
                 val episodesResult = runCatching {
                     kotlinx.coroutines.withTimeout(45_000) {
@@ -1226,6 +1256,7 @@ private suspend fun stagedDomainTest(
                 episodesOk = !episodes.isNullOrEmpty()
                 val episode = episodes?.firstOrNull()
                 if (episode != null && !rateLimited) {
+                    SourceDomain.extendTestProfile(sourceId)
                     // Stage 4: servers, no playback.
                     val hostersResult = runCatching {
                         kotlinx.coroutines

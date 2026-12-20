@@ -144,6 +144,14 @@ object Diagnostics {
             ),
             "$1=…"
         )
+        // Colon-form secrets anywhere (re-review P2:
+        // "token: abc123" survived the copy scrub).
+        out = out.replace(
+            Regex(
+                """(?i)\b(token|access_token|refresh_token|cf_clearance|api_key|apikey|secret|password|passwd|auth|sig|signature|session|sessionid)\s*:\s*[^\s&;,]+"""
+            ),
+            "$1: …"
+        )
         // cf_clearance named with a value beside it.
         out = out.replace(
             Regex(

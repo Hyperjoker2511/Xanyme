@@ -887,6 +887,24 @@ class SeanimeSource(
                 }
             if (match != null) {
                 episodeIdForServer = match.s("id")
+            } else {
+                // Plain failure, never a silent sub
+                // fallback (re-review P2): playing the
+                // sub episode under a Dub label is a
+                // wrong-language surprise.
+                val epLabel = if (numberWanted > 0f) {
+                    "episode " +
+                        numberWanted.toInt()
+                } else {
+                    "this episode"
+                }
+                throw SeanimeProviderException(
+                    "Dub $epLabel was not found on " +
+                        "this source, so nothing was " +
+                        "played — sub was not used " +
+                        "instead. Try a Sub server or " +
+                        "another episode."
+                )
             }
         }
         val episodeObj = JsonObject()
