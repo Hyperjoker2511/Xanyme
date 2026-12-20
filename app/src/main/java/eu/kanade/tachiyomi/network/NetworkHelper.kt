@@ -268,7 +268,9 @@ class NetworkHelper(context: Context) {
         java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
 
     fun forceNetworkForHost(host: String) {
-        val h = host.trim().lowercase()
+        // www/bare twins share one token.
+        val h = com.xanyme.app.data.SourceDomain
+            .forceNetworkHostKey(host)
         if (h.isNotBlank()) {
             forceNetworkHosts[h] =
                 8 to (System.currentTimeMillis() + 120_000L)
@@ -276,7 +278,8 @@ class NetworkHelper(context: Context) {
     }
 
     private fun consumeForceNetwork(host: String): Boolean {
-        val h = host.lowercase()
+        val h = com.xanyme.app.data.SourceDomain
+            .forceNetworkHostKey(host)
         val entry = forceNetworkHosts[h] ?: return false
         if (System.currentTimeMillis() > entry.second ||
             entry.first <= 0
@@ -429,9 +432,24 @@ class NetworkHelper(context: Context) {
             response.header("cf-mitigated")
         )
         runCatching {
+            // Global road audit (re-review P1): every
+            // hop incl. the FINAL redirect host, and
+            // a redirect landing back on the old/
+            // removed domain is noted against the
+            // running Test — this road used to be
+            // invisible to the staged Test.
+            var hop: okhttp3.Response? = response
+            while (hop != null) {
+                com.xanyme.app.data.SourceDomain
+                    .recordAuditHost(
+                        0L, hop.request.url.host
+                    )
+                hop = hop.priorResponse
+            }
             com.xanyme.app.data.SourceDomain
-                .recordAuditHost(
-                    0L, response.request.url.host
+                .noteGlobalRedirectIfOld(
+                    response.request.url.host,
+                    response.priorResponse != null
                 )
         }
         response
@@ -624,6 +642,7 @@ class NetworkHelper(context: Context) {
             }
             var lastError: java.io.IOException? = null
             var response: okhttp3.Response? = null
+            val forceConsumedHosts = mutableSetOf<String>()
             for ((index, candidate) in
                 candidates.withIndex()) {
                 val request = if (candidate ==
@@ -668,11 +687,19 @@ class NetworkHelper(context: Context) {
                     )
                 }
                 // Post-Unlock: bypass cached check page.
-                // Consumed once per logical request, on
-                // the first candidate actually sent.
-                if (index == 0 &&
+                // Each candidate actually sent may
+                // consume ITS host's token (re-review
+                // P2: a mirror fallback never consumed
+                // the mirror host's token before), once
+                // per host per logical request.
+                val forceKey = com.xanyme.app.data
+                    .SourceDomain.forceNetworkHostKey(
+                        request.url.host
+                    )
+                if (forceKey !in forceConsumedHosts &&
                     consumeForceNetwork(request.url.host)
                 ) {
+                    forceConsumedHosts += forceKey
                     rb.cacheControl(
                         okhttp3.CacheControl.FORCE_NETWORK
                     )
@@ -683,7 +710,77 @@ class NetworkHelper(context: Context) {
                     )
                 }
                 try {
-                    response = chain.proceed(rb.build())
+                    val resp = chain.proceed(rb.build())
+                    // Fallback where appropriate
+                    // (re-review P1): a 403 from the OLD
+                    // declared/removed host, or a
+                    // redirect landing back on old/
+                    // removed, tries the next candidate
+                    // instead of dying on the old domain
+                    // while a mirror stands ready. Reads
+                    // only; last candidate always kept.
+                    val profile = runCatching {
+                        domain.activeTestProfile(sourceId)
+                            ?: domain.profileFor(
+                                appContext, sourceId
+                            )
+                    }.getOrNull()
+                    val oldHost = profile?.let {
+                        domain.hostOf(it.declaredBase)
+                    }
+                    val candidateIsOld = profile != null &&
+                        (domain.sameSiteHost(
+                            request.url.host,
+                            oldHost ?: ""
+                        ) || request.url.host
+                            .removePrefix("www.") in
+                            profile.removedHosts.map {
+                                it.lowercase()
+                                    .removePrefix("www.")
+                            })
+                    val redirectToOld = profile != null &&
+                        resp.priorResponse != null &&
+                        domain.isRedirectToOld(
+                            resp.request.url.host,
+                            oldHost,
+                            profile.removedHosts,
+                            domain.hostOf(profile.mainBase)
+                        )
+                    if (index < candidates.lastIndex &&
+                        original.method in setOf(
+                            "GET", "HEAD"
+                        ) && ((resp.code == 403 &&
+                            candidateIsOld) ||
+                            redirectToOld)
+                    ) {
+                        runCatching {
+                            var hop: okhttp3.Response? =
+                                resp
+                            while (hop != null) {
+                                domain.recordAuditHost(
+                                    sourceId,
+                                    hop.request.url.host
+                                )
+                                hop = hop.priorResponse
+                            }
+                            if (redirectToOld) {
+                                domain.noteRedirectToRemoved(
+                                    sourceId,
+                                    resp.request.url.host
+                                )
+                            }
+                        }
+                        recordChallengedIfProven(
+                            original.method,
+                            resp.request.url.toString(),
+                            resp.request.url.host,
+                            resp.code,
+                            resp.header("cf-mitigated")
+                        )
+                        resp.close()
+                        continue
+                    }
+                    response = resp
                     break
                 } catch (e: java.io.IOException) {
                     lastError = e

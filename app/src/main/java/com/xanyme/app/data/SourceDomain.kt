@@ -142,6 +142,13 @@ object SourceDomain {
         return x == y
     }
 
+    /** Force-network token key: www/bare twins share
+     *  one token (re-review P2 — Unlock earned on
+     *  www.old never bypassed the cache for old). */
+    fun forceNetworkHostKey(host: String): String =
+        host.trim().lowercase().trimEnd('.')
+            .removePrefix("www.")
+
     /** Is this preference key/title the source's own
      *  domain setting? Conservative: key or title must
      *  name domain/base-url/mirror/site-url. Pure. */
@@ -240,18 +247,48 @@ object SourceDomain {
      *  scoped clients still rewrite per source. Legacy
      *  mirror_/original_ keys count only for a source
      *  with no profile, under the same collision rule. */
-    fun reload(context: Context) {
-        appContext = context.applicationContext
-        val all = prefs(context).all
-        profiles.clear()
+    /** Pure stored-map -> profiles, legacy included
+     *  (re-review P1): a pre-333 mirror_/original_
+     *  pair with no profile_ key becomes a MAIN
+     *  profile in the live map at reload, so the
+     *  FIRST scoped catalog request after restart
+     *  rewrites — before, only profile_ keys loaded,
+     *  the scoped chain had cleared the global
+     *  interceptor, and the legacy mirror was inert
+     *  until Source settings happened to open. */
+    fun profilesFromStored(
+        all: Map<String, *>
+    ): Map<Long, Profile> {
+        val out = HashMap<Long, Profile>()
         for ((key, value) in all) {
             if (!key.startsWith("profile_")) continue
             val id = key.removePrefix("profile_")
                 .toLongOrNull() ?: continue
             decodeProfile(value as? String)?.let {
-                profiles[id] = it
+                out[id] = it
             }
         }
+        for ((key, value) in all) {
+            if (!key.startsWith("mirror_")) continue
+            val id = key.removePrefix("mirror_")
+                .toLongOrNull() ?: continue
+            if (out.containsKey(id)) continue
+            val mirror = normalizeMirror(value as? String)
+                ?: continue
+            out[id] = Profile(
+                declaredBase = all["original_$id"]
+                    as? String,
+                mainBase = mirror, mode = Mode.MAIN
+            )
+        }
+        return out
+    }
+
+    fun reload(context: Context) {
+        appContext = context.applicationContext
+        val all = prefs(context).all
+        profiles.clear()
+        profiles.putAll(profilesFromStored(all))
         // host -> set of (original, main) claims
         val claims =
             HashMap<String, MutableSet<Pair<String, String>>>()
@@ -265,16 +302,6 @@ object SourceDomain {
         }
         for ((_, profile) in profiles) {
             claim(profile.declaredBase, profile.mainBase)
-        }
-        for ((key, value) in all) {
-            if (!key.startsWith("mirror_")) continue
-            val id = key.removePrefix("mirror_")
-                .toLongOrNull() ?: continue
-            if (profiles.containsKey(id)) continue
-            claim(
-                all["original_$id"] as? String,
-                value as? String
-            )
         }
         val next = HashMap<String, Pair<String, String>>()
         for ((host, entries) in claims) {
@@ -530,6 +557,14 @@ object SourceDomain {
     private val testExpiry =
         ConcurrentHashMap<Long, Long>()
 
+    /** Longer than the whole staged-Test budget
+     *  (site 15s + catalog 45s + episodes 45s +
+     *  servers 60s + Seanime video 60s = 225s;
+     *  re-review P2: 180s expired mid-Test and the
+     *  later stages silently ran on the saved
+     *  domain). Stages also extend it while running. */
+    const val TEST_PROFILE_TTL_MS = 420_000L
+
     fun setTestProfile(sourceId: Long, profile: Profile?) {
         if (profile == null) {
             testProfiles.remove(sourceId)
@@ -537,7 +572,18 @@ object SourceDomain {
         } else {
             testProfiles[sourceId] = profile
             testExpiry[sourceId] =
-                System.currentTimeMillis() + 180_000L
+                System.currentTimeMillis() +
+                    TEST_PROFILE_TTL_MS
+        }
+    }
+
+    /** Keep a running Test's profile alive between
+     *  stages; no-op when no Test is running. */
+    fun extendTestProfile(sourceId: Long) {
+        if (testProfiles.containsKey(sourceId)) {
+            testExpiry[sourceId] =
+                System.currentTimeMillis() +
+                    TEST_PROFILE_TTL_MS
         }
     }
 
@@ -580,10 +626,23 @@ object SourceDomain {
         ConcurrentHashMap<Long, MutableSet<String>>()
 
     fun beginAudit(sourceId: Long) {
+        // BOTH buckets (re-review P1): the scoped road
+        // records under [sourceId], the global shared/
+        // cloudflare/network.client road has no source
+        // identity and records under 0L. Creating only
+        // the scoped bucket made every global-road call
+        // vanish, so a source still calling its old
+        // domain through network.client tested green.
         audit[sourceId] =
             java.util.Collections.newSetFromMap(
                 ConcurrentHashMap<String, Boolean>()
             )
+        audit[0L] =
+            java.util.Collections.newSetFromMap(
+                ConcurrentHashMap<String, Boolean>()
+            )
+        redirectRemoved.remove(sourceId)
+        redirectRemoved.remove(0L)
     }
 
     fun recordAuditHost(sourceId: Long, host: String?) {
@@ -616,10 +675,40 @@ object SourceDomain {
     }
 
     fun redirectsToRemoved(sourceId: Long): Set<String> =
-        redirectRemoved[sourceId].orEmpty().toSet()
+        (redirectRemoved[sourceId].orEmpty() +
+            redirectRemoved[0L].orEmpty()).toSet()
 
     fun clearRedirectNotes(sourceId: Long) {
         redirectRemoved.remove(sourceId)
+        redirectRemoved.remove(0L)
+    }
+
+    /** Global-road redirect judgement (re-review P1):
+     *  the shared/cloudflare/network.client interceptor
+     *  carries no source identity, so during a staged
+     *  Test judge the final hop against every active
+     *  test profile (in practice one) and note it
+     *  against that source and the global bucket.
+     *  Outside a Test this is a no-op. */
+    fun noteGlobalRedirectIfOld(
+        finalHost: String?, hadRedirect: Boolean
+    ) {
+        if (!hadRedirect || finalHost.isNullOrBlank()) {
+            return
+        }
+        for ((id, profile) in testProfiles) {
+            if (activeTestProfile(id) == null) continue
+            if (isRedirectToOld(
+                    finalHost,
+                    hostOf(profile.declaredBase),
+                    profile.removedHosts,
+                    hostOf(profile.mainBase)
+                )
+            ) {
+                noteRedirectToRemoved(id, finalHost)
+                noteRedirectToRemoved(0L, finalHost)
+            }
+        }
     }
 
     /** Signed/token URLs are never rewritten (CDN/video/
@@ -633,19 +722,36 @@ object SourceDomain {
         val q = noFragment.substringAfter('?', "")
             .lowercase()
         if (q.isNotBlank()) {
-            val keys = q.split('&').map {
-                it.substringBefore('=').trim()
-            }.toSet()
+            val pairs = q.split('&').map {
+                it.substringBefore('=').trim() to
+                    it.substringAfter('=', "")
+            }
             val signedKeys = setOf(
                 "sig", "signature", "token", "expires",
                 "exp", "auth", "policy", "x-amz-signature",
                 "x-amz-credential", "x-amz-expires",
                 "x-goog-signature", "x-goog-credential",
-                "md5", "hash", "h", "ttl", "validto",
+                "md5", "hash", "ttl", "validto",
                 "access_token", "api_key", "apikey",
-                "key-pair-id", "st", "e", "expiresat"
+                "key-pair-id", "expiresat"
             )
-            if (keys.any { it in signedKeys }) return true
+            if (pairs.any { it.first in signedKeys }) {
+                return true
+            }
+            // e/st/h are ordinary API parameters too
+            // (episode/status/height — re-review P2:
+            // treating every one as signed stopped
+            // ordinary API URLs rewriting). They count
+            // as signed only with a token-shaped value:
+            // a long opaque string, or (e/st) an epoch
+            // expiry of 9+ digits.
+            if (pairs.any { (key, value) ->
+                    key in setOf("e", "st", "h") &&
+                        isTokenShapedValue(key, value)
+                }
+            ) {
+                return true
+            }
             if (q.contains("x-amz-") ||
                 q.contains("x-goog-")
             ) {
@@ -672,17 +778,40 @@ object SourceDomain {
             if (seg.matches(Regex("[0-9a-f]{32}"))) {
                 return true
             }
-            // name=<opaque> path token (h=…, exp=…).
+            // name=<opaque> path token (h=…, exp=…);
+            // e/st/h narrowed the same way as query.
             val eq = seg.indexOf('=')
-            if (eq > 0 && seg.substring(0, eq) in setOf(
-                    "h", "exp", "md5", "token", "sig",
-                    "hash", "st", "e"
-                )
-            ) {
-                return true
+            if (eq > 0) {
+                val name = seg.substring(0, eq)
+                val value = seg.substring(eq + 1)
+                if (name in setOf(
+                        "exp", "md5", "token", "sig",
+                        "hash"
+                    ) || (name in setOf("h", "st", "e") &&
+                        isTokenShapedValue(name, value))
+                ) {
+                    return true
+                }
             }
         }
         return false
+    }
+
+    /** Token-shaped value for the ambiguous e/st/h
+     *  keys: 16+ opaque chars, or an epoch expiry
+     *  (9+ digits) for e/st. Short/plain values
+     *  (e=1, st=ok, h=720) are ordinary API data. */
+    private fun isTokenShapedValue(
+        key: String, value: String
+    ): Boolean {
+        val v = value.trim()
+        if (v.length >= 16 &&
+            v.all { it.isLetterOrDigit() || it in "-_." }
+        ) {
+            return true
+        }
+        return key in setOf("e", "st") &&
+            v.length >= 9 && v.all { it.isDigit() }
     }
 
     /** Challenged-URL recording decision, shared by
@@ -762,6 +891,22 @@ object SourceDomain {
     ): List<String> {
         val p = activeTestProfile(sourceId)
             ?: profiles[sourceId] ?: return listOf(url)
+        return candidatesForProfile(p, url)
+    }
+
+    /** Pure candidate road for one profile (split out
+     *  so contract tests can prove it without storage).
+     *  Removed-host rule (re-review P1): a removed
+     *  declared host is NEVER a candidate as-is —
+     *  mirror-only + Remove old means mirrors only,
+     *  exactly what the UI promises. A removed
+     *  non-declared host (api.old) with no confirmed
+     *  mapping stays a single untouched candidate so
+     *  the scoped road blocks it plainly instead of
+     *  calling it. */
+    fun candidatesForProfile(
+        p: Profile, url: String
+    ): List<String> {
         if (looksSigned(url)) return listOf(url)
         val host = hostOf(url) ?: return listOf(url)
         val mapped = p.hostMappings[host]
@@ -776,12 +921,19 @@ object SourceDomain {
         val declared = p.declaredBase ?: return listOf(url)
         val declaredHost = hostOf(declared)
             ?: return listOf(url)
-        if (!sameSiteHost(host, declaredHost) &&
-            host !in p.removedHosts &&
-            host.removePrefix("www.") !in p.removedHosts
-        ) {
+        val removed = p.removedHosts.map {
+            it.lowercase().removePrefix("www.")
+        }.toSet()
+        val hostBare = host.removePrefix("www.")
+        if (!sameSiteHost(host, declaredHost)) {
+            // Third-party host: untouched. Removed
+            // api.old with no mapping: single candidate,
+            // blocked plainly by the scoped road.
             return listOf(url)
         }
+        val declaredRemoved =
+            declaredHost.removePrefix("www.") in removed ||
+                hostBare in removed
         val out = mutableListOf<String>()
         if (p.mainBase != null) {
             out += rewriteUrl(url, declared, p.mainBase)
@@ -789,9 +941,13 @@ object SourceDomain {
                 out += rewriteUrl(url, declared, mirror)
             }
         } else if (p.mirrors.isNotEmpty()) {
-            // Mirror semantics: declared first, mirror
-            // only when the declared road fails.
-            out += url
+            if (!declaredRemoved) {
+                // Mirror semantics: declared first,
+                // mirror only when declared fails.
+                out += url
+            }
+            // Removed declared: mirrors ONLY — the old
+            // host is never tried as-is.
             for (mirror in p.mirrors) {
                 out += rewriteUrl(url, declared, mirror)
             }
@@ -888,6 +1044,16 @@ object SourceDomain {
         !catalogOk ->
             "Site answers, but the source catalog did " +
                 "not work through the new domain."
+        // Still-old outranks every success below
+        // (re-review P1): servers answering while the
+        // source still calls its old domain/API is
+        // NOT proof the new domain works.
+        stillCallsOldApi ->
+            "Catalog answered, but this source still " +
+                "calls its old domain or old API — " +
+                "that is not proof the new domain " +
+                "works. Update the source, or confirm " +
+                "the API host mapping, then Test again."
         serversError != null && (
             serversError.contains("session", true) ||
                 serversError.contains("WebView", true) ||
