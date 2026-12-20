@@ -469,14 +469,31 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 // Removed built-in whose repo copy shares
-                // our package (AniZone, 1.22.42): only
-                // OUR copy (versionCode <= 2) migrates
-                // out; the Yuzono copy stays/installs.
+                // our package (AniZone, 1.22.42, cap 2;
+                // AnimePahe removal patch, cap 11): only
+                // a copy at/below the cap migrates out —
+                // APK, row, pick, health, one-way — the
+                // repo copy above the cap stays/installs.
+                // Row-aware: a stranded row whose APK is
+                // already gone still migrates (see
+                // isRemovedBuiltinRow).
                 for (pkg in loader
                     .REMOVED_BUILTIN_COPIES.keys) {
+                    val apkCode = loader
+                        .installedApkVersionCode(
+                            this@MainActivity, pkg
+                        )
+                    val pkgRows = rows.filter {
+                        it.pkg == pkg
+                    }
                     if (loader.isRemovedBuiltinCopy(
                             this@MainActivity, null, pkg
-                        )
+                        ) || pkgRows.any { row ->
+                            loader.isRemovedBuiltinRow(
+                                pkg, row.versionCode,
+                                row.origin, apkCode
+                            )
+                        }
                     ) {
                         migrate[pkg] =
                             "Removed built-in source " +
@@ -537,6 +554,13 @@ class MainActivity : ComponentActivity() {
                         db, pkg, pkg, "Source cleanup",
                         "Source removed on upgrade", note
                     )
+                }
+                if (migrate.isNotEmpty()) {
+                    // A removed pack source leaves the
+                    // pack record too, so Remove pack
+                    // never claims/deletes a ghost.
+                    com.xanyme.app.data.SourcePackImport
+                        .reconcilePackRecord(db)
                 }
             }
             // Origin map for the public-build quarantine

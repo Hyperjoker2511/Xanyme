@@ -18,8 +18,8 @@ package com.xanyme.app.data
  *      after type / language / quality words are removed
  *      ("Soft sub · 1080p · Yameii" and "Dub · English ·
  *      720p · Yameii" both read family "yameii").
- * AnimePahe's qualities therefore share one group
- * (animepahe.pw|yameii — every quality extracts through
+ * Such a source's qualities therefore share one group
+ * (host|yameii — every quality extracts through
  * the same road), while a source whose servers are named
  * differently (Vid / Bird) keeps separate groups even on
  * one site domain. Limit: two truly different embed
@@ -70,7 +70,7 @@ object StreamWalkPolicy {
     // processing will actually run (Quality-drain
     // auto expansion, or carried videos already
     // showing a missing/separate track leg). A lazy
-    // walk extraction (AnimePahe shape: one HLS, no
+    // walk extraction (one HLS, no
     // separate legs stated) gets the whole candidate
     // leg; post-processing then uses whatever
     // remains under its shared deadline and skips

@@ -13,11 +13,11 @@ import org.junit.Test
  */
 class StreamWalkPolicyTest {
 
-    private fun key(name: String, url: String = "https://animepahe.pw/play/x") =
+    private fun key(name: String, url: String = "https://source.example/play/x") =
         StreamWalkPolicy.domainKey(7L, name, url)
 
     @Test
-    fun animepaheQualitiesShareOneDomainGroup() {
+    fun sameFamilyQualitiesShareOneDomainGroup() {
         val sub1080 = key("Soft sub · 1080p · Yameii")
         val sub720 = key("Soft sub · 720p · Yameii")
         val dub = key("Dub · English · 1080p · Yameii")
@@ -163,8 +163,8 @@ class StreamWalkPolicyTest {
     @Test
     fun stageWordsNameTheWait() {
         assertTrue(
-            StreamWalkPolicy.stageFetchingServers("AnimePahe")
-                .contains("AnimePahe")
+            StreamWalkPolicy.stageFetchingServers("ExampleSource")
+                .contains("ExampleSource")
         )
         assertTrue(
             StreamWalkPolicy.stageResolving("Soft sub 1080p")
@@ -224,10 +224,10 @@ class StreamWalkPolicyTest {
         // cdn subdomain is the same road.
         assertEquals(
             StreamWalkPolicy.domainKey(
-                7L, "Yameii 1080p", "https://cdn.animepahe.pw/x"
+                7L, "Yameii 1080p", "https://cdn.source.example/x"
             ),
             StreamWalkPolicy.domainKey(
-                7L, "Yameii 720p", "https://animepahe.pw/x"
+                7L, "Yameii 720p", "https://source.example/x"
             )
         )
     }
@@ -368,7 +368,7 @@ class StreamWalkPolicyTest {
     fun builtinRemovalMigration() {
         val o = com.xanyme.app.data.SourceOrigin
         val ours =
-            "eu.kanade.tachiyomi.animeextension.all.animepahe"
+            "eu.kanade.tachiyomi.animeextension.all.miruro"
         // Legacy builtin row converts to preserved.
         assertEquals(
             o.PRESERVED,
@@ -472,7 +472,7 @@ class StreamWalkPolicyTest {
     @Test
     fun budgetArithmeticSourceFitsEveryLeg() {
         val p = StreamWalkPolicy
-        // Source extraction bound (AnimePahe 16.10).
+        // Source extraction bound (9.5s shape).
         val sourceMs = 9_500L
         assertEquals(11_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)

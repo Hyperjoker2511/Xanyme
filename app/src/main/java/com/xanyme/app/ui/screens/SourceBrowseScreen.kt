@@ -474,7 +474,7 @@ fun SourceBrowseScreen(
             // Through the bridge on IO, manual: straight to
             // the extension like Aniyomi, never gated.
             // Direct calls here ran on the main thread and
-            // AnimePahe-type sources failed with
+            // synchronous-network sources failed with
             // NetworkOnMainThreadException.
             val result = com.xanyme.app.data.ExtensionBridge.browsePage(
                 source = source,

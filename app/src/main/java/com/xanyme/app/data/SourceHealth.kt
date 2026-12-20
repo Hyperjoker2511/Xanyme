@@ -69,7 +69,7 @@ sealed interface SourceStatus {
  * Stream health, separate from catalog health (1.22.44):
  * a source can be Working for catalog (browse/details/
  * episodes answer) while its stream road is failing —
- * AnimePahe's exact shape. Catalog success NEVER marks
+ * exactly that shape. Catalog success NEVER marks
  * streaming ready; only a successful play clears a
  * stream-failing mark.
  */

@@ -68,8 +68,7 @@ object ExtensionLoader {
         "eu.kanade.tachiyomi.animeextension.all.toonplay",
         "eu.kanade.tachiyomi.animeextension.all.animex",
         "eu.kanade.tachiyomi.animeextension.all.miruro",
-        "eu.kanade.tachiyomi.animeextension.all.kickassanime",
-        "eu.kanade.tachiyomi.animeextension.all.animepahe"
+        "eu.kanade.tachiyomi.animeextension.all.kickassanime"
     )
 
     /** Built-ins removed from the bundle (1.22.40:
@@ -88,15 +87,62 @@ object ExtensionLoader {
     /** Built-ins removed where the repo copy shares
      *  OUR package (1.22.42: AniZone — duplicate of
      *  the Yuzono source, same all.anizone package,
-     *  theirs 16.16/code 16, ours was 16.2/code 2).
-     *  A blanket package quarantine would block the
-     *  Yuzono copy the owner keeps, so only OUR copy
-     *  (versionCode at or below the value here) is
-     *  quarantined/migrated; a repo copy above it
-     *  installs and loads normally. */
+     *  theirs 16.16/code 16, ours was 16.2/code 2;
+     *  removal patch: our AnimePahe 16.11/code 11 and
+     *  below, owner-ordered removal). A blanket
+     *  package quarantine would block the repo copy
+     *  the owner keeps, so only a copy at or below
+     *  the value here is quarantined/migrated and
+     *  refused at install; a repo copy above it
+     *  installs and loads normally. The pack road
+     *  refuses these packages at ANY version
+     *  (SourcePackImport PACK_FORBIDDEN_PACKAGES). */
     internal val REMOVED_BUILTIN_COPIES = mapOf(
-        "eu.kanade.tachiyomi.animeextension.all.anizone" to 2
+        "eu.kanade.tachiyomi.animeextension.all.anizone" to 2,
+        "eu.kanade.tachiyomi.animeextension.all.animepahe" to 11
     )
+
+    /** Pure cap test (removal contract): [code] is a
+     *  removed copy of [pkg]. Code 0/unknown is never
+     *  proof by itself. */
+    internal fun isRemovedBuiltinCode(
+        pkg: String,
+        code: Int
+    ): Boolean {
+        val maxOurCode = REMOVED_BUILTIN_COPIES[pkg]
+            ?: return false
+        return code in 1..maxOurCode
+    }
+
+    /** Upgrade-migration test for one installed row
+     *  of a capped package: the APK on disk is the
+     *  truth when its code reads (a repo copy above
+     *  the cap stays even if the row is stale); with
+     *  no readable APK, a row code at/below the cap
+     *  still migrates out (row/pick/health must not
+     *  strand), and a code-less row that only our
+     *  roads could have written (builtin/preserved/
+     *  pack origin) migrates too. A code-less repo/
+     *  file row is left alone — it may be the repo
+     *  copy above the cap. */
+    internal fun isRemovedBuiltinRow(
+        pkg: String,
+        rowVersionCode: Int,
+        origin: String?,
+        apkVersionCode: Int
+    ): Boolean {
+        val maxOurCode = REMOVED_BUILTIN_COPIES[pkg]
+            ?: return false
+        if (apkVersionCode > 0) {
+            return apkVersionCode <= maxOurCode
+        }
+        if (rowVersionCode > 0) {
+            return rowVersionCode <= maxOurCode
+        }
+        return origin == SourceOrigin.BUILTIN ||
+            origin == SourceOrigin.PRESERVED ||
+            origin == SourceOrigin.PACK
+    }
 
     /** True when the installed APK for [pkg] is our
      *  removed built-in copy (see above). */
@@ -105,11 +151,10 @@ object ExtensionLoader {
         apkFile: java.io.File?,
         pkg: String
     ): Boolean {
-        val maxOurCode = REMOVED_BUILTIN_COPIES[pkg]
-            ?: return false
+        if (pkg !in REMOVED_BUILTIN_COPIES) return false
         val code = apkFile?.let { apkVersionCode(context, it) }
             ?: installedApkVersionCode(context, pkg)
-        return code in 1..maxOurCode
+        return isRemovedBuiltinCode(pkg, code)
     }
 
     /** No build carries built-ins any more (1.22.45):
@@ -321,6 +366,19 @@ object ExtensionLoader {
         tmp: File,
         file: File
     ): File {
+        // Removed-copy refusal at the shared install
+        // choke point: a capped package at/below its
+        // cap (our removed copy, or a repo copy that
+        // old) never lands, whichever road staged it;
+        // above the cap the repo copy installs.
+        if (pkg in REMOVED_EXTENSION_PACKAGES ||
+            isRemovedBuiltinCopy(context, tmp, pkg)
+        ) {
+            throw java.io.IOException(
+                "This source was removed from Xanyme " +
+                    "and can no longer be installed."
+            )
+        }
         val manifestPkg = apkPackageName(context, tmp)
         if (manifestPkg != pkg) {
             throw java.io.IOException(
@@ -1092,7 +1150,7 @@ class SourceRateLimitedException(
     statedBySite: Boolean = false,
     // 1.22.4 diagnostic: WHO said no. A real server 429 and
     // our own background quiet must never read the same —
-    // the owner could not tell them apart (AnimePahe proof).
+    // the owner could not tell them apart.
     fromOurGate: Boolean = false
 ) : Exception(
     when {
@@ -1126,7 +1184,7 @@ class SourceCloudflareChallengeException(code: Int) : Exception(
 
 /**
  * Per-source request gate — Aniyomi-shaped (owner order:
- * source handling SAME AS ANIYOMI; AnimePahe browse was
+ * source handling SAME AS ANIYOMI; a source browse was
  * answering "rate-limited 60s" on his own tap).
  *
  * What Aniyomi actually does (researched, behaviour only):
@@ -1136,7 +1194,7 @@ class SourceCloudflareChallengeException(code: Int) : Exception(
  * straight to the extension. Rate limiting, where it exists,
  * lives INSIDE the extension as an OkHttp interceptor the
  * extension opted into (sliding-window permits/period that
- * delays, never fail-fast): AnimePahe's own client carries
+ * delays, never fail-fast): one such client carries
  * none, only its search client limits to 2 requests/second.
  * Our host already provides that interceptor API
  * (eu.kanade...RateLimitInterceptor), so an extension that
@@ -1440,7 +1498,7 @@ object SourceRateGate {
             """(?:try again|wait|retry)\s+(?:in|after)\s+(\d+)\s*(seconds?|secs?|minutes?|mins?)""",
             RegexOption.IGNORE_CASE
         ),
-        // "Wait about N seconds" (AnimePahe's wording
+        // "Wait about N seconds" (that wording
         // class) states a wait too (1.22.46).
         Regex(
             """wait\s+about\s+(\d+)\s*(seconds?|secs?|minutes?|mins?)""",
@@ -1957,7 +2015,7 @@ object ExtensionBridge {
      * for the source's own catalogue screen (1.22.2). That
      * screen used to call the extension directly from a
      * LaunchedEffect — the MAIN thread — so a source doing
-     * synchronous network (AnimePahe-type) died with
+     * synchronous network died with
      * NetworkOnMainThreadException ("app tried to load this
      * the wrong way") and also bypassed the rate gate.
      * Aniyomi always calls catalogue methods off-main; now
@@ -3021,7 +3079,7 @@ object ExtensionBridge {
         // working first server and every source felt slow.
         //
         // One narrow exception (reviewer P1, 1.22.42):
-        // the AnimePahe shape — every hoster STATES its
+        // that shape — every hoster STATES its
         // type in its name/titles (Sub vs Dub, one
         // hoster per quality) and extraction stops at
         // the first success, so source order alone
@@ -3436,7 +3494,7 @@ object ExtensionBridge {
             // runs as a child job; the budget timeout
             // cancels it, and cancellation propagates into
             // the source (a source on suspending/cancellable
-            // calls — AnimePahe 16.8's shape — actually
+            // calls actually
             // stops its socket/WebView). Honesty: a source
             // still on a blocking execute() cannot be
             // interrupted by coroutine cancellation; that

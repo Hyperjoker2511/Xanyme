@@ -557,7 +557,7 @@ internal fun parseSubType(
     if (softTitle) return "soft"
     if (audioTrackLangs.any { audioTrackIsDub(it) }) return "dub"
     if (Regex("""\bsub(titles?|bed|s)?\b""").containsMatchIn(s)) {
-        // AnimePahe/Kwik honesty (reviewer P1): a
+        // Kwik-shape honesty (reviewer P1): a
         // generic "Sub" with NO subtitle files/tracks
         // proves nothing about soft vs burned-in —
         // type not stated until embedded tracks
@@ -879,7 +879,7 @@ internal fun rankLinkIndices(
     fun typeOf(idx: Int): String {
         val stated = types?.getOrNull(idx)
             ?: effectiveSubType(links[idx])
-        // A generic "Sub" server (AnimePahe/Kwik,
+        // A generic "Sub" server (Kwik shape,
         // type unproven) still ranks with the sub
         // side for the Hard/Soft/Dub default — the
         // LABEL stays "Sub · type not stated", the
@@ -1199,7 +1199,7 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
 }
 
 /** The source's own generic "Sub" word, type unproven
- *  (AnimePahe/Kwik shape): the label says Sub and
+ *  (Kwik shape): the label says Sub and
  *  plainly that the kind is not stated — the same
  *  words in the group header, the row label and
  *  Diagnostics (Quality consistent, reviewer P1). */

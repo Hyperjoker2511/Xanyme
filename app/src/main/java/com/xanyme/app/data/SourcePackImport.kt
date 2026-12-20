@@ -230,14 +230,16 @@ fun packRecordVersion(
 private val SHA256_HEX = Regex("^[0-9a-f]{64}$")
 
 /** Packages a pack may never carry (the builder refuses
- *  them too): removed sources stay removed. AniZone is
- *  refused in a pack at ANY version — the repo copy is
- *  the owner's AniZone now; our copy must not return
- *  through the pack road. */
+ *  them too): removed sources stay removed. AniZone and
+ *  AnimePahe are refused in a pack at ANY version — the
+ *  repo copy is the owner's road for those now; our
+ *  copy must not return through the pack road (an old
+ *  pack still carrying one is refused whole at parse). */
 private val PACK_FORBIDDEN_PACKAGES = setOf(
     "eu.kanade.tachiyomi.animeextension.all.desidubanime",
     "eu.kanade.tachiyomi.animeextension.all.anizone",
-    "eu.kanade.tachiyomi.animeextension.all.animenest"
+    "eu.kanade.tachiyomi.animeextension.all.animenest",
+    "eu.kanade.tachiyomi.animeextension.all.animepahe"
 )
 
 /**

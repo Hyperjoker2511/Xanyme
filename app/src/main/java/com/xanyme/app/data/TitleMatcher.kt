@@ -29,7 +29,7 @@ object TitleMatcher {
     /**
      * Match-result cache (1.18.4): re-entering Details (or a
      * pairing tick) used to re-search every source from zero —
-     * part of the burst that rate-limited a fresh AnimePahe.
+     * part of the burst that rate-limited a fresh source.
      * Found/NotFound answers hold for ten minutes; failures
      * are never cached, and a stored pairing (checked first,
      * below) always wins over the cache.

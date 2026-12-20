@@ -30,8 +30,8 @@ import java.io.IOException
 
 /**
  * 1.22.43 Add source from files: pack index fixtures in
- * the REAL pack shape (Xanyme-Sources-2026.12.19.1,
- * 8 sources), preview classification, origin derivation,
+ * the REAL pack shape (7 sources after the AnimePahe
+ * removal patch), preview classification, origin derivation,
  * zip safety, and the shipped 6 -> 7 migration run
  * against a manufactured v6 database.
  */
@@ -52,28 +52,28 @@ class SourcePackImportTest {
           {"name":"AnimeX","pkg":"eu.kanade.tachiyomi.animeextension.all.animex","version":"16.1","versionCode":1,"file":"eu.kanade.tachiyomi.animeextension.all.animex.apk","sha256":"61e3e389d080a3b115445a34f0223aee3842e2a84ef4a8e14e3d1e029bfaef4e","size":741803,"languages":["en"]},
           {"name":"Miruro","pkg":"eu.kanade.tachiyomi.animeextension.all.miruro","version":"16.3","versionCode":3,"file":"eu.kanade.tachiyomi.animeextension.all.miruro.apk","sha256":"dfb51a1206fbbb6b55d09edd15da4c0dc942245337d588085efc31920e61c446","size":745899,"languages":["en"]},
           {"name":"AniHub","pkg":"eu.kanade.tachiyomi.animeextension.all.anihub","version":"16.2","versionCode":2,"file":"eu.kanade.tachiyomi.animeextension.all.anihub.apk","sha256":"84074040bb477df2375dcf901fec8462e097d193f076c4f10d24fcaf4195936c","size":741803,"languages":["hi"]},
-          {"name":"KickAssAnime","pkg":"eu.kanade.tachiyomi.animeextension.all.kickassanime","version":"16.2","versionCode":2,"file":"eu.kanade.tachiyomi.animeextension.all.kickassanime.apk","sha256":"aecb66258f45cf4d88e282b2829f727defd9e07925e222dc0c35980f02acdeb2","size":754091,"languages":["en"]},
-          {"name":"AnimePahe","pkg":"eu.kanade.tachiyomi.animeextension.all.animepahe","version":"16.4","versionCode":4,"file":"eu.kanade.tachiyomi.animeextension.all.animepahe.apk","sha256":"c74b9c4d4855b7acc45a11bacc574f0425af805cf8989310b7150ed2c2b53185","size":758187,"languages":["en"]}
+          {"name":"KickAssAnime","pkg":"eu.kanade.tachiyomi.animeextension.all.kickassanime","version":"16.2","versionCode":2,"file":"eu.kanade.tachiyomi.animeextension.all.kickassanime.apk","sha256":"aecb66258f45cf4d88e282b2829f727defd9e07925e222dc0c35980f02acdeb2","size":754091,"languages":["en"]}
          ]
         }
     """.trimIndent()
 
     @Test
-    fun realPackIndexParsesAllEightSources() {
+    fun realPackIndexParsesAllSevenSources() {
         val index = parsePackJson(realPackJson)
         assertEquals("2026.12.19.1", index.version)
         assertEquals(2026121901L, index.versionCode)
-        assertEquals(8, index.sources.size)
-        val pahe = index.sources.last()
-        assertEquals("AnimePahe", pahe.name)
-        assertEquals("16.4", pahe.version)
-        assertEquals(4, pahe.versionCode)
-        assertEquals(listOf("en"), pahe.languages)
+        assertEquals(7, index.sources.size)
+        val last = index.sources.last()
+        assertEquals("KickAssAnime", last.name)
+        assertEquals("16.2", last.version)
+        assertEquals(2, last.versionCode)
+        assertEquals(listOf("en"), last.languages)
         // Removed sources are absent from the real pack.
         assertTrue(index.sources.none {
             it.pkg.endsWith("desidubanime") ||
                 it.pkg.endsWith("anizone") ||
-                it.pkg.endsWith("animenest")
+                it.pkg.endsWith("animenest") ||
+                it.pkg.endsWith("animepahe")
         })
     }
 
@@ -103,7 +103,7 @@ class SourcePackImportTest {
         // File does not match its package.
         refused(
             realPackJson.replace(
-                "eu.kanade.tachiyomi.animeextension.all.animepahe.apk",
+                "eu.kanade.tachiyomi.animeextension.all.kickassanime.apk",
                 "something-else.apk"
             ),
             "file mismatch"
@@ -115,6 +115,16 @@ class SourcePackImportTest {
                 "eu.kanade.tachiyomi.animeextension.all.desidubanime"
             ),
             "removed package"
+        )
+        // AnimePahe smuggled back into a pack at any
+        // version (removal patch): refused whole, so an
+        // old 8-source pack can never reinstall it.
+        refused(
+            realPackJson.replace(
+                "eu.kanade.tachiyomi.animeextension.all.animex",
+                "eu.kanade.tachiyomi.animeextension.all.animepahe"
+            ),
+            "removed AnimePahe in pack"
         )
         // Duplicate package.
         refused(
@@ -158,7 +168,7 @@ class SourcePackImportTest {
             SourceOrigin.BUILTIN,
             SourceOrigin.derive(
                 REPO_BUILTIN,
-                "eu.kanade.tachiyomi.animeextension.all.animepahe"
+                "eu.kanade.tachiyomi.animeextension.all.kickassanime"
             )
         )
         // Healed built-in row that lost its repoUrl.
@@ -261,8 +271,8 @@ class SourcePackImportTest {
                 // lost), and an ordinary repo row.
                 db.execSQL(
                     "INSERT INTO installed_sources VALUES " +
-                        "('1','AnimePahe','en','16.3','$REPO_BUILTIN',1," +
-                        "'eu.kanade.tachiyomi.animeextension.all.animepahe','asset://x',3)"
+                        "('1','KickAssAnime','en','16.2','$REPO_BUILTIN',1," +
+                        "'eu.kanade.tachiyomi.animeextension.all.kickassanime','asset://x',2)"
                 )
                 db.execSQL(
                     "INSERT INTO installed_sources VALUES " +
@@ -303,7 +313,7 @@ class SourcePackImportTest {
         }
         assertEquals(
             mapOf(
-                "AnimePahe" to "builtin",
+                "KickAssAnime" to "builtin",
                 "Miruro" to "builtin",
                 "AniDB" to "repo"
             ),

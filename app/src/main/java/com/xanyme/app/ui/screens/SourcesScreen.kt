@@ -166,8 +166,7 @@ internal val BUILTIN_PACKAGES = setOf(
     "eu.kanade.tachiyomi.animeextension.all.toonplay",
     "eu.kanade.tachiyomi.animeextension.all.animex",
     "eu.kanade.tachiyomi.animeextension.all.miruro",
-        "eu.kanade.tachiyomi.animeextension.all.kickassanime",
-    "eu.kanade.tachiyomi.animeextension.all.animepahe"
+    "eu.kanade.tachiyomi.animeextension.all.kickassanime"
 )
 
 /** Our-source test for an installed row: built-in repo, or a
@@ -2647,7 +2646,7 @@ private fun SourcesScreenBody(
         } else {
             itemsIndexed(installedShown, key = { _, it ->
                 // Repo + id in the key (reviewer P1):
-                // a built-in/repo twin (AnimePahe)
+                // a built-in/repo twin
                 // can never collide in the list.
                 "inst-" + it.repoUrl + "|" + it.id +
                     "|" + if (it.pkg.isBlank()) {
