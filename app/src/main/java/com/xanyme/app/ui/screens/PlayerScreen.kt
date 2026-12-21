@@ -147,6 +147,9 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.LocalPlaybackStore
 import com.xanyme.app.data.LocalProxyServers
 import com.xanyme.app.data.PlaybackCache
+import com.xanyme.app.data.SubtitleHeaderRoutingFactory
+import com.xanyme.app.data.streamHeadersFor
+import com.xanyme.app.data.subtitleHeadersFor
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.VideoLink
@@ -3455,19 +3458,23 @@ internal fun PlayerCore(
         }
         // Borrowed subtitle files fetch with the DONOR
         // server's Referer/Origin/User-Agent (the
-        // subtitle host may refuse the recipient's);
-        // every other header stays the link's own.
-        val playHeaders = if (
+        // subtitle host may refuse the recipient's) —
+        // subtitle files ONLY (1.22.67). The stream
+        // itself always keeps this link's OWN stated
+        // headers byte-exact: stream hosts are
+        // referer-strict (Anistream Nero wants
+        // animex.one; the old whole-stream donor merge
+        // sent Yuki's megaplay.buzz and playback died).
+        // Routing is per request URI in
+        // SubtitleHeaderRoutingFactory; segments,
+        // variants, separate audio and embedded
+        // renditions all ride the stream factory.
+        val borrowedSubtitleUrls = if (
             playLink.borrowedSubtitleHeaders.isEmpty()
         ) {
-            playLink.headers
+            emptySet()
         } else {
-            playLink.headers + playLink
-                .borrowedSubtitleHeaders.filterKeys { name ->
-                    name.equals("Referer", true) ||
-                        name.equals("Origin", true) ||
-                        name.equals("User-Agent", true)
-                }
+            playLink.subtitleUrls.map { it.second }.toSet()
         }
         // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
@@ -3486,16 +3493,34 @@ internal fun PlayerCore(
             DefaultMediaSourceFactory(context)
                 .setDataSourceFactory(DefaultDataSource.Factory(context))
         } else {
-            val httpFactory = OkHttpDataSource.Factory(
+            val sharedClient =
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
+            // App-road marker (stripped by the shared
+            // interceptor): playback HTTP is never
+            // deadline-cancelled by a resolving
+            // candidate (1.22.54).
+            val streamHttpFactory = OkHttpDataSource.Factory(
+                sharedClient
             ).setDefaultRequestProperties(
-                // App-road marker (stripped by the
-                // shared interceptor): playback HTTP
-                // is never deadline-cancelled by a
-                // resolving candidate (1.22.54).
-                playHeaders +
+                streamHeadersFor(playLink) +
                     ("X-Xanyme-App-Road" to "1")
             )
+            val httpFactory: androidx.media3.datasource
+                .DataSource.Factory =
+                if (borrowedSubtitleUrls.isEmpty()) {
+                    streamHttpFactory
+                } else {
+                    SubtitleHeaderRoutingFactory(
+                        streamFactory = streamHttpFactory,
+                        subtitleFactory =
+                            OkHttpDataSource.Factory(sharedClient)
+                                .setDefaultRequestProperties(
+                                    subtitleHeadersFor(playLink) +
+                                        ("X-Xanyme-App-Road" to "1")
+                                ),
+                        subtitleUrls = borrowedSubtitleUrls
+                    )
+                }
             // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
             // CacheDataSource over the shared SimpleCache, so the
@@ -4902,7 +4927,11 @@ internal fun PlayerCore(
         subtitleSniffedKeys = subtitleSniffedKeys + sniffKey
         val formatKey = "${link.url}|$idx"
         val linkUrl = link.url
-        val headers = link.headers
+        // Borrowed files sniff with the donor identity
+        // headers too (subtitle road only, 1.22.67) —
+        // the recipient's headers can false-prove a
+        // good borrowed file dead.
+        val headers = subtitleHeadersFor(link)
         scope.launch {
             val fetched = withContext(Dispatchers.IO) {
                 runCatching {

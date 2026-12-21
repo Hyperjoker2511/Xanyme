@@ -243,9 +243,10 @@ data class VideoLink(
     // files (1.22.41 reviewer fix): the files may need
     // the donor's Referer/Origin/UA, not the recipient
     // server's. Empty when the files are this server's
-    // own. Used only on subtitle roads, never to fetch
-    // the video itself with another server's identity
-    // beyond Referer/Origin/UA in prepare.
+    // own. Used ONLY on subtitle roads (internal
+    // routing factory, sniff, external download/proxy)
+    // — never on the stream, which keeps this link's
+    // own stated headers byte-exact (1.22.67).
     val borrowedSubtitleHeaders: Map<String, String> = emptyMap()
 )
 

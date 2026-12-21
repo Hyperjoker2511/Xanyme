@@ -43,6 +43,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `CallLedger.kt` | Per-call evidence ring (hosts/status/UA/cookies, old-host annotation) armed only on browse/domain Test/self-test or failure; copyable report on empty/failed states |
 | `SourcePackImport.kt` | Installing source packs and single-source files |
 | `ExternalPlayer.kt`, `ExternalStreamProxy.kt` | External player handoff and stream proxying |
+| `PlaybackHeaderRouting.kt` | Borrowed-subtitle header routing: donor Referer/Origin/UA on subtitle files only, stream keeps its own stated headers |
 | `AniListApi.kt`, `MalApi.kt` | Tracker APIs and sync |
 | Seanime files (`Seanime*.kt`) | Seanime JS source runtime (QuickJS), TypeScript stripper, posters |
 
@@ -85,4 +86,4 @@ can break at once. See `CONTRIBUTING.md`.
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
 
-Proof build 1.22.66 (code 120): the Add-site feature is removed (owner: extensions are the future road); domain changer (Test/Save mirror/Set main/Clone/Restore) and Unlock site / Unlock video server stay. Rows from the removed feature are dropped on upgrade; library/history/downloads stay. Proof only, no release; stable 1.22.18 untouched.
+Proof build 1.22.67 (code 121): borrowed-subtitle headers ride subtitle files only, never the stream (Anistream Nero/Yuki referer fix). Previous proof 1.22.66 (code 120): the Add-site feature is removed (owner: extensions are the future road); domain changer (Test/Save mirror/Set main/Clone/Restore) and Unlock site / Unlock video server stay. Rows from the removed feature are dropped on upgrade; library/history/downloads stay. Proof only, no release; stable 1.22.18 untouched.
