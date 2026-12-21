@@ -4633,8 +4633,13 @@ private fun SourcesScreenBody(
                 // rendered for every configurable source.
                 SourceSettingsPanel(
                     srcId, isTv,
+                    // Row 350 reviewer: join by this
+                    // source's own package + name, never
+                    // the first same-named twin.
                     isOurs = installed.firstOrNull {
-                        it.name.equals(srcName, true)
+                        it.name.equals(srcName, true) &&
+                            it.pkg == LoadedExtensions
+                                .pkgOf(srcId)
                     }?.let {
                         isOurSource(it.repoUrl, it.pkg, it.origin)
                     } ?: false
