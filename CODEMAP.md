@@ -85,4 +85,4 @@ can break at once. See `CONTRIBUTING.md`.
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
 
-Proof build 1.22.63 (code 117): seed-evidence assisted/portal gate, recorder page-start + zero-shape reason, easy title/dedupe/poster/resolve polish, learned row on Sources page, learner delete one/all. Proof only, no release; stable 1.22.18 untouched.
+Proof build 1.22.64 (code 118): assisted/portal browse seed+AniList first (no native walk/search guesses), user words (no Beta/testing/debug telling, Copy report collapsed), merged register, Home retry once, learn deadline + bounded client, Cancel truly stops + TV Back, episodes deadline/cache, learned play direct no wrong-source failover. Proof only, no release; stable 1.22.18 untouched.
