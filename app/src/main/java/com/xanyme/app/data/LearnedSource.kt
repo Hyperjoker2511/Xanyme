@@ -118,7 +118,6 @@ internal fun learnedThrowIfBlocked(
 }
 
 
-/**
 // LearnedCapture lives in LearnedCapture.kt (split 1.22.60).
 
 /** Learned external/download gate: only a proven
