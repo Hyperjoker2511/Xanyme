@@ -22,7 +22,9 @@ import org.jsoup.Jsoup
 // a learned profile, six-leg test-drive before Working
 // Must never break: our network road only (scoped client,
 // domain profile, cookies, UA), 429 never Unlock, stream
-// not proven never Working, zero overhead when not learning
+// not proven never Working, zero overhead when not learning;
+// legs are independent (catalog 0 never starves stream),
+// capture seed proposes, re-derivation proves
 // ============================================================
 
 class LearnedSiteException(message: String) :
@@ -156,6 +158,23 @@ class LearnedSource(
 
     val statedBaseUrl: String get() = profile.baseUrl
 
+    // Recipe evidence earned during THIS run's
+    // successful re-derives (1.22.61): JSON key
+    // names by role, and the last template URL
+    // that answered (memory only, never persisted
+    // or reported) for the cookie-required test.
+    internal val fieldMapEvidence =
+        mutableMapOf<String, String>()
+    internal var lastSuccessfulTemplateUrl: String =
+        ""
+
+    internal fun noteFieldMap(body: String) {
+        for ((role, key) in
+            learnedFieldMapFromJson(body)) {
+            fieldMapEvidence.putIfAbsent(role, key)
+        }
+    }
+
     /** Real play proved the stream: persist the
      *  leg so Working survives restart. */
     fun markStreamProven() {
@@ -187,6 +206,12 @@ class LearnedSource(
         val (status, html) = learnedFetch(this, url)
         learnedThrowIfBlocked(html, status, url)
         var items = parseLearnedCatalog(html, baseUrl)
+        if (items.isEmpty()) {
+            // Captured SEARCH API road answers JSON,
+            // not HTML cards.
+            items = parseJsonCatalogText(html, baseUrl)
+            if (items.isNotEmpty()) noteFieldMap(html)
+        }
         if (searchQuery != null) {
             // Search never returns the catalog:
             // results must match the query words.
@@ -216,15 +241,20 @@ class LearnedSource(
         return AnimesPage(animes, false)
     }
 
-    /** Phase-filtered templates: a catalog
-     *  road is never fetched as servers, an
-     *  episode road never as catalog. Unknown
-     *  phase (old profiles) stays usable. */
+    /** Ranked templates for one leg (1.22.61):
+     *  phase match, placeholder fillability, host
+     *  lineage, structural kind words, selected
+     *  server binding. Every skipped template
+     *  leaves a plain evidence line for Copy
+     *  report. A catalog road is never fetched
+     *  as servers; unknown phase stays usable. */
     private fun templatesFor(
-        phases: Set<LearnedCapturePhase>
+        leg: String,
+        phases: Set<LearnedCapturePhase>,
+        fillable: Set<String>
     ): List<String> {
-        val fromProfile = profile.apiTemplates
-            .filter { template ->
+        val fromProfile = profile.apiTemplates.map {
+            template ->
                 val phase = profile.apiTemplatePhases[
                     template
                 ]?.let {
@@ -232,46 +262,56 @@ class LearnedSource(
                         LearnedCapturePhase.valueOf(it)
                     }.getOrNull()
                 } ?: LearnedCapturePhase.UNKNOWN
-                phase in phases ||
-                    phase ==
-                    LearnedCapturePhase.UNKNOWN
-            }
-        return (
-            fromProfile +
-                LearnedCapture.apiTemplatesFor(
-                    id, phases + LearnedCapturePhase
-                        .UNKNOWN
+                TemplateEvidence(
+                    template = template,
+                    phase = phase,
+                    host = runCatching {
+                        java.net.URI(template).host
+                            .orEmpty().lowercase()
+                    }.getOrDefault("")
                 )
-            ).distinct().take(6)
+        }
+        val evidence = fromProfile +
+            LearnedCapture.templateEvidenceFor(id)
+        val statedHosts = (
+            profile.embedHosts +
+                LearnedCapture.embedHostsFor(id) +
+                profile.serverHosts.values
+                    .flatMap { it.split(',') }
+            ).map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }.toSet()
+        val ranked = rankLearnedTemplates(
+            evidence = evidence,
+            leg = leg,
+            wantedPhases = phases,
+            fillable = fillable,
+            domain = profile.domain,
+            statedHosts = statedHosts,
+            selectedServer = profile.seedServer
+                .ifBlank {
+                    LearnedCapture
+                        .selectedServerFor(id)
+                }
+        )
+        LearnedCapture.recordSynthesisEvidence(
+            id, ranked.skipLines
+        )
+        return ranked.usable
     }
 
     internal suspend fun capturedCatalogItems(
         referer: String
     ): List<LearnedItem> {
+        // Catalog leg: HOME shapes only (search
+        // shapes belong to the search leg), ranked,
+        // placeholders unfillable here are skipped
+        // with evidence, never silently.
         val templates = templatesFor(
-            setOf(
-                LearnedCapturePhase.HOME,
-                LearnedCapturePhase.SEARCH
-            )
+            "catalog",
+            setOf(LearnedCapturePhase.HOME),
+            emptySet()
         )
         for (template in templates) {
-            if ("{ep}" in template ||
-                "{server}" in template ||
-                "{id}" in template ||
-                "{slug}" in template
-            ) {
-                continue
-            }
-            val tHost = runCatching {
-                java.net.URI(template).host
-                    .orEmpty().lowercase()
-            }.getOrDefault("")
-            if (tHost != profile.domain &&
-                !tHost.endsWith("." + profile.domain) &&
-                tHost !in profile.embedHosts
-            ) {
-                continue
-            }
             val url = fillCapturedTemplate(
                 template, "", "", ""
             )
@@ -296,10 +336,15 @@ class LearnedSource(
                     jsonKind == LearnedJsonKind.SERVERS
                 ) {
                     emptyList()
-                } else parseJsonCatalogText(body, baseUrl)
-                    .ifEmpty {
-                        parseLearnedCatalog(body, baseUrl)
-                    }
+                } else {
+                    noteFieldMap(body)
+                    parseJsonCatalogText(body, baseUrl)
+                        .ifEmpty {
+                            parseLearnedCatalog(
+                                body, baseUrl
+                            )
+                        }
+                }
             } catch (t: Throwable) {
                 val msg = t.message.orEmpty()
                 if ("429" in msg ||
@@ -312,11 +357,21 @@ class LearnedSource(
                 emptyList()
             }
             if (learnedRealShowCount(got) >= 3) {
+                lastSuccessfulTemplateUrl = url
                 return got
             }
         }
         return emptyList()
     }
+
+    /** Captured SEARCH templates, ranked, for
+     *  the learner's independent search leg. */
+    internal fun capturedSearchTemplates(
+    ): List<String> = templatesFor(
+        "search",
+        setOf(LearnedCapturePhase.SEARCH),
+        setOf("query")
+    ).filter { "{query}" in it }
 
     /** AniList exact poster fill, missing only,
      *  cleaned titles, batched + paced by the
@@ -439,18 +494,36 @@ class LearnedSource(
         query: String,
         filters: AnimeFilterList
     ): AnimesPage {
-        val templates = if (
-            profile.searchTemplate.isNotBlank()
-        ) {
-            listOf(profile.searchTemplate)
-        } else {
-            learnedSearchTemplates(baseUrl)
-        }
+        // Search leg: captured SEARCH shapes first
+        // (ranked), then the learned template, then
+        // static common templates.
+        val captured = templatesFor(
+            "search",
+            setOf(LearnedCapturePhase.SEARCH),
+            setOf("query")
+        ).filter { "{query}" in it }
+        val templates = (
+            captured +
+                listOf(profile.searchTemplate)
+                    .filter { it.isNotBlank() } +
+                learnedSearchTemplates(baseUrl)
+            ).distinct()
         var lastError: Throwable? = null
         for (template in templates) {
             try {
                 val result = catalogPage(
-                    learnedSearchUrl(template, query),
+                    if ("{query}" in template &&
+                        !template.startsWith(baseUrl)
+                    ) {
+                        fillCapturedTemplate(
+                            template, "", "", "",
+                            query = query
+                        )
+                    } else {
+                        learnedSearchUrl(
+                            template, query
+                        )
+                    },
                     searchQuery = query
                 )
                 if (result.animes.isNotEmpty()) {
@@ -499,8 +572,92 @@ class LearnedSource(
         out.thumbnail_url = doc
             .selectFirst("meta[property=og:image]")
             ?.attr("content") ?: anime.thumbnail_url
+        if (out.description.isNullOrBlank()) {
+            // Details leg: captured DETAILS JSON
+            // road when the HTML shell states no
+            // synopsis. Re-derived, never capture.
+            capturedDetails(url)?.let { found ->
+                if (out.description.isNullOrBlank()) {
+                    out.description =
+                        found.description
+                }
+                if (out.thumbnail_url.isNullOrBlank()) {
+                    out.thumbnail_url =
+                        found.thumbnail_url
+                }
+                if (found.title.isNotBlank() &&
+                    out.title == anime.title
+                ) {
+                    out.title = found.title
+                }
+            }
+        }
         out.initialized = true
         return out
+    }
+
+    /** Details through captured DETAILS/EPISODE
+     *  JSON shapes: title/synopsis/poster keys
+     *  actually stated in the answer. */
+    private suspend fun capturedDetails(
+        animeUrl: String
+    ): SAnime? {
+        val templates = templatesFor(
+            "details",
+            setOf(
+                LearnedCapturePhase.DETAILS,
+                LearnedCapturePhase.EPISODE
+            ),
+            setOf("id", "slug", "ep")
+        )
+        val (showId, slug, _) =
+            learnedSeedIds(animeUrl)
+        for (template in templates) {
+            val url = fillCapturedTemplate(
+                template, showId, slug, "1"
+            )
+            if ("{" in url ||
+                learnedUrlLooksSigned(url)
+            ) {
+                continue
+            }
+            val found = try {
+                val (status, body) = learnedFetch(
+                    this, url, animeUrl
+                )
+                learnedThrowIfBlocked(body, status, url)
+                val kind = classifyLearnedJson(
+                    body, baseUrl
+                )
+                if (kind == LearnedJsonKind.CATALOG ||
+                    kind == LearnedJsonKind.SERVERS
+                ) {
+                    null
+                } else {
+                    noteFieldMap(body)
+                    parseCapturedDetailsJson(body)
+                }
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "cf-mitigated" in msg ||
+                    t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                null
+            }
+            if (found != null &&
+                (!found.description.isNullOrBlank() ||
+                    !found.thumbnail_url
+                        .isNullOrBlank())
+            ) {
+                lastSuccessfulTemplateUrl = url
+                return found
+            }
+        }
+        return null
     }
 
     override suspend fun getEpisodeList(
@@ -549,21 +706,15 @@ class LearnedSource(
         animeUrl: String
     ): List<LearnedEpisode> {
         val templates = templatesFor(
+            "episodes",
             setOf(
                 LearnedCapturePhase.DETAILS,
                 LearnedCapturePhase.EPISODE
-            )
+            ),
+            setOf("id", "slug", "ep")
         )
-        val segs = runCatching {
-            java.net.URI(animeUrl).path.orEmpty()
-        }.getOrDefault("")
-            .split('/').filter { it.isNotBlank() }
-        val showId = segs.firstOrNull {
-            it.all { c -> c.isDigit() }
-        }.orEmpty()
-        val slug = segs.getOrNull(
-            segs.indexOf(showId) + 1
-        ).orEmpty()
+        val (showId, slug, _) =
+            learnedSeedIds(animeUrl)
         for (template in templates) {
             if ("{server}" in template) continue
             val url = fillCapturedTemplate(
@@ -584,10 +735,15 @@ class LearnedSource(
                     ) == LearnedJsonKind.CATALOG
                 ) {
                     emptyList()
-                } else parseLearnedEpisodes(body, baseUrl)
-                    .ifEmpty {
-                        parseJsonEpisodes(body, animeUrl)
-                    }
+                } else {
+                    noteFieldMap(body)
+                    parseLearnedEpisodes(body, baseUrl)
+                        .ifEmpty {
+                            parseJsonEpisodes(
+                                body, animeUrl
+                            )
+                        }
+                }
             } catch (t: Throwable) {
                 val msg = t.message.orEmpty()
                 if ("429" in msg ||
@@ -599,7 +755,10 @@ class LearnedSource(
                 }
                 emptyList()
             }
-            if (got.isNotEmpty()) return got
+            if (got.isNotEmpty()) {
+                lastSuccessfulTemplateUrl = url
+                return got
+            }
         }
         return emptyList()
     }
@@ -702,29 +861,20 @@ class LearnedSource(
         episodeUrl: String
     ): List<LearnedStreamCandidate> {
         val templates = templatesFor(
+            "resolve",
             setOf(
                 LearnedCapturePhase.EPISODE,
                 LearnedCapturePhase.DETAILS
-            )
+            ),
+            setOf("id", "slug", "ep", "server")
         )
         val servers = (
             profile.serverNames +
                 LearnedCapture.serverNamesFor(id)
             ).distinct().take(8).ifEmpty { listOf("") }
         if (templates.isEmpty()) return emptyList()
-        val segs = runCatching {
-            java.net.URI(episodeUrl).path.orEmpty()
-        }.getOrDefault("")
-            .split('/').filter { it.isNotBlank() }
-        val showId = segs.firstOrNull {
-            it.all { c -> c.isDigit() }
-        }.orEmpty()
-        val slug = segs.getOrNull(
-            segs.indexOf(showId) + 1
-        ).orEmpty()
-        val ep = segs.lastOrNull {
-            it.all { c -> c.isDigit() }
-        }.orEmpty()
+        val (showId, slug, ep) =
+            learnedSeedIds(episodeUrl)
         val collected = LinkedHashMap<
             String, LearnedStreamCandidate>()
         for (template in templates) {
@@ -755,7 +905,9 @@ class LearnedSource(
                 profile.domain.endsWith(
                     "." + templateHost
                 ) ||
-                templateHost in profile.embedHosts
+                templateHost in profile.embedHosts ||
+                templateHost in LearnedCapture
+                    .embedHostsFor(id)
             if (!hostOk ||
                 UnlockHostMarker
                     .isPrivateOrLoopbackHost(
@@ -769,6 +921,7 @@ class LearnedSource(
                     this, url, episodeUrl
                 )
                 learnedThrowIfBlocked(body, status, url)
+                noteFieldMap(body)
                 parseLearnedStreams(body, url)
             } catch (t: Throwable) {
                 val msg = t.message.orEmpty()
@@ -780,6 +933,9 @@ class LearnedSource(
                     throw t
                 }
                 emptyList()
+            }
+            if (got.isNotEmpty()) {
+                lastSuccessfulTemplateUrl = url
             }
             for (cand in got) {
                 val named = if (
@@ -926,6 +1082,77 @@ class LearnedSource(
     ): List<Hoster> = unsupported()
 }
 
+/** Title/synopsis/poster from a details JSON
+ *  answer, keys actually stated. Pure. */
+internal fun parseCapturedDetailsJson(
+    body: String
+): SAnime? {
+    val trimmed = body.trim()
+    if (!trimmed.startsWith("{") &&
+        !trimmed.startsWith("[")
+    ) {
+        return null
+    }
+    val root = runCatching {
+        com.google.gson.JsonParser
+            .parseString(trimmed)
+    }.getOrNull() ?: return null
+    var title = ""
+    var synopsis = ""
+    var poster: String? = null
+    fun walk(
+        el: com.google.gson.JsonElement,
+        depth: Int
+    ) {
+        if (depth > 8) return
+        when {
+            el.isJsonArray -> el.asJsonArray.forEach {
+                walk(it, depth + 1)
+            }
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                fun s(vararg keys: String): String =
+                    keys.firstNotNullOfOrNull { k ->
+                        obj.get(k)?.takeIf {
+                            it.isJsonPrimitive
+                        }?.asString?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                    }.orEmpty()
+                val t = s("title", "name", "romaji")
+                val d = s(
+                    "synopsis", "description",
+                    "overview", "plot"
+                )
+                if (t.isNotBlank() &&
+                    d.isNotBlank() &&
+                    synopsis.isBlank()
+                ) {
+                    title = cleanLearnedTitle(t)
+                    synopsis = d
+                    poster = s(
+                        "cover", "poster", "image",
+                        "thumbnail", "coverImage"
+                    ).takeIf {
+                        it.startsWith("https://")
+                    }
+                }
+                obj.entrySet().forEach { (_, v) ->
+                    walk(v, depth + 1)
+                }
+            }
+        }
+    }
+    walk(root, 0)
+    if (synopsis.isBlank() && poster == null) {
+        return null
+    }
+    return SAnime.create().apply {
+        this.title = title
+        description = synopsis.ifBlank { null }
+        thumbnail_url = poster
+    }
+}
+
 /**
  * The learner: classify -> infer -> six-leg
  * test-drive -> profile. Bounded requests, plain
@@ -970,12 +1197,88 @@ object SiteLearner {
         }
 
         stage("Checking site…")
+        // Draft carries capture + saved profile
+        // (1.22.61): host-scope checks judge stated
+        // hosts, not an empty draft, and the played
+        // seed is available to every leg.
+        val captureId = learnedSourceId(domain)
+        val seed = LearnedCapture.seedFor(captureId)
+        val savedProfile = runCatching {
+            LearnedStore.load(
+                context.applicationContext, domain
+            )
+        }.getOrNull()
+        val captureTemplates = (
+            LearnedCapture.apiTemplatesFor(captureId) +
+                LearnedCapture
+                    .diffTemplatesFor(captureId)
+            ).distinct()
         val draft = LearnedProfile(
             domain = domain,
             displayName = learnedDisplayName(domain, ""),
             baseUrl = baseUrl,
-            catalogUrl = baseUrl
+            catalogUrl = savedProfile?.catalogUrl
+                ?.ifBlank { baseUrl } ?: baseUrl,
+            searchTemplate = savedProfile
+                ?.searchTemplate.orEmpty(),
+            apiTemplates = (
+                captureTemplates +
+                    savedProfile?.apiTemplates
+                        .orEmpty()
+                ).distinct(),
+            embedHosts = (
+                LearnedCapture.embedHostsFor(captureId) +
+                    seed.mediaHosts +
+                    seed.subtitleHosts +
+                    savedProfile?.embedHosts.orEmpty()
+                ).distinct(),
+            serverNames = (
+                seed.serverLabels +
+                    savedProfile?.serverNames.orEmpty()
+                ).distinct(),
+            apiTemplatePhases =
+                (savedProfile?.apiTemplatePhases
+                    .orEmpty()) +
+                    seed.apiTemplatePhases,
+            serverHosts =
+                (savedProfile?.serverHosts.orEmpty()) +
+                    LearnedCapture
+                        .serverHostsFor(captureId),
+            postRoads = (
+                seed.postRoads +
+                    savedProfile?.postRoads.orEmpty()
+                ).distinct(),
+            seedPageUrl = seed.pageUrl.ifBlank {
+                savedProfile?.seedPageUrl.orEmpty()
+            },
+            seedServer = seed.selectedServer.ifBlank {
+                savedProfile?.seedServer.orEmpty()
+            },
+            seedSubDub = seed.subDub.ifBlank {
+                savedProfile?.seedSubDub.orEmpty()
+            },
+            fieldMap = savedProfile?.fieldMap
+                .orEmpty()
         )
+        if (seed.hasPlayedPage) {
+            stage(
+                "Played episode seed: " +
+                    seed.slug.ifBlank { seed.showId } +
+                    if (seed.episode.isNotBlank()) {
+                        " ep " + seed.episode
+                    } else {
+                        ""
+                    } +
+                    if (seed.selectedServer
+                            .isNotBlank()
+                    ) {
+                        " on " + seed.selectedServer
+                    } else {
+                        ""
+                    } +
+                    " — testing each leg from it"
+            )
+        }
         val probe = LearnedSource(
             context.applicationContext, draft
         )
@@ -1050,8 +1353,8 @@ object SiteLearner {
             ) {
                 "Catalogue not learned yet — " +
                     "site loads it with scripts; " +
-                    "Unlock site can learn it " +
-                    "while it plays"
+                    "other legs still test from " +
+                    "capture shapes and the seed"
             } else {
                 "Catalogue not learned yet"
             }
@@ -1065,13 +1368,32 @@ object SiteLearner {
             domain.substringBefore('.').lowercase(),
             displayName.lowercase()
         )
+        // Independent search leg: probe from the
+        // catalog, or from the played seed when
+        // catalog is 0 (slug words, exact show-key
+        // match proves — never a fuzzy hit).
+        val seedItem = if (seed.hasPlayedPage) {
+            LearnedItem(
+                title = seed.slug
+                    .replace('-', ' ')
+                    .replace('_', ' ')
+                    .trim()
+                    .replaceFirstChar {
+                        it.uppercase()
+                    }
+                    .ifBlank { seed.showId },
+                url = seed.detailUrl(baseUrl)
+            )
+        } else {
+            null
+        }
         val probeItem = items.firstOrNull { item ->
             cleanLearnedTitle(item.title)
                 .lowercase() !in siteWords &&
                 learnedRealShowCount(
                     listOf(item)
                 ) == 1
-        }
+        } ?: seedItem
         val probeWord = probeItem?.title
             ?.let { cleanLearnedTitle(it) }
             ?.split(' ', '-', ':')
@@ -1080,15 +1402,42 @@ object SiteLearner {
         if (probeItem != null &&
             probeWord.isNotBlank()
         ) {
-            for (template in
-                learnedSearchTemplates(baseUrl)) {
+            // Captured SEARCH shapes replay first,
+            // then static templates.
+            val searchRoads = (
+                probe.capturedSearchTemplates() +
+                    learnedSearchTemplates(baseUrl)
+                ).distinct()
+            for (template in searchRoads) {
                 val got = try {
-                    val url = learnedSearchUrl(
-                        template, probeWord
+                    val url = if (
+                        "{query}" in template &&
+                        !template.startsWith(baseUrl)
+                    ) {
+                        fillCapturedTemplate(
+                            template, "", "", "",
+                            query = probeWord
+                        )
+                    } else {
+                        learnedSearchUrl(
+                            template, probeWord
+                        )
+                    }
+                    val (s, h) = learnedFetch(
+                        probe, url, baseUrl
                     )
-                    val (s, h) = learnedFetch(probe, url)
                     learnedThrowIfBlocked(h, s, url)
-                    parseLearnedCatalog(h, baseUrl)
+                    val parsed =
+                        parseLearnedCatalog(h, baseUrl)
+                            .ifEmpty {
+                                parseJsonCatalogText(
+                                    h, baseUrl
+                                )
+                            }
+                    if (parsed.isNotEmpty()) {
+                        probe.noteFieldMap(h)
+                    }
+                    parsed
                 } catch (t: Throwable) {
                     rethrowIfStop(t)
                     emptyList()
@@ -1114,7 +1463,13 @@ object SiteLearner {
         stage("Testing one episode…")
         var episodes: List<SEpisode> = emptyList()
         var detailsOk = false
-        for (item in items.take(5)) {
+        // Independent details/episodes legs: seed
+        // show first when catalog gave nothing.
+        val candidates = (
+            listOfNotNull(seedItem) + items
+            ).distinctBy { learnedShowKey(it.url) }
+            .take(5)
+        for (item in candidates) {
             val anime = SAnime.create().apply {
                 url = item.url
                 this.title = item.title
@@ -1126,22 +1481,27 @@ object SiteLearner {
                 rethrowIfStop(t)
                 emptyList()
             }
-            if (eps.isNotEmpty()) {
-                episodes = eps
-                // Details leg needs a real details
-                // call, not episodes alone (P1).
+            // Details leg needs a real details
+            // call, not episodes alone (P1), and
+            // tests even when episodes fail.
+            if (!detailsOk) {
                 detailsOk = try {
                     val details =
                         probe.getAnimeDetails(anime)
-                    !details.description.isNullOrBlank() ||
+                    !details.description
+                        .isNullOrBlank() ||
                         details.title != item.title ||
-                        (details.thumbnail_url != null &&
+                        (details.thumbnail_url !=
+                            null &&
                             details.thumbnail_url !=
                             item.poster)
                 } catch (t: Throwable) {
                     rethrowIfStop(t)
                     false
                 }
+            }
+            if (eps.isNotEmpty()) {
+                episodes = eps
                 break
             }
         }
@@ -1164,13 +1524,38 @@ object SiteLearner {
 
         stage("Testing servers…")
         var hosters: List<Hoster> = emptyList()
-        if (episodes.isNotEmpty()) {
+        // Independent servers/stream legs: episode
+        // list first, else the played seed episode
+        // page itself re-derived through our road.
+        // The seed alone proves nothing — hosters
+        // must answer from the re-fetch.
+        val seedEpisode = if (
+            seed.pageUrl.isNotBlank() &&
+            seed.phase ==
+            LearnedCapturePhase.EPISODE
+        ) {
+            SEpisode.create().apply {
+                url = seed.pageUrl
+                name = "Episode " +
+                    seed.episode.ifBlank { "1" }
+                episode_number = seed.episode
+                    .toFloatOrNull() ?: 1f
+            }
+        } else {
+            null
+        }
+        val episodeRoads = listOfNotNull(
+            episodes.firstOrNull(),
+            seedEpisode
+        ).distinctBy { it.url }
+        for (episode in episodeRoads) {
             hosters = try {
-                probe.getHosterList(episodes.first())
+                probe.getHosterList(episode)
             } catch (t: Throwable) {
                 rethrowIfStop(t)
                 emptyList()
             }
+            if (hosters.isNotEmpty()) break
         }
         leg(
             "servers",
@@ -1270,24 +1655,28 @@ object SiteLearner {
             else -> LearnedLeg.NOT_PROVEN.name
         }
         // Merge observe-only capture shapes earned
-        // during Unlock into the recipe (GET only).
-        val captureId = learnedSourceId(domain)
+        // during Unlock into the recipe (GET only),
+        // plus everything the draft already carried.
         val apiTemplates = (
-            LearnedCapture.apiTemplatesFor(captureId) +
-                LearnedCapture
-                    .diffTemplatesFor(captureId)
+            captureTemplates +
+                savedProfile?.apiTemplates.orEmpty()
             ).distinct()
-        val embedHosts = LearnedCapture
-            .embedHostsFor(captureId)
+        val embedHosts = draft.embedHosts
         val captureNote = LearnedCapture
             .noteFor(captureId)
         if (captureNote.isNotBlank()) {
             stage(captureNote)
         }
+        val postRoads = draft.postRoads
+        learnedPostLegLines(postRoads).forEach {
+            stage(it)
+        }
         // Portal only when the site catalog stays
         // opaque but search/episodes/servers/
-        // stream are proven. Honest label, the
-        // catalog leg itself stays not proven.
+        // stream are proven — now reachable with
+        // catalog 0 because legs test independently
+        // from the seed. Honest label, exact-only
+        // resolve, catalog leg stays not proven.
         val portalMode = if (
             legs["catalog"] !=
             LearnedLeg.PROVEN.name &&
@@ -1301,14 +1690,40 @@ object SiteLearner {
         } else {
             ""
         }
+        val shapes = LearnedCapture
+            .shapesFor(captureId)
+        val attemptShapes =
+            learnedAttemptShapes(shapes)
+        val captureRan = shapes.isNotEmpty() ||
+            seed.hasPlayedPage ||
+            (LearnedCapture.countersFor(captureId)[
+                "total"
+            ] ?: 0) > 0
+        val phasesSeen = shapes.map { it.phase }
+            .toSet() + seed.phase
+        val antiLoop = learnedAntiLoopVerdict(
+            legs = legs,
+            realShows = realShows,
+            captureRan = captureRan,
+            apiShapes = shapes.count {
+                it.kind ==
+                    LearnedCaptureKind.API_GET
+            },
+            mediaHosts = seed.mediaHosts,
+            postRoads = postRoads,
+            phasesSeen = phasesSeen,
+            attemptShapes = attemptShapes,
+            previousShapes = savedProfile
+                ?.attemptShapes.orEmpty(),
+            portalMode = portalMode
+        )
         val label = learnedStatusLabel(legs, portalMode)
         val verdict = when {
             label == "Working" ->
                 "Working — catalogue to stream proved"
-            label.startsWith("AniList portal") ->
-                "AniList portal — site catalogue " +
-                    "not learned, stream proved " +
-                    "through learned search"
+            antiLoop.verdict.isNotBlank() &&
+                realShows == 0 ->
+                antiLoop.verdict
             label.startsWith("Working") ->
                 "$label — stream proved, " +
                     "search not proved"
@@ -1322,19 +1737,25 @@ object SiteLearner {
             episodes.isNotEmpty() ->
                 "Added, stream not proven — episodes " +
                     "learned, servers not proved"
-            realShows == 0 ->
-                "Added, catalogue not learned yet — " +
-                    "Unlock site, play an episode " +
-                    "once, then Repair"
             else ->
                 "Added, stream not proven — catalogue " +
                     "learned only"
         } + " · " + learnedSubtitleLabel(legs)
         stage(verdict)
+        val legsChanged = legs.entries
+            .filter { (name, state) ->
+                savedProfile?.legs?.get(name) != state
+            }
+            .joinToString(",") { it.key }
+        // Recipe fields from evidence only.
+        val cookieRequired = probeCookieRequired(
+            probe, baseUrl
+        ) || (savedProfile?.cookieRequired == true)
         val profile = draft.copy(
             displayName = displayName,
             catalogUrl = catalogUrl,
-            searchTemplate = searchTemplate,
+            searchTemplate = searchTemplate
+                .ifBlank { draft.searchTemplate },
             archetype = kind.name,
             legs = legs,
             verdict = verdict,
@@ -1343,16 +1764,40 @@ object SiteLearner {
             apiTemplates = apiTemplates,
             embedHosts = embedHosts,
             captureNote = captureNote,
-            serverNames = LearnedCapture
-                .serverNamesFor(captureId),
+            serverNames = draft.serverNames,
             portalMode = portalMode,
-            serverPreference = LearnedCapture
-                .serverNamesFor(captureId)
-                .firstOrNull().orEmpty(),
-            subDubPreference = "",
-            uaProfile = "",
-            apiTemplatePhases = LearnedCapture
-                .apiTemplatePhasesFor(captureId)
+            fieldMap = draft.fieldMap +
+                probe.fieldMapEvidence,
+            serverPreference = seed.selectedServer
+                .ifBlank {
+                    savedProfile?.serverPreference
+                        .orEmpty()
+                }
+                .ifBlank {
+                    draft.serverNames
+                        .firstOrNull().orEmpty()
+                },
+            subDubPreference = seed.subDub.ifBlank {
+                savedProfile?.subDubPreference
+                    .orEmpty()
+            },
+            uaProfile = seed.uaMode.ifBlank {
+                savedProfile?.uaProfile.orEmpty()
+            },
+            cookieRequired = cookieRequired,
+            apiTemplatePhases =
+                draft.apiTemplatePhases.filterKeys {
+                    it in apiTemplates
+                },
+            serverHosts = draft.serverHosts,
+            postRoads = postRoads,
+            seedPageUrl = draft.seedPageUrl,
+            seedServer = draft.seedServer,
+            seedSubDub = draft.seedSubDub,
+            attemptShapes = attemptShapes,
+            attemptLegsChanged = legsChanged,
+            nextRoad = antiLoop.nextRoad,
+            lastCaptureAt = seed.capturedAt
         )
         return Result(
             profile,
@@ -1360,6 +1805,80 @@ object SiteLearner {
                 context.applicationContext, profile
             )
         )
+    }
+
+    /** Cookie-required evidence only: a template
+     *  that answered WITH cookies is fetched once
+     *  WITHOUT them; only fail-without +
+     *  succeed-with sets the flag. One bounded
+     *  request, same stated host, never on 429. */
+    private suspend fun probeCookieRequired(
+        probe: LearnedSource,
+        baseUrl: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val url = probe.lastSuccessfulTemplateUrl
+        if (url.isBlank() ||
+            learnedUrlLooksSigned(url)
+        ) {
+            return@withContext false
+        }
+        val host = runCatching {
+            java.net.URI(url).host.orEmpty()
+                .lowercase()
+        }.getOrDefault("")
+        val domain = probe.profile.domain
+        if (host != domain &&
+            !host.endsWith(".$domain")
+        ) {
+            return@withContext false
+        }
+        val hasCookies = runCatching {
+            !android.webkit.CookieManager
+                .getInstance().getCookie(baseUrl)
+                .isNullOrBlank()
+        }.getOrDefault(false)
+        if (!hasCookies) return@withContext false
+        try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(
+                    8, java.util.concurrent.TimeUnit.SECONDS
+                )
+                .readTimeout(
+                    8, java.util.concurrent.TimeUnit.SECONDS
+                )
+                .build()
+            val request = Request.Builder().url(url)
+                .header(
+                    "User-Agent",
+                    probe.headers["User-Agent"]
+                        ?: "Mozilla/5.0"
+                )
+                .header("Referer", baseUrl)
+                .build()
+            client.newCall(request).execute()
+                .use { response ->
+                    when {
+                        response.code == 429 -> false
+                        response.code == 401 ||
+                            response.code == 403 -> true
+                        !response.isSuccessful -> false
+                        else -> {
+                            val body = response.body
+                                ?.string().orEmpty()
+                                .take(200_000)
+                            classifyLearnedPage(
+                                body, response.code
+                            ) ==
+                                LearnedPageKind.CHALLENGE
+                        }
+                    }
+                }
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     /** Subtitle proof: fetch head, must look like
