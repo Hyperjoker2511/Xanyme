@@ -761,7 +761,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = sidePad, end = sidePad, top = 12.dp,
-                        bottom = if (isTv) 12.dp else 104.dp
+                        bottom = if (isTv) 12.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance()
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -837,7 +837,7 @@ fun SearchScreen(
             columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3),
             contentPadding = PaddingValues(
                 start = sidePad, end = sidePad, top = 16.dp,
-                bottom = if (isTv) 16.dp else 104.dp
+                bottom = if (isTv) 16.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance()
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),

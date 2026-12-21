@@ -1163,7 +1163,7 @@ fun HomeScreen(
                 // Clearance so the last row scrolls clear of
                 // the floating nav bar (1.18.3 audit).
                 contentPadding = androidx.compose.foundation.layout
-                    .PaddingValues(bottom = 130.dp)
+                    .PaddingValues(bottom = com.xanyme.app.ui.components.rememberPhoneNavClearance())
             ) {
                 // The phone hero MOVES (1.12.0, owner's word):
                 // the same featured set as TV — the whole

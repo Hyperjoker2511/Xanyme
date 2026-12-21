@@ -90,7 +90,7 @@ fun DiagnosticsScreen(
             .then(if (isTv) Modifier.fillMaxWidth(0.82f) else Modifier.fillMaxWidth())
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            bottom = if (isTv) 0.dp else 104.dp
+            bottom = if (isTv) 0.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance()
         )
     ) {
         item {

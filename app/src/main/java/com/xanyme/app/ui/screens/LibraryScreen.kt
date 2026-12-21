@@ -559,7 +559,7 @@ fun LibraryScreen(
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = sidePad, end = sidePad, bottom = 130.dp
+                start = sidePad, end = sidePad, bottom = if (isTv) 48.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance()
             ),
             verticalArrangement = Arrangement.spacedBy(
                 if (libraryGlow) 20.dp else 12.dp

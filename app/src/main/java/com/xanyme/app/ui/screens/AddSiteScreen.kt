@@ -93,6 +93,12 @@ fun AddSiteScreen(
         mutableStateOf<List<LearnedProfile>>(emptyList())
     }
     var learnJob by remember { mutableStateOf<Job?>(null) }
+    // Guided capture inside Learn: one auto-open
+    // per domain per visit when catalog cannot be
+    // learned statically (SPA shape).
+    var guidedAttempted by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
     var justAdded by remember { mutableStateOf(false) }
     var removeArmed by remember { mutableStateOf(false) }
     // Saved learned sites load on entry: back-out
@@ -178,6 +184,11 @@ fun AddSiteScreen(
                         .searchTemplate.ifBlank {
                             oldProfile?.searchTemplate
                                 .orEmpty()
+                        },
+                    serverNames = result.profile
+                        .serverNames.ifEmpty {
+                            oldProfile?.serverNames
+                                .orEmpty()
                         }
                 )
                 val existingRows = db.source().all().first()
@@ -227,6 +238,30 @@ fun AddSiteScreen(
                     learned.provenance + ". " +
                     learned.verdict
                 refreshSaved(learned)
+                // Guided capture: catalog not learned
+                // statically (SPA) — open capture-learn
+                // once so the site itself teaches its
+                // catalog/servers while it plays.
+                if (learned.legs["catalog"] !=
+                    "PROVEN" &&
+                    learned.domain !in guidedAttempted
+                ) {
+                    guidedAttempted =
+                        guidedAttempted + learned.domain
+                    pendingUnlockAddress = learned.domain
+                    val opened = SourceWebUnlock
+                        .requestSite(
+                            result.source,
+                            learned.baseUrl
+                        )
+                    if (opened) {
+                        note = "Catalogue loads with " +
+                            "scripts — play an " +
+                            "episode once here so " +
+                            "Xanyme can learn it, " +
+                            "then tap Done."
+                    }
+                }
             } catch (e: CancellationException) {
                 // Cancel leaves prior profile intact;
                 // nothing half-saved overwrites it.
@@ -248,6 +283,11 @@ fun AddSiteScreen(
     // when a verdict is waiting on it.
     LaunchedEffect(unlockDone?.nonce) {
         val done = unlockDone ?: return@LaunchedEffect
+        if (done.purpose ==
+            SourceWebUnlock.UnlockPurpose.VIEW
+        ) {
+            return@LaunchedEffect
+        }
         val current = profile
         val pending = pendingUnlockAddress
         when {
@@ -485,7 +525,7 @@ fun AddSiteScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(Modifier.weight(1f)) {
-                AddSiteButton(isTv, busy, "Unlock site — pass a check") {
+                AddSiteButton(isTv, busy, "Unlock site — learn / pass check") {
                     if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                     val source = currentSource()
                     val opened = when {
@@ -513,8 +553,11 @@ fun AddSiteScreen(
                         pendingUnlockAddress = address
                     }
                     note = if (opened) {
-                        "Unlock opened — pass the check, " +
-                            "then learning continues"
+                        "Site opened — play an " +
+                            "episode once so Xanyme " +
+                            "learns its servers, " +
+                            "then Done. If a check " +
+                            "appears, pass it there."
                     } else {
                         "Paste a site address first"
                     }
@@ -534,7 +577,9 @@ fun AddSiteScreen(
                         source != null && base != null
                     ) {
                         SourceWebUnlock.requestSite(
-                            source, base
+                            source, base,
+                            SourceWebUnlock
+                                .UnlockPurpose.VIEW
                         )
                     } else {
                         false
@@ -582,6 +627,32 @@ fun AddSiteScreen(
                                 "Verdict: ${it.verdict}"
                             )
                             appendLine("Legs: ${it.legs}")
+                        }
+                        profile?.let {
+                            appendLine(
+                                "Capture: " +
+                                    com.xanyme.app.data
+                                        .LearnedCapture
+                                        .summaryFor(
+                                            learnedSourceId(
+                                                it.domain
+                                            )
+                                        )
+                            )
+                            appendLine(
+                                "Servers stated: " +
+                                    it.serverNames
+                                        .joinToString(", ")
+                            )
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .evidenceFor(
+                                    learnedSourceId(
+                                        it.domain
+                                    )
+                                ).forEach { line ->
+                                    appendLine(line)
+                                }
                         }
                         stages.forEach { appendLine(it) }
                         note?.let { appendLine(it) }
@@ -696,7 +767,19 @@ fun AddSiteScreen(
             }
             onBack()
         }
-        Spacer(Modifier.height(24.dp))
+        // Floating-nav clearance: Advanced/Remove/
+        // Back rest fully above the phone nav bar
+        // (owner: below Advanced hidden behind nav).
+        Spacer(
+            Modifier.height(
+                if (isTv) {
+                    48.dp
+                } else {
+                    com.xanyme.app.ui.components
+                        .rememberPhoneNavClearance()
+                }
+            )
+        )
     }
 }
 

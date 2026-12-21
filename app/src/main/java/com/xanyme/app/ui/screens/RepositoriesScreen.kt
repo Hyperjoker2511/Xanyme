@@ -123,7 +123,12 @@ fun RepositoriesScreen(
                 start = if (isTv) tvColumnPad else 20.dp,
                 end = if (isTv) tvColumnPad else 20.dp,
                 top = if (isTv) tvTopPad else 20.dp,
-                bottom = if (isTv) 36.dp else 20.dp
+                bottom = if (isTv) {
+                    36.dp
+                } else {
+                    com.xanyme.app.ui.components
+                        .rememberPhoneNavClearance()
+                }
             )
     ) {
         Text(

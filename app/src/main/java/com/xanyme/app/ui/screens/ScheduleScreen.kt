@@ -269,7 +269,7 @@ fun ScheduleScreen(
                         .fillMaxSize()
                         .padding(horizontal = sidePad),
                     contentPadding = androidx.compose.foundation.layout
-                        .PaddingValues(bottom = 104.dp)
+                        .PaddingValues(bottom = if (isTv) 36.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance())
                 ) {
                     if (sections.pinnedToday.isNotEmpty()) {
                         item {
