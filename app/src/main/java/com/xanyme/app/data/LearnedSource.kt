@@ -1946,8 +1946,7 @@ object SiteLearner {
         video: Video
     ): LearnedProbeKind = withContext(Dispatchers.IO) {
         if (learnedUrlLooksSigned(video.videoUrl)) {
-            return@withContext
-                LearnedProbeKind.UNRECOGNISED
+            return@withContext LearnedProbeKind.UNRECOGNISED
         }
         try {
             val builder = Request.Builder()
