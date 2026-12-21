@@ -851,7 +851,23 @@ class LearnedSource(
         } catch (t: Throwable) {
             return AnimesPage(out, false)
         }
-        for (media in trending.take(4)) {
+        // Real catalog like an extension (owner
+        // gate 3): a full page of real AniList
+        // titles/posters, seed first on page 1 —
+        // never seed-only. Native exact resolve
+        // is attempted only for the first few
+        // and only when a search road is proven;
+        // the rest list as assisted entries.
+        var resolveBudget = if (
+            profile.legs["search"] ==
+            LearnedLeg.PROVEN.name ||
+            profile.searchTemplate.isNotBlank()
+        ) {
+            4
+        } else {
+            0
+        }
+        for (media in trending.take(12)) {
             val titles = listOfNotNull(
                 media.title?.english,
                 media.title?.romaji
@@ -860,7 +876,13 @@ class LearnedSource(
                 .distinct()
             var resolved: SAnime? = null
             var stop = false
-            for (title in titles) {
+            val tryNative = resolveBudget > 0
+            if (tryNative) resolveBudget--
+            for (title in if (tryNative) {
+                titles
+            } else {
+                emptyList()
+            }) {
                 val remainingMs = portalDeadlineMs -
                     System.currentTimeMillis()
                 if (remainingMs < 500L) {
