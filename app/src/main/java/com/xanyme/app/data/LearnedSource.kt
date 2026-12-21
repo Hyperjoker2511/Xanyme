@@ -1874,7 +1874,7 @@ object SiteLearner {
             serverPreference = LearnedCapture
                 .serverNamesFor(captureId)
                 .firstOrNull().orEmpty(),
-            subDubPreference = 
+            subDubPreference = "",
             uaProfile = "",
             apiTemplatePhases = LearnedCapture
                 .apiTemplatePhasesFor(captureId)
