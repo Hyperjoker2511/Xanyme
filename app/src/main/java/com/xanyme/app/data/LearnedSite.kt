@@ -228,7 +228,14 @@ private val TITLE_BADGE_RX = listOf(
     Regex("""^\s*watch\s+(ep|episode)\s*\d+\s*[:.\-]?\s*""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(ep|episode)\s*\d+\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(sub|dub|hard sub|soft sub)\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
-    Regex("""\s+\d+\s*eps?\s*$""", RegexOption.IGNORE_CASE)
+    Regex("""\s+\d+\s*eps?\s*$""", RegexOption.IGNORE_CASE),
+    // Card words (1.22.63 easy polish): type/year/
+    // status/ep-count/english-sub-dub tails.
+    Regex("""\s*[-\u00b7|]\s*(tv|movie|ona|ova|special|completed|ongoing|hd)\s*$""", RegexOption.IGNORE_CASE),
+    Regex("""\s+(19|20)\d\d\s*$"""),
+    Regex("""\s+\d+\s*(episodes|eps|ep)\s*$""", RegexOption.IGNORE_CASE),
+    Regex("""\s*[-\u00b7|]?\s*(english\s+)?(subbed|dubbed|sub\s*&\s*dub|sub/dub)\s*$""", RegexOption.IGNORE_CASE),
+    Regex("""^\s*(tv|movie|ona|ova)\s*[-\u00b7|:]\s*""", RegexOption.IGNORE_CASE)
 )
 
 // Rating badge anywhere after the title proper:
@@ -390,13 +397,22 @@ fun learnedShowKey(url: String): String {
     if (segs.size >= 3 &&
         segs[0] in setOf("anime", "watch", "series", "title", "show")
     ) {
-        return segs[1] + "/" + segs[2]
+        return segs[1] + "/" + stripVariant(segs[2])
     }
     if (segs.size >= 2 && segs[0] == "watch") {
-        return segs[1]
+        return stripVariant(segs[1])
     }
-    return path.trimEnd('/')
+    return stripVariant(path.trimEnd('/'))
 }
+
+/** Sub/Dub variant slug folds to its show. */
+private fun stripVariant(slug: String): String =
+    slug.replace(
+        Regex(
+            "[-_](sub|dub|subbed|dubbed|english|" +
+                "eng-sub|eng-dub)$"),
+        ""
+    )
 
 /** Detail URL for a watch URL, when the shape
  *  states it: /watch/<id>/<slug>/<ep> ->
@@ -1207,20 +1223,30 @@ fun parseLearnedCatalog(
         if (!looksLikeAnimeLink(rawUrl)) continue
         val url = learnedDetailUrl(rawUrl)
             .substringBefore('?')
-        val cardImg = anchor.parent()?.let { parent ->
-            val detailLinks = parent.select("a[href]")
-                .count { link ->
-                    val linkUrl = absUrl(
-                        baseUrl, link.attr("href")
-                    )
-                    linkUrl != null &&
-                        looksLikeAnimeLink(linkUrl)
-                }
-            if (detailLinks == 1) {
-                parent.selectFirst("img")
-            } else {
-                null
+        // Poster widening (1.22.63): walk card
+        // ancestors; an ancestor's image counts
+        // only when every detail link inside it is
+        // this same show — never a neighbour's art.
+        val myKey = learnedShowKey(url)
+        var cardImg: org.jsoup.nodes.Element? = null
+        var ancestor = anchor.parent()
+        var depth = 0
+        while (ancestor != null && depth++ < 4 &&
+            cardImg == null) {
+            val keys = ancestor.select("a[href]")
+                .mapNotNull { link ->
+                    absUrl(baseUrl, link.attr("href"))
+                        ?.takeIf { looksLikeAnimeLink(it) }
+                        ?.let {
+                            learnedShowKey(
+                                learnedDetailUrl(it)
+                                    .substringBefore('?'))
+                        }
+                }.toSet()
+            if (keys == setOf(myKey)) {
+                cardImg = ancestor.selectFirst("img")
             }
+            ancestor = ancestor.parent()
         }
         val img = anchor.selectFirst("img") ?: cardImg
         // Title priority: explicit title, heading in

@@ -235,6 +235,16 @@ class LearnedSource(
         mutableMapOf<String, String>()
     internal var lastSuccessfulTemplateUrl: String =
         ""
+    // Resolve reuse (1.22.63): embed hoster lists
+    // per episode, memory only. Direct/signed
+    // video lists are never cached — fresh every
+    // play, seek/expiry honesty kept.
+    private val hosterCache =
+        java.util.concurrent.ConcurrentHashMap<
+            String, List<Hoster>>()
+    private val embedVideoCache =
+        java.util.concurrent.ConcurrentHashMap<
+            String, List<Video>>()
 
     internal fun noteFieldMap(body: String) {
         for ((role, key) in
@@ -1095,6 +1105,7 @@ class LearnedSource(
     override suspend fun getHosterList(
         episode: SEpisode
     ): List<Hoster> {
+        hosterCache[episode.url]?.let { return it }
         val html = try {
             val (status, body) =
                 learnedFetch(this, episode.url)
@@ -1190,7 +1201,7 @@ class LearnedSource(
                     }
             )
         }
-        return candidates.map { cand ->
+        val hosters = candidates.map { cand ->
             if (cand.kind == "embed") {
                 Hoster(
                     hosterUrl = cand.url,
@@ -1223,6 +1234,11 @@ class LearnedSource(
                 )
             }
         }
+        if (hosters.isNotEmpty() &&
+            hosters.all { it.videoList.isNullOrEmpty() }) {
+            hosterCache[episode.url] = hosters
+        }
+        return hosters
     }
 
     /** Re-derive servers through captured GET API
@@ -1374,6 +1390,7 @@ class LearnedSource(
             return assistedVideos(hoster)
         }
         val embedUrl = hoster.hosterUrl
+        embedVideoCache[embedUrl]?.let { return it }
         val (status, html) = learnedFetch(
             this, embedUrl, baseUrl
         )
@@ -1387,7 +1404,17 @@ class LearnedSource(
                     "server, or Unlock video server"
             )
         }
-        return candidates.map { it.toVideo(embedUrl) }
+        val videos = candidates.map {
+            it.toVideo(embedUrl)
+        }
+        // Cache only unsigned embed results; signed
+        // streams re-resolve fresh (seek/expiry).
+        if (videos.none {
+                learnedUrlLooksSigned(it.videoUrl)
+            }) {
+            embedVideoCache[embedUrl] = videos
+        }
+        return videos
     }
 
     /**
@@ -1509,6 +1536,11 @@ class LearnedSource(
         // segments, keys and subtitles by Media3.
         headers = Headers.Builder().apply {
             add("Referer", referer)
+            // Seek polish: no fixed Range ever (the
+            // player ranges progressive MP4 itself);
+            // plain Accept keeps CDNs from serving
+            // an HTML interstitial to segment asks.
+            add("Accept", "*/*")
             runCatching {
                 val uri = java.net.URI(referer)
                 if (uri.scheme != null &&
