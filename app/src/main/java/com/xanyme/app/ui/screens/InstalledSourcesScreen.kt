@@ -277,6 +277,36 @@ fun InstalledSourcesScreen(
         mutableStateOf(LoadedExtensions.all())
     }
     LaunchedEffect(installed) {
+        // Learned sources visible here like every
+        // installed source (owner 1.22.63): a saved
+        // learned row whose instance is missing
+        // (load race / twin state) registers now,
+        // so its row, Browse and Uninstall show.
+        val missing = installed.filter { row ->
+            com.xanyme.app.data.isLearnedPkg(row.pkg) &&
+                LoadedExtensions.sourcesOfPkg(row.pkg)
+                    .isEmpty()
+        }
+        if (missing.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (row in missing) {
+                    val domain = row.repoUrl
+                        .removePrefix(
+                            com.xanyme.app.data
+                                .REPO_LEARNED_PREFIX)
+                    com.xanyme.app.data.LearnedStore
+                        .load(context, domain)
+                        ?.let { profile ->
+                            LoadedExtensions.register(
+                                listOf(
+                                    com.xanyme.app.data
+                                        .LearnedSource(
+                                            context, profile)
+                                ), row.pkg)
+                        }
+                }
+            }
+        }
         loaded = LoadedExtensions.all()
     }
     LaunchedEffect(installed.isNotEmpty(), loaded.isEmpty()) {
@@ -1037,9 +1067,17 @@ fun InstalledSourcesScreen(
                                 row?.pkg
                                     ?: LoadedExtensions
                                         .pkgOf(source.id)
-                            )
+                            ) + ((source as?
+                                com.xanyme.app.data
+                                    .LearnedSource)
+                                ?.profile?.domain
+                                ?.let { "  \u00b7  " + it }
+                                .orEmpty())
                     val h = sectionHealth(source)
-                    healthText = h.first
+                    val learned = source as?
+                        com.xanyme.app.data.LearnedSource
+                    healthText = learned?.profile
+                        ?.statusLabel ?: h.first
                     healthColor = h.second
                 } else {
                     subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections  \u00b7  " +

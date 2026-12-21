@@ -114,6 +114,12 @@ fun AddSiteScreen(
     }
     var justAdded by remember { mutableStateOf(false) }
     var removeArmed by remember { mutableStateOf(false) }
+    var deleteArmedDomain by remember {
+        mutableStateOf<String?>(null)
+    }
+    var removeAllArmed by remember {
+        mutableStateOf(false)
+    }
     // Saved learned sites load on entry: back-out
     // never forgets, no retype, Advanced works on
     // the saved site (owner 1.22.56 verdict).
@@ -127,9 +133,8 @@ fun AddSiteScreen(
             profile = first
             address = first.domain
             stages = first.stageLines
-            note = first.verdict.ifBlank {
+            note = first.provenance + " · " +
                 first.statusLabel
-            }
         }
     }
     fun refreshSaved(selected: LearnedProfile?) {
@@ -238,9 +243,13 @@ fun AddSiteScreen(
                 )
                 profile = learned
                 justAdded = true
+                // Note dedupe: verdict card above
+                // already says it once, plainly.
                 note = "Added as source — " +
-                    learned.provenance + ". " +
-                    learned.verdict
+                    learned.provenance +
+                    ". It now shows on the " +
+                    "Sources page like other " +
+                    "installed sources."
                 refreshSaved(learned)
                 // Guided capture: catalog not learned
                 // statically (SPA) — open capture-learn
@@ -397,7 +406,7 @@ fun AddSiteScreen(
             for (item in saved) {
                 val selected =
                     profile?.domain == item.domain
-                Box(
+                Column(
                     modifier = Modifier.fillMaxWidth()
                         .padding(vertical = 4.dp)
                 ) {
@@ -412,10 +421,147 @@ fun AddSiteScreen(
                         removeArmed = false
                         address = item.domain
                         stages = item.stageLines
-                        note = item.verdict.ifBlank {
-                            item.statusLabel
-                        }
+                        note = item.provenance +
+                            " · " + item.statusLabel
                         justAdded = false
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    AddSiteButton(
+                        isTv, busy,
+                        if (deleteArmedDomain ==
+                            item.domain) {
+                            "Tap again to delete " +
+                                item.domain +
+                                " — library kept"
+                        } else {
+                            "Delete " + item.domain
+                        }
+                    ) {
+                        if (busy) {
+                            note = "Learning is " +
+                                "running — wait"
+                            return@AddSiteButton
+                        }
+                        if (deleteArmedDomain !=
+                            item.domain) {
+                            deleteArmedDomain =
+                                item.domain
+                            note = "Delete this " +
+                                "learned site? " +
+                                "Library, history " +
+                                "and downloads stay."
+                            return@AddSiteButton
+                        }
+                        deleteArmedDomain = null
+                        scope.launch {
+                            try {
+                                val rows = db.source()
+                                    .all().first()
+                                val target = rows
+                                    .firstOrNull {
+                                        it.pkg ==
+                                            learnedPkg(
+                                                item.domain)
+                                    }
+                                if (target != null) {
+                                    uninstallExtensionEverywhere(
+                                        context, db,
+                                        rows, target)
+                                } else {
+                                    withContext(
+                                        Dispatchers.IO) {
+                                        LearnedStore
+                                            .uninstall(
+                                                context,
+                                                learnedPkg(
+                                                    item.domain))
+                                    }
+                                }
+                                if (profile?.domain ==
+                                    item.domain) {
+                                    profile = null
+                                }
+                                com.xanyme.app.data
+                                    .LearnedCapture
+                                    .clear(
+                                        learnedSourceId(
+                                            item.domain))
+                                note = "Deleted " +
+                                    item.domain +
+                                    ". Library kept."
+                                refreshSaved(null)
+                            } catch (t: Throwable) {
+                                if (t is
+                                    CancellationException) {
+                                    throw t
+                                }
+                                note = "Delete " +
+                                    "failed — try again"
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            AddSiteButton(
+                isTv, busy,
+                if (removeAllArmed) {
+                    "Tap again to remove ALL " +
+                        "learned sites — library kept"
+                } else {
+                    "Remove all learned sites"
+                }
+            ) {
+                if (busy) {
+                    note = "Learning is running — wait"
+                    return@AddSiteButton
+                }
+                if (!removeAllArmed) {
+                    removeAllArmed = true
+                    note = "Remove every learned " +
+                        "site? Library, history " +
+                        "and downloads stay."
+                    return@AddSiteButton
+                }
+                removeAllArmed = false
+                val domains = saved.map { it.domain }
+                scope.launch {
+                    try {
+                        for (domain in domains) {
+                            val rows = db.source()
+                                .all().first()
+                            val target = rows
+                                .firstOrNull {
+                                    it.pkg == learnedPkg(
+                                        domain)
+                                }
+                            if (target != null) {
+                                uninstallExtensionEverywhere(
+                                    context, db, rows,
+                                    target)
+                            } else {
+                                withContext(
+                                    Dispatchers.IO) {
+                                    LearnedStore.uninstall(
+                                        context,
+                                        learnedPkg(domain))
+                                }
+                            }
+                            com.xanyme.app.data
+                                .LearnedCapture.clear(
+                                    learnedSourceId(
+                                        domain))
+                        }
+                        profile = null
+                        note = "All learned sites " +
+                            "removed. Library kept."
+                        refreshSaved(null)
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) {
+                            throw t
+                        }
+                        note = "Remove failed — " +
+                            "try again"
                     }
                 }
             }
