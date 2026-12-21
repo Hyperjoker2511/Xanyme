@@ -199,7 +199,16 @@ fun parseLearnedCatalog(
             ?: continue
         if (!looksLikeAnimeLink(url)) continue
         val img = anchor.selectFirst("img")
-            ?: anchor.parent()?.selectFirst("img")
+            ?: anchor.parent()?.takeIf { parent ->
+                // Card ancestor only when it holds
+                // exactly one detail link, else every
+                // item would borrow the first poster.
+                parent.select("a[href]").count {
+                    absUrl(baseUrl, it.attr("href"))
+                        ?.let { u -> looksLikeAnimeLink(u) }
+                        == true
+                } == 1
+            }?.selectFirst("img")
         val title = listOf(
             anchor.attr("title"),
             img?.attr("alt").orEmpty(),
@@ -383,7 +392,8 @@ fun parseLearnedStreams(
     baseUrl: String
 ): List<LearnedStreamCandidate> {
     val out = LinkedHashMap<String, LearnedStreamCandidate>()
-    val subtitles = SUBTITLE_RX.findAll(html)
+    val unescaped = html.replace("\\/", "/")
+    val subtitles = SUBTITLE_RX.findAll(unescaped)
         .map { it.value }
         .distinct()
         .map { url ->
@@ -392,12 +402,13 @@ fun parseLearnedStreams(
                     url.contains("/en", true) ||
                     url.contains("_en", true) -> "English"
                 url.contains("hindi", true) ||
-                    url.contains("/hi", true) -> "Hindi"
+                    url.contains("/hi/", true) ||
+                    url.contains("_hi.", true) -> "Hindi"
                 else -> "Subtitles"
             }
             url to lang
-        }.toList()
-    for (match in MEDIA_URL_RX.findAll(html)) {
+        }.distinctBy { it.second }.toList()
+    for (match in MEDIA_URL_RX.findAll(unescaped)) {
         val url = match.value
             .replace("\\/", "/")
         val kind = if (url.contains(".m3u8", true)) {

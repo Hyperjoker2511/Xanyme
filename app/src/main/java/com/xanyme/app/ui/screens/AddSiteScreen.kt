@@ -85,6 +85,12 @@ fun AddSiteScreen(
         mutableStateOf<LearnedProfile?>(null)
     }
     var showAdvanced by remember { mutableStateOf(false) }
+    // Address waiting on Unlock (reviewer P0: Learn
+    // itself hit the challenge, no profile yet —
+    // passing Unlock must resume learning).
+    var pendingUnlockAddress by remember {
+        mutableStateOf<String?>(null)
+    }
     val unlockDone by SourceWebUnlock.completed
         .collectAsState()
 
@@ -114,6 +120,10 @@ fun AddSiteScreen(
                     }
                 }
                 val learned = result.profile
+                val existingRows = db.source().all().first()
+                val wasEnabled = existingRows.firstOrNull {
+                    it.pkg == learnedPkg(learned.domain)
+                }?.enabled ?: true
                 withContext(Dispatchers.IO) {
                     LearnedStore.save(context, learned)
                     db.source().upsert(
@@ -127,7 +137,7 @@ fun AddSiteScreen(
                             repoUrl = learnedRepoUrl(
                                 learned.domain
                             ),
-                            enabled = true,
+                            enabled = wasEnabled,
                             pkg = learnedPkg(learned.domain),
                             apkUrl = learned.baseUrl,
                             versionCode = 1,
@@ -135,6 +145,15 @@ fun AddSiteScreen(
                         )
                     )
                 }
+                // Relearn replaces this package's old
+                // instance even if the site title (and
+                // so identity name) changed (P1).
+                LoadedExtensions.unregister(
+                    LoadedExtensions.sourcesOfPkg(
+                        learnedPkg(learned.domain)
+                    ),
+                    promoteTwin = false
+                )
                 LoadedExtensions.register(
                     listOf(result.source),
                     learnedPkg(learned.domain)
@@ -162,14 +181,22 @@ fun AddSiteScreen(
     LaunchedEffect(unlockDone?.nonce) {
         val done = unlockDone ?: return@LaunchedEffect
         val current = profile
-        if (current != null &&
-            done.sourceId ==
-            learnedSourceId(current.domain) &&
-            !current.streamProven
-        ) {
-            note = "Unlock finished — learning again…"
-            address = current.domain
-            learn()
+        val pending = pendingUnlockAddress
+        when {
+            current != null &&
+                done.sourceId ==
+                learnedSourceId(current.domain) &&
+                !current.streamProven -> {
+                note = "Unlock finished — learning again…"
+                address = current.domain
+                learn()
+            }
+            pending != null -> {
+                pendingUnlockAddress = null
+                note = "Unlock finished — learning again…"
+                address = pending
+                learn()
+            }
         }
     }
 
@@ -313,7 +340,8 @@ fun AddSiteScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(Modifier.weight(1f)) {
-                AddSiteButton(isTv, false, "Unlock site") {
+                AddSiteButton(isTv, busy, "Unlock site") {
+                    if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                     val source = currentSource()
                     val opened = when {
                         source != null ->
@@ -336,6 +364,9 @@ fun AddSiteScreen(
                         }
                         else -> false
                     }
+                    if (opened) {
+                        pendingUnlockAddress = address
+                    }
                     note = if (opened) {
                         "Unlock opened — pass the check, " +
                             "then learning continues"
@@ -347,8 +378,13 @@ fun AddSiteScreen(
             Box(Modifier.weight(1f)) {
                 AddSiteButton(isTv, false, "Open site") {
                     val source = currentSource()
-                    val base = profile?.baseUrl
-                        ?: normalizeSiteInput(address)?.second
+                    val base = profile?.let {
+                        com.xanyme.app.data.SourceDomain
+                            .effectiveBase(
+                                learnedSourceId(it.domain),
+                                it.baseUrl
+                            ) ?: it.baseUrl
+                    } ?: normalizeSiteInput(address)?.second
                     val opened = if (
                         source != null && base != null
                     ) {
@@ -441,7 +477,8 @@ fun AddSiteScreen(
                 isTv = isTv
             )
             Spacer(Modifier.height(10.dp))
-            AddSiteButton(isTv, false, "Remove source") {
+            AddSiteButton(isTv, busy, "Remove source") {
+                if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                 val learned = profile ?: return@AddSiteButton
                 scope.launch {
                     val rows = db.source().all().first()

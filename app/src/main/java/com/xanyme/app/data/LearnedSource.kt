@@ -99,10 +99,13 @@ class LearnedSource(
     override val id: Long = learnedSourceId(profile.domain)
     override val supportsLatest: Boolean = true
 
+    // Stated base only: the scoped-client interceptor
+    // rewrites to the effective domain, and Unlock
+    // applies effectiveBase itself. Returning the
+    // effective base here poisoned the domain panel
+    // (old==new after Set main, reviewer P0).
     override val baseUrl: String
-        get() = SourceDomain.effectiveBase(
-            id, profile.baseUrl
-        ) ?: profile.baseUrl
+        get() = profile.baseUrl
 
     val statedBaseUrl: String get() = profile.baseUrl
 
@@ -212,9 +215,16 @@ class LearnedSource(
         if (episodes.isEmpty()) {
             // Details page may link a watch page whose
             // own list carries every episode.
+            val animeSegs = anime.url
+                .substringAfter("://")
+                .split('/').filter { it.isNotBlank() }
+                .drop(1).toSet()
             val watch = parseLearnedCatalog(html, baseUrl)
-                .firstOrNull {
-                    it.url.contains("/watch/", true)
+                .firstOrNull { item ->
+                    item.url.contains("/watch/", true) &&
+                        item.url.substringAfter("://")
+                            .split('/')
+                            .any { it in animeSegs }
                 }
             if (watch != null && watch.url != anime.url) {
                 val (s2, h2) = learnedFetch(
@@ -259,8 +269,10 @@ class LearnedSource(
                 )
             } else {
                 Hoster(
-                    hosterUrl = episode.url,
-                    hosterName = "Server",
+                    hosterUrl = episode.url + "#" +
+                        cand.url.hashCode(),
+                    hosterName = "Server " +
+                        (candidates.indexOf(cand) + 1),
                     videoList = listOf(
                         cand.toVideo(episode.url)
                     )
@@ -358,6 +370,15 @@ class LearnedSource(
  */
 object SiteLearner {
 
+    private fun rethrowIfStop(t: Throwable) {
+        val msg = t.message.orEmpty()
+        if ("429" in msg || "cf-mitigated" in msg ||
+            t is kotlinx.coroutines.CancellationException
+        ) {
+            throw t
+        }
+    }
+
     data class Result(
         val profile: LearnedProfile,
         val source: LearnedSource
@@ -412,11 +433,14 @@ object SiteLearner {
                 "/popular", "/latest"
             )) {
                 val url = baseUrl + path
-                val got = runCatching {
+                val got = try {
                     val (s, h) = learnedFetch(probe, url)
                     learnedThrowIfBlocked(h, s, url)
                     parseLearnedCatalog(h, baseUrl)
-                }.getOrDefault(emptyList())
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    emptyList()
+                }
                 if (got.size > items.size) {
                     items = got
                     catalogUrl = url
@@ -451,15 +475,24 @@ object SiteLearner {
             .firstOrNull { it.length >= 4 }
             ?: items.first().title
         for (template in learnedSearchTemplates(baseUrl)) {
-            val got = runCatching {
+            val got = try {
                 val url = learnedSearchUrl(
                     template, probeWord
                 )
                 val (s, h) = learnedFetch(probe, url)
                 learnedThrowIfBlocked(h, s, url)
                 parseLearnedCatalog(h, baseUrl)
-            }.getOrDefault(emptyList())
-            if (got.isNotEmpty()) {
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                emptyList()
+            }
+            // Search proven only when the probe word
+            // is actually in a result (reviewer P1).
+            if (got.any {
+                    probeWord.lowercase() in
+                        it.title.lowercase()
+                }
+            ) {
                 searchTemplate = template
                 break
             }
@@ -482,12 +515,23 @@ object SiteLearner {
                 title = item.title
                 thumbnail_url = item.poster
             }
-            val eps = runCatching {
+            val eps = try {
                 probe.getEpisodeList(anime)
-            }.getOrDefault(emptyList())
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                emptyList()
+            }
             if (eps.isNotEmpty()) {
                 episodes = eps
-                detailsOk = true
+                // Details leg needs a real details
+                // call, not episodes alone (P1).
+                detailsOk = try {
+                    probe.getAnimeDetails(anime)
+                        .title.isNotBlank()
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    false
+                }
                 break
             }
         }
@@ -511,9 +555,12 @@ object SiteLearner {
         stage("Testing servers…")
         var hosters: List<Hoster> = emptyList()
         if (episodes.isNotEmpty()) {
-            hosters = runCatching {
+            hosters = try {
                 probe.getHosterList(episodes.first())
-            }.getOrDefault(emptyList())
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                emptyList()
+            }
         }
         leg(
             "servers",
@@ -528,9 +575,12 @@ object SiteLearner {
         var streamOk = false
         var subtitleNote = ""
         for (hoster in hosters.take(4)) {
-            val videos = runCatching {
+            val videos = try {
                 probe.getVideoList(hoster)
-            }.getOrDefault(emptyList())
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                emptyList()
+            }
             for (video in videos.take(2)) {
                 if (probeStream(probe, video)) {
                     streamOk = true
@@ -603,6 +653,7 @@ object SiteLearner {
         runCatching {
             val builder = Request.Builder()
                 .url(video.videoUrl)
+                .header("Range", "bytes=0-8191")
                 .headers(
                     video.headers ?: source.headers
                 )
@@ -629,7 +680,9 @@ object SiteLearner {
                         } else {
                             ""
                         }
-                        head.contains("#EXTM3U")
+                        head.contains("#EXTM3U") &&
+                            (head.contains("#EXT-X-STREAM-INF") ||
+                                head.contains("#EXTINF"))
                     } else {
                         type.startsWith("video/") ||
                             type.contains("octet-stream")
