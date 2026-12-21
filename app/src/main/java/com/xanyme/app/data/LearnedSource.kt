@@ -2913,16 +2913,6 @@ object SiteLearner {
             mediaHosts = seed.mediaHosts,
             postRoads = postRoads,
             phasesSeen = phasesSeen,
-            seedTitle = seedTitle,
-            seedAniListId = seedAniListId,
-            seedPoster = seedPoster,
-            seedEpisode = draft.seedEpisode,
-            seedMediaHosts = draft.seedMediaHosts,
-            seedSubtitleHosts =
-                draft.seedSubtitleHosts,
-            seedStreamSeen = draft.seedStreamSeen,
-            seedSubtitleSeen =
-                draft.seedSubtitleSeen,
             attemptShapes = attemptShapes,
             previousShapes = savedProfile
                 ?.attemptShapes.orEmpty(),
@@ -3104,6 +3094,16 @@ object SiteLearner {
             },
             assistedStream = assisted,
             postShapes = draft.postShapes,
+            seedTitle = seedTitle,
+            seedAniListId = seedAniListId,
+            seedPoster = seedPoster,
+            seedEpisode = draft.seedEpisode,
+            seedMediaHosts = draft.seedMediaHosts,
+            seedSubtitleHosts =
+                draft.seedSubtitleHosts,
+            seedStreamSeen = draft.seedStreamSeen,
+            seedSubtitleSeen =
+                draft.seedSubtitleSeen,
             attemptShapes = attemptShapes,
             attemptLegsChanged = legsChanged,
             nextRoad = antiLoop.nextRoad,
@@ -3201,7 +3201,7 @@ object SiteLearner {
         ) {
             val anime = SAnime.create().apply {
                 url = secondItem.url
-                title = secondItem.title
+                this.title = secondItem.title
                 thumbnail_url = secondItem.poster
             }
             if (coldProven("details")) {
