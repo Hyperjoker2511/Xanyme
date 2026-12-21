@@ -940,7 +940,6 @@ private fun SourceDomainSection(
                 }
             }
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         DomainButton("Open site", modifier = Modifier
             .then(
                 if (isTv) {
@@ -963,7 +962,6 @@ private fun SourceDomainSection(
                     "Test again."
             }
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         DomainButton("Unlock site") {
             val mirror = SourceDomain.normalizeMirror(text)
                 ?: profile.effectiveBase
@@ -1006,7 +1004,6 @@ private fun SourceDomainSection(
                     "shows a check."
             )
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         DomainButton("Save mirror") {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
@@ -1053,7 +1050,6 @@ private fun SourceDomainSection(
                 nativeMirror = null
             )
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         DomainButton("Clone") {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
@@ -1139,7 +1135,6 @@ private fun SourceDomainSection(
                 nativeMirror = null
             )
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         if (profile.mirrors.isNotEmpty()) {
         DomainButton("Remove mirror") {
             val mirror = SourceDomain.normalizeMirror(text)
@@ -1179,7 +1174,6 @@ private fun SourceDomainSection(
             )
         }
         }
-        Spacer(modifier = Modifier.padding(horizontal = 4.dp))
         DomainButton("Restore") {
             val previous = profile.previousEncoded
                 ?.let { SourceDomain.decodeProfile(it) }
