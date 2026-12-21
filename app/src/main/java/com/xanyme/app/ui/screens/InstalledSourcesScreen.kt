@@ -463,7 +463,8 @@ fun InstalledSourcesScreen(
                     MaterialTheme.colorScheme.onBackground
             }
             health is SourceStatus.NotProven ->
-                health.reason to
+                (health as SourceStatus.NotProven)
+                    .reason to
                     MaterialTheme.colorScheme.onSurfaceVariant
             testNow != null && testNow.allOk &&
                 source !is com.xanyme.app.data.LearnedSource -> {
