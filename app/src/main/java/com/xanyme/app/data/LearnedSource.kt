@@ -138,6 +138,14 @@ object LearnedCapture {
         java.util.concurrent.ConcurrentHashMap<
             Long, MutableList<Shape>
             >()
+    private val serverNames =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<String>
+            >()
+    private val segmentEvidence =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, Int
+            >()
 
     fun record(
         sourceId: Long,
@@ -147,7 +155,48 @@ object LearnedCapture {
         slug: String = "",
         episode: String = ""
     ) {
+        // Stated server name in the query (server=
+        // yuki): names only, plain token, never a
+        // secret value.
+        runCatching {
+            val q = url.substringAfter('?', "")
+                .substringBefore('#')
+            for (part in q.split('&')) {
+                val k = part.substringBefore('=')
+                    .lowercase()
+                val v = part.substringAfter('=', "")
+                if (k in setOf(
+                        "server", "hoster", "provider"
+                    ) && v.length in 2..24 &&
+                    v.all {
+                        it.isLetterOrDigit() ||
+                            it in "-_ "
+                    } && !learnedUrlLooksSigned(url)
+                ) {
+                    val list = serverNames.getOrPut(
+                        sourceId
+                    ) {
+                        java.util.Collections
+                            .synchronizedList(
+                                mutableListOf()
+                            )
+                    }
+                    synchronized(list) {
+                        val name = v.replaceFirstChar {
+                            it.uppercase()
+                        }
+                        if (name !in list) list += name
+                    }
+                }
+            }
+        }
         val kind = classifyCapturedRequest(method, url)
+        if (kind == LearnedCaptureKind.SEGMENT) {
+            segmentEvidence.merge(sourceId, 1) {
+                a, b -> a + b
+            }
+            return
+        }
         if (kind == LearnedCaptureKind.OTHER) return
         val host = runCatching {
             java.net.URI(url).host.orEmpty().lowercase()
@@ -226,6 +275,8 @@ object LearnedCapture {
             it.kind == LearnedCaptureKind.API_GET
         }
         return buildString {
+            append(summaryFor(sourceId))
+            append(" ")
             if (api > 0) {
                 append(
                     "Captured $api API shape(s) " +
@@ -243,8 +294,70 @@ object LearnedCapture {
         }.trim()
     }
 
+    fun serverNamesFor(sourceId: Long): List<String> =
+        serverNames[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+
+    /** Plain capture summary for status/report:
+     *  kinds + hosts + stated server names only,
+     *  never URLs with values or secrets. */
+    fun summaryFor(sourceId: Long): String {
+        val all = shapesFor(sourceId)
+        val segs = segmentEvidence[sourceId] ?: 0
+        if (all.isEmpty() && segs == 0) {
+            return "Saw no API or media shapes yet"
+        }
+        val api = all.count {
+            it.kind == LearnedCaptureKind.API_GET
+        }
+        val mediaHosts = all.filter {
+            it.kind == LearnedCaptureKind.MEDIA
+        }.map { it.host }.distinct()
+        val subHosts = all.filter {
+            it.kind == LearnedCaptureKind.SUBTITLE
+        }.map { it.host }.distinct()
+        val post = all.count {
+            it.kind ==
+                LearnedCaptureKind.POST_UNOBSERVABLE
+        }
+        val names = serverNamesFor(sourceId)
+        return buildString {
+            append("Saw ")
+            val parts = mutableListOf<String>()
+            if (api > 0) {
+                parts += "$api API shape(s)"
+            }
+            if (mediaHosts.isNotEmpty()) {
+                parts += "media host " +
+                    mediaHosts.joinToString(", ")
+            }
+            if (subHosts.isNotEmpty()) {
+                parts += "subtitle host " +
+                    subHosts.joinToString(", ")
+            }
+            if (segs > 0) {
+                parts += "stream segments playing"
+            }
+            if (post > 0) {
+                parts += "$post POST road(s) " +
+                    "the learner cannot read"
+            }
+            append(parts.joinToString(", "))
+            if (names.isNotEmpty()) {
+                append(
+                    "; servers stated: " +
+                        names.joinToString(", ")
+                )
+            }
+            append(".")
+        }
+    }
+
     fun clear(sourceId: Long) {
         shapes.remove(sourceId)
+        serverNames.remove(sourceId)
+        segmentEvidence.remove(sourceId)
     }
 }
 
@@ -312,10 +425,68 @@ class LearnedSource(
     ): AnimesPage {
         val (status, html) = learnedFetch(this, url)
         learnedThrowIfBlocked(html, status, url)
-        val items = parseLearnedCatalog(html, baseUrl)
+        var items = parseLearnedCatalog(html, baseUrl)
+        if (learnedRealShowCount(items) < 3) {
+            // SPA catalog: re-derive through captured
+            // GET API shapes, same nav/title gates.
+            val captured = capturedCatalogItems(url)
+            if (learnedRealShowCount(captured) >
+                learnedRealShowCount(items)
+            ) {
+                items = captured
+            }
+        }
         val animes = items.map { itemToAnime(it) }
         enrichLearnedPosters(animes)
         return AnimesPage(animes, false)
+    }
+
+    private suspend fun capturedCatalogItems(
+        referer: String
+    ): List<LearnedItem> {
+        val templates = (
+            profile.apiTemplates +
+                LearnedCapture.apiTemplatesFor(id)
+            ).distinct().take(6)
+        for (template in templates) {
+            if ("{ep}" in template ||
+                "{server}" in template
+            ) {
+                continue
+            }
+            val url = fillCapturedTemplate(
+                template, "", "", ""
+            )
+            if ("{" in url ||
+                learnedUrlLooksSigned(url)
+            ) {
+                continue
+            }
+            val got = try {
+                val (status, body) = learnedFetch(
+                    this, url, referer
+                )
+                learnedThrowIfBlocked(body, status, url)
+                parseJsonCatalogText(body, baseUrl)
+                    .ifEmpty {
+                        parseLearnedCatalog(body, baseUrl)
+                    }
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "cf-mitigated" in msg ||
+                    t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                emptyList()
+            }
+            if (learnedRealShowCount(got) >= 3) {
+                return got
+            }
+        }
+        return emptyList()
     }
 
     /** AniList exact poster fill, missing only,
@@ -487,10 +658,32 @@ class LearnedSource(
     ): List<Hoster> {
         val (status, html) = learnedFetch(this, episode.url)
         learnedThrowIfBlocked(html, status, episode.url)
-        var candidates = parseLearnedStreams(html, baseUrl)
-        if (candidates.isEmpty()) {
-            candidates = capturedCandidates(episode.url)
+        val stated = parseLearnedStreams(html, baseUrl)
+        val captured = capturedCandidates(episode.url)
+        // Merge, never replace: stated servers keep
+        // their names, captured recipe adds the
+        // SPA road static HTML cannot state.
+        val merged = LinkedHashMap<
+            String, LearnedStreamCandidate>()
+        for (cand in stated + captured) {
+            val key = cand.url
+            val existing = merged[key]
+            merged[key] = if (existing == null) {
+                cand
+            } else {
+                existing.copy(
+                    serverName = existing.serverName
+                        .ifBlank { cand.serverName },
+                    subDub = existing.subDub
+                        .ifBlank { cand.subDub },
+                    subtitles = (
+                        existing.subtitles +
+                            cand.subtitles
+                        ).distinctBy { it.first }
+                )
+            }
         }
+        val candidates = merged.values.toList()
         if (candidates.isEmpty()) {
             val note = LearnedCapture.noteFor(id)
             throw LearnedSiteException(
@@ -508,16 +701,29 @@ class LearnedSource(
             if (cand.kind == "embed") {
                 Hoster(
                     hosterUrl = cand.url,
-                    hosterName = cand.serverName
-                        .ifBlank { "Server" },
+                    hosterName = listOf(
+                        cand.serverName
+                            .ifBlank { "Server" },
+                        cand.subDub
+                    ).filter { it.isNotBlank() }
+                        .joinToString(" · "),
                     lazy = true
                 )
             } else {
                 Hoster(
                     hosterUrl = episode.url + "#" +
                         cand.url.hashCode(),
-                    hosterName = "Server " +
-                        (candidates.indexOf(cand) + 1),
+                    hosterName = listOf(
+                        cand.serverName.ifBlank {
+                            "Server " + (
+                                candidates
+                                    .indexOf(cand) + 1
+                                )
+                        },
+                        cand.subDub,
+                        cand.quality
+                    ).filter { it.isNotBlank() }
+                        .joinToString(" · "),
                     videoList = listOf(
                         cand.toVideo(episode.url)
                     )
@@ -538,7 +744,11 @@ class LearnedSource(
         val templates = (
             profile.apiTemplates +
                 LearnedCapture.apiTemplatesFor(id)
-            ).distinct().take(3)
+            ).distinct().take(6)
+        val servers = (
+            profile.serverNames +
+                LearnedCapture.serverNamesFor(id)
+            ).distinct().ifEmpty { listOf("") }
         if (templates.isEmpty()) return emptyList()
         val segs = runCatching {
             java.net.URI(episodeUrl).path.orEmpty()
@@ -554,8 +764,10 @@ class LearnedSource(
             it.all { c -> c.isDigit() }
         }.orEmpty()
         for (template in templates) {
+          for (server in servers) {
             val url = fillCapturedTemplate(
-                template, showId, slug, ep
+                template, showId, slug, ep,
+                server.lowercase()
             )
             if ("{" in url ||
                 learnedUrlLooksSigned(url)
@@ -600,7 +812,18 @@ class LearnedSource(
                 }
                 emptyList()
             }
-            if (got.isNotEmpty()) return got
+            if (got.isNotEmpty()) {
+                return got.map { cand ->
+                    if (cand.serverName.isBlank() &&
+                        server.isNotBlank()
+                    ) {
+                        cand.copy(serverName = server)
+                    } else {
+                        cand
+                    }
+                }
+            }
+          }
         }
         return emptyList()
     }
@@ -633,23 +856,58 @@ class LearnedSource(
         videoTitle = listOf(
             serverName.ifBlank { "Server" },
             kind.uppercase(),
+            quality,
             when {
+                subDub.isNotBlank() -> subDub
                 serverName.contains("dub", true) ->
-                    "Dub stated"
-                subtitles.isNotEmpty() ->
-                    "Soft sub stated"
+                    "Dub"
+                subtitles.isNotEmpty() -> "Soft sub"
                 serverName.contains("hard", true) ->
-                    "Hard sub stated"
+                    "Hard sub"
                 else -> "Type not stated"
             }
-        ).joinToString(" · "),
-        headers = Headers.Builder()
-            .add("Referer", referer)
-            .add(
-                "User-Agent",
-                headers["User-Agent"].orEmpty()
-            )
-            .build(),
+        ).filter { it.isNotBlank() }
+            .joinToString(" · "),
+        // Header/cookie/UA assembly at handoff:
+        // allowlist only, carried to manifest,
+        // segments, keys and subtitles by Media3.
+        headers = Headers.Builder().apply {
+            add("Referer", referer)
+            runCatching {
+                val uri = java.net.URI(referer)
+                if (uri.scheme != null &&
+                    uri.host != null
+                ) {
+                    add(
+                        "Origin",
+                        uri.scheme + "://" + uri.host
+                    )
+                }
+            }
+            headers["User-Agent"]?.let {
+                add("User-Agent", it)
+            }
+            runCatching {
+                val cm = android.webkit.CookieManager
+                    .getInstance()
+                val cookies = listOfNotNull(
+                    cm.getCookie(url),
+                    cm.getCookie(referer)
+                ).flatMap { it.split(';') }
+                    .map { it.trim() }
+                    .filter { it.contains('=') }
+                    .distinctBy {
+                        it.substringBefore('=')
+                            .lowercase()
+                    }
+                if (cookies.isNotEmpty()) {
+                    add(
+                        "Cookie",
+                        cookies.joinToString("; ")
+                    )
+                }
+            }
+        }.build(),
         subtitleTracks = subtitles.map { (u, lang) ->
             Track(u, lang)
         }
@@ -781,53 +1039,78 @@ object SiteLearner {
                 if (items.size >= 8) break
             }
         }
-        if (items.isEmpty()) {
-            leg("catalog", LearnedLeg.FAILED)
-            throw LearnedSiteException(
-                if (kind == LearnedPageKind.SPA_SHELL) {
-                    "This site loads its catalogue " +
-                        "with scripts the learner " +
-                        "cannot read yet — Unlock site " +
-                        "may earn a session, then " +
-                        "Repair"
-                } else {
-                    "No catalogue could be learned " +
-                        "from this site yet"
-                }
-            )
-        }
-        leg("catalog", LearnedLeg.PROVEN)
+        // Catalog honesty: minimum real shows.
+        // Nav-only / SPA shell saves honest
+        // not-proven and offers capture-learn;
+        // it never ticks catalog (1.22.57).
+        val realShows = learnedRealShowCount(items)
+        leg(
+            "catalog",
+            when {
+                learnedCatalogProven(items) ->
+                    LearnedLeg.PROVEN
+                items.isEmpty() -> LearnedLeg.FAILED
+                else -> LearnedLeg.NOT_PROVEN
+            }
+        )
         stage(
-            "Catalogue learned · ${items.size} anime"
+            if (realShows > 0) {
+                "Catalogue learned · $realShows anime"
+            } else if (
+                kind == LearnedPageKind.SPA_SHELL
+            ) {
+                "Catalogue not learned yet — " +
+                    "site loads it with scripts; " +
+                    "Unlock site can learn it " +
+                    "while it plays"
+            } else {
+                "Catalogue not learned yet"
+            }
         )
 
         stage("Testing search…")
         var searchTemplate = ""
-        val probeWord = items.first().title
-            .split(' ', '-', ':')
-            .firstOrNull { it.length >= 4 }
-            ?: items.first().title
-        for (template in learnedSearchTemplates(baseUrl)) {
-            val got = try {
-                val url = learnedSearchUrl(
-                    template, probeWord
-                )
-                val (s, h) = learnedFetch(probe, url)
-                learnedThrowIfBlocked(h, s, url)
-                parseLearnedCatalog(h, baseUrl)
-            } catch (t: Throwable) {
-                rethrowIfStop(t)
-                emptyList()
-            }
-            // Search proven only when the probe word
-            // is actually in a result (reviewer P1).
-            if (got.any {
-                    probeWord.lowercase() in
-                        it.title.lowercase()
+        // Probe show must be a real show, never the
+        // site name itself (shell contains it).
+        val siteWords = setOf(
+            domain.substringBefore('.').lowercase(),
+            displayName.lowercase()
+        )
+        val probeItem = items.firstOrNull { item ->
+            cleanLearnedTitle(item.title)
+                .lowercase() !in siteWords &&
+                learnedRealShowCount(
+                    listOf(item)
+                ) == 1
+        }
+        val probeWord = probeItem?.title
+            ?.let { cleanLearnedTitle(it) }
+            ?.split(' ', '-', ':')
+            ?.firstOrNull { it.length >= 4 }
+            .orEmpty()
+        if (probeItem != null &&
+            probeWord.isNotBlank()
+        ) {
+            for (template in
+                learnedSearchTemplates(baseUrl)) {
+                val got = try {
+                    val url = learnedSearchUrl(
+                        template, probeWord
+                    )
+                    val (s, h) = learnedFetch(probe, url)
+                    learnedThrowIfBlocked(h, s, url)
+                    parseLearnedCatalog(h, baseUrl)
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    emptyList()
                 }
-            ) {
-                searchTemplate = template
-                break
+                if (learnedSearchProven(
+                        got, probeItem
+                    )
+                ) {
+                    searchTemplate = template
+                    break
+                }
             }
         }
         leg(
@@ -979,6 +1262,10 @@ object SiteLearner {
             episodes.isNotEmpty() ->
                 "Added, stream not proven — episodes " +
                     "learned, servers not proved"
+            realShows == 0 ->
+                "Added, catalogue not learned yet — " +
+                    "Unlock site, play an episode " +
+                    "once, then Repair"
             else ->
                 "Added, stream not proven — catalogue " +
                     "learned only"
@@ -995,7 +1282,9 @@ object SiteLearner {
             stageLines = stages,
             apiTemplates = apiTemplates,
             embedHosts = embedHosts,
-            captureNote = captureNote
+            captureNote = captureNote,
+            serverNames = LearnedCapture
+                .serverNamesFor(captureId)
         )
         return Result(
             profile,
@@ -1067,8 +1356,13 @@ object SiteLearner {
                     val type = response.header(
                         "Content-Type"
                     ).orEmpty().lowercase()
-                    if (video.videoUrl
-                            .contains(".m3u8", true)
+                    val lowerUrl = video.videoUrl
+                        .lowercase()
+                    if (lowerUrl.contains(".m3u8") ||
+                        lowerUrl.contains(".mpd") ||
+                        lowerUrl.contains("/hls/") ||
+                        lowerUrl.contains("manifest") ||
+                        lowerUrl.contains("playlist")
                     ) {
                         val buffer = ByteArray(4096)
                         val read = response.body
@@ -1082,9 +1376,13 @@ object SiteLearner {
                         } else {
                             ""
                         }
-                        head.contains("#EXTM3U") &&
-                            (head.contains("#EXT-X-STREAM-INF") ||
-                                head.contains("#EXTINF"))
+                        (head.contains("#EXTM3U") &&
+                            (head.contains(
+                                "#EXT-X-STREAM-INF"
+                            ) || head.contains(
+                                "#EXTINF"
+                            ))) ||
+                            head.contains("<MPD")
                     } else {
                         type.startsWith("video/") ||
                             type.contains("octet-stream")
