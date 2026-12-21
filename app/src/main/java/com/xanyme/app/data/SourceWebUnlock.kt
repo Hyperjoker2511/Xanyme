@@ -37,6 +37,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  */
 object SourceWebUnlock {
 
+    /** Why the panel is open. CLEARANCE only on
+     *  proven challenge evidence (true-pass gate
+     *  unchanged). CAPTURE_LEARN: no check exists —
+     *  play once, capture learns, Done finishes,
+     *  no verifying countdown (owner 44-78s stuck).
+     *  VIEW: look only, does not unlock playback. */
+    enum class UnlockPurpose {
+        CLEARANCE, CAPTURE_LEARN, VIEW
+    }
+
     data class UnlockRequest(
         val sourceId: Long,
         val sourceName: String,
@@ -82,7 +92,9 @@ object SourceWebUnlock {
          *  pass, and the exact-page-clean probe does NOT
          *  pass this door (an episode page loads clean
          *  before any session exists). */
-        val sessionDoor: Boolean = false
+        val sessionDoor: Boolean = false,
+        val purpose: UnlockPurpose =
+            UnlockPurpose.CLEARANCE
     ) {
         override fun toString(): String =
             "UnlockRequest(sourceId=$sourceId, " +
@@ -107,7 +119,9 @@ object SourceWebUnlock {
          *  unlock, so catalog screens do not retry as if
          *  the source's own site was unlocked, and the
          *  player can retry the same episode/source. */
-        val videoServerHost: String? = null
+        val videoServerHost: String? = null,
+        val purpose: UnlockPurpose =
+            UnlockPurpose.CLEARANCE
     )
 
     /**
@@ -312,7 +326,15 @@ object SourceWebUnlock {
             videoServerHost = null,
             doorNonce = 0L,
             exactTargetUrl = exact,
-            homeHost = homeHost
+            homeHost = homeHost,
+            // Proven challenged page = clearance;
+            // no challenge evidence = capture-learn,
+            // never a countdown that cannot pass.
+            purpose = if (exact != null) {
+                UnlockPurpose.CLEARANCE
+            } else {
+                UnlockPurpose.CAPTURE_LEARN
+            }
         )
     }
 
@@ -359,7 +381,12 @@ object SourceWebUnlock {
             // earned session / fresh clearance passes.
             exactTargetUrl = if (sessionDoor) null else exact,
             homeHost = "",
-            sessionDoor = sessionDoor
+            sessionDoor = sessionDoor,
+            purpose = if (sessionDoor) {
+                UnlockPurpose.CAPTURE_LEARN
+            } else {
+                UnlockPurpose.CLEARANCE
+            }
         )
     }
 
@@ -370,7 +397,9 @@ object SourceWebUnlock {
         doorNonce: Long,
         exactTargetUrl: String?,
         homeHost: String,
-        sessionDoor: Boolean = false
+        sessionDoor: Boolean = false,
+        purpose: UnlockPurpose =
+            UnlockPurpose.CLEARANCE
     ): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         val continuing = _pending.value?.takeIf {
@@ -387,7 +416,8 @@ object SourceWebUnlock {
             doorNonce = doorNonce,
             exactTargetUrl = exactTargetUrl,
             homeHost = homeHost,
-            sessionDoor = sessionDoor
+            sessionDoor = sessionDoor,
+            purpose = purpose
         )
         return true
     }
@@ -425,7 +455,8 @@ object SourceWebUnlock {
             nonce = nonce,
             clearance = clearanceFor(request.url),
             host = request.host,
-            videoServerHost = request.videoServerHost
+            videoServerHost = request.videoServerHost,
+            purpose = request.purpose
         )
         if (_pending.value == request) _pending.value = null
         endSession()
@@ -463,7 +494,10 @@ object SourceWebUnlock {
      *  playing an episode there earns that origin's
      *  session (AniChan watch-session gate). */
     fun requestSite(
-        source: AnimeCatalogueSource, siteUrl: String
+        source: AnimeCatalogueSource,
+        siteUrl: String,
+        purpose: UnlockPurpose =
+            UnlockPurpose.CAPTURE_LEARN
     ): Boolean {
         val url = normalizeUnlockUrl(siteUrl)
             ?: return false
@@ -479,10 +513,11 @@ object SourceWebUnlock {
             exactTargetUrl = null,
             homeHost = host,
             // Open/Unlock new site is where a watch
-            // session is earned (AniChan): the panel
-            // finishes by itself when the site saves
-            // it, instead of verifying forever.
-            sessionDoor = true
+            // session is earned (AniChan) and where
+            // capture learns servers while it plays.
+            sessionDoor = purpose ==
+                UnlockPurpose.CAPTURE_LEARN,
+            purpose = purpose
         )
     }
 

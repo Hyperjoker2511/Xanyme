@@ -10,6 +10,8 @@ import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -176,15 +178,47 @@ private fun WebUnlockPanel(
     // clearStaleClearance below is session-cached, so the
     // recomposed panel never re-clears clearance already
     // earned this session either.
+    // Purpose: clearance gate only on proven
+    // challenge; capture-learn has no countdown.
+    // A challenge appearing mid-capture upgrades
+    // purpose in place (poll loop below).
+    var purposeName by rememberSaveable(request.session) {
+        mutableStateOf(request.purpose.name)
+    }
+    val purpose = runCatching {
+        SourceWebUnlock.UnlockPurpose
+            .valueOf(purposeName)
+    }.getOrDefault(request.purpose)
+    val captureMode = purpose ==
+        SourceWebUnlock.UnlockPurpose.CAPTURE_LEARN
+    val viewMode = purpose ==
+        SourceWebUnlock.UnlockPurpose.VIEW
+    var desktopUa by rememberSaveable(request.session) {
+        mutableStateOf(false)
+    }
     var status by rememberSaveable(request.session) {
         mutableStateOf(
-            if (request.sessionDoor) {
-                "Play an episode here once — Xanyme " +
-                    "finishes by itself when the site " +
-                    "saves its session."
-            } else {
-                "Verifying with the site — please wait. " +
-                    "This can take up to a minute."
+            when (request.purpose) {
+                SourceWebUnlock.UnlockPurpose
+                    .CAPTURE_LEARN ->
+                    "Site open — play an episode " +
+                        "here once so Xanyme can " +
+                        "learn its servers. Tap " +
+                        "Done when it plays."
+                SourceWebUnlock.UnlockPurpose.VIEW ->
+                    "Viewing the site — this does " +
+                        "not unlock playback."
+                else ->
+                    if (request.sessionDoor) {
+                        "Play an episode here once — " +
+                            "Xanyme finishes by " +
+                            "itself when the site " +
+                            "saves its session."
+                    } else {
+                        "Verifying with the site — " +
+                            "please wait. This can " +
+                            "take up to a minute."
+                    }
             }
         )
     }
@@ -383,8 +417,42 @@ private fun WebUnlockPanel(
         }
     }
 
+    fun finishCapture() {
+        if (finished) return
+        finished = true
+        webView?.url?.let { noteVisited(it) }
+        val count = SourceWebUnlock.captureCookies(
+            visitedUrls(), includeClearance = true
+        )
+        val clearance =
+            SourceWebUnlock.clearanceFor(request.url)
+        if (clearance || sessionEarned) {
+            SourceWebUnlock.rememberCapturedUserAgent(
+                visitedUrls() + request.url,
+                capturedUserAgent
+            )
+        }
+        val summary = com.xanyme.app.data
+            .LearnedCapture.summaryFor(request.sourceId)
+        status = when {
+            viewMode ->
+                "Done viewing. Nothing was unlocked."
+            sessionEarned ->
+                "Session saved. $summary " +
+                    "Learning again…"
+            else ->
+                "$summary Learning again with " +
+                    "what the site stated…"
+        }
+        pendingResultCount = count
+    }
+
     fun onDoneTapped() {
         if (finished) return
+        if (captureMode || viewMode) {
+            finishCapture()
+            return
+        }
         // Timeout already told the viewer this tap tries
         // anyway: one tap, no second warning — including
         // after a rotation rebuilt the gate (timedOut is
@@ -455,6 +523,7 @@ private fun WebUnlockPanel(
     // waiting is the whole job here.
     LaunchedEffect(Unit) {
         val startedAt = System.currentTimeMillis()
+        var clearanceOffsetMs = 0L
         while (!finished) {
             delay(900)
             if (finished) break
@@ -499,6 +568,112 @@ private fun WebUnlockPanel(
             val challenge = SourceWebUnlock.isChallengePage(
                 currentUrl, view.title
             )
+            // Capture/view road: no gate, no
+            // countdown. Challenge evidence upgrades
+            // to clearance in place; session earned
+            // finishes; otherwise status shows what
+            // capture has learned so far.
+            if (captureMode || viewMode) {
+                if (challenge && !viewMode) {
+                    clearanceOffsetMs = elapsedMs
+                    purposeName =
+                        SourceWebUnlock.UnlockPurpose
+                            .CLEARANCE.name
+                    status =
+                        "The site put up a check — " +
+                            "verifying it now. " +
+                            "Please wait."
+                } else {
+                    if (request.sessionDoor &&
+                        sessionEarned && !finished
+                    ) {
+                        finishCapture()
+                    } else if (elapsedSec % 3 == 0) {
+                        val summary =
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .summaryFor(
+                                    request.sourceId
+                                )
+                        status = if (viewMode) {
+                            "Viewing the site — this " +
+                                "does not unlock " +
+                                "playback. $summary"
+                        } else {
+                            "Play an episode here " +
+                                "once so Xanyme can " +
+                                "learn its servers. " +
+                                "$summary Tap Done " +
+                                "when it plays."
+                        }
+                    }
+                    // DOM player probe (counts only)
+                    // every ~6s: evidence for a
+                    // player that never renders.
+                    if (elapsedSec > 0 &&
+                        elapsedSec % 6 == 0
+                    ) {
+                        runCatching {
+                            view.evaluateJavascript(
+                                "(function(){try{" +
+                                    "var v=document" +
+                                    ".querySelectorAll" +
+                                    "('video').length;" +
+                                    "var f=document" +
+                                    ".querySelectorAll" +
+                                    "('iframe').length;" +
+                                    "var c=document" +
+                                    ".querySelectorAll" +
+                                    "('canvas').length;" +
+                                    "var p=document" +
+                                    ".querySelectorAll" +
+                                    "('[id*=player i]," +
+                                    "[class*=player i]')" +
+                                    ".length;" +
+                                    "var vid=document" +
+                                    ".querySelector" +
+                                    "('video');" +
+                                    "return 'player probe: '" +
+                                    "+'video='+v" +
+                                    "+' iframe='+f" +
+                                    "+' canvas='+c" +
+                                    "+' playerEls='+p" +
+                                    "+' ready='+" +
+                                    "document.readyState" +
+                                    "+(vid?(' videoReady='" +
+                                    "+vid.readyState" +
+                                    "+' paused='" +
+                                    "+vid.paused):'');" +
+                                    "}catch(e){return '';" +
+                                    "}})()"
+                            ) { raw ->
+                                val line = raw?.trim()
+                                    ?.trim('"').orEmpty()
+                                if (line.isNotBlank()) {
+                                    com.xanyme.app.data
+                                        .LearnedCapture
+                                        .recordEvidence(
+                                            request
+                                                .sourceId,
+                                            line
+                                        )
+                                }
+                            }
+                        }
+                    }
+                    // Session probe still runs below
+                    // only on clearance road; capture
+                    // session check:
+                    if (request.sessionDoor &&
+                        !sessionEarned
+                    ) {
+                        // fall through to session
+                        // probe by not continuing
+                    } else {
+                        continue
+                    }
+                }
+            }
             // Exact-target probe: the exact failing page
             // itself loading clean (same host/path, no
             // check page, no refusal status) is a true
@@ -570,6 +745,14 @@ private fun WebUnlockPanel(
                     }
                 }
             }
+            if (captureMode || viewMode) {
+                // Session probe above is the only
+                // gate-adjacent work capture needs.
+                if (sessionEarned && !finished) {
+                    finishCapture()
+                }
+                continue
+            }
             // A check page coming back voids a replay
             // pass (verification loop): the exact page
             // must prove itself again after it settles.
@@ -633,7 +816,8 @@ private fun WebUnlockPanel(
             }
             when (
                 gate.observe(
-                    elapsedMs = elapsedMs,
+                    elapsedMs = elapsedMs -
+                        clearanceOffsetMs,
                     clearanceFingerprints = fingerprints,
                     challengePage = challenge,
                     pageLoaded = !pageLoading,
@@ -733,6 +917,10 @@ private fun WebUnlockPanel(
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching {
+                ServiceWorkerController.getInstance()
+                    .setServiceWorkerClient(null)
+            }
             customView?.let { (view, callback) ->
                 runCatching {
                     (view.parent as? ViewGroup)?.removeView(view)
@@ -782,7 +970,11 @@ private fun WebUnlockPanel(
                     // viewer tapped; the host under it is
                     // the marker's host, never a hardcoded
                     // site. Catalog road keeps its title.
-                    if (request.sessionDoor) {
+                    if (captureMode) {
+                        "Learn from ${request.sourceName}"
+                    } else if (viewMode) {
+                        request.sourceName
+                    } else if (request.sessionDoor) {
                         "Unlock ${request.sourceName}"
                     } else if (request.videoServerHost != null) {
                         "Unlock video server"
@@ -802,6 +994,66 @@ private fun WebUnlockPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (captureMode) {
+                TextButton(
+                    shape = RoundedCornerShape(12.dp),
+                    onClick = {
+                        // UA A/B on evidence: some
+                        // players render only for
+                        // desktop. User-visible,
+                        // reloads, lockstep follows
+                        // the captured UA on finish.
+                        desktopUa = !desktopUa
+                        val view = webView
+                        if (view != null) {
+                            view.settings.userAgentString =
+                                if (desktopUa) {
+                                    "Mozilla/5.0 (X11; " +
+                                        "Linux x86_64) " +
+                                        "AppleWebKit/537.36 " +
+                                        "(KHTML, like " +
+                                        "Gecko) Chrome/126.0" +
+                                        " Safari/537.36"
+                                } else {
+                                    runCatching {
+                                        NetworkHelper.get()
+                                            .defaultUserAgentProvider()
+                                    }.getOrNull()
+                                        ?: view.settings
+                                            .userAgentString
+                                }
+                            capturedUserAgent =
+                                view.settings
+                                    .userAgentString
+                            status =
+                                if (desktopUa) {
+                                    "Desktop view — " +
+                                        "reloading. Play " +
+                                        "an episode once, " +
+                                        "then Done."
+                                } else {
+                                    "Mobile view — " +
+                                        "reloading. Play " +
+                                        "an episode once, " +
+                                        "then Done."
+                                }
+                            view.reload()
+                        }
+                    },
+                    modifier = Modifier.tvFocus(
+                        isTv, RoundedCornerShape(12.dp)
+                    )
+                ) {
+                    Text(
+                        if (desktopUa) {
+                            "Mobile"
+                        } else {
+                            "Desktop"
+                        },
+                        fontSize = 15.sp
+                    )
+                }
             }
             TextButton(shape = RoundedCornerShape(12.dp),
                 onClick = {
@@ -847,7 +1099,13 @@ private fun WebUnlockPanel(
                 Text(
                     // Same button, same focus: the warn step
                     // relabels it instead of moving focus.
-                    if (warned || timedOut) "Use anyway" else "Done — use this site",
+                    if (captureMode || viewMode) {
+                        "Done"
+                    } else if (warned || timedOut) {
+                        "Use anyway"
+                    } else {
+                        "Done — use this site"
+                    },
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false
@@ -1005,6 +1263,34 @@ private fun WebUnlockPanel(
                                         return false
                                     }
 
+                                    override fun onConsoleMessage(
+                                        message:
+                                            android.webkit
+                                                .ConsoleMessage?
+                                    ): Boolean {
+                                        // Redacted error
+                                        // evidence only.
+                                        if (message?.messageLevel() ==
+                                            android.webkit
+                                                .ConsoleMessage
+                                                .MessageLevel
+                                                .ERROR
+                                        ) {
+                                            com.xanyme.app
+                                                .data
+                                                .LearnedCapture
+                                                .recordEvidence(
+                                                    request
+                                                        .sourceId,
+                                                    "console: " +
+                                                        message
+                                                            .message()
+                                                            .orEmpty()
+                                                )
+                                        }
+                                        return true
+                                    }
+
                                     override fun onJsAlert(
                                         view: WebView?,
                                         url: String?,
@@ -1069,20 +1355,10 @@ private fun WebUnlockPanel(
                                     req: WebResourceRequest?
                                 ): WebResourceResponse? {
                                     runCatching {
-                                        val isLearned =
-                                            com.xanyme.app.data
-                                                .LoadedExtensions
-                                                .all()
-                                                .filterIsInstance<
-                                                    com.xanyme.app.data.LearnedSource
-                                                    >()
-                                                .any {
-                                                    it.id ==
-                                                        request.sourceId
-                                                }
-                                        if (!isLearned) {
-                                            return@runCatching
-                                        }
+                                        // Observe-only for
+                                        // every source kind;
+                                        // shapes only, cap
+                                        // in LearnedCapture.
                                         val url = req?.url
                                             ?.toString()
                                             .orEmpty()
@@ -1231,6 +1507,39 @@ private fun WebUnlockPanel(
                             // clearance never does — it was
                             // cleared above and must be earned
                             // fresh this session (row 304).
+                            // Service-worker gap-fill:
+                            // SW-served requests bypass
+                            // shouldInterceptRequest.
+                            // Observe-only, active
+                            // capture session only.
+                            runCatching {
+                                ServiceWorkerController
+                                    .getInstance()
+                                    .setServiceWorkerClient(
+                                        object :
+                                            ServiceWorkerClient() {
+                                            override fun shouldInterceptRequest(
+                                                req: WebResourceRequest?
+                                            ): WebResourceResponse? {
+                                                runCatching {
+                                                    com.xanyme
+                                                        .app.data
+                                                        .LearnedCapture
+                                                        .record(
+                                                            request
+                                                                .sourceId,
+                                                            req?.method
+                                                                .orEmpty(),
+                                                            req?.url
+                                                                ?.toString()
+                                                                .orEmpty()
+                                                        )
+                                                }
+                                                return null
+                                            }
+                                        }
+                                    )
+                            }
                             SourceWebUnlock.seedWebViewCookies(request.url)
                             loadUrl(request.url)
                             webView = this

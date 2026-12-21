@@ -354,7 +354,36 @@ object LearnedCapture {
         }
     }
 
+    private val evidence =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<String>
+            >()
+
+    /** Player/console evidence, counts and
+     *  redacted error lines only — never page
+     *  content, values, or secrets. */
+    fun recordEvidence(sourceId: Long, line: String) {
+        val clean = redactLearnedReport(line)
+            .take(220)
+        if (clean.isBlank()) return
+        val list = evidence.getOrPut(sourceId) {
+            java.util.Collections.synchronizedList(
+                mutableListOf()
+            )
+        }
+        synchronized(list) {
+            if (clean !in list) list += clean
+            while (list.size > 8) list.removeAt(0)
+        }
+    }
+
+    fun evidenceFor(sourceId: Long): List<String> =
+        evidence[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+
     fun clear(sourceId: Long) {
+        evidence.remove(sourceId)
         shapes.remove(sourceId)
         serverNames.remove(sourceId)
         segmentEvidence.remove(sourceId)
