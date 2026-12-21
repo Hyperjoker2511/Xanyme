@@ -969,8 +969,41 @@ class LearnedSource(
                 initialized = true
             }
         }
-        val (status, html) = learnedFetch(this, url)
-        learnedThrowIfBlocked(html, status, url)
+        val (status, html) = try {
+            val got = learnedFetch(this, url)
+            learnedThrowIfBlocked(
+                got.second, got.first, url
+            )
+            got
+        } catch (t: Throwable) {
+            // Universal 404 (owner: not only
+            // Anistream): assisted/portal details
+            // never die on a guessed route — the
+            // entry itself is the details, episodes
+            // resolve with help on the site page.
+            val msg = t.message.orEmpty()
+            if ((profile.assistedStream ||
+                    profile.portalMode ==
+                    "ANILIST") &&
+                "429" !in msg &&
+                t !is kotlinx.coroutines
+                    .CancellationException
+            ) {
+                return SAnime.create().apply {
+                    this.url = url
+                    title = anime.title
+                    thumbnail_url =
+                        anime.thumbnail_url
+                    description =
+                        "Plays with help — " +
+                            "episodes resolve " +
+                            "with help on the " +
+                            "site page."
+                    initialized = true
+                }
+            }
+            throw t
+        }
         val doc = Jsoup.parse(html, baseUrl)
         val out = SAnime.create()
         out.url = url
@@ -1157,8 +1190,12 @@ class LearnedSource(
         }
         if (episodes.isEmpty() &&
             (profile.assistedStream ||
-                profile.portalMode == "ANILIST") &&
-            anime.url == profile.seedPageUrl) {
+                profile.portalMode == "ANILIST")) {
+            // Any assisted show: one episode entry
+            // at its exact page; assisted resolve
+            // opens it and the viewer picks the
+            // episode/server there. Never 404/empty
+            // dead-end (universal, 1.22.64).
             val (_, _, epNum) =
                 learnedSeedIds(anime.url)
             return listOf(SEpisode.create().apply {
