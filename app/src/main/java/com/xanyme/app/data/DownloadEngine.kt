@@ -347,6 +347,8 @@ object DownloadEngine {
                                 videoUrl = link.url,
                                 headers = link.headers.entries.map { it.key to it.value },
                                 subtitleTracks = link.subtitleUrls,
+                                subtitleHeaders = subtitleHeadersFor(link)
+                                    .entries.map { it.key to it.value },
                                 resolution = parseQuality(link.quality)
                             )
                         )
@@ -942,7 +944,12 @@ object DownloadEngine {
                 val ext = extensionOf(url)?.takeIf { it in setOf(".vtt", ".srt", ".ass", ".ssa") } ?: ".vtt"
                 val safeLang = lang.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "sub" }
                 val file = File(dir, "sub-$index-$safeLang$ext")
-                client.newCall(buildRequest(url, row.headers)).execute().use { res ->
+                // Borrowed files fetch with donor identity
+                // (subtitleHeaders), never the stream's
+                // (1.22.67); old rows fall back to headers.
+                val subHeaders = row.subtitleHeaders
+                    .ifEmpty { row.headers }
+                client.newCall(buildRequest(url, subHeaders)).execute().use { res ->
                     if (!res.isSuccessful) return@use
                     val body = res.body ?: return@use
                     body.byteStream().use { input ->
@@ -1017,6 +1024,8 @@ object DownloadEngine {
                         videoUrl = link.url,
                         headers = link.headers.entries.map { it.key to it.value },
                         subtitleTracks = link.subtitleUrls,
+                        subtitleHeaders = subtitleHeadersFor(link)
+                            .entries.map { it.key to it.value },
                         resolution = parseQuality(link.quality)
                     )
                 }
@@ -1065,6 +1074,8 @@ object DownloadEngine {
             videoUrl = url,
             headers = headers,
             subtitleTracks = subs,
+            // Own subtitle files: same stated headers.
+            subtitleHeaders = headers,
             resolution = video.resolution
         )
     }

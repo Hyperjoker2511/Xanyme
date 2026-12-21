@@ -46,7 +46,12 @@ data class StoredDownload(
     val videoUrl: String,
     val headers: List<Pair<String, String>>,
     val subtitleTracks: List<Pair<String, String>>,
-    val resolution: Int?
+    val resolution: Int?,
+    // Headers for the subtitle files only (1.22.67):
+    // borrowed files carry the donor identity, own
+    // files the link's own. Empty on old manifests —
+    // engine falls back to the stream headers.
+    val subtitleHeaders: List<Pair<String, String>> = emptyList()
 )
 
 /**
@@ -126,9 +131,14 @@ object DownloadStore {
     private fun scrubbed(row: StoredDownload): StoredDownload =
         if (row.item.state == DownloadState.DONE &&
             (row.videoUrl.isNotEmpty() || row.headers.isNotEmpty() ||
-                row.subtitleTracks.isNotEmpty())
+                row.subtitleTracks.isNotEmpty() ||
+                row.subtitleHeaders.isNotEmpty())
         ) {
-            row.copy(videoUrl = "", headers = emptyList(), subtitleTracks = emptyList())
+            row.copy(
+                videoUrl = "", headers = emptyList(),
+                subtitleTracks = emptyList(),
+                subtitleHeaders = emptyList()
+            )
         } else {
             row
         }
@@ -218,6 +228,11 @@ object DownloadStore {
                 subs.put(JSONObject().put("lang", lang).put("url", url))
             }
             put("subtitleTracks", subs)
+            val subHeaders = JSONArray()
+            for ((name, value) in row.subtitleHeaders) {
+                subHeaders.put(JSONObject().put("name", name).put("value", value))
+            }
+            put("subtitleHeaders", subHeaders)
             row.resolution?.let { put("resolution", it) }
         }
     }
@@ -244,6 +259,14 @@ object DownloadStore {
                     for (j in 0 until sArr.length()) {
                         val s = sArr.optJSONObject(j) ?: continue
                         subs += s.optString("lang") to s.optString("url")
+                    }
+                }
+                val subHeaders = mutableListOf<Pair<String, String>>()
+                val shArr = o.optJSONArray("subtitleHeaders")
+                if (shArr != null) {
+                    for (j in 0 until shArr.length()) {
+                        val h = shArr.optJSONObject(j) ?: continue
+                        subHeaders += h.optString("name") to h.optString("value")
                     }
                 }
                 val subPaths = mutableListOf<String>()
@@ -282,6 +305,7 @@ object DownloadStore {
                     videoUrl = o.optString("videoUrl"),
                     headers = headers,
                     subtitleTracks = subs,
+                    subtitleHeaders = subHeaders,
                     resolution = if (o.has("resolution")) o.optInt("resolution") else null
                 )
             }

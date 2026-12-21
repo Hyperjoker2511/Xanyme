@@ -46,11 +46,16 @@ internal fun subtitleHeadersFor(link: VideoLink): Map<String, String> {
             name.equals("User-Agent", true)
     }
     if (donorIdentity.isEmpty()) return link.headers
+    // Donor-exact identity: recipient Referer/Origin/UA
+    // never ride beside the donor's — a mixed identity
+    // (donor Origin + recipient Referer) is a combination
+    // the donor's own proven fetch never sent.
     val merged = LinkedHashMap<String, String>()
     for ((name, value) in link.headers) {
-        if (donorIdentity.keys.none { it.equals(name, true) }) {
-            merged[name] = value
-        }
+        val isIdentity = name.equals("Referer", true) ||
+            name.equals("Origin", true) ||
+            name.equals("User-Agent", true)
+        if (!isIdentity) merged[name] = value
     }
     merged.putAll(donorIdentity)
     return merged

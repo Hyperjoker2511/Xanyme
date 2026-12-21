@@ -63,6 +63,22 @@ class BorrowedSubtitleHeadersContractTest {
         assertEquals(own.headers, subtitleHeadersFor(own))
     }
 
+    @Test fun donorExactIdentityDropsRecipientIdentity() {
+        // Donor states Origin only: recipient Referer/UA
+        // must not ride beside it (mixed identity).
+        val link = neroDub.copy(
+            borrowedSubtitleHeaders = mapOf(
+                "Origin" to "https://megaplay.buzz"
+            )
+        )
+        val headers = subtitleHeadersFor(link)
+        assertEquals("https://megaplay.buzz", headers["Origin"])
+        assertFalse(headers.keys.any { it.equals("Referer", true) })
+        assertFalse(
+            headers.keys.any { it.equals("User-Agent", true) }
+        )
+    }
+
     @Test fun donorIdentityReplacesCaseInsensitively() {
         val link = neroDub.copy(
             headers = mapOf(
