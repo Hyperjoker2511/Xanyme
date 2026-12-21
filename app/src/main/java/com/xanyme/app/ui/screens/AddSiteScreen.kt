@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -106,6 +107,9 @@ fun AddSiteScreen(
         mutableStateOf<List<LearnedProfile>>(emptyList())
     }
     var learnJob by remember { mutableStateOf<Job?>(null) }
+    var learnGeneration by remember {
+        mutableStateOf(0)
+    }
     // Guided capture inside Learn: one auto-open
     // per domain per visit when catalog cannot be
     // learned statically (SPA shape).
@@ -158,6 +162,20 @@ fun AddSiteScreen(
         )
     }
 
+    // Cancel truly stops (owner 1.22.63: Cancel
+    // did nothing): generation guard ignores any
+    // late result, probe calls cancel now, and
+    // the page is usable again immediately.
+    fun cancelLearning() {
+        learnGeneration++
+        learnJob?.cancel()
+        learnJob = null
+        SiteLearner.cancelActive()
+        busy = false
+        note = "Learning cancelled — " +
+            "saved site unchanged"
+    }
+
     fun learn() {
         if (busy) return
         val input = address.trim()
@@ -172,6 +190,7 @@ fun AddSiteScreen(
             return
         }
         busy = true
+        val generation = ++learnGeneration
         justAdded = false
         stages = emptyList()
         note = null
@@ -180,9 +199,16 @@ fun AddSiteScreen(
                 val result = withContext(Dispatchers.IO) {
                     SiteLearner.learn(context, input) { line ->
                         scope.launch {
-                            stages = stages + line
+                            if (generation ==
+                                learnGeneration
+                            ) {
+                                stages = stages + line
+                            }
                         }
                     }
+                }
+                if (generation != learnGeneration) {
+                    return@launch
                 }
                 val oldProfile = withContext(
                     Dispatchers.IO
@@ -304,18 +330,22 @@ fun AddSiteScreen(
                     }
                 }
             } catch (e: CancellationException) {
-                // Cancel leaves prior profile intact;
-                // nothing half-saved overwrites it.
-                note = "Learning cancelled — " +
-                    "saved site unchanged"
+                if (generation == learnGeneration) {
+                    note = "Learning cancelled — " +
+                        "saved site unchanged"
+                }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
-                note = t.message
-                    ?: "Learning failed — try Unlock " +
-                    "site, then Learn again"
+                if (generation == learnGeneration) {
+                    note = t.message
+                        ?: "Learning failed — try " +
+                        "Unlock site, then Learn again"
+                }
             } finally {
-                busy = false
-                learnJob = null
+                if (generation == learnGeneration) {
+                    busy = false
+                    learnJob = null
+                }
             }
         }
     }
@@ -365,6 +395,12 @@ fun AddSiteScreen(
             } ?: LearnedSource(context, current)
     }
 
+    // Phone + TV Back: while learning, Back
+    // cancels learning and stays; otherwise it
+    // leaves the page (1.22.64).
+    BackHandler {
+        if (busy) cancelLearning() else onBack()
+    }
     Column(
         modifier = Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
@@ -607,7 +643,7 @@ fun AddSiteScreen(
         if (busy) {
             Spacer(Modifier.height(10.dp))
             AddSiteButton(isTv, false, "Cancel learning") {
-                learnJob?.cancel()
+                cancelLearning()
             }
         }
 
@@ -1177,7 +1213,7 @@ fun AddSiteScreen(
         Spacer(Modifier.height(16.dp))
         AddSiteButton(isTv, false, "Back") {
             if (busy) {
-                learnJob?.cancel()
+                cancelLearning()
             }
             onBack()
         }

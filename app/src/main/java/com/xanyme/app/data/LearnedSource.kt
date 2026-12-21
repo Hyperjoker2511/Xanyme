@@ -225,6 +225,11 @@ class LearnedSource(
         by lazy {
             network.scopedSourceClient(id)
                 .newBuilder()
+                // Own dispatcher: Cancel learning
+                // cancels only this learned road,
+                // never repo sources sharing the
+                // base client (1.22.64).
+                .dispatcher(okhttp3.Dispatcher())
                 .connectTimeout(
                     10, java.util.concurrent
                         .TimeUnit.SECONDS
@@ -1821,6 +1826,19 @@ internal fun parseCapturedDetailsJson(
  */
 object SiteLearner {
 
+    @Volatile
+    private var activeProbe: LearnedSource? = null
+
+    /** Cancel truly stops learning: the probe's
+     *  own dispatcher cancels its calls, so a
+     *  blocking fetch dies now, not at timeout. */
+    fun cancelActive() {
+        runCatching {
+            activeProbe?.client?.dispatcher
+                ?.cancelAll()
+        }
+    }
+
     private fun rethrowIfStop(t: Throwable) {
         val msg = t.message.orEmpty()
         if ("429" in msg || "cf-mitigated" in msg ||
@@ -1973,6 +1991,7 @@ object SiteLearner {
         val probe = LearnedSource(
             context.applicationContext, draft
         )
+        activeProbe = probe
         val (status, homeHtml) = learnedFetch(
             probe, baseUrl
         )
