@@ -6383,7 +6383,7 @@ internal fun PlayerCore(
     }
 
     // The caller's source name arrives asynchronously (the AniList
-    // road learns it when the loader resolves); adopt it until a
+    // road observes it when the loader resolves); adopt it until a
     // failover replaces it locally.
     LaunchedEffect(sourceName) {
         if (sourceName != null && activeSourceName == null) {
@@ -8181,7 +8181,7 @@ internal fun PlayerCore(
             ] ?: ""
         )
     }
-    // Learn from embedded proof (row 98): when the playing
+    // Take the type from embedded proof (row 98): when the playing
     // link's type was unknown to the source's words but
     // its own tracks proved it, remember it for this
     // source+server. Never from a manual pick.
@@ -8202,7 +8202,7 @@ internal fun PlayerCore(
             link.audioUrls.none { audioTrackIsDub(it.first) }
         if (!fromEmbedded) return@LaunchedEffect
         // A manual intent recorded while the type was
-        // unstated learns the proved type for its own row.
+        // unstated takes the proved type for its own row.
         playbackIntent?.takeIf { intent ->
             intent.type.isEmpty() &&
                 intent.server.isNotBlank() &&

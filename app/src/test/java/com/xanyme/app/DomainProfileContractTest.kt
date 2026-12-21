@@ -546,7 +546,7 @@ class DomainProfileContractTest {
     fun unknownOldHostCapsVerdict() {
         // Final review P1: Seanime/no-website source,
         // declaredBase blank at Test start, old host
-        // never learned — servers answering is NOT
+        // never observed — servers answering is NOT
         // "Works through the new domain".
         val v = SourceDomain.stagedVerdict(
             siteAnswered = true, catalogOk = true,
@@ -563,8 +563,8 @@ class DomainProfileContractTest {
                     "prove new domain alone works"
             )
         )
-        // Learned mid-Test: old API in the audit is
-        // still-old once the learned host is known.
+        // Observed mid-Test: old API in the audit is
+        // still-old once the observed host is known.
         assertTrue(
             SourceDomain.stillCallsOld(
                 setOf("new.example", "api.old.example"),
@@ -618,7 +618,7 @@ class DomainProfileContractTest {
         // bypassed, false green. Branch type first:
         // Seanime reads statedBaseUrl only.
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = true,
                 statedBaseUrl = "",
                 httpBaseUrl = "https://new.example",
@@ -628,28 +628,28 @@ class DomainProfileContractTest {
         // Even an old-looking baseUrl is never a
         // Seanime source's stated old base.
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = true,
                 statedBaseUrl = null,
                 httpBaseUrl = "https://old.example",
                 newHost = "new.example"
             )
         )
-        // Learned stated base wins, baseUrl ignored.
+        // Observed stated base wins, baseUrl ignored.
         assertEquals(
             "https://old.example",
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = true,
                 statedBaseUrl = "https://old.example",
                 httpBaseUrl = "https://new.example",
                 newHost = "new.example"
             )
         )
-        // Defence: learned host == typed new host
+        // Defence: observed host == typed new host
         // (www twin too) refused as old, whoever
         // states it.
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = true,
                 statedBaseUrl = "https://www.new.example",
                 httpBaseUrl = null,
@@ -657,7 +657,7 @@ class DomainProfileContractTest {
             )
         )
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = false,
                 statedBaseUrl = null,
                 httpBaseUrl = "https://new.example",
@@ -668,17 +668,17 @@ class DomainProfileContractTest {
         // stated base.
         assertEquals(
             "https://old.example",
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = false,
                 statedBaseUrl = null,
                 httpBaseUrl = "https://old.example",
                 newHost = "new.example"
             )
         )
-        // Never learned: null, so oldHostKnown=false
+        // Never observed: null, so oldHostKnown=false
         // and the verdict cap applies, never success.
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = true,
                 statedBaseUrl = "",
                 httpBaseUrl = null,
@@ -686,7 +686,7 @@ class DomainProfileContractTest {
             )
         )
         assertNull(
-            SourceDomain.chooseLearnedOldBase(
+            SourceDomain.chooseObservedOldBase(
                 isSeanime = false,
                 statedBaseUrl = null,
                 httpBaseUrl = "  ",
@@ -700,7 +700,7 @@ class DomainProfileContractTest {
             redirectToOld = false,
             stillCallsOldApi = false,
             oldHostKnown = SourceDomain
-                .chooseLearnedOldBase(
+                .chooseObservedOldBase(
                     isSeanime = true,
                     statedBaseUrl = "",
                     httpBaseUrl = "https://new.example",
@@ -786,7 +786,7 @@ class DomainProfileContractTest {
     fun stagedInitialOldValueShape() {
         // Poisoned saved profile: declared == main
         // == typed new (www twin), stated blank.
-        // Initial old is UNKNOWN — refresh may learn
+        // Initial old is UNKNOWN — refresh may observe
         // it, else the verdict cap, never success.
         assertNull(
             SourceDomain.initialOldBase(
@@ -1080,7 +1080,7 @@ class DomainProfileContractTest {
                 mainBase = null, nativeCurrent = null,
                 declaredBase = "https://cdn.dribbble" +
                     ".com/x.png",
-                learnedBase = "https://www.miruro.tv"
+                observedBase = "https://www.miruro.tv"
             )
         )
         // Saved main wins over everything.
@@ -1097,7 +1097,7 @@ class DomainProfileContractTest {
             SourceDomain.nowBase(
                 null, "native.example",
                 "https://declared.example",
-                "https://learned.example"
+                "https://observed.example"
             )
         )
         // Native current that is an API host is
@@ -1242,7 +1242,7 @@ class DomainProfileContractTest {
         assertFalse(
             mappings.containsKey("video.miruro.tv")
         )
-        // Clone profile with those mappings + learned
+        // Clone profile with those mappings + observed
         // website: website and API requests move,
         // CDN/signed stay exact.
         val clone = SourceDomain.Profile(
@@ -1250,7 +1250,7 @@ class DomainProfileContractTest {
             mainBase = "https://miruro.cx",
             hostMappings = mappings,
             mode = SourceDomain.Mode.CLONE,
-            learnedBase = "https://miruro.tv"
+            observedBase = "https://miruro.tv"
         )
         assertEquals(
             listOf("https://api.miruro.cx/anime/1"),
@@ -1277,7 +1277,7 @@ class DomainProfileContractTest {
         // Original untouched: previous snapshot is
         // the pre-clone profile exactly.
         val original = SourceDomain.Profile(
-            learnedBase = "https://miruro.tv"
+            observedBase = "https://miruro.tv"
         )
         val withSnapshot = clone.copy(
             previousEncoded =
@@ -1292,10 +1292,10 @@ class DomainProfileContractTest {
     }
 
     @Test
-    fun learnedWebsiteFromCatalogAndAudit() {
+    fun observedWebsiteFromCatalogAndAudit() {
         assertEquals(
             "https://miruro.tv",
-            SourceDomain.learnedWebsiteFromUrls(
+            SourceDomain.observedWebsiteFromUrls(
                 listOf(
                     "https://www.miruro.tv/anime/1",
                     "https://www.miruro.tv/anime/2",
@@ -1305,19 +1305,19 @@ class DomainProfileContractTest {
             )
         )
         assertNull(
-            SourceDomain.learnedWebsiteFromUrls(
+            SourceDomain.observedWebsiteFromUrls(
                 listOf("https://cdn.example.net/x.png")
             )
         )
         assertEquals(
             "https://miruro.tv",
-            SourceDomain.learnedWebsiteFromApiAudit(
+            SourceDomain.observedWebsiteFromApiAudit(
                 setOf("api.miruro.tv", "miruro.cx"),
                 "miruro.cx"
             )
         )
         assertNull(
-            SourceDomain.learnedWebsiteFromApiAudit(
+            SourceDomain.observedWebsiteFromApiAudit(
                 setOf("anilist.co", "miruro.cx"),
                 "miruro.cx"
             )
@@ -1325,11 +1325,11 @@ class DomainProfileContractTest {
     }
 
     @Test
-    fun learnedBaseRoundTripsAndPoisonCleans() {
+    fun observedBaseRoundTripsAndPoisonCleans() {
         val p = SourceDomain.Profile(
             mainBase = "https://miruro.cx",
             mode = SourceDomain.Mode.CLONE,
-            learnedBase = "https://miruro.tv"
+            observedBase = "https://miruro.tv"
         )
         assertEquals(
             p,
@@ -1348,12 +1348,12 @@ class DomainProfileContractTest {
                 SourceDomain.encodeProfile(poisoned)
             )?.declaredBase
         )
-        // Learned/audit road allows a domain change
+        // Observed/audit road allows a domain change
         // with no declared base and no native pref.
         assertTrue(
             SourceDomain.domainChangeAllowed(
                 null, false,
-                hasLearnedOrAuditMappings = true
+                hasObservedOrAuditMappings = true
             )
         )
         assertFalse(

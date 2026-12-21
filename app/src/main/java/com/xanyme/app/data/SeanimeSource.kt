@@ -182,10 +182,10 @@ class SeanimeSource(
     override val supportsLatest: Boolean = false
 
     /** Site home for the Unlock door, when the author
-     *  declared one; learned from search results
+     *  declared one; observed from search results
      *  otherwise (first result URL's origin). */
     @Volatile
-    private var learnedBaseUrl: String =
+    private var observedBaseUrl: String =
         // Validated (Patch 4): a placeholder/CDN
         // website in the manifest is not the site.
         SourceDomain.validatedSiteBase(
@@ -194,20 +194,20 @@ class SeanimeSource(
 
     override val baseUrl: String
         // Row 333: effective domain wins over declared/
-        // learned; changing it closes the session in
+        // observed; changing it closes the session in
         // Source Settings so userConfig/fetch reload.
         get() = SourceDomain.effectiveBase(
-            id, learnedBaseUrl
-        ) ?: learnedBaseUrl
+            id, observedBaseUrl
+        ) ?: observedBaseUrl
 
-    /** The OLD base this source stated/learned, never
+    /** The OLD base this source stated/observed, never
      *  the effective (possibly new-domain) baseUrl.
      *  Staged Test re-derives its old host from this
      *  after stages (final review P1): baseUrl during
      *  a Test IS the typed new domain, so reading it
      *  would hide old-API answers. Blank = not stated. */
     val statedBaseUrl: String
-        get() = learnedBaseUrl
+        get() = observedBaseUrl
 
     private var session: SeanimeSession? = null
     private var settingsCache: Pair<List<String>, Boolean>? =
@@ -560,7 +560,7 @@ class SeanimeSource(
                 if (!poster.isNullOrBlank()) {
                     ref.addProperty("image", poster)
                 }
-                learnBaseUrl(obj.s("url"))
+                observeBaseUrl(obj.s("url"))
                 indexById[resultId] = results.size
                 indexByTitleLang.putIfAbsent(
                     titleKey, results.size
@@ -969,8 +969,8 @@ class SeanimeSource(
         return obj
     }
 
-    private fun learnBaseUrl(url: String) {
-        if (learnedBaseUrl.isNotBlank()) return
+    private fun observeBaseUrl(url: String) {
+        if (observedBaseUrl.isNotBlank()) return
         val match = Regex(
             """^(https?://[^/]+)""", RegexOption.IGNORE_CASE
         ).find(url.trim()) ?: return
@@ -980,9 +980,9 @@ class SeanimeSource(
         if (!seanimeHostIsPrivate(host) &&
             SourceDomain.validatedSiteBase(origin) != null
         ) {
-            learnedBaseUrl = SourceDomain
+            observedBaseUrl = SourceDomain
                 .validatedSiteBase(origin) ?: origin
-            // A domain profile saved while the learned
+            // A domain profile saved while the observed
             // base was blank must start rewriting now
             // (reviewer fix), not stay inert.
             runCatching {

@@ -875,7 +875,7 @@ private fun SourceDomainSection(
         }
         // Atomic carry (Patch 3, Miruro seam): the
         // panel snapshot can be stale — catalog/Test
-        // learning may have saved a learnedBase (or
+        // observing may have saved a observedBase (or
         // mappings) after this panel opened, and the
         // last Test's audit evidence may live only
         // in the evidence store (panel reopened).
@@ -885,7 +885,7 @@ private fun SourceDomainSection(
         // persist a profile with no rewrite-from
         // host while Test had just proved one. The
         // Clone snapshot is completed the same way,
-        // so Restore cannot lose the learned base.
+        // so Restore cannot lose the observed base.
         val storedFresh =
             SourceDomain.profileFor(context, sourceId)
         val evidenceMirror = next.mainBase
@@ -893,7 +893,7 @@ private fun SourceDomainSection(
         val evidence = evidenceMirror?.let { m ->
             lastTest?.takeIf { it.mirror == m }?.let {
                 SourceDomain.TestEvidence(
-                    it.mirror, it.learnedBase,
+                    it.mirror, it.observedBase,
                     it.auditHosts, 0L
                 )
             } ?: SourceDomain.testEvidenceFor(
@@ -909,8 +909,8 @@ private fun SourceDomainSection(
             next.copy(
                 declaredBase = next.declaredBase
                     ?: storedFresh.declaredBase,
-                learnedBase = next.learnedBase
-                    ?: storedFresh.learnedBase,
+                observedBase = next.observedBase
+                    ?: storedFresh.observedBase,
                 hostMappings =
                     storedFresh.hostMappings +
                         next.hostMappings
@@ -929,10 +929,10 @@ private fun SourceDomainSection(
                                     snapshot.declaredBase
                                         ?: storedFresh
                                             .declaredBase,
-                                learnedBase =
-                                    snapshot.learnedBase
+                                observedBase =
+                                    snapshot.observedBase
                                         ?: storedFresh
-                                            .learnedBase,
+                                            .observedBase,
                                 hostMappings =
                                     storedFresh
                                         .hostMappings +
@@ -1030,17 +1030,17 @@ private fun SourceDomainSection(
     fun domainChangeRefused(): Boolean {
         if (SourceDomain.domainChangeAllowed(
                 profile.declaredBase ?: declaredBase
-                    ?: profile.learnedBase,
+                    ?: profile.observedBase,
                 domainPref != null,
                 // Real evidence only (Miruro inert-main
                 // lesson): a Test merely RUNNING is not
-                // evidence — it must have learned a
+                // evidence — it must have observed a
                 // base or audit hosts to rewrite from,
                 // else the saved main rewrites nothing.
-                hasLearnedOrAuditMappings =
-                    profile.learnedBase != null ||
+                hasObservedOrAuditMappings =
+                    profile.observedBase != null ||
                         lastTest?.let {
-                            it.learnedBase != null ||
+                            it.observedBase != null ||
                                 it.auditHosts.isNotEmpty()
                         } == true ||
                         SourceDomain.normalizeMirror(text)
@@ -1050,7 +1050,7 @@ private fun SourceDomainSection(
                                         sourceId, it
                                     )
                             }?.let {
-                                it.learnedBase != null ||
+                                it.observedBase != null ||
                                     it.auditHosts.isNotEmpty()
                             } == true
             )
@@ -1078,7 +1078,7 @@ private fun SourceDomainSection(
             ?.takeIf { it.mirror == mirror }
             ?.let {
                 SourceDomain.TestEvidence(
-                    it.mirror, it.learnedBase,
+                    it.mirror, it.observedBase,
                     it.auditHosts, 0L
                 )
             } ?: SourceDomain.testEvidenceFor(
@@ -1087,8 +1087,8 @@ private fun SourceDomainSection(
         val fromTest = evidence?.let {
             SourceDomain.auditHostMappings(
                 SourceDomain.hostOf(
-                    it.learnedBase
-                        ?: profile.learnedBase
+                    it.observedBase
+                        ?: profile.observedBase
                         ?: profile.declaredBase
                         ?: declaredBase
                 ),
@@ -1129,13 +1129,13 @@ private fun SourceDomainSection(
         modifier = Modifier.padding(bottom = 6.dp)
     )
     // Now (Patch 4): saved main -> native pref
-    // current -> validated declared -> learned
+    // current -> validated declared -> observed
     // catalog/Test website host. Never the
     // placeholder CDN/API host.
     val nowBase = SourceDomain.nowBase(
         profile.mainBase, nativeCurrent,
         profile.declaredBase ?: declaredBase,
-        profile.learnedBase
+        profile.observedBase
     )
     Text(
         "Now: " + (SourceDomain.hostOf(nowBase)
@@ -1158,7 +1158,7 @@ private fun SourceDomainSection(
     )
     val domainDetail = listOfNotNull(
         (profile.declaredBase ?: declaredBase
-            ?: profile.learnedBase)
+            ?: profile.observedBase)
             ?.let {
                 SourceDomain.hostOf(
                     SourceDomain.validatedSiteBase(it)
@@ -1306,15 +1306,15 @@ private fun SourceDomainSection(
                 note = verdict.verdict
                 lastTest = verdict
                 testReportCopied = false
-                // Learn the website host for Now /
+                // Observe the website host for Now /
                 // Clone (Patch 4), identity-keyed.
-                verdict.learnedBase?.let { learned ->
-                    SourceDomain.learnWebsiteBase(
-                        context, sourceId, learned
+                verdict.observedBase?.let { observed ->
+                    SourceDomain.observeWebsiteBase(
+                        context, sourceId, observed
                     )
                     profile = profile.copy(
-                        learnedBase = profile.learnedBase
-                            ?: learned
+                        observedBase = profile.observedBase
+                            ?: observed
                     )
                 }
                 if (verdict.suggestions.isNotEmpty()) {
@@ -1387,10 +1387,10 @@ private fun SourceDomainSection(
                     mode = SourceDomain.Mode.MAIN,
                     hostMappings = profile.hostMappings +
                         carriedMappings(mirror),
-                    learnedBase = profile.learnedBase
+                    observedBase = profile.observedBase
                         ?: lastTest
                             ?.takeIf { it.mirror == mirror }
-                            ?.learnedBase
+                            ?.observedBase
                 ),
                 "Main site is now $mirror. Open new " +
                     "site to check it, or Unlock if it " +
@@ -1417,10 +1417,10 @@ private fun SourceDomainSection(
                     },
                     hostMappings = profile.hostMappings +
                         carriedMappings(mirror),
-                    learnedBase = profile.learnedBase
+                    observedBase = profile.observedBase
                         ?: lastTest
                             ?.takeIf { it.mirror == mirror }
-                            ?.learnedBase
+                            ?.observedBase
                 ),
                 if (profile.mainBase != null) {
                     "Mirror saved as fallback: $mirror " +
@@ -1462,10 +1462,10 @@ private fun SourceDomainSection(
                         .encodeProfile(profile),
                     hostMappings = profile.hostMappings +
                         carriedMappings(mirror),
-                    learnedBase = profile.learnedBase
+                    observedBase = profile.observedBase
                         ?: lastTest
                             ?.takeIf { it.mirror == mirror }
-                            ?.learnedBase
+                            ?.observedBase
                 ),
                 "Clone active on $mirror. Original " +
                     "settings untouched — Restore " +
@@ -1581,7 +1581,7 @@ private fun SourceDomainSection(
             // domain, so Remove old removed the site
             // the user had moved to.
             val candidate = profile.declaredBase
-                ?: declaredBase ?: profile.learnedBase
+                ?: declaredBase ?: profile.observedBase
             val oldHost = SourceDomain.removeOldTarget(
                 candidate, profile.mainBase,
                 profile.mirrors,
@@ -1704,20 +1704,20 @@ private fun SourceDomainSection(
                 profile = cleaned
             } else {
                 restoreNative(profile.nativeBefore)
-                val learned = profile.learnedBase
+                val observed = profile.observedBase
                 SourceDomain.clearProfile(context, sourceId)
                 // Full revert of every domain change;
-                // the learned website host is kept as
+                // the observed website host is kept as
                 // knowledge for Now (Patch 4), it
                 // moves no traffic by itself.
-                if (learned != null) {
-                    SourceDomain.learnWebsiteBase(
-                        context, sourceId, learned
+                if (observed != null) {
+                    SourceDomain.observeWebsiteBase(
+                        context, sourceId, observed
                     )
                 }
                 profile = SourceDomain.Profile(
                     declaredBase = declaredBase,
-                    learnedBase = learned
+                    observedBase = observed
                 )
             }
             text = ""
@@ -1762,7 +1762,7 @@ private data class DomainTestResult(
     val verdict: String,
     val suggestions: Map<String, String>,
     val auditHosts: Set<String>,
-    val learnedBase: String?,
+    val observedBase: String?,
     /** Copyable per-call ledger report (Patch 3). */
     val report: String
 )
@@ -1780,7 +1780,7 @@ private suspend fun stagedDomainTest(
     // panel's old type-blind declaredBase was the
     // effective main/mirror for a Seanime source,
     // so a reopened Test started oldHost ==
-    // newHost, refreshLearnedBase early-returned,
+    // newHost, refreshObservedBase early-returned,
     // and the verdict went false-green. Seanime
     // reads statedBaseUrl only; baseUrl is not
     // even read for it.
@@ -1799,35 +1799,35 @@ private suspend fun stagedDomainTest(
     )
     // Final review P1: a Seanime/no-website source may
     // state NO base at Test start (oldHost null) and
-    // learn it during search — the old API then
+    // observe it during search — the old API then
     // answered while stillOld stayed false and the
     // verdict claimed the new domain works. Track the
-    // learned/declared base and re-derive oldHost
+    // observed/declared base and re-derive oldHost
     // after every stage, before any verdict.
     // Replacement-4 P1: the INITIAL value is vetted
     // too — a saved declaredBase equal to the saved
     // main/mirror/typed new host (www twin) with no
     // genuinely stated evidence behind it is the
     // poisoned effective domain, treated as unknown
-    // (refresh may learn the stated base; otherwise
+    // (refresh may observe the stated base; otherwise
     // the verdict cap applies, never success).
-    var learnedBase: String? = SourceDomain
+    var observedBase: String? = SourceDomain
         .initialOldBase(
             saved.declaredBase, statedBase,
             saved.mainBase, saved.mirrors, mirror
         ) ?: SourceDomain.validatedSiteBase(
-            saved.learnedBase
+            saved.observedBase
         )?.takeIf {
             SourceDomain.hostOf(it)
                 ?.removePrefix("www.") !=
                 SourceDomain.hostOf(mirror)
                     ?.removePrefix("www.")
         }
-    var oldHost = SourceDomain.hostOf(learnedBase)
+    var oldHost = SourceDomain.hostOf(observedBase)
         ?.removePrefix("www.")
     val newHost = SourceDomain.hostOf(mirror)
         ?.removePrefix("www.")
-    fun refreshLearnedBase() {
+    fun refreshObservedBase() {
         if (oldHost != null) return
         // Branch on type FIRST (row 339 re-review
         // P1): SeanimeSource extends AnimeHttpSource,
@@ -1839,15 +1839,15 @@ private suspend fun stagedDomainTest(
         // statedBaseUrl only — baseUrl is not even
         // read for it. Any other source states its
         // base in baseUrl; a non-HTTP source states
-        // none, learned stays null, verdict capped.
+        // none, observed stays null, verdict capped.
         val seanime = source as?
             com.xanyme.app.data.SeanimeSource
-        // Stated/learned first; audit fallback is
+        // Stated/observed first; audit fallback is
         // api-parent evidence only (Patch 4), so
         // an unrelated audited host never becomes
         // the judged old domain.
-        val learned = SourceDomain
-            .chooseLearnedOldBase(
+        val observed = SourceDomain
+            .chooseObservedOldBase(
                 isSeanime = seanime != null,
                 statedBaseUrl = seanime?.statedBaseUrl,
                 httpBaseUrl = if (seanime != null) {
@@ -1859,17 +1859,17 @@ private suspend fun stagedDomainTest(
                 },
                 newHost = newHost
             ) ?: SourceDomain
-                .learnedWebsiteFromApiAudit(
+                .observedWebsiteFromApiAudit(
                     SourceDomain.auditHosts(sourceId),
                     newHost
                 ) ?: return
-        val host = SourceDomain.hostOf(learned)
+        val host = SourceDomain.hostOf(observed)
             ?.removePrefix("www.") ?: return
-        learnedBase = learned
+        observedBase = observed
         oldHost = host
         // Later stages rewrite old->new too.
         SourceDomain.updateTestDeclaredBaseIfBlank(
-            sourceId, learned
+            sourceId, observed
         )
     }
     val testProfile = SourceDomain.Profile(
@@ -1878,7 +1878,7 @@ private suspend fun stagedDomainTest(
         // test profile's rewrite road either, and
         // removed hosts never target the typed new
         // host/main/mirrors (replacement-4 P1).
-        declaredBase = learnedBase,
+        declaredBase = observedBase,
         mainBase = mirror,
         mirrors = saved.mirrors,
         removedHosts = SourceDomain
@@ -2128,7 +2128,7 @@ private suspend fun stagedDomainTest(
                 }
             }
             classify(pageResult.exceptionOrNull())
-            refreshLearnedBase()
+            refreshObservedBase()
             val first = pageResult.getOrNull()
                 ?.animes?.firstOrNull()
             catalogOk = first != null
@@ -2159,7 +2159,7 @@ private suspend fun stagedDomainTest(
                         }
                     }
                 classify(episodesResult.exceptionOrNull())
-                refreshLearnedBase()
+                refreshObservedBase()
                 val episodes = episodesResult.getOrNull()
                 episodesOk = if (episodesTimeout <= 0) {
                     null
@@ -2285,7 +2285,7 @@ private suspend fun stagedDomainTest(
                                     ?.isNotEmpty() == true
                             }
                     }
-                    refreshLearnedBase()
+                    refreshObservedBase()
                 }
             }
         }
@@ -2296,9 +2296,9 @@ private suspend fun stagedDomainTest(
             ?.closeSession()
     }
     // Final re-derive (final review P1): the base may
-    // have been learned in the last stage; judge
+    // have been observed in the last stage; judge
     // still-old against it, not the blank start.
-    refreshLearnedBase()
+    refreshObservedBase()
     val hosts = SourceDomain.auditHosts(sourceId)
     SourceDomain.endAudit(sourceId)
     // Traffic to the old host ITSELF (not only its
@@ -2323,24 +2323,24 @@ private suspend fun stagedDomainTest(
             " (website: ${newHost ?: "?"})"
     }
     val suggestions = SourceDomain.suggestHostMappings(
-        learnedBase, mirror, hosts
+        observedBase, mirror, hosts
     )
-    // Learned OLD website for Now/Clone (Patch
-    // 4): stated/learned base, else audit-derived
+    // Observed OLD website for Now/Clone (Patch
+    // 4): stated/observed base, else audit-derived
     // (parent of api.old, or website host called).
-    val learnedWebsite = SourceDomain
-        .validatedSiteBase(learnedBase)
+    val observedWebsite = SourceDomain
+        .validatedSiteBase(observedBase)
         ?.takeIf {
             SourceDomain.hostOf(it)
                 ?.removePrefix("www.") != newHost
-        } ?: SourceDomain.learnedWebsiteFromAudit(
+        } ?: SourceDomain.observedWebsiteFromAudit(
             hosts, oldHost, newHost
         )
     // Evidence for atomic Clone/Set-main/Save-
     // mirror carry (Patch 3), identity-keyed,
     // this typed address only.
     SourceDomain.rememberTestEvidence(
-        sourceId, mirror, learnedWebsite, hosts
+        sourceId, mirror, observedWebsite, hosts
     )
     val catalogNote = "\n" + SourceDomain
         .catalogPathNote(
@@ -2352,9 +2352,9 @@ private suspend fun stagedDomainTest(
             sourceId, source.name, "domain Test",
             SourceDomain.ledgerProfileLine(
                 testProfile.copy(
-                    declaredBase = learnedBase
+                    declaredBase = observedBase
                         ?: testProfile.declaredBase,
-                    learnedBase = learnedWebsite
+                    observedBase = observedWebsite
                 )
             ) + "\nVerdict: " + verdict +
                 catalogNote + budgetNote
@@ -2366,7 +2366,7 @@ private suspend fun stagedDomainTest(
             hostLine,
         suggestions = suggestions,
         auditHosts = hosts,
-        learnedBase = learnedWebsite,
+        observedBase = observedWebsite,
         report = report
     )
 }

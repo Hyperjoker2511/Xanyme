@@ -16,7 +16,7 @@ import org.junit.Test
 
 /**
  * Patch 3 contracts (1.22.55 proof): CallLedger
- * report/annotation/ring, atomic learned-base +
+ * report/annotation/ring, atomic observed-base +
  * audit-mapping carry into Clone/Set-main/Save-
  * mirror (Miruro seam), Test catalog-path honesty
  * + bounded total budget, poster canonical
@@ -258,21 +258,21 @@ class Patch3ContractTest {
     // ---- Atomic carry (Miruro seam) ----
 
     @Test
-    fun cloneMergeCarriesLearnedBaseAndMappings() {
-        // Panel snapshot stale: no learned base, no
+    fun cloneMergeCarriesObservedBaseAndMappings() {
+        // Panel snapshot stale: no observed base, no
         // declared (placeholder), no mappings.
         val next = SourceDomain.Profile(
             mainBase = "https://miruro.cx",
             mode = SourceDomain.Mode.CLONE
         )
-        // Stored profile learned the old website
+        // Stored profile observed the old website
         // after the panel opened.
         val stored = SourceDomain.Profile(
-            learnedBase = "https://miruro.tv"
+            observedBase = "https://miruro.tv"
         )
         val evidence = SourceDomain.TestEvidence(
             mirror = "https://miruro.cx",
-            learnedBase = "https://miruro.tv",
+            observedBase = "https://miruro.tv",
             auditHosts = setOf(
                 "miruro.cx", "api.miruro.tv"
             ),
@@ -283,7 +283,7 @@ class Patch3ContractTest {
             "https://miruro.cx"
         )
         assertEquals(
-            "https://miruro.tv", merged.learnedBase
+            "https://miruro.tv", merged.observedBase
         )
         assertEquals(
             "https://miruro.tv",
@@ -326,7 +326,7 @@ class Patch3ContractTest {
     }
 
     @Test
-    fun mergeRefusesWrongMirrorAndNewHostLearned() {
+    fun mergeRefusesWrongMirrorAndNewHostObserved() {
         val next = SourceDomain.Profile(
             mainBase = "https://miruro.cx",
             mode = SourceDomain.Mode.MAIN
@@ -335,7 +335,7 @@ class Patch3ContractTest {
         // never carries.
         val wrong = SourceDomain.TestEvidence(
             mirror = "https://other.example",
-            learnedBase = "https://miruro.tv",
+            observedBase = "https://miruro.tv",
             auditHosts = setOf("api.miruro.tv"),
             atMs = 0L
         )
@@ -344,14 +344,14 @@ class Patch3ContractTest {
                 next, SourceDomain.Profile(), wrong,
                 "https://miruro.cx"
             )
-        assertNull(mergedWrong.learnedBase)
+        assertNull(mergedWrong.observedBase)
         assertTrue(mergedWrong.hostMappings.isEmpty())
-        // A "learned" base equal to the typed new
+        // A "observed" base equal to the typed new
         // host is the new domain read back, never
         // the old one.
         val poisoned = SourceDomain.TestEvidence(
             mirror = "https://miruro.cx",
-            learnedBase = "https://miruro.cx",
+            observedBase = "https://miruro.cx",
             auditHosts = setOf("miruro.cx"),
             atMs = 0L
         )
@@ -360,7 +360,7 @@ class Patch3ContractTest {
                 next, SourceDomain.Profile(), poisoned,
                 "https://miruro.cx"
             )
-        assertNull(mergedPoisoned.learnedBase)
+        assertNull(mergedPoisoned.observedBase)
         // Stored mappings survive a panel save that
         // did not know about them.
         val stored = SourceDomain.Profile(
@@ -393,7 +393,7 @@ class Patch3ContractTest {
             "https://miruro.tv",
             SourceDomain.testEvidenceFor(
                 777001L, "https://miruro.cx"
-            )?.learnedBase
+            )?.observedBase
         )
         assertNull(
             SourceDomain.testEvidenceFor(

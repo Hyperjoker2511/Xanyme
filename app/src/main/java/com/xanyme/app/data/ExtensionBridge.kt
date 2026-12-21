@@ -307,17 +307,17 @@ object ExtensionBridge {
         manual = manual
     ) { block() }
 
-    /** Patch 4: learn the real website host from
+    /** Patch 4: observe the real website host from
      *  catalog result URLs (placeholder-baseUrl
      *  sources state no site). Identity-keyed in
      *  SourceDomain; poster URLs never passed. */
-    private fun learnWebsite(
+    private fun observeWebsite(
         source: AnimeCatalogueSource,
         animes: List<SAnime>
     ) {
         if (animes.isEmpty()) return
         runCatching {
-            SourceDomain.learnWebsiteFromCatalog(
+            SourceDomain.observeWebsiteFromCatalog(
                 source.id, animes.map { it.url }
             )
         }
@@ -333,7 +333,7 @@ object ExtensionBridge {
             SourceRateGate.run(source, manual) {
                 withContext(Dispatchers.IO) {
                     val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
-                    learnWebsite(source, page.animes)
+                    observeWebsite(source, page.animes)
                     page.animes
                 }
             }
@@ -350,7 +350,7 @@ object ExtensionBridge {
             SourceRateGate.run(source, manual) {
                 withContext(Dispatchers.IO) {
                     source.getPopularAnime(1).animes
-                        .also { learnWebsite(source, it) }
+                        .also { observeWebsite(source, it) }
                 }
             }
         }
@@ -364,7 +364,7 @@ object ExtensionBridge {
             SourceRateGate.run(source, manual) {
                 withContext(Dispatchers.IO) {
                     source.getLatestUpdates(1).animes
-                        .also { learnWebsite(source, it) }
+                        .also { observeWebsite(source, it) }
                 }
             }
         }
@@ -395,7 +395,7 @@ object ExtensionBridge {
                             source.getSearchAnime(page, query, source.getFilterList())
                         latest -> source.getLatestUpdates(page)
                         else -> source.getPopularAnime(page)
-                    }.also { learnWebsite(source, it.animes) }
+                    }.also { observeWebsite(source, it.animes) }
                 }
             }
         }

@@ -1324,9 +1324,9 @@ class NetworkHelper(context: Context) {
                             )
                         }.getOrNull()
                     // Rewrite-from (declared, else
-                    // learned — Patch 3): a placeholder-
+                    // observed — Patch 3): a placeholder-
                     // declared source's old host is the
-                    // learned one; judging redirect-to-
+                    // observed one; judging redirect-to-
                     // old against declared alone missed
                     // it entirely.
                     val oldHost = profile?.let {

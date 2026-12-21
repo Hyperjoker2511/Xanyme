@@ -158,7 +158,7 @@ fun cleanSynopsisText(
 
 /**
  * Section title: 26sp semibold on TV (20sp on phone), used by
- * every row/shelf heading app-wide so a screen is learned once.
+ * every row/shelf heading app-wide so a screen is familiar at a glance.
  * PLAIN WHITE since 1.1.9 (Crunchyroll accent discipline, adopted
  * whole): violet is reserved for exactly four jobs — focus, the
  * primary action, progress, the active tab — and a section title

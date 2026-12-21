@@ -1598,7 +1598,7 @@ object ExternalStreamProxy {
      * with no #EXT-X-ENDLIST is LIVE to every player: VLC
      * shows only the few minutes it has buffered as the
      * "duration", keeps reloading the playlist, and the
-     * seek bar never learns the episode is ~23 minutes.
+     * seek bar never knows the episode is ~23 minutes.
      * Anime episode hosters routinely serve the complete
      * VOD segment list without ENDLIST (or with
      * PLAYLIST-TYPE:EVENT and no end). The handoff is one
