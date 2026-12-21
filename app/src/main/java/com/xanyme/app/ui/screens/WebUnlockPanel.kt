@@ -571,20 +571,43 @@ private fun WebUnlockPanel(
                                         it.encode()
                                     }
                                 )
-                            if (shapes.isNotEmpty()) {
-                                com.xanyme.app.data
-                                    .LearnedCapture
-                                    .recordEvidence(
-                                        request
-                                            .sourceId,
-                                        "post-shapes=" +
-                                            shapes.size +
-                                            " replayable=" +
-                                            shapes.count {
+                            // Zero is evidence too
+                            // (1.22.63): plain reason,
+                            // GraphQL/opaque stays
+                            // assisted/portal, never
+                            // fake native.
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .recordEvidence(
+                                    request.sourceId,
+                                    "post-shapes=" +
+                                        shapes.size +
+                                        " replayable=" +
+                                        shapes.count {
+                                            it.replayable
+                                        } + when {
+                                            shapes.isEmpty() ->
+                                                " reason=" +
+                                                "none-seen-" +
+                                                "or-refused-" +
+                                                "(secret/" +
+                                                "opaque/" +
+                                                "early-POST); " +
+                                                "assisted/" +
+                                                "portal road"
+                                            shapes.none {
                                                 it.replayable
-                                            }
-                                    )
-                            }
+                                            } ->
+                                                " reason=" +
+                                                "opaque-body-" +
+                                                "(GraphQL/" +
+                                                "long-string) " +
+                                                "unreplayable; " +
+                                                "assisted/" +
+                                                "portal road"
+                                            else -> ""
+                                        }
+                                )
                         }
                         finishCapture()
                     }
@@ -2208,6 +2231,37 @@ private fun WebUnlockPanel(
                                     if (url != null) noteVisited(url)
                                     pageLoading = true
                                     mainFrameHttpStatus = null
+                                    // POST recorder at
+                                    // page start (1.22.63):
+                                    // guided capture only,
+                                    // exact origin only,
+                                    // pull-only at Done,
+                                    // no JS bridge. Early
+                                    // SPA POSTs are seen.
+                                    if (request.purpose ==
+                                        SourceWebUnlock
+                                            .UnlockPurpose
+                                            .CAPTURE_LEARN &&
+                                        url != null &&
+                                        android.net.Uri
+                                            .parse(url).host
+                                            ?.equals(
+                                                request.host,
+                                                true) == true) {
+                                        runCatching {
+                                            view
+                                                ?.evaluateJavascript(
+                                                    com.xanyme
+                                                        .app.data
+                                                        .learnedPostRecorderScript(
+                                                            "https://" +
+                                                                request.host
+                                                        ),
+                                                    null
+                                                )
+                                        }
+                                    }
+
                                 }
 
                                 override fun onReceivedHttpError(
@@ -2254,6 +2308,37 @@ private fun WebUnlockPanel(
                                     super.onPageFinished(view, url)
                                     if (url != null) noteVisited(url)
                                     pageLoading = false
+                                    // POST recorder at
+                                    // page start (1.22.63):
+                                    // guided capture only,
+                                    // exact origin only,
+                                    // pull-only at Done,
+                                    // no JS bridge. Early
+                                    // SPA POSTs are seen.
+                                    if (request.purpose ==
+                                        SourceWebUnlock
+                                            .UnlockPurpose
+                                            .CAPTURE_LEARN &&
+                                        url != null &&
+                                        android.net.Uri
+                                            .parse(url).host
+                                            ?.equals(
+                                                request.host,
+                                                true) == true) {
+                                        runCatching {
+                                            view
+                                                ?.evaluateJavascript(
+                                                    com.xanyme
+                                                        .app.data
+                                                        .learnedPostRecorderScript(
+                                                            "https://" +
+                                                                request.host
+                                                        ),
+                                                    null
+                                                )
+                                        }
+                                    }
+
                                     // No capture on landing
                                     // (row 304): cookies are
                                     // captured only after the
