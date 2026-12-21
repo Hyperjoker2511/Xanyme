@@ -1363,4 +1363,56 @@ class DomainProfileContractTest {
             )
         )
     }
+
+    @Test
+    fun rewrittenHopRefusesPrivateAndDowngrade() {
+        assertFalse(
+            SourceDomain.rewrittenHopRefused(
+                "https", "new.example"
+            )
+        )
+        assertTrue(
+            SourceDomain.rewrittenHopRefused(
+                "http", "new.example"
+            )
+        )
+        assertTrue(
+            SourceDomain.rewrittenHopRefused(
+                "https", "127.0.0.1"
+            )
+        )
+        assertTrue(
+            SourceDomain.rewrittenHopRefused(
+                "https", "192.168.1.5"
+            )
+        )
+        assertTrue(
+            SourceDomain.rewrittenHopRefused(
+                "https", "localhost"
+            )
+        )
+    }
+
+    @Test
+    fun stagedVerdictNamesShowPageStage() {
+        val failed = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = false,
+            detailsOk = false
+        )
+        assertTrue(failed.contains("show page"))
+        val ok = SourceDomain.stagedVerdict(
+            siteAnswered = true, catalogOk = true,
+            episodesOk = true, serversOk = true,
+            serversError = null, rateLimited = false,
+            redirectToOld = false,
+            stillCallsOldApi = false,
+            detailsOk = true
+        )
+        assertTrue(ok.contains("show page"))
+        assertTrue(ok.startsWith("Works"))
+    }
 }

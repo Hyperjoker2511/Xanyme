@@ -2407,7 +2407,7 @@ object SourceDomain {
             "Catalog road: Search \"demon\" " +
                 "answered ($searchCount shows); " +
                 "this source has no Popular road " +
-                "in Test."
+                "in this check."
         popularTried && searchTried ->
             "Catalog road: Popular and Search " +
                 "both returned nothing."
@@ -2438,6 +2438,20 @@ object SourceDomain {
         return minOf(stageCapMs, remaining)
     }
 
+    /** A request the domain changer rewrote to a
+     *  new https site must never be redirected to
+     *  a private/local address or down to http:
+     *  that hop is refused before it is sent.
+     *  Ordinary (unrewritten) source traffic is
+     *  untouched — local proxy servers keep
+     *  working. Pure. */
+    fun rewrittenHopRefused(
+        scheme: String?, host: String?
+    ): Boolean =
+        !scheme.equals("https", true) ||
+            UnlockHostMarker
+                .isPrivateOrLoopbackHost(host)
+
     /** Plain staged verdict. [serversError] naming a
      *  WebView/session/play-once gate (AniChan shape)
      *  is "needs Unlock on new site", never generic
@@ -2457,7 +2471,8 @@ object SourceDomain {
         redirectToOld: Boolean,
         stillCallsOldApi: Boolean,
         catalogCloudflare: Boolean = false,
-        oldHostKnown: Boolean = true
+        oldHostKnown: Boolean = true,
+        detailsOk: Boolean? = null
     ): String = when {
         rateLimited ->
             "Rate limited (429) — wait and try later. " +
@@ -2509,6 +2524,9 @@ object SourceDomain {
                 "earn its watch session, then test again. " +
                 "Mirror saved does not yet mean stream " +
                 "works."
+        detailsOk == false ->
+            "Catalog works, but the show page did " +
+                "not answer through the new domain."
         episodesOk == false ->
             "Catalog works, episodes did not answer " +
                 "through the new domain."
@@ -2521,9 +2539,14 @@ object SourceDomain {
             "Catalog and episodes work, servers did " +
                 "not answer. Playing is not ready yet."
         serversOk == true ->
-            "Works through the new domain: catalog, " +
-                "episodes and servers answered. Play " +
-                "one episode to check playing."
+            "Works through the new domain: catalog" +
+                (if (detailsOk == true) {
+                    ", show page"
+                } else {
+                    ""
+                }) +
+                ", episodes and servers answered. " +
+                "Play one episode to check playing."
         else ->
             "Catalog works through the new domain. " +
                 "Servers were not checked."

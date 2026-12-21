@@ -801,6 +801,43 @@ class NetworkHelper(context: Context) {
         }
     }
 
+    // Domain-changer redirect guard: a request the
+    // changer rewrote to a new https site carries
+    // this marker (stripped here, never sent).
+    // Every hop of THAT request is checked before
+    // it is sent: a redirect to a private/local
+    // address or down to http is refused.
+    // Unmarked traffic is untouched, so local
+    // proxy servers keep working.
+    private val domainRewriteGuard =
+        Interceptor { chain ->
+            val req = chain.request()
+            if (req.header(
+                    "X-Xanyme-Domain-Rewrite"
+                ) == null
+            ) {
+                chain.proceed(req)
+            } else {
+                if (com.xanyme.app.data.SourceDomain
+                        .rewrittenHopRefused(
+                            req.url.scheme, req.url.host
+                        )
+                ) {
+                    throw java.io.IOException(
+                        "New site sent this request " +
+                            "to an unsafe address"
+                    )
+                }
+                chain.proceed(
+                    req.newBuilder()
+                        .removeHeader(
+                            "X-Xanyme-Domain-Rewrite"
+                        )
+                        .build()
+                )
+            }
+        }
+
     private val userAgentInterceptor = Interceptor { chain ->
         val originalRequest = chain.request()
         // Patch 2 mirror host-rewrite: a source with no
@@ -823,6 +860,7 @@ class NetworkHelper(context: Context) {
         } else {
             val rb = originalRequest.newBuilder()
                 .url(rewrittenUrl)
+                .header("X-Xanyme-Domain-Rewrite", "1")
             // Row 333: no old cookies/Auth/Host cross
             // to a different domain.
             if (originalRequest.url.host !=
@@ -835,10 +873,24 @@ class NetworkHelper(context: Context) {
             }
             for (name in listOf("Referer", "Origin")) {
                 originalRequest.header(name)?.let { value ->
-                    rb.header(
-                        name,
+                    val rewritten =
                         com.xanyme.app.data.SourceDomain
                             .rewriteRequestUrl(value)
+                    // Origin is scheme://host only,
+                    // never a path (the scoped road
+                    // already did this; the global
+                    // road kept the path).
+                    rb.header(
+                        name,
+                        if (name == "Origin") {
+                            com.xanyme.app.data
+                                .SourceDomain
+                                .hostOf(rewritten)
+                                ?.let { "https://$it" }
+                                ?: rewritten
+                        } else {
+                            rewritten
+                        }
                     )
                 }
             }
@@ -1068,6 +1120,7 @@ class NetworkHelper(context: Context) {
         .cookieJar(cookieJar)
         .cache(Cache(File(appContext.cacheDir, "http_cache"), CACHE_SIZE_BYTES))
         .addInterceptor(userAgentInterceptor)
+        .addNetworkInterceptor(domainRewriteGuard)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -1222,6 +1275,10 @@ class NetworkHelper(context: Context) {
                 } else {
                     val rb = original.newBuilder()
                         .url(candidate)
+                        .header(
+                            "X-Xanyme-Domain-Rewrite",
+                            "1"
+                        )
                     val newHost = candidate
                         .substringAfter("://")
                         .substringBefore("/")

@@ -1059,7 +1059,7 @@ private fun SourceDomainSection(
         }
         note = "This source has not stated its " +
             "site address yet. Open the source " +
-            "once, or Test the new address first, " +
+            once, or Check the new address first, " +
             "then try again."
         return true
     }
@@ -1473,7 +1473,7 @@ private fun SourceDomainSection(
                     if (carriedMappings(mirror)
                             .isNotEmpty()
                     ) {
-                        " Website/API hosts from Test " +
+                         Website/API hosts from the check " +
                             "move with it: " +
                             carriedMappings(mirror)
                                 .entries.joinToString {
@@ -1563,7 +1563,7 @@ private fun SourceDomainSection(
                     if (testReportCopied) {
                         "Report copied"
                     } else {
-                        "Copy Test report"
+                        "Copy check report"
                     }
                 )
             }
@@ -1896,7 +1896,7 @@ private suspend fun stagedDomainTest(
     // Per-call ledger armed for the Test (Patch 3)
     // + bounded total budget across stages.
     com.xanyme.app.data.CallLedger.arm(
-        sourceId, "domain Test"
+        sourceId, "domain check"
     )
     val testStartedAt = System.currentTimeMillis()
     fun stageTimeoutMs(capMs: Long): Long =
@@ -1909,6 +1909,7 @@ private suspend fun stagedDomainTest(
         ?.closeSession()
     var siteAnswered = false
     var catalogOk = false
+    var detailsOk: Boolean? = null
     var episodesOk: Boolean? = null
     var serversOk: Boolean? = null
     var serversError: String? = null
@@ -1963,8 +1964,23 @@ private suspend fun stagedDomainTest(
                     15, java.util.concurrent.TimeUnit.SECONDS
                 )
                 .addNetworkInterceptor { chain ->
+                    val hop = chain.request().url
+                    // The typed new site is https and
+                    // public: a redirect to a private
+                    // address or down to http is
+                    // refused before it is sent.
+                    if (SourceDomain
+                            .rewrittenHopRefused(
+                                hop.scheme, hop.host
+                            )
+                    ) {
+                        throw java.io.IOException(
+                            "New site sent the check " +
+                                "to an unsafe address"
+                        )
+                    }
                     SourceDomain.recordAuditHost(
-                        sourceId, chain.request().url.host
+                        sourceId, hop.host
                     )
                     chain.proceed(chain.request())
                 }
@@ -2001,7 +2017,7 @@ private suspend fun stagedDomainTest(
                     com.xanyme.app.data.CallLedger.Entry(
                         atMs = System
                             .currentTimeMillis(),
-                        stage = "domain Test site",
+                        stage = "domain check site",
                         method = "GET",
                         host = finalHost,
                         originalHost = newHost
@@ -2061,7 +2077,7 @@ private suspend fun stagedDomainTest(
                 sourceId,
                 com.xanyme.app.data.CallLedger.Entry(
                     atMs = System.currentTimeMillis(),
-                    stage = "domain Test site",
+                    stage = "domain check site",
                     method = "GET",
                     host = newHost ?: "unknown",
                     uaAligned = true,
@@ -2081,11 +2097,11 @@ private suspend fun stagedDomainTest(
             val catalogTimeout = stageTimeoutMs(40_000)
             val pageResult = if (catalogTimeout <= 0) {
                 budgetNote =
-                    "\nTest time budget used up " +
+                    "\nCheck time budget used up " +
                     "before the catalog stage."
                 Result.failure(
                     java.io.IOException(
-                        "Test time budget used up"
+                        "Check time budget used up"
                     )
                 )
             } else {
@@ -2134,18 +2150,57 @@ private suspend fun stagedDomainTest(
             catalogOk = first != null
             if (first != null && !rateLimited) {
                 SourceDomain.extendTestProfile(sourceId)
-                // Stage 3: details/episodes.
+                // Stage 3a: the show page itself,
+                // through the new domain. Its answer
+                // (a fuller show record) feeds the
+                // episodes stage; a failure is named
+                // in the verdict, episodes still try.
+                val detailsTimeout =
+                    stageTimeoutMs(20_000)
+                val detailsResult =
+                    if (detailsTimeout <= 0) {
+                        budgetNote =
+                            "\nCheck time budget used " +
+                            "up — the show page was " +
+                            "not checked."
+                        Result.failure(
+                            java.io.IOException(
+                                "Check time budget " +
+                                    "used up"
+                            )
+                        )
+                    } else {
+                        runCatching {
+                            kotlinx.coroutines.withTimeout(
+                                detailsTimeout
+                            ) {
+                                source.getAnimeDetails(
+                                    first
+                                )
+                            }
+                        }
+                    }
+                classify(detailsResult.exceptionOrNull())
+                refreshObservedBase()
+                detailsOk = if (detailsTimeout <= 0) {
+                    null
+                } else {
+                    detailsResult.isSuccess
+                }
+                val showForEpisodes =
+                    detailsResult.getOrNull() ?: first
+                // Stage 3: episodes.
                 val episodesTimeout =
                     stageTimeoutMs(30_000)
                 val episodesResult =
                     if (episodesTimeout <= 0) {
                         budgetNote =
-                            "\nTest time budget used " +
+                            "\nCheck time budget used " +
                             "up — episodes and " +
                             "servers were not tested."
                         Result.failure(
                             java.io.IOException(
-                                "Test time budget " +
+                                "Check time budget " +
                                     "used up"
                             )
                         )
@@ -2154,7 +2209,9 @@ private suspend fun stagedDomainTest(
                             kotlinx.coroutines.withTimeout(
                                 episodesTimeout
                             ) {
-                                source.getEpisodeList(first)
+                                source.getEpisodeList(
+                                    showForEpisodes
+                                )
                             }
                         }
                     }
@@ -2175,12 +2232,12 @@ private suspend fun stagedDomainTest(
                     val hostersResult =
                         if (serversTimeout <= 0) {
                             budgetNote =
-                                "\nTest time budget " +
+                                "\nCheck time budget " +
                                 "used up — servers " +
                                 "were not tested."
                             Result.failure(
                                 java.io.IOException(
-                                    "Test time budget " +
+                                    "Check time budget " +
                                         "used up"
                                 )
                             )
@@ -2313,7 +2370,8 @@ private suspend fun stagedDomainTest(
         siteAnswered, catalogOk, episodesOk, serversOk,
         serversError, rateLimited, redirectToOld,
         stillOld, catalogCloudflare,
-        oldHostKnown = oldHost != null
+        oldHostKnown = oldHost != null,
+        detailsOk = detailsOk
     )
     val hostLine = if (hosts.isEmpty()) {
         ""
@@ -2349,7 +2407,7 @@ private suspend fun stagedDomainTest(
         )
     val report = com.xanyme.app.data.CallLedger
         .reportFor(
-            sourceId, source.name, "domain Test",
+            sourceId, source.name, "domain check",
             SourceDomain.ledgerProfileLine(
                 testProfile.copy(
                     declaredBase = observedBase

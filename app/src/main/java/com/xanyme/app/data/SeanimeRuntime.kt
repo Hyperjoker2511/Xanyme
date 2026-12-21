@@ -442,6 +442,64 @@ class SeanimeSession(
             if (capped > 0) Thread.sleep(capped.toLong())
         }
 
+        /** Domain changer: a domain-like userConfig
+         *  value still naming the provider's stated
+         *  old site reads as the effective new site
+         *  (same format: bare host stays bare), so
+         *  the provider builds its addresses on the
+         *  new domain even when its own setting
+         *  could not be written. Other fields and
+         *  other values are untouched. */
+        private fun domainValue(
+            name: String, value: String
+        ): String {
+            val field = manifest.userConfig
+                .firstOrNull { it.name == name }
+                ?: return value
+            if (!SourceDomain.isDomainPreference(
+                    field.name, field.label
+                )
+            ) {
+                return value
+            }
+            val stated = SourceDomain
+                .validatedSiteBase(manifest.website)
+                ?: return value
+            val effective = SourceDomain
+                .effectiveBase(sourceId, stated)
+                ?: return value
+            if (SourceDomain.sameSiteHost(
+                    SourceDomain.hostOf(effective)
+                        .orEmpty(),
+                    SourceDomain.hostOf(stated)
+                        .orEmpty()
+                )
+            ) {
+                return value
+            }
+            val valueHost = SourceDomain.hostOf(value)
+                ?: SourceDomain.hostOf(
+                    "https://" + value.trim()
+                )
+                ?: return value
+            if (!SourceDomain.sameSiteHost(
+                    valueHost,
+                    SourceDomain.hostOf(stated)
+                        .orEmpty()
+                )
+            ) {
+                return value
+            }
+            return if (value.contains("://")) {
+                SourceDomain.rewriteUrl(
+                    value, stated, effective
+                )
+            } else {
+                SourceDomain.hostOf(effective)
+                    ?: value
+            }
+        }
+
         override fun pref(name: String): String {
             val field = manifest.userConfig
                 .firstOrNull { it.name == name }
@@ -460,7 +518,12 @@ class SeanimeSession(
                                 "value", value.toDouble()
                             )
                         else -> out.addProperty(
-                            "value", value?.toString().orEmpty()
+                            "value",
+                            domainValue(
+                                name,
+                                value?.toString()
+                                    .orEmpty()
+                            )
                         )
                     }
                 }
@@ -473,7 +536,10 @@ class SeanimeSession(
                             )
                         )
                         else -> out.addProperty(
-                            "value", field.defaultValue
+                            "value",
+                            domainValue(
+                                name, field.defaultValue
+                            )
                         )
                     }
                 }
