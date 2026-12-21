@@ -131,19 +131,49 @@ class SeanimeSession(
             strippedPayload: String,
             name: String
         ): String? {
-            val qjs = QuickJs.create()
-            return try {
-                qjs.compile(
-                    SEANIME_PRELUDE + "\n" + strippedPayload +
-                        "\n;var __provider = new Provider();",
-                    "provider.js"
-                )
-                null
-            } catch (t: Throwable) {
-                plainJsError(t, name)
-            } finally {
-                runCatching { qjs.close() }
+            // Row 349: compile on the same big-stack
+            // road as provider calls — a deeply
+            // nested payload must not overflow the
+            // install thread's default stack and read
+            // as "cannot run".
+            var result: String? = null
+            var failure: Throwable? = null
+            val thread = Thread(
+                null,
+                {
+                    val qjs = QuickJs.create()
+                    try {
+                        qjs.compile(
+                            SEANIME_PRELUDE + "\n" +
+                                strippedPayload +
+                                "\n;var __provider = " +
+                                "new Provider();",
+                            "provider.js"
+                        )
+                    } catch (t: Throwable) {
+                        failure = t
+                    } finally {
+                        runCatching { qjs.close() }
+                    }
+                },
+                "seanime-compile",
+                16L * 1024 * 1024
+            ).apply { isDaemon = true }
+            thread.start()
+            try {
+                thread.join(30_000)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
             }
+            if (thread.isAlive) {
+                return "$name took too long to check " +
+                    "and was stopped"
+            }
+            failure?.let {
+                result = plainJsError(it, name)
+            }
+            return result
         }
 
         /** A stack overflow, in whichever words the

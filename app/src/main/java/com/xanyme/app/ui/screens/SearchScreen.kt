@@ -263,6 +263,33 @@ fun SearchScreen(
     var results by remember { mutableStateOf<List<Media>>(emptyList()) }
     var sourceResults by remember { mutableStateOf<List<Pair<AnimeCatalogueSource, List<SAnime>>>>(emptyList()) }
     var sourceErrors by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    // Row 350: provenance under source names in
+    // search — a Seanime Anikoto and a repo Anikoto
+    // are different origins, never identical
+    // "From Anikoto" headings. Joined by package +
+    // name identity, Seanime by its package shape.
+    val installedRows by db.source().all()
+        .collectAsState(initial = emptyList())
+    fun provenanceSuffix(
+        source: AnimeCatalogueSource
+    ): String {
+        val pkg = LoadedExtensions.pkgOf(source.id)
+        val row = installedRows.firstOrNull {
+            !pkg.isNullOrBlank() && it.pkg == pkg &&
+                it.name.equals(source.name, true)
+        }
+        val label = com.xanyme.app.data
+            .sourceProvenanceLabel(
+                row?.repoUrl, row?.origin, pkg
+            )
+        return if (row == null &&
+            !com.xanyme.app.data.isSeanimePkg(pkg)
+        ) {
+            ""
+        } else {
+            " · $label"
+        }
+    }
     var searching by remember { mutableStateOf(false) }
     // The query whose PRIMARY search has actually
     // completed. "No results" may only show for this
@@ -445,7 +472,7 @@ fun SearchScreen(
                 run {
                     // Plain words on screen (1.1.9); the full
                     // error is saved to Diagnostics.
-                    failures += source.name to t.plainUserReason()
+                    failures += (source.name + provenanceSuffix(source)) to t.plainUserReason()
                     com.xanyme.app.data.Diagnostics.record(
                         db, source.name, source.id.toString(), "Searching from Search", t
                     )
@@ -882,7 +909,7 @@ fun SearchScreen(
                     item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}-$srcIdx") {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                "From ${source.name}",
+                                "From ${source.name}${provenanceSuffix(source)}",
                                 color = MaterialTheme.colorScheme.onBackground,
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1557,7 +1584,7 @@ private fun TvSearchContent(
                                     item(span = { GridItemSpan(maxLineSpan) }, key = "src-header-${source.id}-$srcIdx") {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             Text(
-                                                "From ${source.name}",
+                                                "From ${source.name}${provenanceSuffix(source)}",
                                                 color = TvColors.Text,
                                                 fontSize = su(17f),
                                                 fontWeight = FontWeight.SemiBold,

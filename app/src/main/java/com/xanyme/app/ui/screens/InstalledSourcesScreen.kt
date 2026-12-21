@@ -953,23 +953,37 @@ fun InstalledSourcesScreen(
                 val healthColor: Color
                 if (single != null) {
                     val (source, row) = single
-                    subLine = "${languageName(row?.language ?: source.lang)}  \u00b7  v${row?.version ?: "?"}" +
-                        // Storage installs say so under
-                        // the name (owner, Patch 3);
-                        // pack/repo sources normal.
-                        if (row?.origin ==
-                            com.xanyme.app.data
-                                .SourceOrigin.FILE
-                        ) {
-                            "  \u00b7  Installed from storage"
-                        } else {
-                            ""
-                        }
+                    // Row 350: provenance under every
+                    // name — Seanime / Yuzono / Salman /
+                    // Installed from storage / Sources
+                    // pack — so same-name twins from
+                    // different origins never read as
+                    // duplicates. Health stays keyed by
+                    // this source's own id.
+                    subLine = "${languageName(row?.language ?: source.lang)}  \u00b7  v${row?.version ?: "?"}  \u00b7  " +
+                        com.xanyme.app.data
+                            .sourceProvenanceLabel(
+                                row?.repoUrl,
+                                row?.origin,
+                                row?.pkg
+                                    ?: LoadedExtensions
+                                        .pkgOf(source.id)
+                            )
                     val h = sectionHealth(source)
                     healthText = h.first
                     healthColor = h.second
                 } else {
-                    subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections"
+                    subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections  \u00b7  " +
+                        com.xanyme.app.data
+                            .sourceProvenanceLabel(
+                                firstRow?.repoUrl,
+                                firstRow?.origin,
+                                firstRow?.pkg
+                                    ?: group.pkg
+                                        .takeIf {
+                                            it.isNotBlank()
+                                        }
+                            )
                     // This group's slice only (row 307): the
                     // summary recomposes when THIS group's
                     // counts change, not on any source update.

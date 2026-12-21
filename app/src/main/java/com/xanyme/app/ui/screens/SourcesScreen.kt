@@ -76,6 +76,8 @@ import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.catalogueAvailable
+import com.xanyme.app.data.catalogueIdentityKey
+import com.xanyme.app.data.installedIdentityKey
 import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.FocusGate
@@ -120,54 +122,14 @@ fun languageName(code: String): String = when (code.lowercase()) {
 }
 
 /** Short repo label for a row, so the viewer knows which repo a
- *  source installs from (plan Step 2). */
-fun repoDisplayName(repoUrl: String): String {
-    // Provenance by exact host+owner path, never a
-    // URL substring (reviewer fix): a custom repo at
-    // example.com/yuzono-fake must not label Yuzono.
-    val clean = repoUrl.substringBefore('?')
-        .substringBefore('#').trim()
-    val host = clean.substringAfter("://", "")
-        .substringBefore('/').substringBefore(':')
-        .lowercase()
-    val pathParts = clean.substringAfter("://", "")
-        .substringAfter('/', "")
-        .split('/').filter { it.isNotBlank() }
-    val owner = pathParts.getOrNull(0)?.lowercase()
-    return when {
-        repoUrl == REPO_BUILTIN -> "Built-in"
-        repoUrl == com.xanyme.app.data.SourcePackImport.REPO_PACK -> "Sources pack"
-        repoUrl == com.xanyme.app.data.SourcePackImport.REPO_FILE -> "Installed from storage"
-        repoUrl == com.xanyme.app.data.REPO_SEANIME -> "Seanime"
-        host in setOf(
-            "raw.githubusercontent.com", "github.com"
-        ) && owner == "yuzono" -> "Yuzono"
-        host in setOf(
-            "raw.githubusercontent.com", "github.com"
-        ) && owner == "salmanbappi" -> "Salman"
-        host in setOf(
-            "raw.githubusercontent.com", "github.com"
-        ) && owner == "aniyomiorg" -> "Aniyomi"
-        else -> {
-            // Custom repo: host alone collides when
-            // two repos share a host — name owner/repo
-            // path parts too.
-            val parts = listOf(host) + pathParts
-            val trimmed = parts.map {
-                it.removeSuffix("index.min.json")
-                    .removeSuffix("index.json")
-            }.filter { it.isNotBlank() }
-            when {
-                trimmed.size >= 3 ->
-                    trimmed[1] + "/" + trimmed[2]
-                trimmed.size == 2 ->
-                    trimmed[0] + "/" + trimmed[1]
-                trimmed.isNotEmpty() -> trimmed[0]
-                else -> "Added repo"
-            }
-        }
-    }
-}
+ *  source installs from (plan Step 2). Row 350: the
+ *  words live in the data layer
+ *  (sourceProvenanceLabel/repoProvenanceName) so
+ *  Sources, Manage, Installed and Search all label
+ *  provenance identically — Seanime beside a repo
+ *  twin can never read as the same source. */
+fun repoDisplayName(repoUrl: String): String =
+    com.xanyme.app.data.repoProvenanceName(repoUrl)
 
 /** Our own built-in sources (owner: indistinguishable in
  *  Manage) — one test, used by every row/pill/filter.
@@ -1875,7 +1837,11 @@ private fun SourcesScreenBody(
                         ""
                     }
             } else {
-                sourceIdentityKey(it.pkg, it.name)
+                // Row 350: origin-kind + package +
+                // name — a Seanime twin and a repo
+                // twin are two cards, labelled by
+                // provenance, never one merged ghost.
+                catalogueIdentityKey(it)
             }
         }.map { it.value }.let { rows ->
             // Built-in vs repo twin (owner ghosting
@@ -1953,11 +1919,14 @@ private fun SourcesScreenBody(
     }.distinctBy {
         // One installed source, one card: a drifted-id twin
         // record for the same package + name is a duplicate
-        // ghost, not a second source.
+        // ghost, not a second source. Row 350: the key
+        // carries origin kind, so a Seanime copy and a
+        // repo/storage copy of the same name are two
+        // labelled cards, never collapsed into one.
         if (it.pkg.isBlank()) {
             "id|" + it.id
         } else {
-            sourceIdentityKey(it.pkg, it.name)
+            installedIdentityKey(it)
         }
         }
     }
@@ -3396,7 +3365,59 @@ private fun SourcesScreenBody(
                         }
                     }
                 ) {
-                val loadedSource = LoadedExtensions.byName(src.name)
+                // Row 350 identity join: this row's loaded
+                // source is its OWN package + name, never
+                // the first same-named twin. A Seanime
+                // Anikoto row beside a repo Anikoto row
+                // used to bind health/open/test/unlock/
+                // settings by bare name, so one twin
+                // spoke for the other. Name-only is the
+                // last resort, and only when unique.
+                val sectionsOfRow = (
+                    if (src.pkg.isNotBlank()) {
+                        LoadedExtensions
+                            .sourcesOfPkg(src.pkg)
+                            .filter {
+                                it.name.equals(
+                                    src.name, true
+                                )
+                            }
+                    } else {
+                        emptyList()
+                    }
+                    ).ifEmpty {
+                    // Id fallback only when the loaded
+                    // source's package is this row's
+                    // (or unknown): a same-id twin of
+                    // another origin never binds here.
+                    listOfNotNull(
+                        src.id.toLongOrNull()?.let { id ->
+                            LoadedExtensions.byId(id)
+                                ?.takeIf { loaded ->
+                                    val owner =
+                                        LoadedExtensions
+                                            .pkgOf(id)
+                                    owner.isNullOrBlank() ||
+                                        owner == src.pkg
+                                }
+                        }
+                    )
+                }.ifEmpty {
+                    // Name-only only for a row with no
+                    // package of its own, and only
+                    // when the name is unique loaded.
+                    if (src.pkg.isNotBlank()) {
+                        emptyList()
+                    } else {
+                        LoadedExtensions.all().filter {
+                            it.name.equals(src.name, true)
+                        }.singleOrNull()
+                            ?.let { listOf(it) }
+                            ?: emptyList()
+                    }
+                }.distinctBy { it.id }
+                val loadedSource = sectionsOfRow
+                    .firstOrNull()
                 // Every loaded section of this row's extension
                 // (1.3.0 fix): a multi-source extension's row used
                 // to speak for only the first same-named section —
@@ -3406,9 +3427,6 @@ private fun SourcesScreenBody(
                 // unactionable here. They are listed under the
                 // row below, each with its own check words and
                 // its own Browse door.
-                val sectionsOfRow = LoadedExtensions.all()
-                    .filter { it.name.equals(src.name, ignoreCase = true) }
-                    .distinctBy { it.id }
                 val health by remember(loadedSource?.id) {
                     derivedStateOf {
                         loadedSource?.let {
@@ -3435,7 +3453,7 @@ private fun SourcesScreenBody(
                     // like repo sources; a storage
                     // install says "Installed from
                     // storage" under its name.
-                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${repoDisplayName(src.repoUrl)}",
+                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${com.xanyme.app.data.sourceProvenanceLabel(src.repoUrl, src.origin, src.pkg)}",
                     health = health,
                     // The stored verdict speaks whenever one
                     // exists (Round 1): after a FIRST failed

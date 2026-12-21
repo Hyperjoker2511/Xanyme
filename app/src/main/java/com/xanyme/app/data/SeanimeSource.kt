@@ -211,17 +211,33 @@ class SeanimeSource(
         argJson: String?,
         secondArgJson: String? = null
     ): com.google.gson.JsonElement? {
-        val current = session()
+        // Row 349: provider calls run on a big-stack
+        // thread, and the isolate is BORN on that
+        // same road. The embedded QuickJS recurses
+        // in C over long regexp spans / deep data
+        // (AnimeGG search over a 100-result page
+        // died "ran in circles" on a default stack);
+        // 16 MB is virtual until touched, at most
+        // two isolates run at once (run gate), and
+        // the prelude's windowed regexp recovery is
+        // the second net under this one.
         val executor = java.util.concurrent
             .Executors.newSingleThreadExecutor { r ->
-                Thread(r, "seanime-call").apply {
+                Thread(
+                    null, r, "seanime-call",
+                    16L * 1024 * 1024
+                ).apply {
                     isDaemon = true
                 }
             }
+        val current = java.util.concurrent.atomic
+            .AtomicReference<SeanimeSession?>(null)
         try {
             val future = executor.submit<
                 com.google.gson.JsonElement?> {
-                current.call(method, argJson, secondArgJson)
+                val session = session()
+                current.set(session)
+                session.call(method, argJson, secondArgJson)
             }
             return try {
                 future.get(
@@ -229,9 +245,12 @@ class SeanimeSource(
                 )
             } catch (e: java.util.concurrent
                 .TimeoutException) {
-                current.abandon()
+                val wedged = current.get()
+                wedged?.abandon()
                 synchronized(this) {
-                    if (session === current) {
+                    if (wedged != null &&
+                        session === wedged
+                    ) {
                         session = null
                         settingsCache = null
                     }
@@ -491,15 +510,29 @@ class SeanimeSource(
                 }
             }
         }
-        collect(dub = false)
         // Dub is its own search in this contract; a
         // provider that supports it gets asked for
         // both sides so Quality can group Sub/Dub.
-        if (settings().second) {
+        // Row 349: one side failing never zeroes the
+        // search — the other side is still asked,
+        // and only both sides failing (with nothing
+        // collected) answers with the first plain
+        // error. Bounded: the same two searches as
+        // before, never a retry loop.
+        val supportsDub = settings().second
+        var firstFailure: Throwable? = null
+        runCatching { collect(dub = false) }
+            .onFailure { firstFailure = it }
+        if (supportsDub) {
             runCatching { collect(dub = true) }
                 .onFailure {
-                    if (results.isEmpty()) throw it
+                    if (firstFailure == null) {
+                        firstFailure = it
+                    }
                 }
+        }
+        if (results.isEmpty() && firstFailure != null) {
+            throw firstFailure!!
         }
         enrichPosters(results, query, media)
         return AnimesPage(results, false)

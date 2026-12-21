@@ -590,6 +590,113 @@ fun sourceIdentityKey(pkg: String, name: String): String =
     pkg.trim().lowercase() + "|" + name.lowercase().filter { it.isLetterOrDigit() }
 
 /**
+ * Origin kind of a source row (row 350): a Seanime
+ * provider and an APK extension are different origins
+ * even when name + language read identical (owner:
+ * Anikoto installed from another source, Seanime also
+ * has it — two English rows that looked the same).
+ * Identity is origin-kind + package + name, never
+ * name + language: cross-kind twins never merge,
+ * suppress or bind to each other, while the same APK
+ * package listed by two repos stays one card (the
+ * settled catalogue behaviour). Pure.
+ */
+fun sourceOriginKind(repoUrl: String?, pkg: String?): String =
+    if (repoUrl == REPO_SEANIME || isSeanimePkg(pkg)) {
+        "seanime"
+    } else {
+        "apk"
+    }
+
+/** Catalogue identity with origin kind (row 350). */
+fun catalogueIdentityKey(row: SourceInfo): String =
+    sourceOriginKind(row.repoUrl, row.pkg) + "|" +
+        sourceIdentityKey(row.pkg, row.name)
+
+/** Installed-row identity with origin kind (row 350). */
+fun installedIdentityKey(row: InstalledSource): String =
+    sourceOriginKind(row.repoUrl, row.pkg) + "|" +
+        sourceIdentityKey(row.pkg, row.name)
+
+/**
+ * Plain provenance label under a source name (row
+ * 350): Seanime / Installed from storage / Sources
+ * pack / Built-in / the repo's own name. Exact
+ * host+owner matching, never a URL substring, so a
+ * custom repo mentioning a known name cannot borrow
+ * its label. Pure; the Manage row label delegates
+ * here so every screen says the same words.
+ */
+fun sourceProvenanceLabel(
+    repoUrl: String?,
+    origin: String? = null,
+    pkg: String? = null
+): String {
+    val url = repoUrl.orEmpty()
+    return when {
+        url == REPO_SEANIME || isSeanimePkg(pkg) ->
+            "Seanime"
+        origin == SourceOrigin.FILE ||
+            url == SourcePackImport.REPO_FILE ->
+            "Installed from storage"
+        origin == SourceOrigin.PACK ||
+            url == SourcePackImport.REPO_PACK ->
+            "Sources pack"
+        origin == SourceOrigin.BUILTIN ||
+            origin == SourceOrigin.PRESERVED ||
+            url == REPO_BUILTIN -> "Built-in"
+        else -> repoProvenanceName(url)
+    }
+}
+
+/** Repo display name from its index URL (exact
+ *  host+owner, custom repos named by owner/repo
+ *  path so two repos on one host never collide). */
+fun repoProvenanceName(repoUrl: String): String {
+    val clean = repoUrl.substringBefore('?')
+        .substringBefore('#').trim()
+    val host = clean.substringAfter("://", "")
+        .substringBefore('/').substringBefore(':')
+        .lowercase()
+    val pathParts = clean.substringAfter("://", "")
+        .substringAfter('/', "")
+        .split('/').filter { it.isNotBlank() }
+    val owner = pathParts.getOrNull(0)?.lowercase()
+    return when {
+        repoUrl == REPO_BUILTIN -> "Built-in"
+        repoUrl == SourcePackImport.REPO_PACK ->
+            "Sources pack"
+        repoUrl == SourcePackImport.REPO_FILE ->
+            "Installed from storage"
+        repoUrl == REPO_SEANIME -> "Seanime"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "yuzono" -> "Yuzono"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "salmanbappi" -> "Salman"
+        host in setOf(
+            "raw.githubusercontent.com", "github.com"
+        ) && owner == "aniyomiorg" -> "Aniyomi"
+        else -> {
+            val parts = listOf(host) + pathParts
+            val trimmed = parts.map {
+                it.removeSuffix("index.min.json")
+                    .removeSuffix("index.json")
+            }.filter { it.isNotBlank() }
+            when {
+                trimmed.size >= 3 ->
+                    trimmed[1] + "/" + trimmed[2]
+                trimmed.size == 2 ->
+                    trimmed[0] + "/" + trimmed[1]
+                trimmed.isNotEmpty() -> trimmed[0]
+                else -> "Added repo"
+            }
+        }
+    }
+}
+
+/**
  * Merge duplicate catalogue entries for the same source (the same
  * source listed by both repos, or twice by one) into ONE row: the
  * copy with the highest extension versionCode wins; ties keep the
@@ -611,7 +718,7 @@ fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
                     row.language.lowercase() + "|" +
                     if (row.id.isBlank()) index.toString()
                     else ""
-            else -> sourceIdentityKey(row.pkg, row.name)
+            else -> catalogueIdentityKey(row)
         }
         val cur = best[key]
         if (cur == null || row.versionCode > cur.versionCode) best[key] = row
@@ -634,7 +741,7 @@ fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>)
     val live = installed.filter {
         !ExtensionLoader.isQuarantinedBuiltin(it.pkg, it.origin)
     }
-    val keys = live.map { sourceIdentityKey(it.pkg, it.name) }.toSet()
+    val keys = live.map { installedIdentityKey(it) }.toSet()
     // Built-in vs repo twin: same normalised name +
     // language under a different package is the same
     // source already installed — never a second card.
@@ -651,16 +758,27 @@ fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>)
             "|" + it.language.lowercase()
     }.toSet()
     return rows.filter {
-        sourceIdentityKey(it.pkg, it.name) !in keys &&
-            (it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
-                "|" + it.language.lowercase()) !in nameLang
+        catalogueIdentityKey(it) !in keys &&
+            // Row 350: name+language suppression is an
+            // APK-twin rule only. A Seanime provider
+            // beside our APK copy is a different
+            // origin the viewer may still install —
+            // never suppressed, never merged.
+            (sourceOriginKind(it.repoUrl, it.pkg) ==
+                "seanime" ||
+                (it.name.lowercase()
+                    .filter { c -> c.isLetterOrDigit() } +
+                    "|" + it.language.lowercase()) !in
+                    nameLang)
     }
 }
 
 /** The installed record matching this catalogue row's identity, if any. */
 fun SourceInfo.installedRecordIn(installed: List<InstalledSource>): InstalledSource? {
-    val key = sourceIdentityKey(pkg, name)
-    return installed.firstOrNull { sourceIdentityKey(it.pkg, it.name) == key }
+    val key = catalogueIdentityKey(this)
+    return installed.firstOrNull {
+        installedIdentityKey(it) == key
+    }
 }
 
 

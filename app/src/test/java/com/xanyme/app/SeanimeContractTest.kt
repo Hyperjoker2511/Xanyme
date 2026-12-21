@@ -3,11 +3,19 @@ package com.xanyme.app
 import com.xanyme.app.data.CustomRepos
 import com.xanyme.app.data.InstalledSource
 import com.xanyme.app.data.REPO_SEANIME
+import com.xanyme.app.data.REPO_SALMAN
+import com.xanyme.app.data.REPO_YUZONO
 import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoIndex
 import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.data.SeanimeTsStrip
+import com.xanyme.app.data.SourceInfo
 import com.xanyme.app.data.SourceOrigin
+import com.xanyme.app.data.catalogueAvailable
+import com.xanyme.app.data.catalogueIdentityKey
+import com.xanyme.app.data.installedIdentityKey
+import com.xanyme.app.data.installedRecordIn
+import com.xanyme.app.data.mergeCatalogueRows
 import com.xanyme.app.data.parseSeanimeManifest
 import com.xanyme.app.data.parseSeanimeMarketplace
 import com.xanyme.app.data.seanimePosterBatchQuery
@@ -22,6 +30,7 @@ import com.xanyme.app.data.seanimeServerName
 import com.xanyme.app.data.seanimeSourceId
 import com.xanyme.app.data.seanimeVersionCode
 import com.xanyme.app.data.seanimeVideoTitle
+import com.xanyme.app.data.sourceProvenanceLabel
 import com.xanyme.app.data.seanimeUsesChromeDp
 import com.xanyme.app.ui.screens.ManageFilter
 import com.xanyme.app.ui.screens.repoDisplayName
@@ -321,6 +330,126 @@ class SeanimeContractTest {
                 "https://raw.githubusercontent.com/" +
                     "aniyomiorg/aniyomi-extensions/repo/" +
                     "index.min.json"
+            )
+        )
+    }
+
+    @Test
+    fun crossOriginTwinsSeparateLabelledNeverSuppressed() {
+        // Row 350 (owner Anikoto): same name +
+        // language, different origins — two sources,
+        // labelled, never merged or suppressed.
+        val seanimeRow = SourceInfo(
+            id = "s1", name = "Anikoto",
+            language = "en", version = "1.0.2",
+            repoUrl = REPO_SEANIME,
+            pkg = "seanime.anikoto-online-streaming",
+            versionCode = 10002
+        )
+        val repoRow = SourceInfo(
+            id = "r1", name = "Anikoto",
+            language = "en", version = "16.10",
+            repoUrl = REPO_YUZONO,
+            pkg = "eu.kanade.tachiyomi." +
+                "animeextension.en.anikoto",
+            versionCode = 1610
+        )
+        assertTrue(
+            catalogueIdentityKey(seanimeRow) !=
+                catalogueIdentityKey(repoRow)
+        )
+        // Catalogue merge keeps both twins; the same
+        // APK package from two repos stays one card.
+        val salmanTwin = repoRow.copy(
+            id = "r2", repoUrl = REPO_SALMAN,
+            versionCode = 1609
+        )
+        val merged = mergeCatalogueRows(
+            listOf(seanimeRow, repoRow, salmanTwin)
+        )
+        assertEquals(2, merged.size)
+        // Provenance words under the name.
+        assertEquals(
+            "Seanime",
+            sourceProvenanceLabel(
+                REPO_SEANIME, SourceOrigin.REPO,
+                seanimeRow.pkg
+            )
+        )
+        assertEquals(
+            "Yuzono",
+            sourceProvenanceLabel(
+                REPO_YUZONO, SourceOrigin.REPO,
+                repoRow.pkg
+            )
+        )
+        assertEquals(
+            "Installed from storage",
+            sourceProvenanceLabel(
+                "", SourceOrigin.FILE, repoRow.pkg
+            )
+        )
+        assertEquals(
+            "Seanime",
+            sourceProvenanceLabel("", null, seanimeRow.pkg)
+        )
+        // Installed repo twin does not suppress the
+        // Seanime card; installed Seanime twin does
+        // not suppress the repo card; our pack copy
+        // suppresses the APK twin but never Seanime.
+        val installedRepo = InstalledSource(
+            id = "r1", name = "Anikoto",
+            language = "en", version = "16.10",
+            repoUrl = REPO_YUZONO, pkg = repoRow.pkg,
+            origin = SourceOrigin.REPO
+        )
+        val installedSeanime = InstalledSource(
+            id = "s1", name = "Anikoto",
+            language = "en", version = "1.0.2",
+            repoUrl = REPO_SEANIME,
+            pkg = seanimeRow.pkg,
+            origin = SourceOrigin.REPO
+        )
+        assertTrue(
+            installedIdentityKey(installedRepo) !=
+                installedIdentityKey(installedSeanime)
+        )
+        assertEquals(
+            listOf(seanimeRow),
+            catalogueAvailable(
+                listOf(seanimeRow, repoRow),
+                listOf(installedRepo)
+            )
+        )
+        assertEquals(
+            listOf(repoRow),
+            catalogueAvailable(
+                listOf(seanimeRow, repoRow),
+                listOf(installedSeanime)
+            )
+        )
+        val installedPack = installedRepo.copy(
+            origin = SourceOrigin.PACK,
+            repoUrl = "pack://xanyme/sources"
+        )
+        assertEquals(
+            listOf(seanimeRow),
+            catalogueAvailable(
+                listOf(seanimeRow, repoRow),
+                listOf(installedPack)
+            )
+        )
+        // Installed-record join binds its own twin.
+        assertEquals(
+            installedSeanime,
+            seanimeRow.installedRecordIn(
+                listOf(installedRepo, installedSeanime)
+            )
+        )
+        assertEquals(
+            installedRepo,
+            repoRow.installedRecordIn(
+                listOf(installedRepo, installedSeanime)
             )
         )
     }

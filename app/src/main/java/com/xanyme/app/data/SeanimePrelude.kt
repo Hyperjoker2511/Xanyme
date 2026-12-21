@@ -286,6 +286,263 @@ function queueMicrotask(cb) {
   if (typeof cb === "function") __enqueueJob(cb);
 }
 
+// RegExp stack-overflow recovery (row 349): the
+// embedded QuickJS regexp engine recurses over long
+// quantifier spans, so a provider pattern like
+// /<a href="(\/series\/[^"]+)" class="mse">.*?<h2>/
+// over a big search page (AnimeGG "demon": 100
+// results) died with "ran in circles" and zero
+// results, while the same payload answers fine in
+// a desktop engine. The native road runs first and
+// untouched; only a stack-overflow RangeError
+// retries here, in bounded windows from the match
+// position. A match that ends inside its window is
+// accepted exactly; a window with no match advances
+// by half a window (overlap keeps ordinary matches
+// whole); a span too long for any window is skipped
+// past, so later results still arrive instead of
+// the whole search failing. Bounded throughout.
+var __nativeRegExpExec = RegExp.prototype.exec;
+function __isStackOverflowError(e) {
+  var msg = (e && e.message) ? e.message : String(e);
+  return /maximum call stack|stack overflow|too much recursion|call stack size exceeded/i.test(msg);
+}
+function __execRecover(re, str) {
+  var start = (re.global || re.sticky)
+    ? (re.lastIndex | 0) : 0;
+  if (start < 0) start = 0;
+  if (start > str.length) {
+    if (re.global || re.sticky) re.lastIndex = 0;
+    return null;
+  }
+  var pos = start;
+  var windowSize = 16384;
+  var guard = 0;
+  while (pos <= str.length) {
+    if (++guard > 20000) {
+      throw new Error(
+        "Provider search pattern was stopped " +
+        "(too many steps)");
+    }
+    var end = Math.min(str.length, pos + windowSize);
+    var slice = str.slice(pos, end);
+    var clone = new RegExp(re.source, re.flags);
+    clone.lastIndex = 0;
+    var m = null;
+    try {
+      m = __nativeRegExpExec.call(clone, slice);
+    } catch (e) {
+      if (!__isStackOverflowError(e)) throw e;
+      if (windowSize > 1024) {
+        windowSize = Math.floor(windowSize / 2);
+        continue;
+      }
+      // Even a small window recurses too deep:
+      // skip this chunk, later matches still count.
+      pos += 1024;
+      windowSize = 16384;
+      continue;
+    }
+    if (m) {
+      var matchStart = pos + m.index;
+      var matchEnd = matchStart + m[0].length;
+      if (matchEnd < end || end === str.length) {
+        m.index = matchStart;
+        m.input = str;
+        if (re.global || re.sticky) {
+          // Empty match advances one char in the
+          // recovery road only, so an exec loop
+          // can never spin forever here.
+          re.lastIndex = matchEnd === matchStart
+            ? matchEnd + 1 : matchEnd;
+        }
+        return m;
+      }
+      // Match touches the window edge: it may be
+      // truncated, so widen before accepting.
+      if (windowSize < 262144) {
+        windowSize *= 2;
+        continue;
+      }
+      pos = matchStart + 1;
+      windowSize = 16384;
+      continue;
+    }
+    if (end === str.length) {
+      if (re.global || re.sticky) re.lastIndex = 0;
+      return null;
+    }
+    if (re.sticky) {
+      // Sticky must match at pos; a match spanning
+      // past the window gets wider windows first.
+      if (windowSize < 262144) {
+        windowSize *= 2;
+        continue;
+      }
+      re.lastIndex = 0;
+      return null;
+    }
+    pos += Math.floor(windowSize / 2);
+  }
+  if (re.global || re.sticky) re.lastIndex = 0;
+  return null;
+}
+RegExp.prototype.exec = function (str) {
+  var text = String(str);
+  try {
+    return __nativeRegExpExec.call(this, text);
+  } catch (e) {
+    if (!__isStackOverflowError(e)) throw e;
+    return __execRecover(this, text);
+  }
+};
+RegExp.prototype.test = function (str) {
+  return this.exec(String(str)) !== null;
+};
+// String roads providers run over whole pages:
+// match / matchAll / search ride the recovering
+// exec; replace only leaves the native road when
+// native replace itself overflows, then rebuilds
+// from exec matches with the usual $ substitutions.
+var __nativeStringMatch = String.prototype.match;
+var __nativeStringSearch = String.prototype.search;
+var __nativeStringReplace = String.prototype.replace;
+function __isRegExpValue(v) {
+  return v !== null && typeof v === "object" &&
+    v instanceof RegExp;
+}
+String.prototype.match = function (re) {
+  var text = String(this);
+  if (!__isRegExpValue(re)) {
+    return __nativeStringMatch.call(text, re);
+  }
+  if (!re.global) return re.exec(text);
+  var out = [];
+  var m;
+  re.lastIndex = 0;
+  while ((m = re.exec(text)) !== null) {
+    out.push(m[0]);
+    if (m[0] === "") re.lastIndex++;
+    if (out.length > 20000) break;
+  }
+  re.lastIndex = 0;
+  return out.length ? out : null;
+};
+String.prototype.matchAll = function (re) {
+  var text = String(this);
+  if (!__isRegExpValue(re)) {
+    throw new TypeError(
+      "String.prototype.matchAll called with a " +
+      "non-RegExp argument");
+  }
+  if (!re.global) {
+    throw new TypeError(
+      "String.prototype.matchAll called with a " +
+      "non-global RegExp argument");
+  }
+  var clone = new RegExp(re.source, re.flags);
+  clone.lastIndex = re.lastIndex | 0;
+  var done = false;
+  var iterator = {};
+  iterator.next = function () {
+    if (done) return { value: undefined, done: true };
+    var m = clone.exec(text);
+    if (m === null) {
+      done = true;
+      return { value: undefined, done: true };
+    }
+    if (m[0] === "") clone.lastIndex++;
+    return { value: m, done: false };
+  };
+  if (typeof Symbol !== "undefined" &&
+      Symbol.iterator) {
+    iterator[Symbol.iterator] = function () {
+      return iterator;
+    };
+  }
+  return iterator;
+};
+String.prototype.search = function (re) {
+  var text = String(this);
+  if (!__isRegExpValue(re)) {
+    return __nativeStringSearch.call(text, re);
+  }
+  var clone = new RegExp(
+    re.source, re.flags.replace(/[gy]/g, ""));
+  var m = clone.exec(text);
+  return m ? m.index : -1;
+};
+function __replaceSubstitution(template, m, text) {
+  return String(template).replace(
+    /\$\$|\$&|\$`|\$'|\$(\d{1,2})|\$<([^>]+)>/g,
+    function (whole, num, name) {
+      if (whole === "$$") return "$";
+      if (whole === "$&") return m[0];
+      if (whole === "$`") {
+        return text.slice(0, m.index);
+      }
+      if (whole === "$'") {
+        return text.slice(m.index + m[0].length);
+      }
+      if (name !== undefined) {
+        var groups = m.groups;
+        if (!groups) return whole;
+        var named = groups[name];
+        return named === undefined ? "" : String(named);
+      }
+      var n = parseInt(num, 10);
+      if (n >= 1 && n < m.length) {
+        return m[n] === undefined ? "" : String(m[n]);
+      }
+      if (num.length === 2) {
+        var first = parseInt(num.charAt(0), 10);
+        if (first >= 1 && first < m.length) {
+          return (m[first] === undefined
+            ? "" : String(m[first])) +
+            num.charAt(1);
+        }
+      }
+      return whole;
+    });
+}
+String.prototype.replace = function (search, replacement) {
+  var text = String(this);
+  try {
+    return __nativeStringReplace.call(
+      text, search, replacement);
+  } catch (e) {
+    if (!__isStackOverflowError(e) ||
+        !__isRegExpValue(search) ||
+        typeof replacement === "function") {
+      // A function replacement is never re-run:
+      // the overflow may be the callback's own,
+      // and repeating it would double its effects.
+      throw e;
+    }
+  }
+  var clone = new RegExp(search.source, search.flags);
+  clone.lastIndex = 0;
+  var out = "";
+  var lastEnd = 0;
+  var m;
+  var steps = 0;
+  while ((m = clone.exec(text)) !== null) {
+    if (++steps > 20000) {
+      throw new Error(
+        "Provider replace pattern was stopped " +
+        "(too many steps)");
+    }
+    out += text.slice(lastEnd, m.index);
+    out += __replaceSubstitution(
+      replacement, m, text);
+    lastEnd = m.index + m[0].length;
+    if (m[0] === "") clone.lastIndex++;
+    if (!clone.global) break;
+  }
+  out += text.slice(lastEnd);
+  return out;
+};
+
 var console = {
   log: function () { __xanymeHost.log("log", Array.prototype.join.call(arguments, " ")); },
   info: function () { __xanymeHost.log("info", Array.prototype.join.call(arguments, " ")); },
