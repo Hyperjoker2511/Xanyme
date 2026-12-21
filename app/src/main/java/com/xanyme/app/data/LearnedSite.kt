@@ -75,16 +75,270 @@ data class LearnedProfile(
     val legs: Map<String, String> = emptyMap(),
     val verdict: String = "",
     val lastTestedAt: Long = 0L,
-    val stageLines: List<String> = emptyList()
+    val stageLines: List<String> = emptyList(),
+    // Observe-only capture recipe (Patch 3): GET URL
+    // shapes with {id}/{slug}/{ep} placeholders and
+    // embed hosts only. Never signed URLs, cookies,
+    // session values, or POST bodies.
+    val apiTemplates: List<String> = emptyList(),
+    val embedHosts: List<String> = emptyList(),
+    val captureNote: String = ""
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
     val catalogProven: Boolean
         get() = legs["catalog"] == LearnedLeg.PROVEN.name
+    /** Honest short label everywhere (rows, verdict). */
+    val statusLabel: String
+        get() = learnedStatusLabel(legs)
     /** Plain provenance: Learned site · domain. */
     val provenance: String
         get() = "Learned site · $domain"
 }
+
+
+/** One honesty function for every surface.
+ *  Plain Working only when catalog, details,
+ *  episodes, servers and stream are PROVEN.
+ *  Search missing is named, never hidden.
+ *  Stream missing forbids Working everywhere. Pure. */
+fun learnedStatusLabel(legs: Map<String, String>): String {
+    fun proven(name: String) =
+        legs[name] == LearnedLeg.PROVEN.name
+    if (!proven("stream")) return "Stream not proven"
+    val core = listOf(
+        "catalog", "details", "episodes", "servers"
+    ).all { proven(it) }
+    if (!core) return "Stream proven · repair needed"
+    return if (proven("search")) {
+        "Working"
+    } else {
+        "Working · search not proven"
+    }
+}
+
+/** Subtitle honesty words, separate from Working. */
+fun learnedSubtitleLabel(legs: Map<String, String>): String =
+    when (legs["subtitles"]) {
+        LearnedLeg.PROVEN.name -> "Subtitles proven"
+        "HARD_SUB" -> "Hard sub stated"
+        else -> "Subtitles not proven"
+    }
+
+private val TITLE_BADGE_RX = listOf(
+    Regex("""^\s*(rank|#)\s*\d+\s*[:.\-]?\s*""", RegexOption.IGNORE_CASE),
+    Regex("""^\s*watch\s+(ep|episode)\s*\d+\s*[:.\-]?\s*""", RegexOption.IGNORE_CASE),
+    Regex("""\s*[\[(]?\b(ep|episode)\s*\d+\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
+    Regex("""\s*[\[(]?\b(sub|dub|hard sub|soft sub)\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
+    Regex("""\s+\d+(\.\d+)?\s*(★|/10)?\s*$"""),
+    Regex("""\s+\d+\s*eps?\s*$""", RegexOption.IGNORE_CASE)
+)
+
+/** Clean a catalog card title: strip rank, Watch
+ *  EP, trailing EP/sub/dub/rating badges. A title
+ *  that is only a badge ("Watch EP 1", "Rank 2",
+ *  "EP 11") cleans to blank and is rejected by
+ *  the catalog parser. Pure. */
+fun cleanLearnedTitle(raw: String): String {
+    var title = raw.replace(Regex("""\s+"""), " ").trim()
+    var changed = true
+    var guard = 0
+    while (changed && guard++ < 6) {
+        changed = false
+        for (rx in TITLE_BADGE_RX) {
+            val next = rx.replace(title, "").trim()
+                .trim('-', '·', ':', '|')
+            if (next != title) {
+                title = next
+                changed = true
+            }
+        }
+    }
+    if (title.lowercase() in NAV_WORDS) return ""
+    if (title.all { it.isDigit() || it == '.' }) return ""
+    return title
+}
+
+/** Canonical show identity from a detail or watch
+ *  URL: /anime/<id>/<slug> and
+ *  /watch/<id>/<slug>/<ep> are one show; distinct
+ *  seasons keep distinct ids/slugs. Pure. */
+fun learnedShowKey(url: String): String {
+    val path = runCatching {
+        java.net.URI(url).path.orEmpty().lowercase()
+    }.getOrDefault("")
+    val segs = path.split('/').filter { it.isNotBlank() }
+    if (segs.size >= 3 &&
+        segs[0] in setOf("anime", "watch", "series", "title", "show")
+    ) {
+        return segs[1] + "/" + segs[2]
+    }
+    if (segs.size >= 2 && segs[0] == "watch") {
+        return segs[1]
+    }
+    return path.trimEnd('/')
+}
+
+/** Detail URL for a watch URL, when the shape
+ *  states it: /watch/<id>/<slug>/<ep> ->
+ *  /anime/<id>/<slug>. Pure. */
+fun learnedDetailUrl(url: String): String {
+    val uri = runCatching { java.net.URI(url) }
+        .getOrNull() ?: return url
+    val segs = uri.path.orEmpty()
+        .split('/').filter { it.isNotBlank() }
+    if (segs.size >= 4 && segs[0] == "watch") {
+        return "https://" + uri.host +
+            "/anime/" + segs[1] + "/" + segs[2]
+    }
+    return url
+}
+
+private val SECRET_QUERY_KEYS = setOf(
+    "token", "sig", "signature", "auth", "key",
+    "session", "pass", "password", "expires",
+    "exp", "hash", "hmac", "nonce", "hdnea",
+    "x-amz-signature", "cf_clearance"
+)
+
+/** True when a URL looks signed/single-use: it
+ *  must never be stored, replayed as proof, or
+ *  rewritten. Pure. */
+fun learnedUrlLooksSigned(url: String): Boolean {
+    val query = url.substringAfter('?', "")
+        .substringBefore('#').lowercase()
+    if (query.isBlank()) return false
+    return query.split('&').any { part ->
+        part.substringBefore('=') in SECRET_QUERY_KEYS ||
+            part.substringBefore('=').startsWith("cf_")
+    }
+}
+
+/** Redact secret query values and credential
+ *  words for reports/logs. Presence only. Pure. */
+fun redactLearnedReport(text: String): String {
+    var out = text
+    out = Regex(
+        """(?i)\b(cookie|set-cookie|authorization|proxy-authorization|x-api-key)\s*[:=]\s*[^\s,;]+"""
+    ).replace(out) { it.groupValues[1] + ": <hidden>" }
+    out = Regex(
+        """(?i)([?&](?:token|sig|signature|auth|key|session|pass|password|expires|exp|hash|hmac|nonce|hdnea|x-amz-signature|cf_[a-z_]*)=)[^&\s"'<>]+"""
+    ).replace(out) { it.groupValues[1] + "<hidden>" }
+    return out
+}
+
+/** Classify one observed WebView request shape.
+ *  Observe-only capture learns shapes; it never
+ *  proves a leg. POST is named unobservable,
+ *  never invented. Pure. */
+enum class LearnedCaptureKind {
+    API_GET, MEDIA, SUBTITLE, EMBED, POST_UNOBSERVABLE, OTHER
+}
+
+fun classifyCapturedRequest(
+    method: String,
+    url: String
+): LearnedCaptureKind {
+    val lower = url.lowercase()
+    val path = lower.substringBefore('?')
+    if (!method.equals("GET", true)) {
+        return if (
+            "/api" in path || "server" in path ||
+            "stream" in path || "source" in path ||
+            "episode" in path || "watch" in path
+        ) {
+            LearnedCaptureKind.POST_UNOBSERVABLE
+        } else {
+            LearnedCaptureKind.OTHER
+        }
+    }
+    return when {
+        path.endsWith(".m3u8") || path.endsWith(".mp4") ->
+            LearnedCaptureKind.MEDIA
+        path.endsWith(".vtt") || path.endsWith(".srt") ||
+            path.endsWith(".ass") ->
+            LearnedCaptureKind.SUBTITLE
+        "/api/" in path || path.endsWith(".json") ||
+            "servers" in path || "sources" in path ||
+            "stream" in path ->
+            LearnedCaptureKind.API_GET
+        "/embed" in path || "/e/" in path ->
+            LearnedCaptureKind.EMBED
+        else -> LearnedCaptureKind.OTHER
+    }
+}
+
+/** Turn one observed GET API URL into a recipe
+ *  template for another episode of the same
+ *  show: numeric id, slug and episode segments
+ *  become placeholders; secret query values are
+ *  dropped, never stored. Null when signed or
+ *  not a public https URL. Pure. */
+fun capturedApiTemplate(
+    url: String,
+    showId: String,
+    slug: String,
+    episode: String
+): String? {
+    if (learnedUrlLooksSigned(url)) return null
+    val uri = runCatching { java.net.URI(url) }
+        .getOrNull() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    if (uri.scheme != "https" ||
+        UnlockHostMarker.isPrivateOrLoopbackHost(host)
+    ) {
+        return null
+    }
+    var path = uri.path.orEmpty()
+    if (showId.isNotBlank()) {
+        path = path.replace("/$showId/", "/{id}/")
+            .replace("/$showId", "/{id}")
+    }
+    if (slug.isNotBlank()) {
+        path = path.replace("/$slug/", "/{slug}/")
+            .replace("/$slug", "/{slug}")
+    }
+    if (episode.isNotBlank()) {
+        path = path.replace("/$episode/", "/{ep}/")
+            .let {
+                if (it.endsWith("/$episode")) {
+                    it.removeSuffix(episode) + "{ep}"
+                } else {
+                    it
+                }
+            }
+    }
+    // Query: keep only non-secret keys with their
+    // plain values (category/tier shapes); secret
+    // keys were refused above.
+    val query = uri.rawQuery.orEmpty()
+    val kept = query.split('&').filter { part ->
+        part.isNotBlank() &&
+            part.substringBefore('=').lowercase() in
+            setOf(
+                "category", "tier", "type", "server",
+                "sub", "dub", "lang", "episode", "ep"
+            )
+    }
+    val base = "https://$host$path"
+    return if (kept.isEmpty()) {
+        base
+    } else {
+        base + "?" + kept.joinToString("&")
+    }
+}
+
+/** Fill a captured template for one episode.
+ *  Pure. */
+fun fillCapturedTemplate(
+    template: String,
+    showId: String,
+    slug: String,
+    episode: String
+): String = template
+    .replace("{id}", showId)
+    .replace("{slug}", slug)
+    .replace("{ep}", episode)
 
 /** Normalise what the viewer pastes: bare domain,
  *  www, full URL. HTTPS only for public hosts;
@@ -184,9 +438,62 @@ fun looksLikeAnimeLink(url: String): Boolean {
     } && segments.size >= 2
 }
 
+/** Poster URL from an img in any stated variant:
+ *  data-src, srcset (largest), picture source,
+ *  lazy attributes. Placeholder/spinner/icon
+ *  shapes rejected. Pure. */
+fun learnedPosterUrl(
+    img: org.jsoup.nodes.Element?,
+    baseUrl: String
+): String? {
+    if (img == null) return null
+    val candidates = mutableListOf<String>()
+    for (attr in listOf(
+        "data-src", "data-lazy-src", "data-original",
+        "data-poster", "src"
+    )) {
+        img.attr(attr).takeIf { it.isNotBlank() }
+            ?.let { candidates += it }
+    }
+    val srcset = img.attr("srcset")
+        .ifBlank { img.attr("data-srcset") }
+    if (srcset.isNotBlank()) {
+        // Largest width descriptor wins.
+        val best = srcset.split(',')
+            .map { it.trim() }
+            .maxByOrNull { part ->
+                Regex("""(\d+)w\s*$""")
+                    .find(part)?.groupValues?.get(1)
+                    ?.toIntOrNull() ?: 0
+            }
+        best?.substringBefore(' ')?.let {
+            candidates += it
+        }
+    }
+    img.parent()?.selectFirst(
+        "picture source[srcset]"
+    )?.attr("srcset")?.substringBefore(',')
+        ?.trim()?.substringBefore(' ')?.let {
+            candidates += it
+        }
+    for (candidate in candidates) {
+        val lower = candidate.lowercase()
+        if ("placeholder" in lower || "spinner" in lower ||
+            "loading" in lower || lower.endsWith(".svg") ||
+            "data:image" in lower
+        ) {
+            continue
+        }
+        absUrl(baseUrl, candidate)?.let { return it }
+    }
+    return null
+}
+
 /** Catalog/search items from a server-rendered page:
- *  detail-shaped anchors, title from text/alt/title,
- *  poster from the anchor or its parent card. Pure. */
+ *  detail-shaped anchors, cleaned titles (badge-only
+ *  cards rejected), dedupe by canonical show (watch
+ *  link folds into its detail page), poster from the
+ *  anchor or its single-link parent card. Pure. */
 fun parseLearnedCatalog(
     html: String,
     baseUrl: String
@@ -195,12 +502,11 @@ fun parseLearnedCatalog(
         .getOrNull() ?: return emptyList()
     val out = LinkedHashMap<String, LearnedItem>()
     for (anchor in doc.select("a[href]")) {
-        val url = absUrl(baseUrl, anchor.attr("href"))
+        val rawUrl = absUrl(baseUrl, anchor.attr("href"))
             ?: continue
-        if (!looksLikeAnimeLink(url)) continue
-        // Card ancestor poster only when the card
-        // holds exactly one detail link, else every
-        // item would borrow the first poster.
+        if (!looksLikeAnimeLink(rawUrl)) continue
+        val url = learnedDetailUrl(rawUrl)
+            .substringBefore('?')
         val cardImg = anchor.parent()?.let { parent ->
             val detailLinks = parent.select("a[href]")
                 .count { link ->
@@ -217,31 +523,40 @@ fun parseLearnedCatalog(
             }
         }
         val img = anchor.selectFirst("img") ?: cardImg
+        // Title priority: explicit title, heading in
+        // card, image alt, then cleaned anchor text.
+        val heading = anchor.selectFirst(
+            "h1, h2, h3, h4, [class*=title], [class*=name]"
+        )?.text().orEmpty()
         val title = listOf(
             anchor.attr("title"),
+            heading,
             img?.attr("alt").orEmpty(),
             anchor.text()
-        ).map { it.trim() }
-            .firstOrNull {
-                it.length >= 2 &&
-                    it.lowercase() !in NAV_WORDS
-            } ?: continue
-        val poster = img?.let {
-            absUrl(
-                baseUrl,
-                it.attr("data-src").ifBlank {
-                    it.attr("src")
-                }
-            )
-        }
-        // Watch-episode links name the show page too:
-        // keep the detail URL when both appear.
-        val key = url.substringBefore('?')
+        ).map { cleanLearnedTitle(it) }
+            .firstOrNull { it.length >= 2 }
+            ?: continue
+        val poster = learnedPosterUrl(img, baseUrl)
+        val key = learnedShowKey(url)
         val existing = out[key]
         if (existing == null ||
-            (existing.poster == null && poster != null)
+            (existing.poster == null && poster != null) ||
+            (existing.title.length < title.length &&
+                poster != null)
         ) {
-            out[key] = LearnedItem(title, key, poster)
+            out[key] = LearnedItem(
+                title = if (
+                    existing != null &&
+                    existing.poster != null &&
+                    poster == null
+                ) {
+                    existing.title
+                } else {
+                    title
+                },
+                url = url,
+                poster = poster ?: existing?.poster
+            )
         }
     }
     if (out.isNotEmpty()) return out.values.toList()
@@ -313,7 +628,12 @@ private fun collectJsonItems(
                         "thumbnail", "coverImage"
                     ).takeIf { it.startsWith("http") }
                     out.putIfAbsent(
-                        url, LearnedItem(title, url, poster)
+                        learnedShowKey(url),
+                        LearnedItem(
+                            cleanLearnedTitle(title)
+                                .ifBlank { title },
+                            learnedDetailUrl(url), poster
+                        )
                     )
                 }
             }
@@ -412,7 +732,7 @@ fun parseLearnedStreams(
                 url.contains("hindi", true) ||
                     url.contains("/hi/", true) ||
                     url.contains("_hi.", true) -> "Hindi"
-                else -> "Subtitles"
+                else -> "Unknown"
             }
             url to lang
         }.distinctBy { it.second }.toList()
@@ -455,7 +775,7 @@ fun parseLearnedStreams(
                 ?: continue
             val lang = track.attr("label")
                 .ifBlank { track.attr("srclang") }
-                .ifBlank { "Subtitles" }
+                .ifBlank { "Unknown" }
             // Attach to every candidate found so far.
             for ((key, cand) in out) {
                 if (cand.subtitles.none { it.first == url }) {
@@ -546,7 +866,14 @@ object LearnedStore {
         val dir = dirFor(context, profile.domain)
         dir.mkdirs()
         val file = File(dir, "profile.json")
+        val bak = File(dir, "profile.json.bak")
         val tmp = File(dir, "profile.json.tmp")
+        // Keep last valid commit as .bak before the
+        // atomic replace; a torn write never loses
+        // the learned site (loophole guard).
+        if (file.exists()) {
+            runCatching { file.copyTo(bak, overwrite = true) }
+        }
         tmp.writeText(Gson().toJson(profile), Charsets.UTF_8)
         if (!tmp.renameTo(file)) {
             file.writeText(
@@ -562,12 +889,52 @@ object LearnedStore {
     ): LearnedProfile? {
         val file = File(dirFor(context, domain), "profile.json")
         if (!file.exists()) return null
-        return runCatching {
-            Gson().fromJson(
-                file.readText(Charsets.UTF_8),
-                LearnedProfile::class.java
-            )
-        }.getOrNull()
+        // Load-or-repair: corrupt main falls back to
+        // .bak; a newer schema still loads its known
+        // fields (Gson ignores unknown), never vanish.
+        for (candidate in listOf(
+            file,
+            File(file.parentFile, "profile.json.bak")
+        )) {
+            if (!candidate.exists()) continue
+            val parsed = runCatching {
+                Gson().fromJson(
+                    candidate.readText(Charsets.UTF_8),
+                    LearnedProfile::class.java
+                )
+            }.getOrNull()
+            if (parsed != null &&
+                parsed.domain.isNotBlank()
+            ) {
+                return parsed
+            }
+        }
+        return null
+    }
+
+    /** Every saved learned profile on disk, for
+     *  the Add site page on entry — no retype,
+     *  even if a row was lost. Sorted by name. */
+    fun loadAllProfiles(
+        context: Context
+    ): List<LearnedProfile> {
+        val dirs = root(context).listFiles()
+            ?.filter { it.isDirectory }
+            .orEmpty()
+        return dirs.mapNotNull { dir ->
+            load(context, dir.name.replace('-', '.'))
+                ?: runCatching {
+                    // Folder slug is lossy for dotted
+                    // subdomains; read the file direct.
+                    Gson().fromJson(
+                        File(dir, "profile.json")
+                            .readText(Charsets.UTF_8),
+                        LearnedProfile::class.java
+                    )
+                }.getOrNull()
+        }.filter { it.domain.isNotBlank() }
+            .distinctBy { it.domain.lowercase() }
+            .sortedBy { it.displayName.lowercase() }
     }
 
     fun loadAll(
