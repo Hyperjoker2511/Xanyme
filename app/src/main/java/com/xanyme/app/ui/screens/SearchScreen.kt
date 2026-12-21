@@ -528,6 +528,7 @@ fun SearchScreen(
                 results = results,
                 sourceResults = sourceResults,
                 sourceErrors = sourceErrors,
+                provenanceSuffix = { provenanceSuffix(it) },
                 recent = recent,
                 popular = popular,
                 onClearRecents = { clearRecents() },
@@ -1076,6 +1077,11 @@ private fun TvSearchContent(
     results: List<Media>,
     sourceResults: List<Pair<AnimeCatalogueSource, List<SAnime>>>,
     sourceErrors: List<Pair<String, String>>,
+    // Row 350 reviewer P0: the provenance label is
+    // computed in SearchScreen (installed rows join);
+    // TV content receives it, never re-derives by name.
+    provenanceSuffix: (AnimeCatalogueSource) -> String =
+        { "" },
     recent: List<String>,
     popular: List<String>,
     onClearRecents: () -> Unit,
