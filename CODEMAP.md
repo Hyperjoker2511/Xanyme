@@ -26,6 +26,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `SettingsScreen.kt` / `SettingsComponents.kt` / `SettingsTv.kt` | Phone Settings, shared rows/tracker doors, TV Settings hub |
 | `SearchScreen.kt`, `LibraryScreen.kt`, `HistoryScreen.kt`, `DownloadsScreen.kt` | Search, library, history, downloads |
 | `InstalledSourcesScreen.kt` | Installed-from-storage source list |
+| `WebUnlockPanel.kt` | Unlock site / Unlock video server WebView (clearance, watch-session and view roads; true-pass gate) |
 
 ### Data and engine — `data/`
 | File | Owns |
@@ -38,8 +39,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
 | `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |
-| `LearnedSite.kt` + `LearnedSource.kt` + `LearnedCapture.kt` + `LearnedSynthesis.kt` + `LearnedTiers.kt` + `LearnedPostShape.kt` | Add site (Beta): learned profile/parsers, interpreter, six-leg learner (legs independent, capture seed proposes, re-derivation proves); capture evidence store (entry/record counters, shapes with host lineage, server labels — observer must never touch the WebView off the UI thread); synthesis brain (seed ids, template ranking + skip evidence, POST-per-leg naming, anti-loop verdict, profile merge); per-leg tiers Native/Assisted/Portal/Terminal (assisted never plain Working, Tier-2 exact-episode assisted resolve tears WebView down before Media3); guarded POST shape recorder (exact-origin, pull-only at Done, no JS bridge, secrets refused, one fresh replay proves); 1.22.65 factory discipline: never-downgrade best-of merge + persisted seed identity (title/exact AniList id/poster/hosts/flags), cold replay gate (recipe-only, second binding, assisted ticks only on real play), assisted hosters always beside embeds with embed-failure fallthrough, AniList portal entries resolve assisted, empty address on fresh open |
-| `AddSiteScreen.kt` | Add site page: paste, Learn, Unlock/Open/Repair/report, advanced domain |
+| `SourceWebUnlock.kt` + `UnlockGate.kt` + `UnlockReplay.kt` + `UnlockHostMarker.kt` | Unlock doors, exact-page true-pass replay, 429 never Unlock |
 | `CallLedger.kt` | Per-call evidence ring (hosts/status/UA/cookies, old-host annotation) armed only on browse/domain Test/self-test or failure; copyable report on empty/failed states |
 | `SourcePackImport.kt` | Installing source packs and single-source files |
 | `ExternalPlayer.kt`, `ExternalStreamProxy.kt` | External player handoff and stream proxying |
@@ -85,4 +85,4 @@ can break at once. See `CONTRIBUTING.md`.
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
 
-Proof build 1.22.64 (code 118): assisted/portal browse seed+AniList first (no native walk/search guesses), user words (no Beta/testing/debug telling, Copy report collapsed), merged register, Home retry once, learn deadline + bounded client, Cancel truly stops + TV Back, episodes deadline/cache, learned play direct no wrong-source failover. Proof only, no release; stable 1.22.18 untouched.
+Proof build 1.22.66 (code 120): the Add-site feature is removed (owner: extensions are the future road); domain changer (Test/Save mirror/Set main/Clone/Restore) and Unlock site / Unlock video server stay. Rows from the removed feature are dropped on upgrade; library/history/downloads stay. Proof only, no release; stable 1.22.18 untouched.
