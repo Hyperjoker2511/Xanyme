@@ -656,6 +656,7 @@ fun HomeScreen(
     // The error view's retry is the one road that forces a
     // real reload over a settled cache (1.17.9).
     var forceReload by remember { mutableStateOf(false) }
+    var autoRetried by remember { mutableStateOf(false) }
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
     var actionDismissedAt by remember { mutableStateOf(0L) }
@@ -881,6 +882,19 @@ fun HomeScreen(
         } finally {
             loading = false
             pendingRows = emptySet()
+        }
+    }
+
+    // Transient AniList failure (owner 1.22.63
+    // Home error): retry once by itself after a
+    // short wait, then the plain Retry road is
+    // the user's. Never a loop, never hammering.
+    LaunchedEffect(error, loading) {
+        if (error && !loading && !autoRetried) {
+            autoRetried = true
+            delay(4_000)
+            forceReload = true
+            reloadKey++
         }
     }
 

@@ -233,8 +233,14 @@ fun AddSiteScreen(
                     ),
                     promoteTwin = false
                 )
+                // Register the MERGED profile's
+                // source: verdict and browsing
+                // must be the same evidence
+                // (1.22.64, diag seed bypass).
+                val mergedSource =
+                    LearnedSource(context, learned)
                 LoadedExtensions.register(
-                    listOf(result.source),
+                    listOf(mergedSource),
                     learnedPkg(learned.domain)
                 )
                 LoadedExtensions.applyEnabledStates(
@@ -276,7 +282,7 @@ fun AddSiteScreen(
                     pendingUnlockAddress = learned.domain
                     val opened = SourceWebUnlock
                         .requestSite(
-                            result.source,
+                            mergedSource,
                             learned.baseUrl
                         )
                     if (opened) {
