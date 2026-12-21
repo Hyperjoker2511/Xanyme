@@ -1032,16 +1032,27 @@ private fun SourceDomainSection(
                 profile.declaredBase ?: declaredBase
                     ?: profile.learnedBase,
                 domainPref != null,
+                // Real evidence only (Miruro inert-main
+                // lesson): a Test merely RUNNING is not
+                // evidence — it must have learned a
+                // base or audit hosts to rewrite from,
+                // else the saved main rewrites nothing.
                 hasLearnedOrAuditMappings =
                     profile.learnedBase != null ||
-                        lastTest != null ||
+                        lastTest?.let {
+                            it.learnedBase != null ||
+                                it.auditHosts.isNotEmpty()
+                        } == true ||
                         SourceDomain.normalizeMirror(text)
                             ?.let {
                                 SourceDomain
                                     .testEvidenceFor(
                                         sourceId, it
                                     )
-                            } != null
+                            }?.let {
+                                it.learnedBase != null ||
+                                    it.auditHosts.isNotEmpty()
+                            } == true
             )
         ) {
             return false
