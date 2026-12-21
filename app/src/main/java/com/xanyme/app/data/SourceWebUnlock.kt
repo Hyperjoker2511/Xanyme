@@ -436,9 +436,17 @@ object SourceWebUnlock {
      *  when there is nothing web-shaped to open. */
     fun unlockUrlFor(source: AnimeCatalogueSource): String? {
         val http = source as? AnimeHttpSource ?: return null
-        val declared = runCatching { http.getHomeUrl() }
-            .getOrNull()?.takeIf { it.isNotBlank() }
-            ?: runCatching { http.baseUrl }.getOrNull()
+        // Validated (Patch 4): a placeholder home/
+        // base URL (cdn.…/….png) is site-not-stated;
+        // Unlock opens the effective/learned site,
+        // never the placeholder.
+        val declared = SourceDomain
+            .validatedSiteBase(
+                runCatching { http.getHomeUrl() }
+                    .getOrNull()
+            ) ?: SourceDomain.validatedSiteBase(
+                runCatching { http.baseUrl }.getOrNull()
+            )
         // Row 333: Unlock/Open always the EFFECTIVE
         // domain (main/mirror/clone), never the declared
         // old base. AniChan: the watch session is earned

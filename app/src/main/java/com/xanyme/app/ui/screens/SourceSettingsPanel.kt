@@ -89,6 +89,14 @@ private fun Modifier.tvSettingsFieldOkKey(
  * reads. A source whose setup crashes says so plainly;
  * Reset stays available either way.
  */
+// ===== File map =====
+// 1. SourceSettingsPanel: generic native prefs UI
+// 2. SourceDomainSection: Beta domain (Now/Test/
+//    Set main/Save mirror/Clone/Remove/Restore)
+// 3. stagedDomainTest: staged Test through the
+//    actual source + audit evidence for Clone
+// Split candidate: domain section + staged test
+// into their own file. Not split in Patch 4.
 @Composable
 fun SourceSettingsPanel(
     sourceId: Long,
@@ -125,7 +133,11 @@ fun SourceSettingsPanel(
     }
     Column(
         modifier = Modifier
-            .heightIn(max = if (isTv) 420.dp else 480.dp)
+            // Fixed height (Patch 4): the dialog
+            // never resizes when a result note or a
+            // mirror row appears — content scrolls
+            // inside, no ghost/resize at the tap.
+            .height(if (isTv) 420.dp else 480.dp)
             .verticalScroll(rememberScrollState())
     ) {
         SourceDomainSection(
@@ -429,12 +441,68 @@ private fun SourceDomainSection(
             }
         )
     }
-    val domainPref = declaredPrefs.firstOrNull { pref ->
-        (pref is androidx.preference.EditTextPreference ||
-            pref is androidx.preference.ListPreference) &&
-            SourceDomain.isDomainPreference(
-                pref.key, pref.title?.toString()
-            )
+    // ===== Native domain-pref scoring =====
+    // Scored choice (Patch 4): every candidate's
+    // values must parse as site hosts; server/
+    // quality/image prefs are rejected; bare
+    // url/host keys count only corroborated. The
+    // native file is the source's own
+    // "source_<id>" contract — twin copies park/
+    // restore it per identity (Patch 3), so a
+    // twin never inherits this copy's domain.
+    val storedNative = remember(sourceId, declaredPrefs) {
+        runCatching {
+            context.getSharedPreferences(
+                "source_$sourceId",
+                android.content.Context.MODE_PRIVATE
+            ).all
+        }.getOrDefault(emptyMap())
+    }
+    val domainPref = run {
+        val candidates = declaredPrefs.mapNotNull { pref ->
+            when (pref) {
+                is androidx.preference.ListPreference ->
+                    SourceDomain.DomainPrefCandidate(
+                        key = pref.key,
+                        title = pref.title?.toString(),
+                        currentValue = storedNative[pref.key]
+                            as? String ?: pref.value,
+                        values = pref.entryValues
+                            ?.map { it.toString() }
+                            .orEmpty(),
+                        isList = true
+                    ) to pref
+                is androidx.preference
+                    .EditTextPreference ->
+                    SourceDomain.DomainPrefCandidate(
+                        key = pref.key,
+                        title = pref.title?.toString(),
+                        currentValue = storedNative[pref.key]
+                            as? String ?: pref.text,
+                        values = listOfNotNull(
+                            storedNative[pref.key]
+                                as? String ?: pref.text
+                        ),
+                        isList = false
+                    ) to pref
+                else -> null
+            }
+        }
+        val chosen = SourceDomain.chooseDomainPref(
+            candidates.map { it.first }
+        )
+        candidates.firstOrNull {
+            it.first == chosen
+        }?.second
+    }
+    val nativeCurrent = when (val pref = domainPref) {
+        is androidx.preference.ListPreference ->
+            storedNative[pref.key] as? String
+                ?: pref.value
+        is androidx.preference.EditTextPreference ->
+            storedNative[pref.key] as? String
+                ?: pref.text
+        else -> null
     }
     val tier = SourceDomain.tier(domainPref != null)
     var profile by remember(sourceId) {
@@ -483,6 +551,13 @@ private fun SourceDomainSection(
     }
     var confirmMappings by remember(sourceId) {
         mutableStateOf(false)
+    }
+    // Last staged Test for THIS typed address:
+    // Clone/Set main/Save mirror carry its audit
+    // website/API host mappings (Patch 4 — the
+    // only road for a placeholder-baseUrl source).
+    var lastTest by remember(sourceId) {
+        mutableStateOf<DomainTestResult?>(null)
     }
     var mirrorEditing by remember(sourceId) {
         mutableStateOf(false)
@@ -618,14 +693,33 @@ private fun SourceDomainSection(
     ) {
         val beforeProfile = profile
         val beforeNative = nativeBeforeValue()
+        var fallbackNote = ""
         if (nativeMirror != null && domainPref != null &&
             !writeNative(nativeMirror)
         ) {
-            note = "This source only allows its own " +
-                "listed domains — pick one in its " +
-                "settings below, or the typed domain " +
-                "cannot be saved into it."
-            return
+            // List-only is a fallback, never a
+            // refusal (Patch 4): the typed domain
+            // is not in the source's own list, so
+            // save the host-rewrite profile instead
+            // (nativeMirror=null road) and say so
+            // plainly at the tap point. Clone/Set
+            // main/Save mirror share this road.
+            if (SourceDomain.listOnlyFallback(
+                    domainPref is androidx.preference
+                        .ListPreference,
+                    nativeWriteOk = false
+                )
+            ) {
+                fallbackNote = " This source only " +
+                    "lists its own domains, so " +
+                    "Xanyme sends its site requests " +
+                    "to the new address instead."
+            } else {
+                note = "Saving into this source's " +
+                    "own domain setting failed — " +
+                    "nothing was changed."
+                return
+            }
         }
         val toSave = next.copy(
             // Never persist the effective domain as
@@ -683,7 +777,7 @@ private fun SourceDomainSection(
             SourceHealth.remove(sourceId)
         }
         reloadSource()
-        note = successNote
+        note = successNote + fallbackNote
         onChanged()
         if (isTv) {
             runCatching { openRequester.requestFocus() }
@@ -699,19 +793,52 @@ private fun SourceDomainSection(
      *  preference is the other road in. */
     fun domainChangeRefused(): Boolean {
         if (SourceDomain.domainChangeAllowed(
-                profile.declaredBase ?: declaredBase,
-                domainPref != null
+                profile.declaredBase ?: declaredBase
+                    ?: profile.learnedBase,
+                domainPref != null,
+                hasLearnedOrAuditMappings =
+                    profile.learnedBase != null ||
+                        lastTest != null
             )
         ) {
             return false
         }
         note = "This source has not stated its " +
-            "site address yet, so a domain " +
-            "change cannot be set. Open the " +
-            "source once, then try again."
+            "site address yet. Open the source " +
+            "once, or Test the new address first, " +
+            "then try again."
         return true
     }
 
+    /** Mappings carried into Clone/Set main/Save
+     *  mirror: confirmed suggestions plus the
+     *  last Test audit for this exact typed
+     *  address (website + API hosts). */
+    fun carriedMappings(
+        mirror: String
+    ): Map<String, String> {
+        val fromTest = lastTest
+            ?.takeIf { it.mirror == mirror }
+            ?.let {
+                SourceDomain.auditHostMappings(
+                    SourceDomain.hostOf(
+                        it.learnedBase
+                            ?: profile.learnedBase
+                            ?: profile.declaredBase
+                            ?: declaredBase
+                    ),
+                    mirror, it.auditHosts
+                )
+            }.orEmpty()
+        val confirmed = if (confirmMappings) {
+            suggestedMappings
+        } else {
+            emptyMap()
+        }
+        return fromTest + confirmed
+    }
+
+    // ===== Beta page: Now + typed address =====
     // Short neat Beta page (owner 1.22.52: very long,
     // bad UI, endless scroll phone+TV): Beta label,
     // two-line explanation, one current-domain line,
@@ -747,10 +874,18 @@ private fun SourceDomainSection(
         fontSize = 13.sp,
         modifier = Modifier.padding(bottom = 6.dp)
     )
+    // Now (Patch 4): saved main -> native pref
+    // current -> validated declared -> learned
+    // catalog/Test website host. Never the
+    // placeholder CDN/API host.
+    val nowBase = SourceDomain.nowBase(
+        profile.mainBase, nativeCurrent,
+        profile.declaredBase ?: declaredBase,
+        profile.learnedBase
+    )
     Text(
-        "Now: " + (SourceDomain.hostOf(
-            profile.mainBase ?: declaredBase
-        ) ?: "not stated by this source") +
+        "Now: " + (SourceDomain.hostOf(nowBase)
+            ?: "not stated by this source") +
             if (profile.mainBase == null &&
                 profile.mirrors.isNotEmpty() &&
                 profile.removedHosts.isNotEmpty()
@@ -768,12 +903,15 @@ private fun SourceDomainSection(
         fontWeight = FontWeight.SemiBold
     )
     val domainDetail = listOfNotNull(
-        (profile.declaredBase ?: declaredBase)
-            ?.let { SourceDomain.hostOf(it) }
-            ?.takeIf {
-                it != SourceDomain.hostOf(
-                    profile.mainBase ?: declaredBase
+        (profile.declaredBase ?: declaredBase
+            ?: profile.learnedBase)
+            ?.let {
+                SourceDomain.hostOf(
+                    SourceDomain.validatedSiteBase(it)
                 )
+            }
+            ?.takeIf {
+                it != SourceDomain.hostOf(nowBase)
             }
             ?.let { "Default: $it" },
         profile.mirrors.takeIf { it.isNotEmpty() }
@@ -793,7 +931,13 @@ private fun SourceDomainSection(
         )
     }
     Text(
-        if (tier == SourceDomain.Tier.NATIVE) {
+        if (domainPref is androidx.preference
+                .ListPreference
+        ) {
+            "This source lists its own domains; a " +
+                "typed address is used by Xanyme " +
+                "instead."
+        } else if (tier == SourceDomain.Tier.NATIVE) {
             if (isOurs) {
                 "Our source — saved in the source itself."
             } else {
@@ -839,36 +983,6 @@ private fun SourceDomainSection(
                 }
             )
     )
-    note?.let {
-        Text(
-            it,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.5.sp,
-            modifier = Modifier.padding(top = 6.dp)
-        )
-    }
-    if (suggestedMappings.isNotEmpty()) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .tvFocus(isTv, RoundedCornerShape(12.dp))
-                .clickable { confirmMappings = !confirmMappings }
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Text(
-                (if (confirmMappings) "✓ " else "") +
-                    "Also move API host: " +
-                    suggestedMappings.entries.joinToString {
-                        "${it.key} → ${it.value}"
-                    },
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 13.5.sp,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    }
-
     @Composable
     fun DomainButton(
         label: String,
@@ -897,6 +1011,7 @@ private fun SourceDomainSection(
         }
     }
 
+    // ===== Buttons: Test / Open / Unlock =====
     // Test: staged, actual source, temporary profile.
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -934,9 +1049,22 @@ private fun SourceDomainSection(
                     )
                 }
                 testing = false
-                note = verdict.first
-                if (verdict.second.isNotEmpty()) {
-                    suggestedMappings = verdict.second
+                note = verdict.verdict
+                lastTest = verdict
+                // Learn the website host for Now /
+                // Clone (Patch 4), identity-keyed.
+                verdict.learnedBase?.let { learned ->
+                    SourceDomain.learnWebsiteBase(
+                        context, sourceId, learned
+                    )
+                    profile = profile.copy(
+                        learnedBase = profile.learnedBase
+                            ?: learned
+                    )
+                }
+                if (verdict.suggestions.isNotEmpty()) {
+                    suggestedMappings =
+                        verdict.suggestions
                 }
             }
         }
@@ -949,7 +1077,7 @@ private fun SourceDomainSection(
                 }
             )) {
             val mirror = SourceDomain.normalizeMirror(text)
-                ?: profile.effectiveBase
+                ?: nowBase ?: profile.effectiveBase
             val src = source
             if (mirror == null || src == null ||
                 !com.xanyme.app.data.SourceWebUnlock
@@ -964,7 +1092,7 @@ private fun SourceDomainSection(
         }
         DomainButton("Unlock site") {
             val mirror = SourceDomain.normalizeMirror(text)
-                ?: profile.effectiveBase
+                ?: nowBase ?: profile.effectiveBase
             val src = source
             if (mirror == null || src == null ||
                 !com.xanyme.app.data.SourceWebUnlock
@@ -992,12 +1120,12 @@ private fun SourceDomainSection(
                 profile.copy(
                     mainBase = mirror,
                     mode = SourceDomain.Mode.MAIN,
-                    hostMappings = if (confirmMappings) {
-                        profile.hostMappings +
-                            suggestedMappings
-                    } else {
-                        profile.hostMappings
-                    }
+                    hostMappings = profile.hostMappings +
+                        carriedMappings(mirror),
+                    learnedBase = profile.learnedBase
+                        ?: lastTest
+                            ?.takeIf { it.mirror == mirror }
+                            ?.learnedBase
                 ),
                 "Main site is now $mirror. Open new " +
                     "site to check it, or Unlock if it " +
@@ -1022,12 +1150,12 @@ private fun SourceDomainSection(
                     } else {
                         profile.mode
                     },
-                    hostMappings = if (confirmMappings) {
-                        profile.hostMappings +
-                            suggestedMappings
-                    } else {
-                        profile.hostMappings
-                    }
+                    hostMappings = profile.hostMappings +
+                        carriedMappings(mirror),
+                    learnedBase = profile.learnedBase
+                        ?: lastTest
+                            ?.takeIf { it.mirror == mirror }
+                            ?.learnedBase
                 ),
                 if (profile.mainBase != null) {
                     "Mirror saved as fallback: $mirror " +
@@ -1067,17 +1195,84 @@ private fun SourceDomainSection(
                     mode = SourceDomain.Mode.CLONE,
                     previousEncoded = SourceDomain
                         .encodeProfile(profile),
-                    hostMappings = if (confirmMappings) {
-                        profile.hostMappings +
-                            suggestedMappings
-                    } else {
-                        profile.hostMappings
-                    }
+                    hostMappings = profile.hostMappings +
+                        carriedMappings(mirror),
+                    learnedBase = profile.learnedBase
+                        ?: lastTest
+                            ?.takeIf { it.mirror == mirror }
+                            ?.learnedBase
                 ),
                 "Clone active on $mirror. Original " +
                     "settings untouched — Restore " +
-                    "deletes the clone and reverts."
+                    "deletes the clone and reverts." +
+                    if (carriedMappings(mirror)
+                            .isNotEmpty()
+                    ) {
+                        " Website/API hosts from Test " +
+                            "move with it: " +
+                            carriedMappings(mirror)
+                                .entries.joinToString {
+                                    "${it.key} → " +
+                                        it.value
+                                } + "."
+                    } else {
+                        ""
+                    }
             )
+        }
+    }
+    // ===== Result note (reserved, at tap point) =====
+    // Result note pinned in reserved space right
+    // under the Set main / Save mirror / Clone
+    // buttons (Patch 4): every result is visible
+    // at the tap point, buttons never jump, and
+    // the fixed-height dialog never resizes.
+    // Clone is a working feature — its result
+    // lands here, never silently above.
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(top = 8.dp)
+    ) {
+        note?.let {
+            Text(
+                it,
+                color = MaterialTheme
+                    .colorScheme.onSurfaceVariant,
+                fontSize = 13.5.sp
+            )
+        }
+        if (suggestedMappings.isNotEmpty()) {
+            Row(
+                verticalAlignment =
+                    Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .tvFocus(
+                        isTv, RoundedCornerShape(12.dp)
+                    )
+                    .clickable {
+                        confirmMappings =
+                            !confirmMappings
+                    }
+                    .padding(
+                        horizontal = 8.dp,
+                        vertical = 8.dp
+                    )
+            ) {
+                Text(
+                    (if (confirmMappings) "✓ " else "") +
+                        "Also move API host: " +
+                        suggestedMappings.entries
+                            .joinToString {
+                                "${it.key} → ${it.value}"
+                            },
+                    color = MaterialTheme
+                        .colorScheme.onBackground,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
     FlowRow(
@@ -1092,7 +1287,7 @@ private fun SourceDomainSection(
             // domain, so Remove old removed the site
             // the user had moved to.
             val candidate = profile.declaredBase
-                ?: declaredBase
+                ?: declaredBase ?: profile.learnedBase
             val oldHost = SourceDomain.removeOldTarget(
                 candidate, profile.mainBase,
                 profile.mirrors,
@@ -1215,14 +1410,26 @@ private fun SourceDomainSection(
                 profile = cleaned
             } else {
                 restoreNative(profile.nativeBefore)
+                val learned = profile.learnedBase
                 SourceDomain.clearProfile(context, sourceId)
+                // Full revert of every domain change;
+                // the learned website host is kept as
+                // knowledge for Now (Patch 4), it
+                // moves no traffic by itself.
+                if (learned != null) {
+                    SourceDomain.learnWebsiteBase(
+                        context, sourceId, learned
+                    )
+                }
                 profile = SourceDomain.Profile(
-                    declaredBase = declaredBase
+                    declaredBase = declaredBase,
+                    learnedBase = learned
                 )
             }
             text = ""
             suggestedMappings = emptyMap()
             confirmMappings = false
+            lastTest = null
             clearStale(
                 SourceDomain.hostOf(declaredBase)
             )
@@ -1254,13 +1461,23 @@ private fun SourceDomainSection(
  * session is closed before/after so fetch/userConfig
  * reload on the tested, then restored, domain.
  */
+/** Staged Test outcome (Patch 4): verdict plus
+ *  the audit evidence Clone carries. */
+private data class DomainTestResult(
+    val mirror: String,
+    val verdict: String,
+    val suggestions: Map<String, String>,
+    val auditHosts: Set<String>,
+    val learnedBase: String?
+)
+
 private suspend fun stagedDomainTest(
     context: android.content.Context,
     source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource,
     sourceId: Long,
     mirror: String,
     confirmedMappings: Map<String, String>
-): Pair<String, Map<String, String>> {
+): DomainTestResult {
     val saved = SourceDomain.profileFor(context, sourceId)
     // Stated base recomputed type-first HERE, never
     // taken from the panel (replacement-4 P1): the
@@ -1302,7 +1519,14 @@ private suspend fun stagedDomainTest(
         .initialOldBase(
             saved.declaredBase, statedBase,
             saved.mainBase, saved.mirrors, mirror
-        )
+        ) ?: SourceDomain.validatedSiteBase(
+            saved.learnedBase
+        )?.takeIf {
+            SourceDomain.hostOf(it)
+                ?.removePrefix("www.") !=
+                SourceDomain.hostOf(mirror)
+                    ?.removePrefix("www.")
+        }
     var oldHost = SourceDomain.hostOf(learnedBase)
         ?.removePrefix("www.")
     val newHost = SourceDomain.hostOf(mirror)
@@ -1322,6 +1546,10 @@ private suspend fun stagedDomainTest(
         // none, learned stays null, verdict capped.
         val seanime = source as?
             com.xanyme.app.data.SeanimeSource
+        // Stated/learned first; audit fallback is
+        // api-parent evidence only (Patch 4), so
+        // an unrelated audited host never becomes
+        // the judged old domain.
         val learned = SourceDomain
             .chooseLearnedOldBase(
                 isSeanime = seanime != null,
@@ -1334,7 +1562,11 @@ private suspend fun stagedDomainTest(
                         .AnimeHttpSource)?.baseUrl
                 },
                 newHost = newHost
-            ) ?: return
+            ) ?: SourceDomain
+                .learnedWebsiteFromApiAudit(
+                    SourceDomain.auditHosts(sourceId),
+                    newHost
+                ) ?: return
         val host = SourceDomain.hostOf(learned)
             ?.removePrefix("www.") ?: return
         learnedBase = learned
@@ -1622,6 +1854,23 @@ private suspend fun stagedDomainTest(
     val suggestions = SourceDomain.suggestHostMappings(
         learnedBase, mirror, hosts
     )
-    return (verdict + syntheticServersNote + hostLine) to
-        suggestions
+    // Learned OLD website for Now/Clone (Patch
+    // 4): stated/learned base, else audit-derived
+    // (parent of api.old, or website host called).
+    val learnedWebsite = SourceDomain
+        .validatedSiteBase(learnedBase)
+        ?.takeIf {
+            SourceDomain.hostOf(it)
+                ?.removePrefix("www.") != newHost
+        } ?: SourceDomain.learnedWebsiteFromAudit(
+            hosts, oldHost, newHost
+        )
+    return DomainTestResult(
+        mirror = mirror,
+        verdict = verdict + syntheticServersNote +
+            hostLine,
+        suggestions = suggestions,
+        auditHosts = hosts,
+        learnedBase = learnedWebsite
+    )
 }

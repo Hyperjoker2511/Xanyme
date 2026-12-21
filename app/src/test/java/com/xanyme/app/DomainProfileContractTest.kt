@@ -1010,4 +1010,357 @@ class DomainProfileContractTest {
         )
         assertTrue(v.contains("Unlock new site"))
     }
+
+    // ---- 1.22.54 Patch 4: Beta domain universal ----
+
+    @Test
+    fun placeholderDeclaredBaseIsSiteNotStated() {
+        // Miruro.tv shape: API-only source declares
+        // a CDN image as baseUrl.
+        assertNull(
+            SourceDomain.validatedSiteBase(
+                "https://cdn.dribbble.com/users/1/" +
+                    "screenshots/2/media/abc.png"
+            )
+        )
+        assertNull(
+            SourceDomain.panelDeclaredBase(
+                isSeanime = false, statedBaseUrl = null,
+                httpBaseUrl = "https://cdn.dribbble.com" +
+                    "/x/placeholder.png"
+            )
+        )
+        for (bad in listOf(
+            "https://img.example.net/cover.jpg",
+            "https://static.example.net/",
+            "https://api.example.net/",
+            "https://example.net/cover.webp",
+            "https://example.net/?q=placeholder",
+            "https://via.placeholder.com/300",
+            "https://example.com/",
+            "", "  ", "not a url"
+        )) {
+            assertNull(
+                bad, SourceDomain.validatedSiteBase(bad)
+            )
+        }
+        assertEquals(
+            "https://www.miruro.tv",
+            SourceDomain.validatedSiteBase(
+                "https://www.miruro.tv/"
+            )
+        )
+        assertEquals(
+            "https://miruro.tv",
+            SourceDomain.validatedSiteBase("miruro.tv")
+        )
+        // Typed new site: same validation.
+        assertNull(
+            SourceDomain.normalizeMirror(
+                "https://cdn.example.net/x.png"
+            )
+        )
+        assertNull(
+            SourceDomain.normalizeMirror(
+                "https://api.example.net"
+            )
+        )
+        assertEquals(
+            "https://miruro.cx",
+            SourceDomain.normalizeMirror("miruro.cx")
+        )
+    }
+
+    @Test
+    fun nowDerivationNeverCdnOrApi() {
+        // The owner bug: Now showed cdn.dribbble.com.
+        assertEquals(
+            "https://www.miruro.tv",
+            SourceDomain.nowBase(
+                mainBase = null, nativeCurrent = null,
+                declaredBase = "https://cdn.dribbble" +
+                    ".com/x.png",
+                learnedBase = "https://www.miruro.tv"
+            )
+        )
+        // Saved main wins over everything.
+        assertEquals(
+            "https://miruro.cx",
+            SourceDomain.nowBase(
+                "https://miruro.cx", "https://a.example",
+                "https://b.example", "https://c.example"
+            )
+        )
+        // Native pref current wins over declared.
+        assertEquals(
+            "https://native.example",
+            SourceDomain.nowBase(
+                null, "native.example",
+                "https://declared.example",
+                "https://learned.example"
+            )
+        )
+        // Native current that is an API host is
+        // skipped, declared stands.
+        assertEquals(
+            "https://declared.example",
+            SourceDomain.nowBase(
+                null, "https://api.example.net",
+                "https://declared.example", null
+            )
+        )
+        assertNull(
+            SourceDomain.nowBase(
+                null, null,
+                "https://cdn.dribbble.com/x.png", null
+            )
+        )
+    }
+
+    @Test
+    fun domainPrefScoringRejectsServerQualityImage() {
+        fun cand(
+            key: String?, title: String?,
+            current: String?, values: List<String>,
+            isList: Boolean
+        ) = SourceDomain.DomainPrefCandidate(
+            key, title, current, values, isList
+        )
+        // Server/quality/image prefs never win.
+        assertEquals(
+            0, SourceDomain.scoreDomainPref(
+                cand(
+                    "preferred_server", "Preferred server",
+                    "Server 1", listOf("Server 1", "Server 2"),
+                    true
+                )
+            )
+        )
+        assertEquals(
+            0, SourceDomain.scoreDomainPref(
+                cand(
+                    "domain_quality", "Domain quality",
+                    "720", listOf("360", "720"), true
+                )
+            )
+        )
+        assertEquals(
+            0, SourceDomain.scoreDomainPref(
+                cand(
+                    "image_domain", "Image domain",
+                    "https://img.example.net",
+                    listOf("https://img.example.net"), true
+                )
+            )
+        )
+        // Domain key but values are not site hosts.
+        assertEquals(
+            0, SourceDomain.scoreDomainPref(
+                cand(
+                    "domain", "Domain", "Server 1",
+                    listOf("Server 1", "Server 2"), true
+                )
+            )
+        )
+        // Bare url key uncorroborated: rejected.
+        assertEquals(
+            0, SourceDomain.scoreDomainPref(
+                cand("url", "URL", "", emptyList(), false)
+            )
+        )
+        // Bare url corroborated by site values: ok.
+        assertTrue(
+            SourceDomain.scoreDomainPref(
+                cand(
+                    "url", "Site URL",
+                    "https://miruro.tv",
+                    listOf("https://miruro.tv"), false
+                )
+            ) > 0
+        )
+        // Real domain list wins over a server list.
+        val chosen = SourceDomain.chooseDomainPref(
+            listOf(
+                cand(
+                    "preferred_server", "Server",
+                    "A", listOf("A", "B"), true
+                ),
+                cand(
+                    "preferred_domain", "Preferred domain",
+                    "https://miruro.tv",
+                    listOf(
+                        "https://miruro.tv",
+                        "https://miruro.cx"
+                    ),
+                    true
+                )
+            )
+        )
+        assertEquals("preferred_domain", chosen?.key)
+    }
+
+    @Test
+    fun listOnlyIsFallbackNotRefusal() {
+        assertTrue(
+            SourceDomain.listOnlyFallback(
+                isListPreference = true,
+                nativeWriteOk = false
+            )
+        )
+        assertFalse(
+            SourceDomain.listOnlyFallback(
+                isListPreference = true,
+                nativeWriteOk = true
+            )
+        )
+        assertFalse(
+            SourceDomain.listOnlyFallback(
+                isListPreference = false,
+                nativeWriteOk = false
+            )
+        )
+    }
+
+    @Test
+    fun cloneCarriesTestAuditMappings() {
+        val mappings = SourceDomain.auditHostMappings(
+            oldWebsiteHost = null,
+            newBase = "https://miruro.cx",
+            auditHosts = setOf(
+                "miruro.cx", "www.miruro.tv",
+                "api.miruro.tv", "cdn.miruro.tv",
+                "video.miruro.tv", "img.example.net"
+            )
+        )
+        assertEquals(
+            "miruro.cx", mappings["miruro.tv"]
+        )
+        assertEquals(
+            "api.miruro.cx", mappings["api.miruro.tv"]
+        )
+        assertFalse(mappings.containsKey("cdn.miruro.tv"))
+        assertFalse(
+            mappings.containsKey("video.miruro.tv")
+        )
+        // Clone profile with those mappings + learned
+        // website: website and API requests move,
+        // CDN/signed stay exact.
+        val clone = SourceDomain.Profile(
+            declaredBase = null,
+            mainBase = "https://miruro.cx",
+            hostMappings = mappings,
+            mode = SourceDomain.Mode.CLONE,
+            learnedBase = "https://miruro.tv"
+        )
+        assertEquals(
+            listOf("https://api.miruro.cx/anime/1"),
+            SourceDomain.candidatesForProfile(
+                clone, "https://api.miruro.tv/anime/1"
+            )
+        )
+        assertEquals(
+            listOf("https://miruro.cx/watch/1"),
+            SourceDomain.candidatesForProfile(
+                clone, "https://www.miruro.tv/watch/1"
+            )
+        )
+        assertEquals(
+            listOf(
+                "https://cdn.miruro.tv/v.m3u8" +
+                    "?token=abc"
+            ),
+            SourceDomain.candidatesForProfile(
+                clone,
+                "https://cdn.miruro.tv/v.m3u8?token=abc"
+            )
+        )
+        // Original untouched: previous snapshot is
+        // the pre-clone profile exactly.
+        val original = SourceDomain.Profile(
+            learnedBase = "https://miruro.tv"
+        )
+        val withSnapshot = clone.copy(
+            previousEncoded =
+                SourceDomain.encodeProfile(original)
+        )
+        assertEquals(
+            original,
+            SourceDomain.decodeProfile(
+                withSnapshot.previousEncoded
+            )
+        )
+    }
+
+    @Test
+    fun learnedWebsiteFromCatalogAndAudit() {
+        assertEquals(
+            "https://miruro.tv",
+            SourceDomain.learnedWebsiteFromUrls(
+                listOf(
+                    "https://www.miruro.tv/anime/1",
+                    "https://www.miruro.tv/anime/2",
+                    "https://cdn.dribbble.com/x.png",
+                    "/relative/path"
+                )
+            )
+        )
+        assertNull(
+            SourceDomain.learnedWebsiteFromUrls(
+                listOf("https://cdn.example.net/x.png")
+            )
+        )
+        assertEquals(
+            "https://miruro.tv",
+            SourceDomain.learnedWebsiteFromApiAudit(
+                setOf("api.miruro.tv", "miruro.cx"),
+                "miruro.cx"
+            )
+        )
+        assertNull(
+            SourceDomain.learnedWebsiteFromApiAudit(
+                setOf("anilist.co", "miruro.cx"),
+                "miruro.cx"
+            )
+        )
+    }
+
+    @Test
+    fun learnedBaseRoundTripsAndPoisonCleans() {
+        val p = SourceDomain.Profile(
+            mainBase = "https://miruro.cx",
+            mode = SourceDomain.Mode.CLONE,
+            learnedBase = "https://miruro.tv"
+        )
+        assertEquals(
+            p,
+            SourceDomain.decodeProfile(
+                SourceDomain.encodeProfile(p)
+            )
+        )
+        // Saved poisoned declared cleans on decode.
+        val poisoned = SourceDomain.Profile(
+            declaredBase = "https://cdn.dribbble" +
+                ".com/x.png",
+            mainBase = "https://miruro.cx"
+        )
+        assertNull(
+            SourceDomain.decodeProfile(
+                SourceDomain.encodeProfile(poisoned)
+            )?.declaredBase
+        )
+        // Learned/audit road allows a domain change
+        // with no declared base and no native pref.
+        assertTrue(
+            SourceDomain.domainChangeAllowed(
+                null, false,
+                hasLearnedOrAuditMappings = true
+            )
+        )
+        assertFalse(
+            SourceDomain.domainChangeAllowed(
+                "https://cdn.dribbble.com/x.png",
+                false
+            )
+        )
+    }
 }

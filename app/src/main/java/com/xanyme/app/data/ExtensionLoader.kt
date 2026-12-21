@@ -2804,6 +2804,22 @@ object ExtensionBridge {
         manual = manual
     ) { block() }
 
+    /** Patch 4: learn the real website host from
+     *  catalog result URLs (placeholder-baseUrl
+     *  sources state no site). Identity-keyed in
+     *  SourceDomain; poster URLs never passed. */
+    private fun learnWebsite(
+        source: AnimeCatalogueSource,
+        animes: List<SAnime>
+    ) {
+        if (animes.isEmpty()) return
+        runCatching {
+            SourceDomain.learnWebsiteFromCatalog(
+                source.id, animes.map { it.url }
+            )
+        }
+    }
+
     /** Search a loaded source by title. Returns the matching shows. */
     suspend fun search(
         source: AnimeCatalogueSource,
@@ -2814,6 +2830,7 @@ object ExtensionBridge {
             SourceRateGate.run(source, manual) {
                 withContext(Dispatchers.IO) {
                     val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+                    learnWebsite(source, page.animes)
                     page.animes
                 }
             }
@@ -2828,7 +2845,10 @@ object ExtensionBridge {
     ): List<SAnime> =
         bounded(manual, sourceId = source.id) {
             SourceRateGate.run(source, manual) {
-                withContext(Dispatchers.IO) { source.getPopularAnime(1).animes }
+                withContext(Dispatchers.IO) {
+                    source.getPopularAnime(1).animes
+                        .also { learnWebsite(source, it) }
+                }
             }
         }
 
@@ -2839,7 +2859,10 @@ object ExtensionBridge {
     ): List<SAnime> =
         bounded(manual, sourceId = source.id) {
             SourceRateGate.run(source, manual) {
-                withContext(Dispatchers.IO) { source.getLatestUpdates(1).animes }
+                withContext(Dispatchers.IO) {
+                    source.getLatestUpdates(1).animes
+                        .also { learnWebsite(source, it) }
+                }
             }
         }
 
@@ -2869,7 +2892,7 @@ object ExtensionBridge {
                             source.getSearchAnime(page, query, source.getFilterList())
                         latest -> source.getLatestUpdates(page)
                         else -> source.getPopularAnime(page)
-                    }
+                    }.also { learnWebsite(source, it.animes) }
                 }
             }
         }

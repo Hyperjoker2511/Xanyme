@@ -28,6 +28,19 @@ import java.util.concurrent.ConcurrentHashMap
  * one. The mirror test is ONE bounded request.
  */
 object SourceDomain {
+    // ===== File map (modularisation candidates) =====
+    // 1. Mirror/host validation + declared-base
+    //    validation + Now derivation + pref scoring
+    // 2. Persistence + live registry (identity-keyed)
+    // 3. Domain profile encode/decode + save/clear
+    // 4. Effective base + Test profile + host audit
+    // 5. Signed-URL guard + redirect/still-old judges
+    // 6. Rewrite candidates + host mappings
+    // 7. Learned-base choice/sanitizers + verdict
+    // Split candidates when safe: validation,
+    // profile store, audit/verdict. Not split in
+    // Patch 4 (behaviour-preserving only).
+
 
     enum class Tier { NATIVE, HOST_REWRITE }
 
@@ -145,6 +158,16 @@ object SourceDomain {
         val host = uri.host?.lowercase()?.trimEnd('.')
             ?: return null
         if (!isValidHost(host)) return null
+        // A typed new SITE address is a website, not
+        // an image/API/CDN host (1.22.54 Patch 4):
+        // cdn./img./static./api. or an image/placeholder
+        // path can never be the site Now/Open/Unlock
+        // point at.
+        if (!isSiteHost(host) ||
+            isPlaceholderPath(uri.path)
+        ) {
+            return null
+        }
         // A mirror is where source traffic is SENT:
         // private/loopback/reserved hosts are refused,
         // same rule as Unlock/Seanime (a typed LAN or
@@ -182,6 +205,385 @@ object SourceDomain {
         runCatching { URI(url?.trim().orEmpty()).host }
             .getOrNull()?.lowercase()?.trimEnd('.')
 
+    // ---- Patch 4: declared-base validation ----
+    // API-only sources declare a placeholder baseUrl
+    // (Miruro.tv: https://cdn.dribbble.com/….png).
+    // That is "site not stated", never the site:
+    // Now/Open/Unlock/Test must not trust it.
+    private val nonSiteFirstLabels = setOf(
+        "cdn", "img", "imgs", "image", "images",
+        "static", "assets", "asset", "media",
+        "api", "backend", "gw", "gateway",
+        "thumb", "thumbs", "thumbnail", "thumbnails",
+        "poster", "posters", "cover", "covers",
+        "upload", "uploads", "files", "file",
+        "video", "videos", "stream", "streams",
+        "embed", "player", "download", "downloads",
+        "subtitle", "subtitles", "subs"
+    )
+
+    /** A host that can be a source's website.
+     *  cdn./img./static./api. and friends are not
+     *  the site (Patch 4). Pure. */
+    fun isSiteHost(host: String?): Boolean {
+        val h = host?.lowercase()?.trimEnd('.')
+            ?: return false
+        if (!isValidHost(h)) return false
+        if (UnlockHostMarker
+                .isPrivateOrLoopbackHost(h)
+        ) {
+            return false
+        }
+        val labels = h.split('.')
+        if (labels.first() in nonSiteFirstLabels) {
+            return false
+        }
+        // Placeholder hosts by name.
+        if (labels.any {
+                it in setOf(
+                    "placeholder", "dummyimage",
+                    "placehold"
+                )
+            }
+        ) {
+            return false
+        }
+        if (h in setOf(
+                "example.com", "example.org",
+                "example.net", "localhost"
+            )
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private val mediaExtensions = setOf(
+        "png", "jpg", "jpeg", "gif", "webp", "avif",
+        "svg", "ico", "bmp", "mp4", "mkv", "webm",
+        "m3u8", "mpd", "mp3", "m4a", "srt", "vtt",
+        "ass", "zip", "apk"
+    )
+
+    /** Image/media/placeholder path: a baseUrl
+     *  pointing at a picture is a placeholder, not
+     *  a site. Pure. */
+    fun isPlaceholderPath(path: String?): Boolean {
+        val p = path.orEmpty().lowercase()
+        if (p.isBlank() || p == "/") return false
+        val last = p.trimEnd('/').substringAfterLast('/')
+        val ext = last.substringAfterLast('.', "")
+        if (ext in mediaExtensions) return true
+        return listOf(
+            "placeholder", "dummy", "no-image",
+            "noimage", "no_image", "default-cover",
+            "default_cover", "blank.", "sample-image"
+        ).any { it in p }
+    }
+
+    /** Validate a declared/stated base everywhere
+     *  (Patch 4): returns the canonical site base
+     *  or null = site not stated. Rejects image/
+     *  query placeholders and cdn./img./static./
+     *  api. hosts. A bare site host is accepted.
+     *  Pure. */
+    fun validatedSiteBase(raw: String?): String? {
+        var input = raw?.trim().orEmpty()
+        if (input.isEmpty()) return null
+        if (input.any { it.isWhitespace() }) return null
+        if ('?' in input || '#' in input) return null
+        if (!input.contains("://")) input = "https://$input"
+        val uri = runCatching { URI(input) }.getOrNull()
+            ?: return null
+        if (!uri.scheme.equals("https", true) &&
+            !uri.scheme.equals("http", true)
+        ) {
+            return null
+        }
+        if (uri.userInfo != null) return null
+        val host = uri.host?.lowercase()?.trimEnd('.')
+            ?: return null
+        if (!isSiteHost(host)) return null
+        if (isPlaceholderPath(uri.path)) return null
+        val port = uri.port
+        if (port != -1 && port !in 1..65535) return null
+        val path = (uri.path ?: "").trimEnd('/')
+        if (path.contains("..")) return null
+        val portPart = if (port == -1 || port == 443 ||
+            port == 80
+        ) {
+            ""
+        } else {
+            ":$port"
+        }
+        return "https://$host$portPart$path"
+    }
+
+    /** Current native domain-pref value as a site
+     *  base (bare host or URL), validated. Pure. */
+    fun nativeCurrentBase(raw: String?): String? =
+        validatedSiteBase(raw)
+
+    /** Now derivation (Patch 4), in order: saved
+     *  main -> native pref current -> validated
+     *  declared -> learned catalog/Test website
+     *  host. Never a CDN/API/placeholder. Null =
+     *  not stated by this source. Pure. */
+    fun nowBase(
+        mainBase: String?,
+        nativeCurrent: String?,
+        declaredBase: String?,
+        learnedBase: String?
+    ): String? =
+        validatedSiteBase(mainBase)
+            ?: nativeCurrentBase(nativeCurrent)
+            ?: validatedSiteBase(declaredBase)
+            ?: validatedSiteBase(learnedBase)
+
+    /** Learned website host from catalog result
+     *  URLs (majority validated site host; poster/
+     *  thumbnail URLs are never passed here).
+     *  Pure. */
+    fun learnedWebsiteFromUrls(
+        urls: List<String>
+    ): String? {
+        val hosts = urls.mapNotNull {
+            validatedSiteBase(it)
+        }.mapNotNull { hostOf(it) }
+            .map { it.removePrefix("www.") }
+        if (hosts.isEmpty()) return null
+        val best = hosts.groupingBy { it }
+            .eachCount().entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Int>> {
+                    it.value
+                }.thenBy { it.key }
+            ).first().key
+        return "https://$best"
+    }
+
+    /** Learned OLD website from a Test audit: the
+     *  stated old host when known, else the parent
+     *  of an api./backend. host actually called,
+     *  else a validated website host actually
+     *  called that is not the typed new host.
+     *  CDN/video/image hosts never count. Pure. */
+    fun learnedWebsiteFromAudit(
+        auditHosts: Set<String>,
+        oldHost: String?,
+        newHost: String?
+    ): String? {
+        val new = newHost?.lowercase()
+            ?.removePrefix("www.")
+        val old = oldHost?.lowercase()
+            ?.removePrefix("www.")
+        if (old != null && isSiteHost(old) &&
+            old != new
+        ) {
+            return "https://$old"
+        }
+        val hosts = auditHosts.map {
+            it.lowercase().trimEnd('.')
+        }.filter { it.removePrefix("www.") != new }
+        for (h in hosts.sorted()) {
+            val label = h.substringBefore('.')
+            if (label in setOf("api", "backend", "gw")) {
+                val parent = h.substringAfter('.', "")
+                if (isSiteHost(parent) &&
+                    parent.removePrefix("www.") != new
+                ) {
+                    return "https://" +
+                        parent.removePrefix("www.")
+                }
+            }
+        }
+        val site = hosts.filter { isSiteHost(it) }
+            .sortedWith(
+                compareBy<String> {
+                    it.removePrefix("www.")
+                        .count { c -> c == '.' }
+                }.thenBy { it }
+            ).firstOrNull() ?: return null
+        return "https://" + site.removePrefix("www.")
+    }
+
+    /** Old website from api./backend. hosts
+     *  actually called only — strong evidence,
+     *  safe mid-Test for the verdict (an unrelated
+     *  site host in the audit must never become
+     *  the judged old domain). Pure. */
+    fun learnedWebsiteFromApiAudit(
+        auditHosts: Set<String>,
+        newHost: String?
+    ): String? {
+        val new = newHost?.lowercase()
+            ?.removePrefix("www.")
+        for (h in auditHosts.map {
+            it.lowercase().trimEnd('.')
+        }.sorted()) {
+            val label = h.substringBefore('.')
+            if (label in setOf("api", "backend", "gw")) {
+                val parent = h.substringAfter('.', "")
+                    .removePrefix("www.")
+                if (isSiteHost(parent) && parent != new) {
+                    return "https://$parent"
+                }
+            }
+        }
+        return null
+    }
+
+    /** Clone/Set-main host mappings carried from a
+     *  Test audit (Patch 4 — the only road for a
+     *  placeholder-baseUrl source): website host
+     *  and api./backend. hosts actually called map
+     *  onto the typed new site. Video/CDN/image/
+     *  subtitle hosts are never mapped. Pure. */
+    fun auditHostMappings(
+        oldWebsiteHost: String?,
+        newBase: String?,
+        auditHosts: Set<String>
+    ): Map<String, String> {
+        val newHost = hostOf(
+            validatedSiteBase(newBase) ?: newBase
+        )?.removePrefix("www.") ?: return emptyMap()
+        val learned = learnedWebsiteFromAudit(
+            auditHosts, oldWebsiteHost, newHost
+        )
+        val old = hostOf(learned)
+            ?.removePrefix("www.") ?: return emptyMap()
+        if (old == newHost) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        // Website itself always maps (catalog may
+        // call it even when this Test did not).
+        out[old] = newHost
+        for (raw in auditHosts) {
+            val h = raw.lowercase().trimEnd('.')
+            val bare = h.removePrefix("www.")
+            if (bare == newHost || bare == old) continue
+            if (!h.endsWith(".$old")) continue
+            val prefix = h.removeSuffix(".$old")
+            if (prefix in setOf(
+                    "api", "www-api", "backend", "gw",
+                    "www"
+                )
+            ) {
+                out[h] = if (prefix == "www") {
+                    newHost
+                } else {
+                    "$prefix.$newHost"
+                }
+            }
+            // cdn./video./img. under the old site:
+            // never mapped (signed/media roads).
+        }
+        return out
+    }
+
+    /** One native preference as a domain-pref
+     *  candidate (Patch 4 scoring). [values] are
+     *  the list entry values, or the single current
+     *  value for a text preference. Pure data. */
+    data class DomainPrefCandidate(
+        val key: String?,
+        val title: String?,
+        val currentValue: String?,
+        val values: List<String>,
+        val isList: Boolean
+    )
+
+    private val nonDomainPrefWords = listOf(
+        "server", "quality", "audio", "subtitle",
+        "language", "image", "thumbnail", "poster",
+        "cdn", "proxy", "dns", "doh", "resolution",
+        "format", "type", "category", "sort",
+        "filter", "player", "download"
+    )
+
+    /** Score a domain-pref candidate; <= 0 means
+     *  not the domain setting. Server/quality/
+     *  image prefs are rejected outright; every
+     *  stated value must parse as a site host;
+     *  bare url/host keys count only when the
+     *  values corroborate them. Pure. */
+    fun scoreDomainPref(c: DomainPrefCandidate): Int {
+        val key = c.key.orEmpty().lowercase()
+        val keyFlat = key.filter { it.isLetterOrDigit() }
+        val title = c.title.orEmpty().lowercase()
+        if (nonDomainPrefWords.any {
+                it in key || it in title
+            }
+        ) {
+            return 0
+        }
+        val stated = (c.values +
+            listOfNotNull(c.currentValue))
+            .map { it.trim() }.filter { it.isNotEmpty() }
+        // A list whose entries are not site hosts
+        // (server names, qualities) is not a domain
+        // list, whatever its key claims.
+        if (c.isList && stated.isNotEmpty() &&
+            stated.any { validatedSiteBase(it) == null }
+        ) {
+            return 0
+        }
+        if (!c.isList && c.currentValue
+                ?.isNotBlank() == true &&
+            validatedSiteBase(c.currentValue) == null
+        ) {
+            return 0
+        }
+        val valuesCorroborate = stated.isNotEmpty() &&
+            stated.all { validatedSiteBase(it) != null }
+        var score = 0
+        when (keyFlat) {
+            "domain", "baseurl", "mirror", "siteurl",
+            "customdomain", "preferreddomain",
+            "sitedomain" -> score += 50
+            "hostname", "host", "url" -> {
+                // Bare url/host only corroborated.
+                if (!valuesCorroborate) return 0
+                score += 20
+            }
+            else -> {
+                if (keyFlat.contains("domain") ||
+                    keyFlat.contains("mirror") ||
+                    keyFlat.contains("baseurl")
+                ) {
+                    score += 30
+                }
+            }
+        }
+        if (title.contains("domain") ||
+            title.contains("mirror") ||
+            title.contains("base url") ||
+            title.contains("site url") ||
+            title.contains("website")
+        ) {
+            score += 30
+        }
+        if (score == 0) return 0
+        if (valuesCorroborate) score += 10
+        return score
+    }
+
+    /** List-only native pref + typed domain not
+     *  listed = host-rewrite fallback, never a
+     *  refusal (Patch 4). Pure. */
+    fun listOnlyFallback(
+        isListPreference: Boolean,
+        nativeWriteOk: Boolean
+    ): Boolean = isListPreference && !nativeWriteOk
+
+    /** Best domain-pref candidate, or null. Pure. */
+    fun chooseDomainPref(
+        candidates: List<DomainPrefCandidate>
+    ): DomainPrefCandidate? =
+        candidates.map { it to scoreDomainPref(it) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .firstOrNull()?.first
+
     /** Rewrite [url] from [originalBase]'s host onto
      *  [mirror], preserving path/query/fragment. Only an
      *  exact host match (www/bare twin included) rewrites;
@@ -192,7 +594,14 @@ object SourceDomain {
         originalBase: String?,
         mirror: String?
     ): String {
-        val m = normalizeMirror(mirror) ?: return url
+        // Target may be a mapped API host
+        // (api.new) — normalizeMirror rightly
+        // rejects that as a SITE, but a confirmed
+        // host mapping must still rewrite (Patch
+        // 4). Image/placeholder/private targets
+        // never rewrite.
+        val m = normalizeRewriteTarget(mirror)
+            ?: return url
         val originalHost = hostOf(originalBase) ?: return url
         val uri = runCatching { URI(url.trim()) }.getOrNull()
             ?: return url
@@ -218,6 +627,46 @@ object SourceDomain {
         return out.toString()
     }
 
+    /** Rewrite target: site OR mapped api/backend
+     *  host; never image/placeholder/private.
+     *  Pure. */
+    fun normalizeRewriteTarget(raw: String?): String? {
+        var input = raw?.trim().orEmpty()
+        if (input.isEmpty()) return null
+        if (input.any { it.isWhitespace() }) return null
+        if ('?' in input || '#' in input) return null
+        if (!input.contains("://")) input = "https://$input"
+        val uri = runCatching { URI(input) }.getOrNull()
+            ?: return null
+        if (!uri.scheme.equals("https", true)) return null
+        if (uri.userInfo != null) return null
+        val host = uri.host?.lowercase()?.trimEnd('.')
+            ?: return null
+        if (!isValidHost(host)) return null
+        if (UnlockHostMarker
+                .isPrivateOrLoopbackHost(host)
+        ) {
+            return null
+        }
+        if (isPlaceholderPath(uri.path)) return null
+        val first = host.substringBefore('.')
+        if (first in setOf(
+                "cdn", "img", "images", "static",
+                "video", "embed", "thumb", "poster"
+            )
+        ) {
+            return null
+        }
+        val port = uri.port
+        val portPart = if (port == -1 || port == 443) {
+            ""
+        } else {
+            ":$port"
+        }
+        val path = (uri.path ?: "").trimEnd('/')
+        return "https://$host$portPart$path"
+    }
+
     fun sameSiteHost(a: String, b: String): Boolean {
         val x = a.lowercase().removePrefix("www.")
         val y = b.lowercase().removePrefix("www.")
@@ -235,6 +684,17 @@ object SourceDomain {
      *  domain setting? Conservative: key or title must
      *  name domain/base-url/mirror/site-url. Pure. */
     fun isDomainPreference(key: String?, title: String?): Boolean {
+        // Server/quality/image prefs never count,
+        // whatever else their key contains (Patch 4;
+        // the panel scores candidates with values).
+        val rawKey = key.orEmpty().lowercase()
+        val rawTitle = title.orEmpty().lowercase()
+        if (nonDomainPrefWords.any {
+                it in rawKey || it in rawTitle
+            }
+        ) {
+            return false
+        }
         val k = key.orEmpty().lowercase()
             .filter { it.isLetterOrDigit() }
         if (k in setOf(
@@ -292,11 +752,13 @@ object SourceDomain {
     }
 
     fun originalFor(context: Context, sourceId: Long): String? {
-        profileFor(context, sourceId).declaredBase
+        profileFor(context, sourceId).rewriteFromBase
             ?.let { return it }
         if (!legacyApplies(sourceId)) return null
-        return prefs(context)
-            .getString("original_$sourceId", null)
+        return validatedSiteBase(
+            prefs(context)
+                .getString("original_$sourceId", null)
+        )
     }
 
     /** Save (or clear, when [mirror] is null/blank) one
@@ -315,9 +777,11 @@ object SourceDomain {
                 .remove("original_$sourceId")
         } else {
             editor.putString("mirror_$sourceId", normalized)
-            if (!originalBase.isNullOrBlank()) {
+            val validOriginal =
+                validatedSiteBase(originalBase)
+            if (validOriginal != null) {
                 editor.putString(
-                    "original_$sourceId", originalBase.trim()
+                    "original_$sourceId", validOriginal
                 )
             } else {
                 // Native road: record only, no rewrite.
@@ -339,7 +803,9 @@ object SourceDomain {
                     identityProfileKey(key),
                     encodeProfile(
                         Profile(
-                            declaredBase = originalBase,
+                            declaredBase = validatedSiteBase(
+                                originalBase
+                            ),
                             mainBase = normalized,
                             mode = Mode.MAIN
                         )
@@ -465,7 +931,7 @@ object SourceDomain {
                 }
             }
             if (claimsHost) {
-                claim(profile.declaredBase, profile.mainBase)
+                claim(profile.rewriteFromBase, profile.mainBase)
             }
         }
         val next = HashMap<String, Pair<String, String>>()
@@ -543,15 +1009,30 @@ object SourceDomain {
         val mode: Mode = Mode.DEFAULT,
         val nativeKey: String? = null,
         val nativeBefore: String? = null,
-        val previousEncoded: String? = null
+        val previousEncoded: String? = null,
+        /** Website host learned from catalog/Test
+         *  when the declared base is a placeholder
+         *  or unstated (Patch 4). Identity-keyed
+         *  with the profile; never a CDN/API host. */
+        val learnedBase: String? = null
     ) {
         /** Main/clone replaces; a mirror alone is a
          *  FALLBACK (declared tried first, mirror on
          *  failure — see rewriteCandidatesForSource),
-         *  never a silent replacement. */
+         *  never a silent replacement. Declared and
+         *  learned are validated: a placeholder
+         *  baseUrl is never effective (Patch 4). */
         val effectiveBase: String?
-            get() = mainBase ?: declaredBase
+            get() = validatedSiteBase(mainBase)
+                ?: validatedSiteBase(declaredBase)
                 ?: mirrors.firstOrNull()
+                ?: validatedSiteBase(learnedBase)
+
+        /** Rewrite-from base: validated declared,
+         *  else learned website. Pure. */
+        val rewriteFromBase: String?
+            get() = validatedSiteBase(declaredBase)
+                ?: validatedSiteBase(learnedBase)
     }
 
     // Pure encode/decode (no org.json: JVM-testable).
@@ -574,7 +1055,8 @@ object SourceDomain {
             },
             p.mode.name, p.nativeKey.orEmpty(),
             p.nativeBefore.orEmpty(),
-            p.previousEncoded.orEmpty()
+            p.previousEncoded.orEmpty(),
+            p.learnedBase.orEmpty()
         )
         return buildString {
             append("P2")
@@ -617,7 +1099,12 @@ object SourceDomain {
                     it.substringAfter('=')
             }
         return Profile(
-            declaredBase = f[0].ifBlank { null },
+            // A saved placeholder declared base is
+            // cleaned on decode (Patch 4): it was
+            // never the site.
+            declaredBase = validatedSiteBase(
+                f[0].ifBlank { null }
+            ),
             mainBase = f[1].ifBlank { null }
                 ?.let { normalizeMirror(it) },
             mirrors = listAt(2)
@@ -640,7 +1127,10 @@ object SourceDomain {
             nativeKey = f.getOrNull(6)?.ifBlank { null },
             nativeBefore = f.getOrNull(7)?.ifBlank { null },
             previousEncoded = f.getOrNull(8)
-                ?.ifBlank { null }
+                ?.ifBlank { null },
+            learnedBase = validatedSiteBase(
+                f.getOrNull(9)?.ifBlank { null }
+            )
         )
     }
 
@@ -689,8 +1179,10 @@ object SourceDomain {
         val legacy = prefs(context)
             .getString("mirror_$sourceId", null)
             ?.let { normalizeMirror(it) }
-        val original = prefs(context)
-            .getString("original_$sourceId", null)
+        val original = validatedSiteBase(
+            prefs(context)
+                .getString("original_$sourceId", null)
+        )
         return if (legacy != null) {
             Profile(
                 declaredBase = original,
@@ -789,11 +1281,12 @@ object SourceDomain {
         } else {
             editor.putString("mirror_$sourceId", effective)
         }
-        if (profile.declaredBase.isNullOrBlank()) {
+        val rewriteFrom = profile.rewriteFromBase
+        if (rewriteFrom == null) {
             editor.remove("original_$sourceId")
         } else {
             editor.putString(
-                "original_$sourceId", profile.declaredBase
+                "original_$sourceId", rewriteFrom
             )
         }
         editor.apply()
@@ -856,10 +1349,14 @@ object SourceDomain {
                 runCatching { profileFor(it, sourceId) }
                     .getOrNull()
             }
-        return p?.mainBase
-            ?: declaredBase?.takeIf { it.isNotBlank() }
-            ?: p?.declaredBase?.takeIf { it.isNotBlank() }
+        // Validated everywhere (Patch 4): a
+        // placeholder declared base never becomes
+        // the effective Open/Unlock site.
+        return validatedSiteBase(p?.mainBase)
+            ?: validatedSiteBase(declaredBase)
+            ?: validatedSiteBase(p?.declaredBase)
             ?: p?.mirrors?.firstOrNull()
+            ?: validatedSiteBase(p?.learnedBase)
     }
 
     // Test profile: bounded to the audit window with a
@@ -944,10 +1441,12 @@ object SourceDomain {
     fun updateTestDeclaredBaseIfBlank(
         sourceId: Long, base: String?
     ) {
-        if (base.isNullOrBlank()) return
+        // Validated (Patch 4): a placeholder/CDN
+        // base learned mid-Test is not the old site.
+        val valid = validatedSiteBase(base) ?: return
         val test = activeTestProfile(sourceId) ?: return
         if (!test.declaredBase.isNullOrBlank()) return
-        val host = hostOf(base)
+        val host = hostOf(valid)
             ?.removePrefix("www.") ?: return
         // Defence (row 339 re-review): a learned host
         // equal to the typed new host is NEVER the old
@@ -962,7 +1461,10 @@ object SourceDomain {
             ?.removePrefix("www.")
         if (host == mainHost) return
         setTestProfile(
-            sourceId, test.copy(declaredBase = base)
+            sourceId, test.copy(
+                declaredBase = valid,
+                learnedBase = test.learnedBase ?: valid
+            )
         )
     }
 
@@ -977,13 +1479,17 @@ object SourceDomain {
     fun updateDeclaredBaseIfBlank(
         context: Context, sourceId: Long, base: String
     ) {
-        if (base.isBlank()) return
-        updateTestDeclaredBaseIfBlank(sourceId, base)
+        val valid = validatedSiteBase(base) ?: return
+        updateTestDeclaredBaseIfBlank(sourceId, valid)
         val p = profileFor(context, sourceId)
         if (!p.declaredBase.isNullOrBlank()) return
         if (p.mainBase == null && p.mirrors.isEmpty() &&
             p.hostMappings.isEmpty()
         ) {
+            // Still learn the website host for Now
+            // (Patch 4), even with no domain change
+            // saved yet.
+            learnWebsiteBase(context, sourceId, valid)
             return
         }
         // Same defence for the saved profile: a base
@@ -991,7 +1497,7 @@ object SourceDomain {
         // not the old domain; filling declaredBase
         // with it would poison later Tests the same
         // way (oldHost == newHost false green).
-        val host = hostOf(base)
+        val host = hostOf(valid)
             ?.removePrefix("www.") ?: return
         if (host == hostOf(p.mainBase)
                 ?.removePrefix("www.")
@@ -999,8 +1505,64 @@ object SourceDomain {
             return
         }
         saveProfile(
-            context, sourceId, p.copy(declaredBase = base)
+            context, sourceId, p.copy(
+                declaredBase = valid,
+                learnedBase = p.learnedBase ?: valid
+            )
         )
+    }
+
+    // Learned website hosts already persisted this
+    // process, per identity: catalog learning is a
+    // no-op after the first save (Patch 1 fast path
+    // stays fast; no prefs write per catalog page).
+    private val learnedCache =
+        ConcurrentHashMap<String, String>()
+
+    /** Persist a learned website host on this
+     *  copy's identity profile (Patch 4). Never
+     *  the saved main/mirror host (that is the new
+     *  domain read back, not the old site), never
+     *  a CDN/API/placeholder host. */
+    fun learnWebsiteBase(
+        context: Context, sourceId: Long, base: String?
+    ) {
+        val valid = validatedSiteBase(base) ?: return
+        val host = hostOf(valid)
+            ?.removePrefix("www.") ?: return
+        val key = keyForId(sourceId)
+        if (learnedCache[key] == host) return
+        val p = profileFor(context, sourceId)
+        val effective = effectiveHosts(
+            p.mainBase, p.mirrors
+        )
+        if (host in effective) return
+        if (hostOf(p.learnedBase)
+                ?.removePrefix("www.") == host
+        ) {
+            learnedCache[key] = host
+            return
+        }
+        learnedCache[key] = host
+        saveProfile(
+            context, sourceId,
+            p.copy(learnedBase = valid)
+        )
+    }
+
+    /** Catalog learning entry (Patch 4): majority
+     *  website host of result URLs, identity-keyed.
+     *  Uses the app context captured at reload;
+     *  no-op before that. */
+    fun learnWebsiteFromCatalog(
+        sourceId: Long, urls: List<String>
+    ) {
+        val context = appContext ?: return
+        val learned = learnedWebsiteFromUrls(urls)
+            ?: return
+        runCatching {
+            learnWebsiteBase(context, sourceId, learned)
+        }
     }
 
     // Host audit for staged Test: hosts actually called,
@@ -1090,7 +1652,7 @@ object SourceDomain {
             if (activeTestProfile(id) == null) continue
             if (isRedirectToOld(
                     finalHost,
-                    hostOf(profile.declaredBase),
+                    hostOf(profile.rewriteFromBase),
                     profile.removedHosts,
                     hostOf(profile.mainBase)
                 )
@@ -1265,7 +1827,7 @@ object SourceDomain {
         ) {
             return false
         }
-        val declaredHost = hostOf(p.declaredBase)
+        val declaredHost = hostOf(p.rewriteFromBase)
             ?.removePrefix("www.")
         return !(p.mainBase != null && h == declaredHost)
     }
@@ -1309,7 +1871,10 @@ object SourceDomain {
                 )
             )
         }
-        val declared = p.declaredBase ?: return listOf(url)
+        // Placeholder declared: rewrite from the
+        // learned website host instead (Patch 4).
+        val declared = p.rewriteFromBase
+            ?: return listOf(url)
         val declaredHost = hostOf(declared)
             ?: return listOf(url)
         val removed = p.removedHosts.map {
@@ -1378,8 +1943,9 @@ object SourceDomain {
         newBase: String?,
         auditHosts: Set<String>
     ): Map<String, String> {
-        val oldHost = hostOf(declaredBase)
-            ?.removePrefix("www.") ?: return emptyMap()
+        val oldHost = hostOf(
+            validatedSiteBase(declaredBase)
+        )?.removePrefix("www.") ?: return emptyMap()
         val newHost = hostOf(newBase)
             ?.removePrefix("www.") ?: return emptyMap()
         if (oldHost == newHost) return emptyMap()
@@ -1431,12 +1997,16 @@ object SourceDomain {
         } else {
             httpBaseUrl
         }?.takeIf { it.isNotBlank() } ?: return null
-        val host = hostOf(candidate)
+        // Validated (Patch 4): a placeholder/CDN
+        // baseUrl is not the old site.
+        val valid = validatedSiteBase(candidate)
+            ?: return null
+        val host = hostOf(valid)
             ?.removePrefix("www.") ?: return null
         val new = newHost?.lowercase()
             ?.removePrefix("www.")
         if (host == new) return null
-        return candidate
+        return valid
     }
 
     /** Panel declared base, branch on type FIRST
@@ -1467,7 +2037,10 @@ object SourceDomain {
             httpBaseUrl
         }?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
-        return candidate.takeIf { hostOf(it) != null }
+        // Validated (Patch 4): Miruro.tv declares
+        // cdn.dribbble.com/….png — site not stated,
+        // never Now/Open/Unlock/Test poison.
+        return validatedSiteBase(candidate)
     }
 
     private fun bareHostOf(base: String?): String? =
@@ -1502,19 +2075,21 @@ object SourceDomain {
         mainBase: String?,
         mirrors: List<String>
     ): String? {
-        val savedHost = bareHostOf(savedDeclaredBase)
-        val statedHost = bareHostOf(panelDeclaredBase)
+        // Both sides validated (Patch 4): a saved
+        // or stated placeholder base never stands.
+        val saved = validatedSiteBase(savedDeclaredBase)
+        val stated = validatedSiteBase(panelDeclaredBase)
+        val savedHost = bareHostOf(saved)
+        val statedHost = bareHostOf(stated)
         if (savedHost != null &&
             (savedHost == statedHost ||
                 savedHost !in effectiveHosts(
                     mainBase, mirrors
                 ))
         ) {
-            return savedDeclaredBase
+            return saved
         }
-        return panelDeclaredBase?.takeIf {
-            statedHost != null
-        }
+        return stated
     }
 
     /** Staged-Test INITIAL old base (replacement-4
@@ -1587,10 +2162,16 @@ object SourceDomain {
      *  domain preference to write into. Pure. */
     fun domainChangeAllowed(
         knownDeclaredBase: String?,
-        hasNativeDomainPreference: Boolean
+        hasNativeDomainPreference: Boolean,
+        hasLearnedOrAuditMappings: Boolean = false
     ): Boolean =
-        hostOf(knownDeclaredBase) != null ||
-            hasNativeDomainPreference
+        validatedSiteBase(knownDeclaredBase) != null ||
+            hasNativeDomainPreference ||
+            // Patch 4: a placeholder-baseUrl source
+            // with a learned website host or Test-
+            // audit mappings has a road (Clone
+            // carries the mappings).
+            hasLearnedOrAuditMappings
 
     /** Remove-old target (replacement-4 re-review
      *  P1): the declared old host, or null when it
@@ -1604,7 +2185,9 @@ object SourceDomain {
         mirrors: List<String>,
         typedNewBase: String?
     ): String? {
-        val old = bareHostOf(declaredBase) ?: return null
+        val old = bareHostOf(
+            validatedSiteBase(declaredBase)
+        ) ?: return null
         val protected = effectiveHosts(mainBase, mirrors) +
             listOfNotNull(bareHostOf(typedNewBase))
         return if (old in protected) null else old

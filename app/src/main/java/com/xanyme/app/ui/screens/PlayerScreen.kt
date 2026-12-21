@@ -1954,8 +1954,13 @@ private fun List<Video>.toLinks(
     baseUrl: String?,
     preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
 ): List<VideoLink> {
+    // Validated declared base (Patch 4): a
+    // placeholder baseUrl must never resolve
+    // relative video/subtitle URLs onto a CDN.
+    val siteBase = com.xanyme.app.data.SourceDomain
+        .validatedSiteBase(baseUrl)
     val rawLinks = mapNotNull { v ->
-        runCatching { v.toLink(baseUrl) }.getOrNull()
+        runCatching { v.toLink(siteBase) }.getOrNull()
     }
     // Sibling inheritance (1.22.36): quality variants of one
     // server often carry tracks on only one row; variants on

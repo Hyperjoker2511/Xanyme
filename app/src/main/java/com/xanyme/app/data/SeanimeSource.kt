@@ -186,10 +186,11 @@ class SeanimeSource(
      *  otherwise (first result URL's origin). */
     @Volatile
     private var learnedBaseUrl: String =
-        manifest.website.takeIf {
-            it.startsWith("https://", true) ||
-                it.startsWith("http://", true)
-        }.orEmpty()
+        // Validated (Patch 4): a placeholder/CDN
+        // website in the manifest is not the site.
+        SourceDomain.validatedSiteBase(
+            manifest.website
+        ).orEmpty()
 
     override val baseUrl: String
         // Row 333: effective domain wins over declared/
@@ -866,8 +867,11 @@ class SeanimeSource(
         val origin = match.groupValues[1]
         val host = origin.substringAfter("://")
             .substringBefore(":")
-        if (!seanimeHostIsPrivate(host)) {
-            learnedBaseUrl = origin
+        if (!seanimeHostIsPrivate(host) &&
+            SourceDomain.validatedSiteBase(origin) != null
+        ) {
+            learnedBaseUrl = SourceDomain
+                .validatedSiteBase(origin) ?: origin
             // A domain profile saved while the learned
             // base was blank must start rewriting now
             // (reviewer fix), not stay inert.

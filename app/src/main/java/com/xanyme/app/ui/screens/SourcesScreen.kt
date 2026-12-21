@@ -60,6 +60,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.DialogWindowProvider
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.ExtensionLoader
 import com.xanyme.app.data.InstalledSource
@@ -449,6 +450,44 @@ internal fun PhonePullToRefresh(
  * can strand the viewer here (row 100). Phone is unwrapped,
  * exactly as shipped.
  */
+// ===== File map (big file) =====
+// Sections: screen state + dialog state machine,
+// Manage/installed rows, repo catalogue rows,
+// dialogs (settings/actions/uninstall/twin),
+// InstalledSourceRow at the end. Split candidates:
+// row composable, dialogs, catalogue sections.
+// Not split in Patch 4 (behaviour-preserving).
+/**
+ * One dialog state machine for a source row
+ * (Patch 4): actions sheet and Source settings
+ * are two states of ONE value, never two dialogs
+ * closing/opening in the same frame — that
+ * crossfade was the ghost overlap. Window
+ * animations are off on both, so the switch is
+ * a clean replace.
+ */
+private sealed interface SourceDialogState {
+    data object None : SourceDialogState
+    data class Actions(
+        val identity: String
+    ) : SourceDialogState
+    data class Settings(
+        val name: String,
+        val sourceId: Long
+    ) : SourceDialogState
+}
+
+/** Kill the dialog window crossfade (Patch 4). */
+@Composable
+private fun NoDialogWindowAnimation() {
+    val window = (androidx.compose.ui.platform
+        .LocalView.current.parent as?
+        DialogWindowProvider)?.window
+    androidx.compose.runtime.SideEffect {
+        window?.setWindowAnimations(0)
+    }
+}
+
 @Composable
 fun SourcesScreen(
     isTv: Boolean,
@@ -638,7 +677,13 @@ private fun SourcesScreenBody(
     var twinOffer by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
-    var sourceSettingsFor by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    // One dialog state machine (Patch 4): actions
+    // sheet XOR Source settings, never both.
+    var sourceDialog by remember {
+        mutableStateOf<SourceDialogState>(
+            SourceDialogState.None
+        )
+    }
     // Full install-failure reason (row 325): the row
     // shows a short form; tapping it (or the Not
     // supported button) reads the whole plain reason,
@@ -3690,9 +3735,33 @@ private fun SourcesScreenBody(
                     // that don't declare prefs (owner
                     // TV: "source settings are not
                     // there").
+                    actionsOpen = (sourceDialog as?
+                        SourceDialogState.Actions)
+                        ?.identity == rowIdentity,
+                    onActionsOpenChange = { open ->
+                        sourceDialog = if (open) {
+                            SourceDialogState.Actions(
+                                rowIdentity
+                            )
+                        } else if (sourceDialog is
+                            SourceDialogState.Actions
+                        ) {
+                            SourceDialogState.None
+                        } else {
+                            sourceDialog
+                        }
+                    },
                     onSourceSettings = loadedSource
                         ?.takeIf { isActiveCopy }
-                        ?.let { ls -> { sourceSettingsFor = ls.name to ls.id } }
+                        ?.let { ls ->
+                            {
+                                sourceDialog =
+                                    SourceDialogState
+                                        .Settings(
+                                            ls.name, ls.id
+                                        )
+                            }
+                        }
                 )
                 // The extension's sections, filed under its row
                 // (1.3.0 fix): each section keeps its own name/
@@ -4797,17 +4866,23 @@ private fun SourcesScreenBody(
     // root Unlock overlay, so it covered the site the
     // viewer had just opened (owner had to Close it
     // first). While an unlock panel is up the dialog
-    // simply is not composed; sourceSettingsFor state
+    // simply is not composed; the Settings state
     // stays, so Done/Back from the site returns to
     // these same settings, same place.
     val unlockPending by com.xanyme.app.data
         .SourceWebUnlock.pending.collectAsState()
-    sourceSettingsFor?.takeIf { unlockPending == null }
-        ?.let { (srcName, srcId) ->
+    (sourceDialog as? SourceDialogState.Settings)
+        ?.takeIf { unlockPending == null }
+        ?.let { settings ->
+        val srcName = settings.name
+        val srcId = settings.sourceId
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { sourceSettingsFor = null },
+            onDismissRequest = {
+                sourceDialog = SourceDialogState.None
+            },
             title = { Text("$srcName settings") },
             text = {
+                NoDialogWindowAnimation()
                 // Generic per-source settings (1.22.37):
                 // the source's own preference screen
                 // (preferred audio/server/quality…),
@@ -4876,13 +4951,17 @@ private fun SourcesScreenBody(
                                 .SourceRateGate
                                 .forgetGateIdentity(identity)
                         }
-                    sourceSettingsFor = null
+                    sourceDialog =
+                        SourceDialogState.None
                     }
                 ) { Text("Reset source settings") }
             },
             dismissButton = {
                 TextButton(
-                    onClick = { sourceSettingsFor = null },
+                    onClick = {
+                        sourceDialog =
+                            SourceDialogState.None
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .tvInitialFocusIf(isTv)
@@ -5311,11 +5390,18 @@ fun InstalledSourceRow(
     // copy in use. Test/Open/settings stay with the
     // active copy; this row offers the switch.
     isActiveCopy: Boolean = true,
-    onUseThisCopy: (() -> Unit)? = null
+    onUseThisCopy: (() -> Unit)? = null,
+    // One dialog state machine (Patch 4): the
+    // screen owns Actions XOR Settings; this row
+    // only reports open/close intent.
+    actionsOpen: Boolean = false,
+    onActionsOpenChange: (Boolean) -> Unit = {}
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val testing = health is SourceStatus.Testing
-    var showActions by remember { mutableStateOf(false) }
+    val showActions = actionsOpen
+    val setShowActions: (Boolean) -> Unit =
+        onActionsOpenChange
     // Clean row (owner, 1.22.27: previous style).
     // Health dot + verdict merge INTO the meta line — one
     // reserved line, always present, so the row height
@@ -5383,7 +5469,7 @@ fun InstalledSourceRow(
                                 // before. Phone opens the
                                 // source directly.
                                 if (isTv) {
-                                    showActions = true
+                                    setShowActions(true)
                                 } else {
                                     onOpen?.invoke()
                                 }
@@ -5756,7 +5842,7 @@ fun InstalledSourceRow(
                 .heightIn(min = ad.dp(64f))
                 .clip(RoundedCornerShape(14.dp))
                 .background(manageCardColor(isOurSource))
-                .clickable { showActions = true }
+                .clickable { setShowActions(true) }
                 .padding(
                     horizontal = ad.dp(14f),
                     vertical = ad.dp(10f)
@@ -5868,7 +5954,7 @@ fun InstalledSourceRow(
             }
         }
         AlertDialog(
-            onDismissRequest = { showActions = false },
+            onDismissRequest = { setShowActions(false) },
             containerColor = SurfaceDark,
             title = {
                 Text(
@@ -5881,6 +5967,7 @@ fun InstalledSourceRow(
                 )
             },
             text = {
+                NoDialogWindowAnimation()
                 Column(
                     verticalArrangement =
                         Arrangement.spacedBy(8.dp),
@@ -5907,7 +5994,7 @@ fun InstalledSourceRow(
                                 .primary,
                             true
                         ) {
-                            showActions = false
+                            setShowActions(false)
                             onUseThisCopy()
                         }
                     }
@@ -5918,7 +6005,7 @@ fun InstalledSourceRow(
                                 .onBackground,
                             true
                         ) {
-                            showActions = false
+                            setShowActions(false)
                             onOpen()
                         }
                     }
@@ -5932,7 +6019,7 @@ fun InstalledSourceRow(
                             MaterialTheme.colorScheme.primary,
                             !anyBusy
                         ) {
-                            showActions = false
+                            setShowActions(false)
                             onUpdate()
                         }
                     }
@@ -5946,7 +6033,7 @@ fun InstalledSourceRow(
                             .onBackground,
                         loaded && isActiveCopy && !testing
                     ) {
-                        showActions = false
+                        setShowActions(false)
                         onTest()
                     }
                     if (onUnlock != null) {
@@ -5956,7 +6043,7 @@ fun InstalledSourceRow(
                                 .onBackground,
                             loaded
                         ) {
-                            showActions = false
+                            setShowActions(false)
                             onUnlock()
                         }
                     }
@@ -5978,7 +6065,7 @@ fun InstalledSourceRow(
                             .onBackground,
                         onSourceSettings != null
                     ) {
-                        showActions = false
+                        setShowActions(false)
                         onSourceSettings?.invoke()
                     }
                     Row(
@@ -6064,14 +6151,14 @@ fun InstalledSourceRow(
                         MaterialTheme.colorScheme.error,
                         uninstallEnabled
                     ) {
-                        showActions = false
+                        setShowActions(false)
                         onUninstall()
                     }
                 }
             },
             confirmButton = {
                 TextButton(
-                    onClick = { showActions = false },
+                    onClick = { setShowActions(false) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.tvFocus(
                         isTv, RoundedCornerShape(12.dp),

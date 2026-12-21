@@ -1035,7 +1035,9 @@ object DownloadEngine {
         // Mirrors the player's Video.toLink: every header the
         // source sent rides along (with the default UA filled
         // in), and every URL passes the one shared sanitizer.
-        val baseUrl = (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+        val baseUrl = SourceDomain.validatedSiteBase(
+            (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+        )
         val headers = mutableListOf<Pair<String, String>>()
         video.headers?.forEach { (name, value) -> headers += name to value }
         if (headers.none { it.first.equals("User-Agent", ignoreCase = true) }) {

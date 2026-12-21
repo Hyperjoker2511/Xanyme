@@ -695,7 +695,9 @@ object SourceSelfTest {
         timeoutSeconds: Long = 5L
     ): Leg =
         withContext(Dispatchers.IO) {
-            val baseUrl = (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+            val baseUrl = SourceDomain.validatedSiteBase(
+            (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+        )
             val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(video.videoUrl, baseUrl)
                 ?: return@withContext Leg(false, "The link's address couldn't be used")
             val headers = mutableMapOf<String, String>()
