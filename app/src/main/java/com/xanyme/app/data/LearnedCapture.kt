@@ -64,8 +64,26 @@ object LearnedCapture {
             Long, MutableList<String>
             >()
 
+    // Atomic get-or-create (1.22.60 review):
+    // ConcurrentHashMap.getOrPut is not atomic,
+    // and intercept threads are many — the first
+    // requests of a session could each build a
+    // map/list and silently lose counters.
+    private fun <V> atomicGetOrPut(
+        map: java.util.concurrent.ConcurrentHashMap<
+            Long, V
+            >,
+        sourceId: Long,
+        create: () -> V
+    ): V {
+        map[sourceId]?.let { return it }
+        val fresh = create()
+        return map.putIfAbsent(sourceId, fresh)
+            ?: fresh
+    }
+
     private fun count(sourceId: Long, key: String) {
-        val map = counters.getOrPut(sourceId) {
+        val map = atomicGetOrPut(counters, sourceId) {
             java.util.Collections.synchronizedMap(
                 mutableMapOf()
             )
@@ -141,7 +159,7 @@ object LearnedCapture {
             ) {
                 return
             }
-            val list = shapes.getOrPut(sourceId) {
+            val list = atomicGetOrPut(shapes, sourceId) {
                 java.util.Collections
                     .synchronizedList(mutableListOf())
             }
@@ -255,7 +273,7 @@ object LearnedCapture {
             ) {
                 continue
             }
-            val list = serverNames.getOrPut(sourceId) {
+            val list = atomicGetOrPut(serverNames, sourceId) {
                 java.util.Collections.synchronizedList(
                     mutableListOf()
                 )
@@ -329,8 +347,8 @@ object LearnedCapture {
                             it in "-_ "
                     } && !learnedUrlLooksSigned(url)
                 ) {
-                    val list = serverNames.getOrPut(
-                        sourceId
+                    val list = atomicGetOrPut(
+                        serverNames, sourceId
                     ) {
                         java.util.Collections
                             .synchronizedList(
@@ -358,7 +376,7 @@ object LearnedCapture {
         if (kind == LearnedCaptureKind.API_GET &&
             !learnedUrlLooksSigned(url)
         ) {
-            val list = apiExamples.getOrPut(sourceId) {
+            val list = atomicGetOrPut(apiExamples, sourceId) {
                 java.util.Collections.synchronizedList(
                     mutableListOf()
                 )
@@ -413,7 +431,7 @@ object LearnedCapture {
                 // single-use and is never stored.
                 kind.name + " https://$host"
         }
-        val list = shapes.getOrPut(sourceId) {
+        val list = atomicGetOrPut(shapes, sourceId) {
             java.util.Collections.synchronizedList(
                 mutableListOf()
             )
@@ -603,7 +621,7 @@ object LearnedCapture {
         val clean = redactLearnedReport(line)
             .take(220)
         if (clean.isBlank()) return
-        val list = evidence.getOrPut(sourceId) {
+        val list = atomicGetOrPut(evidence, sourceId) {
             java.util.Collections.synchronizedList(
                 mutableListOf()
             )

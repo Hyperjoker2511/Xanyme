@@ -38,7 +38,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
 | `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |
-| `LearnedSite.kt` + `LearnedSource.kt` | Add site (Beta): learned profile/parsers, interpreter, six-leg learner |
+| `LearnedSite.kt` + `LearnedSource.kt` + `LearnedCapture.kt` | Add site (Beta): learned profile/parsers, interpreter, six-leg learner; capture evidence store (entry/record counters, shapes, server labels — observer must never touch the WebView off the UI thread) |
 | `AddSiteScreen.kt` | Add site page: paste, Learn, Unlock/Open/Repair/report, advanced domain |
 | `CallLedger.kt` | Per-call evidence ring (hosts/status/UA/cookies, old-host annotation) armed only on browse/domain Test/self-test or failure; copyable report on empty/failed states |
 | `SourcePackImport.kt` | Installing source packs and single-source files |

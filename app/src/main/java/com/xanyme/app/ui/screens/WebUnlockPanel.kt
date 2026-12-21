@@ -1148,7 +1148,7 @@ private fun WebUnlockPanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1213,6 +1213,21 @@ private fun WebUnlockPanel(
                             capturedUserAgent =
                                 view.settings
                                     .userAgentString
+                            // Kanzen evidence: UA
+                            // mode actually tried,
+                            // in Copy report.
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .recordEvidence(
+                                    request.sourceId,
+                                    "ua=" + if (
+                                        desktopUa
+                                    ) {
+                                        "desktop"
+                                    } else {
+                                        "mobile"
+                                    } + " (toggle)"
+                                )
                             status =
                                 if (desktopUa) {
                                     "Desktop view — " +
