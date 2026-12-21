@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
@@ -91,6 +93,71 @@ internal suspend fun learnedFetch(
                             "supported yet"
                     )
                 else -> response.code to body
+            }
+        }
+}
+
+/**
+ * One fresh POST replay through the scoped road.
+ * Bounded read, plain stop words: 403/429 named
+ * so the caller stops and falls back honestly.
+ */
+internal suspend fun learnedPostFetch(
+    source: AnimeHttpSource,
+    shape: LearnedPostShape,
+    body: String,
+    referer: String
+): String = withContext(Dispatchers.IO) {
+    val requestBody = body.toRequestBody(
+        shape.contentType.toMediaTypeOrNull()
+    )
+    val builder = Request.Builder()
+        .url(shape.url)
+        .headers(source.headers)
+        .post(requestBody)
+    if (referer.isNotBlank()) {
+        builder.header("Referer", referer)
+    }
+    source.client.newCall(builder.build()).execute()
+        .use { response ->
+            val text = response.body?.byteStream()
+                ?.use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    val out =
+                        java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (total < 2_500_000) {
+                        val read = stream.read(
+                            buffer, 0,
+                            minOf(
+                                buffer.size,
+                                2_500_000 - total
+                            )
+                        )
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.toString("UTF-8")
+                }.orEmpty()
+            when {
+                response.code == 429 -> throw
+                    LearnedSiteException(
+                        "POST replay rate " +
+                            "limited (429) — wait"
+                    )
+                response.code == 403 -> throw
+                    LearnedSiteException(
+                        "POST replay refused " +
+                            "(403) — assisted/" +
+                            "portal road stands"
+                    )
+                response.code >= 400 -> throw
+                    LearnedSiteException(
+                        "POST replay HTTP " +
+                            response.code
+                    )
+                else -> text
             }
         }
 }
@@ -319,6 +386,104 @@ class LearnedSource(
         return ranked.usable
     }
 
+    /**
+     * Guarded POST replay (1.22.62): one fresh
+     * POST per recorded shape for [leg], exact
+     * captured host only, never to a mirror
+     * (effective domain must still be the stated
+     * domain), stop on 403/429, response judged
+     * by the same structural gates as GET.
+     * Shape proposes, replay proves.
+     */
+    internal suspend fun postReplayBodies(
+        leg: String,
+        values: Map<String, String>,
+        referer: String
+    ): List<String> {
+        val shapes = (
+            profile.postShapes +
+                LearnedCapture.postShapesFor(id)
+            ).distinct()
+            .mapNotNull { LearnedPostShape.decode(it) }
+            .filter { it.leg == leg && it.replayable }
+            .take(3)
+        if (shapes.isEmpty()) return emptyList()
+        // POST never replays to a mirror/clone:
+        // only while effective == stated domain.
+        val effective = SourceDomain.effectiveBase(
+            id, profile.baseUrl
+        )
+        val effectiveHost = runCatching {
+            java.net.URI(effective.orEmpty()).host
+                .orEmpty().lowercase()
+        }.getOrDefault("")
+        if (effectiveHost.isNotBlank() &&
+            effectiveHost != profile.domain &&
+            !effectiveHost.endsWith(
+                "." + profile.domain
+            )
+        ) {
+            LearnedCapture.recordSynthesisEvidence(
+                id,
+                listOf(
+                    "POST replay skipped: mirror " +
+                        "active, POST stays on " +
+                        "the captured host"
+                )
+            )
+            return emptyList()
+        }
+        val out = mutableListOf<String>()
+        for (shape in shapes) {
+            val body = learnedPostReplayBody(
+                shape, values
+            ) ?: continue
+            val host = runCatching {
+                java.net.URI(shape.url).host
+                    .orEmpty().lowercase()
+            }.getOrDefault("")
+            if (host != profile.domain &&
+                !host.endsWith("." + profile.domain)
+            ) {
+                continue
+            }
+            val answer = try {
+                learnedPostFetch(
+                    this, shape, body, referer
+                )
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "403" in msg ||
+                    t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    // Stop: no hammering, no Unlock
+                    // loop. Caller falls back to
+                    // assisted/portal/terminal.
+                    LearnedCapture
+                        .recordSynthesisEvidence(
+                            id,
+                            listOf(
+                                "POST replay " +
+                                    "stopped for " +
+                                    leg + ": " +
+                                    msg.take(80)
+                            )
+                        )
+                    if ("429" in msg) throw t
+                    return out
+                }
+                null
+            }
+            if (answer != null) {
+                noteFieldMap(answer)
+                out += answer
+            }
+        }
+        return out
+    }
+
     internal suspend fun capturedCatalogItems(
         referer: String
     ): List<LearnedItem> {
@@ -378,6 +543,19 @@ class LearnedSource(
             }
             if (learnedRealShowCount(got) >= 3) {
                 lastSuccessfulTemplateUrl = url
+                return got
+            }
+        }
+        // POST catalog shape replay, same gates.
+        for (body in postReplayBodies(
+            "catalog", emptyMap(), referer
+        )) {
+            val got = parseJsonCatalogText(
+                body, baseUrl
+            ).ifEmpty {
+                parseLearnedCatalog(body, baseUrl)
+            }
+            if (learnedRealShowCount(got) >= 3) {
                 return got
             }
         }
@@ -566,6 +744,32 @@ class LearnedSource(
                 }
             }
         }
+        // POST search shape replay, exact query.
+        for (body in postReplayBodies(
+            "search",
+            mapOf("query" to query),
+            baseUrl
+        )) {
+            val items = parseJsonCatalogText(
+                body, baseUrl
+            ).ifEmpty {
+                parseLearnedCatalog(body, baseUrl)
+            }
+            val words = query.lowercase()
+                .split(' ', '-', ':')
+                .filter { it.length >= 3 }
+            val matched = items.filter { item ->
+                words.any {
+                    it in item.title.lowercase()
+                }
+            }
+            if (matched.isNotEmpty()) {
+                return AnimesPage(
+                    matched.map { itemToAnime(it) },
+                    false
+                )
+            }
+        }
         lastError?.let { throw it }
         return AnimesPage(emptyList(), false)
     }
@@ -710,6 +914,27 @@ class LearnedSource(
         }
         if (episodes.isEmpty()) {
             episodes = capturedEpisodes(anime.url)
+        }
+        if (episodes.isEmpty()) {
+            val (showId, slug, _) =
+                learnedSeedIds(anime.url)
+            for (body in postReplayBodies(
+                "episodes",
+                mapOf(
+                    "id" to showId,
+                    "slug" to slug
+                ),
+                anime.url
+            )) {
+                episodes = parseJsonEpisodes(
+                    body, anime.url
+                ).ifEmpty {
+                    parseLearnedEpisodes(
+                        body, baseUrl
+                    )
+                }
+                if (episodes.isNotEmpty()) break
+            }
         }
         return episodes.map { ep ->
             SEpisode.create().apply {
@@ -1005,6 +1230,42 @@ class LearnedSource(
             }
             if (collected.size >= 20) break
           }
+        }
+        if (collected.isEmpty()) {
+            // POST resolve shape replay: fresh,
+            // exact server/id/ep placeholders.
+            for (server in servers) {
+                for (body in postReplayBodies(
+                    "stream",
+                    mapOf(
+                        "id" to showId,
+                        "slug" to slug,
+                        "ep" to ep,
+                        "server" to
+                            server.lowercase()
+                    ),
+                    episodeUrl
+                )) {
+                    for (cand in parseLearnedStreams(
+                        body, episodeUrl
+                    )) {
+                        val named = if (
+                            cand.serverName.isBlank() &&
+                            server.isNotBlank()
+                        ) {
+                            cand.copy(
+                                serverName = server
+                            )
+                        } else {
+                            cand
+                        }
+                        collected.putIfAbsent(
+                            named.url, named
+                        )
+                    }
+                }
+                if (collected.isNotEmpty()) break
+            }
         }
         return collected.values.toList()
     }

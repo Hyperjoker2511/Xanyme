@@ -483,8 +483,115 @@ private fun WebUnlockPanel(
         }
     }
 
+    var postPulled by rememberSaveable(
+        request.session
+    ) { mutableStateOf(false) }
+
     fun finishCapture() {
         if (finished) return
+        // Pull POST shapes once at Done (guided
+        // capture only), then finish. Raw buffer
+        // is parsed into safe shapes and dropped.
+        if (!postPulled && purpose ==
+            SourceWebUnlock.UnlockPurpose
+                .CAPTURE_LEARN
+        ) {
+            postPulled = true
+            val view = webView
+            if (view != null) {
+                runCatching {
+                    view.evaluateJavascript(
+                        com.xanyme.app.data
+                            .LEARNED_POST_PULL_SCRIPT
+                    ) { pulled ->
+                        runCatching {
+                            val json = runCatching {
+                                com.google.gson
+                                    .JsonParser
+                                    .parseString(
+                                        pulled.orEmpty()
+                                    ).asString
+                            }.getOrDefault("")
+                            val seed = com.xanyme
+                                .app.data
+                                .LearnedCapture
+                                .seedFor(
+                                    request.sourceId
+                                )
+                            val lineage =
+                                mutableMapOf<
+                                    String, String
+                                    >()
+                            if (seed.showId
+                                    .isNotBlank()
+                            ) {
+                                lineage[seed.showId] =
+                                    "{id}"
+                            }
+                            if (seed.slug
+                                    .isNotBlank()
+                            ) {
+                                lineage[seed.slug] =
+                                    "{slug}"
+                                lineage[seed.slug
+                                    .replace(
+                                        '-', ' '
+                                    )] = "{query}"
+                            }
+                            if (seed.episode
+                                    .isNotBlank()
+                            ) {
+                                lineage[seed.episode] =
+                                    "{ep}"
+                            }
+                            if (seed.selectedServer
+                                    .isNotBlank()
+                            ) {
+                                lineage[
+                                    seed.selectedServer
+                                ] = "{server}"
+                                lineage[
+                                    seed.selectedServer
+                                        .lowercase()
+                                ] = "{server}"
+                            }
+                            val shapes = com.xanyme
+                                .app.data
+                                .parseLearnedPostShapes(
+                                    json,
+                                    "https://" +
+                                        request.host,
+                                    lineage
+                                )
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .recordPostShapes(
+                                    request.sourceId,
+                                    shapes.map {
+                                        it.encode()
+                                    }
+                                )
+                            if (shapes.isNotEmpty()) {
+                                com.xanyme.app.data
+                                    .LearnedCapture
+                                    .recordEvidence(
+                                        request
+                                            .sourceId,
+                                        "post-shapes=" +
+                                            shapes.size +
+                                            " replayable=" +
+                                            shapes.count {
+                                                it.replayable
+                                            }
+                                    )
+                            }
+                        }
+                        finishCapture()
+                    }
+                    return
+                }
+            }
+        }
         finished = true
         webView?.url?.let {
             noteVisited(it)
@@ -816,6 +923,36 @@ private fun WebUnlockPanel(
                                 "$summary"
                         } else {
                             "$guided. $summary"
+                        }
+                    }
+                    // POST shape recorder: guided
+                    // capture only, exact origin
+                    // only, visible in status.
+                    // Pull-only at Done, no bridge.
+                    if (livePurpose ==
+                        SourceWebUnlock
+                            .UnlockPurpose
+                            .CAPTURE_LEARN &&
+                        pollTicks % 4 == 1
+                    ) {
+                        val host = runCatching {
+                            android.net.Uri
+                                .parse(currentUrl).host
+                        }.getOrNull().orEmpty()
+                        if (host.equals(
+                                request.host, true
+                            )
+                        ) {
+                            runCatching {
+                                view.evaluateJavascript(
+                                    com.xanyme.app.data
+                                        .learnedPostRecorderScript(
+                                            "https://" +
+                                                request.host
+                                        ),
+                                    null
+                                )
+                            }
                         }
                     }
                     // Assisted: select the stated
