@@ -310,37 +310,50 @@ class LearnedSource(
         // native stream leg re-derives clears it.
         val effectiveAssisted = assisted ||
             profile.assistedStream
+        val subtitlesSeen =
+            profile.seedSubtitleSeen ||
+                profile.seedSubtitleHosts
+                    .isNotEmpty()
         if (profile.streamProven &&
             profile.assistedStream ==
-            effectiveAssisted
+            effectiveAssisted &&
+            (!subtitlesSeen ||
+                profile.legs["subtitles"] ==
+                LearnedLeg.PROVEN.name)
         ) {
             return
         }
         runCatching {
-            val legs = profile.legs +
+            var legs = profile.legs +
                 ("stream" to LearnedLeg.PROVEN.name)
+            if (subtitlesSeen) {
+                legs = legs + ("subtitles" to
+                    LearnedLeg.PROVEN.name)
+            }
             val tiers = learnedLegTiers(
                 legs, profile.portalMode,
                 learnedPostLegNames(profile.postRoads),
                 effectiveAssisted, profile.nextRoad
             )
-            profile = profile.copy(
+            // True-pass verdict update (P2): real
+            // play changes the saved verdict now,
+            // session/seed remembered, no repeat
+            // Unlock loop asking again.
+            val updated = profile.copy(
                 legs = legs,
                 assistedStream = effectiveAssisted,
                 legTiers = tiers.mapValues {
                     it.value.name
-                }
+                },
+                seedStreamSeen = true,
+                verdict = learnedTierVerdict(
+                    legs, tiers, profile.portalMode,
+                    profile.displayName
+                ) + " · " +
+                    learnedSubtitleLabel(legs)
             )
-            LearnedStore.save(
-                context,
-                profile.copy(
-                    legs = legs,
-                    assistedStream = effectiveAssisted,
-                    legTiers = tiers.mapValues {
-                        it.value.name
-                    }
-                )
-            )
+            profile = updated
+            LearnedStore.save(context, updated)
         }
     }
 
@@ -774,13 +787,49 @@ class LearnedSource(
         return own
     }
 
+    /** AniList portal entry (P2): listed with
+     *  real AniList title/poster and resolved
+     *  through the assisted road — never dropped
+     *  just because native search is unproven,
+     *  never a fake end-of-list. The assisted
+     *  page is the site search for the exact
+     *  title when a search road is known, else
+     *  the site home where the viewer picks. */
+    private fun portalAnime(
+        title: String,
+        poster: String?,
+        aniListId: Int
+    ): SAnime {
+        val target = if (
+            profile.searchTemplate.isNotBlank()
+        ) {
+            learnedSearchUrl(
+                profile.searchTemplate, title
+            )
+        } else {
+            baseUrl
+        }
+        return SAnime.create().apply {
+            url = target + "#portal=" + aniListId +
+                "&title=" +
+                java.net.URLEncoder.encode(
+                    title, "UTF-8"
+                )
+            this.title = title
+            thumbnail_url = poster
+            initialized = false
+        }
+    }
+
     private suspend fun assistedBrowsePage(
         page: Int
     ): AnimesPage {
         val out = mutableListOf<SAnime>()
         // The episode the user actually played is
         // always first and always reachable.
-        seedAnime()?.let { out += it }
+        if (page <= 1) {
+            seedAnime()?.let { out += it }
+        }
         if (profile.portalMode != "ANILIST") {
             return AnimesPage(out, false)
         }
@@ -864,10 +913,29 @@ class LearnedSource(
                         media.coverImage?.large
                 }
                 out += resolved
+            } else if (titles.isNotEmpty()) {
+                // Native search did not resolve it:
+                // list it anyway, assisted road.
+                val entry = portalAnime(
+                    titles.first(),
+                    media.coverImage?.large,
+                    media.id
+                )
+                if (out.none {
+                        it.url == entry.url
+                    }
+                ) {
+                    out += entry
+                }
             }
             if (stop) break
         }
-        return AnimesPage(out, false)
+        // More AniList pages exist while AniList
+        // keeps answering full pages — never a
+        // fake end-of-list after the seed.
+        return AnimesPage(
+            out, trending.size >= 12
+        )
     }
 
     override suspend fun getLatestUpdates(
@@ -972,15 +1040,67 @@ class LearnedSource(
                 )
             }
         }
-        // Assisted/portal search failing is an
-        // empty result, never an error page: the
-        // seed episode road stays reachable.
-        if (!assistedBrowse &&
-            !profile.assistedStream &&
-            profile.portalMode != "ANILIST"
+        // Assisted/portal search: native road
+        // gave nothing, so AniList titles that
+        // match the query list as assisted
+        // entries (P2/P4) — search inside an
+        // assisted source still works, exact
+        // query words only, never wrong shows.
+        if (assistedBrowse ||
+            profile.assistedStream ||
+            profile.portalMode == "ANILIST"
         ) {
-            lastError?.let { throw it }
+            val words = query.lowercase()
+                .split(' ', '-', ':')
+                .filter { it.length >= 3 }
+            val found = try {
+                kotlinx.coroutines
+                    .withTimeoutOrNull(5_000L) {
+                        AniListApi.search(
+                            query, page, 12
+                        ).first
+                    }.orEmpty()
+            } catch (e: kotlinx.coroutines
+                    .CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                emptyList()
+            }
+            val entries = found.filter { media ->
+                val names = listOfNotNull(
+                    media.title?.english,
+                    media.title?.romaji
+                )
+                words.isEmpty() || names.any {
+                    name ->
+                    words.all {
+                        it in name.lowercase()
+                    }
+                }
+            }.map { media ->
+                portalAnime(
+                    media.title?.english
+                        ?: media.title?.romaji
+                        .orEmpty(),
+                    media.coverImage?.large,
+                    media.id
+                )
+            }.filter { it.title.isNotBlank() }
+            if (entries.isNotEmpty()) {
+                return AnimesPage(entries, false)
+            }
+            val seed = seedAnime()
+            if (seed != null && words.any {
+                    it in seed.title.lowercase()
+                }
+            ) {
+                return AnimesPage(
+                    listOf(seed), false
+                )
+            }
+            return AnimesPage(emptyList(), false)
         }
+        lastError?.let { throw it }
         return AnimesPage(emptyList(), false)
     }
 
@@ -988,6 +1108,17 @@ class LearnedSource(
         anime: SAnime
     ): SAnime {
         val url = anime.url
+        if ("#portal=" in url) {
+            return SAnime.create().apply {
+                this.url = url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                description = "Plays with help — " +
+                    "open the episode and pick " +
+                    "it on the site page."
+                initialized = true
+            }
+        }
         if ((profile.assistedStream ||
                 profile.portalMode == "ANILIST") &&
             url == profile.seedPageUrl) {
@@ -1145,6 +1276,13 @@ class LearnedSource(
     override suspend fun getEpisodeList(
         anime: SAnime
     ): List<SEpisode> {
+        if ("#portal=" in anime.url) {
+            return listOf(SEpisode.create().apply {
+                url = anime.url
+                name = "Play with help"
+                episode_number = 1f
+            })
+        }
         episodeCache[anime.url]?.let { return it }
         // Finish plain (owner Naruto stuck
         // loading): extra roads stop at the
@@ -1332,10 +1470,54 @@ class LearnedSource(
     /** Servers: direct streams stated on the episode
      *  page carry their videos; embed iframes become
      *  lazy hosters resolved on tap (one hop). */
+    private fun assistedHosters(
+        episodeUrl: String
+    ): List<Hoster> {
+        val names = (
+            profile.serverNames +
+                (if (coldReplayOnly) {
+                    emptyList()
+                } else {
+                    LearnedCapture
+                        .serverNamesFor(id)
+                })
+            ).distinct().take(8)
+            .ifEmpty { listOf("Server") }
+        val side = profile.subDubPreference
+        return names.map { server ->
+            Hoster(
+                hosterUrl = episodeUrl +
+                    "#assisted=" +
+                    java.net.URLEncoder.encode(
+                        server, "UTF-8"
+                    ) + "&side=" +
+                    java.net.URLEncoder.encode(
+                        side, "UTF-8"
+                    ),
+                hosterName = listOf(
+                    server, side, "With help"
+                ).filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                lazy = true
+            )
+        }
+    }
+
     override suspend fun getHosterList(
         episode: SEpisode
     ): List<Hoster> {
-        hosterCache[episode.url]?.let { return it }
+        if ("#portal=" in episode.url) {
+            return assistedHosters(episode.url)
+        }
+        // No dead-embed cache pin on assisted
+        // sites (P2): embeds that stated nothing
+        // must not block the assisted road for
+        // the whole session.
+        if (!profile.assistedStream) {
+            hosterCache[episode.url]?.let {
+                return it
+            }
+        }
         val html = try {
             val (status, body) =
                 learnedFetch(this, episode.url)
@@ -1410,26 +1592,7 @@ class LearnedSource(
             if (profile.assistedStream ||
                 assistedNames.isNotEmpty()
             ) {
-                val names = assistedNames
-                    .ifEmpty { listOf("Server") }
-                val side = profile.subDubPreference
-                return names.map { server ->
-                    Hoster(
-                        hosterUrl = episode.url +
-                            "#assisted=" +
-                            java.net.URLEncoder.encode(
-                                server, "UTF-8"
-                            ) + "&side=" +
-                            java.net.URLEncoder.encode(
-                                side, "UTF-8"
-                            ),
-                        hosterName = listOf(
-                            server, side, "With help"
-                        ).filter { it.isNotBlank() }
-                            .joinToString(" · "),
-                        lazy = true
-                    )
-                }
+                return assistedHosters(episode.url)
             }
             val note = LearnedCapture.noteFor(id)
             throw LearnedSiteException(
@@ -1446,7 +1609,23 @@ class LearnedSource(
         val hosters = candidates.map { cand ->
             if (cand.kind == "embed") {
                 Hoster(
-                    hosterUrl = cand.url,
+                    // Assisted sites: carry the
+                    // exact episode so a dead
+                    // embed falls through to the
+                    // assisted road for the same
+                    // stated server (P2).
+                    hosterUrl = if (
+                        profile.assistedStream
+                    ) {
+                        cand.url + "#xep=" +
+                            java.net.URLEncoder
+                                .encode(
+                                    episode.url,
+                                    "UTF-8"
+                                )
+                    } else {
+                        cand.url
+                    },
                     hosterName = listOf(
                         cand.serverName
                             .ifBlank { "Server" },
@@ -1476,17 +1655,34 @@ class LearnedSource(
                 )
             }
         }
-        if (hosters.isNotEmpty() &&
-            hosters.all {
+        // Assisted hosters ALWAYS beside embeds
+        // for assisted sites (P2): dead embeds
+        // never hide the road that plays.
+        val allHosters = if (
+            profile.assistedStream
+        ) {
+            hosters + assistedHosters(episode.url)
+                .filter { assisted ->
+                    hosters.none {
+                        it.hosterName ==
+                            assisted.hosterName
+                    }
+                }
+        } else {
+            hosters
+        }
+        if (!profile.assistedStream &&
+            allHosters.isNotEmpty() &&
+            allHosters.all {
                 it.videoList.isNullOrEmpty() &&
                     !learnedUrlLooksSigned(it.hosterUrl)
             }) {
             if (hosterCache.size >= 8) {
                 hosterCache.clear()
             }
-            hosterCache[episode.url] = hosters
+            hosterCache[episode.url] = allHosters
         }
-        return hosters
+        return allHosters
     }
 
     /** Re-derive servers through captured GET API
@@ -1644,14 +1840,65 @@ class LearnedSource(
             return assistedVideos(hoster)
         }
         val embedUrl = hoster.hosterUrl
+            .substringBefore("#xep=")
+        val episodeUrl = hoster.hosterUrl
+            .substringAfter("#xep=", "")
+            .takeIf { it.isNotBlank() }?.let {
+                java.net.URLDecoder.decode(
+                    it, "UTF-8"
+                )
+            }
         embedVideoCache[embedUrl]?.let { return it }
-        val (status, html) = learnedFetch(
-            this, embedUrl, baseUrl
-        )
-        learnedThrowIfBlocked(html, status, embedUrl)
-        val candidates = parseLearnedStreams(html, embedUrl)
-            .filter { it.kind != "embed" }
+        val candidates = try {
+            val (status, html) = learnedFetch(
+                this, embedUrl, baseUrl
+            )
+            learnedThrowIfBlocked(
+                html, status, embedUrl
+            )
+            parseLearnedStreams(html, embedUrl)
+                .filter { it.kind != "embed" }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines
+                    .CancellationException
+            ) {
+                throw t
+            }
+            val msg = t.message.orEmpty()
+            // 429 = stop/wait, never fall through
+            // hammering another road.
+            if ("429" in msg) throw t
+            if (episodeUrl == null) throw t
+            emptyList()
+        }
         if (candidates.isEmpty()) {
+            // Embed failure falls through to
+            // assisted for the same stated
+            // server (P2), exact episode page.
+            if (episodeUrl != null) {
+                val server = hoster.hosterName
+                    .substringBefore(" · ").trim()
+                    .ifBlank { "Server" }
+                return assistedVideos(
+                    Hoster(
+                        hosterUrl = episodeUrl +
+                            "#assisted=" +
+                            java.net.URLEncoder
+                                .encode(
+                                    server, "UTF-8"
+                                ) + "&side=" +
+                            java.net.URLEncoder
+                                .encode(
+                                    profile
+                                        .subDubPreference,
+                                    "UTF-8"
+                                ),
+                        hosterName = server +
+                            " · With help",
+                        lazy = true
+                    )
+                )
+            }
             throw LearnedSiteException(
                 "This video server did not state a " +
                     "playable stream — try another " +

@@ -393,6 +393,18 @@ fun AddSiteScreen(
             current != null &&
                 done.sourceId ==
                 learnedSourceId(current.domain) &&
+                current.assistedStream &&
+                current.seedStreamSeen -> {
+                // True pass already earned plays-
+                // with-help (cno.to loop): do not
+                // relearn/ask Unlock again.
+                note = "Unlock finished — this " +
+                    "site plays with help. " +
+                    "Use this source to play."
+            }
+            current != null &&
+                done.sourceId ==
+                learnedSourceId(current.domain) &&
                 !current.streamProven -> {
                 note = "Unlock finished — learning again…"
                 address = current.domain
