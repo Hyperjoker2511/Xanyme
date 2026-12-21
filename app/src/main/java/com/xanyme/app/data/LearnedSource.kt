@@ -512,7 +512,7 @@ object SiteLearner {
         for (item in items.take(5)) {
             val anime = SAnime.create().apply {
                 url = item.url
-                title = item.title
+                this.title = item.title
                 thumbnail_url = item.poster
             }
             val eps = try {
