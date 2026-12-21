@@ -4593,7 +4593,18 @@ private fun SourcesScreenBody(
             }
         )
     }
-    sourceSettingsFor?.let { (srcName, srcId) ->
+    // Open new site / Unlock (1.22.53 Patch 2): the
+    // settings AlertDialog is its own window ABOVE the
+    // root Unlock overlay, so it covered the site the
+    // viewer had just opened (owner had to Close it
+    // first). While an unlock panel is up the dialog
+    // simply is not composed; sourceSettingsFor state
+    // stays, so Done/Back from the site returns to
+    // these same settings, same place.
+    val unlockPending by com.xanyme.app.data
+        .SourceWebUnlock.pending.collectAsState()
+    sourceSettingsFor?.takeIf { unlockPending == null }
+        ?.let { (srcName, srcId) ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { sourceSettingsFor = null },
             title = { Text("$srcName settings") },

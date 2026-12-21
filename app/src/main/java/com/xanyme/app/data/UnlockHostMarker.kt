@@ -407,6 +407,36 @@ object UnlockHostMarker {
             msg.contains("challenge")
     }
 
+    /** Watch-session gate evidence (1.22.53 Patch 2):
+     *  the extension itself says its servers need a
+     *  session earned in a WebView on the site (AniChan
+     *  SessionException shape: "Open AniChan in WebView
+     *  and play an episode there to pass its check").
+     *  That failure used to earn NO door at all — the
+     *  viewer had to hunt Source Settings and open the
+     *  site by hand. Now it earns the exact Unlock door
+     *  on the effective domain, retrying the same
+     *  episode after. A 429 never earns it, and plain
+     *  words like "session" alone in an unrelated error
+     *  do not either: the WebView/play-once shape must
+     *  be stated. Pure. */
+    fun isSessionGateEvidence(evidence: String?): Boolean {
+        if (evidence.isNullOrEmpty()) return false
+        if (isRateLimitEvidence(evidence)) return false
+        val msg = evidence.lowercase()
+        val sessionWords = msg.contains("watch session") ||
+            msg.contains("sessionexception") ||
+            (msg.contains("session") &&
+                (msg.contains("webview") ||
+                    msg.contains("play an episode") ||
+                    msg.contains("play once")))
+        val playOnceWords = msg.contains("webview") &&
+            (msg.contains("play an episode") ||
+                msg.contains("play once") ||
+                msg.contains("pass its check"))
+        return sessionWords || playOnceWords
+    }
+
     /** Timeout / transport evidence: the page never
      *  answered, so no check was seen standing on it. */
     fun isTimeoutEvidence(evidence: String?): Boolean {
@@ -636,9 +666,48 @@ object UnlockHostMarker {
     ): Boolean =
         freshClearanceStable || exactTargetProbePassed
 
+    /** Episode page for a watch-session door, on the
+     *  EFFECTIVE domain (main/mirror/clone): an absolute
+     *  episode URL on the declared site moves host,
+     *  path/query kept; a relative episode path joins
+     *  the effective base; anything else (off-site
+     *  absolute, blank, private) falls back to the
+     *  effective base root — never an off-site page.
+     *  Returns (host, targetUrl) or null when the
+     *  effective base itself is not a public host.
+     *  Pure. */
+    fun sessionDoorTarget(
+        effectiveBase: String?,
+        episodeUrl: String?
+    ): Pair<String, String>? {
+        val base = parseTarget(effectiveBase) ?: return null
+        val host = validHost(base.host) ?: return null
+        val root = "https://$host/"
+        val ep = episodeUrl?.trim().orEmpty()
+        if (ep.isEmpty()) return host to root
+        if (ep.startsWith("/")) {
+            // Relative path on the effective domain.
+            val target = parseTarget(root.removeSuffix("/") + ep)
+            return host to (target?.let {
+                buildTarget("https", host, it.path, it.query)
+            } ?: root)
+        }
+        val parsed = parseTarget(ep) ?: return host to root
+        // Absolute episode URL: only its path/query ride
+        // onto the effective host (the declared host may
+        // be the dead old domain; an off-site host is
+        // never opened as-is).
+        return host to buildTarget("https", host, parsed.path, parsed.query)
+    }
+
     /** The one plain door label, host from the marker. */
     fun doorLabel(host: String): String =
         "Unlock video server ($host)"
+
+    /** Session-door label: the site itself, not a
+     *  video server, needs its watch session earned. */
+    fun sessionDoorLabel(sourceName: String): String =
+        "Unlock $sourceName site"
 
     /**
      * Retry-same-source decision after an unlock finishes:

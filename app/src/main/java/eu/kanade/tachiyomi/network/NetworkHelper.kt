@@ -719,6 +719,19 @@ class NetworkHelper(context: Context) {
                     // instead of dying on the old domain
                     // while a mirror stands ready. Reads
                     // only; last candidate always kept.
+                    // Automatic recovery (1.22.53 Patch
+                    // 2): a 403 / 502 / 503 / 504 from
+                    // ANY candidate (main included) with
+                    // a saved mirror behind it also tries
+                    // the mirror — the failing source
+                    // changes domain by itself instead of
+                    // dying while its mirror stands
+                    // ready. Never on 429 (rate limit
+                    // says stop; hammering the mirror is
+                    // still hammering), never a POST,
+                    // candidates bounded by the saved
+                    // profile, signed URLs stay single-
+                    // candidate upstream.
                     val profile = runCatching {
                         domain.activeTestProfile(sourceId)
                             ?: domain.profileFor(
@@ -728,16 +741,6 @@ class NetworkHelper(context: Context) {
                     val oldHost = profile?.let {
                         domain.hostOf(it.declaredBase)
                     }
-                    val candidateIsOld = profile != null &&
-                        (domain.sameSiteHost(
-                            request.url.host,
-                            oldHost ?: ""
-                        ) || request.url.host
-                            .removePrefix("www.") in
-                            profile.removedHosts.map {
-                                it.lowercase()
-                                    .removePrefix("www.")
-                            })
                     val redirectToOld = profile != null &&
                         resp.priorResponse != null &&
                         domain.isRedirectToOld(
@@ -749,9 +752,9 @@ class NetworkHelper(context: Context) {
                     if (index < candidates.lastIndex &&
                         original.method in setOf(
                             "GET", "HEAD"
-                        ) && ((resp.code == 403 &&
-                            candidateIsOld) ||
-                            redirectToOld)
+                        ) && (resp.code in setOf(
+                            403, 502, 503, 504
+                        ) || redirectToOld)
                     ) {
                         runCatching {
                             var hop: okhttp3.Response? =

@@ -5,10 +5,16 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.PermissionRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -109,8 +115,14 @@ private fun WebUnlockPanel(
     // earned this session either.
     var status by rememberSaveable(request.session) {
         mutableStateOf(
-            "Verifying with the site — please wait. " +
-                "This can take up to a minute."
+            if (request.sessionDoor) {
+                "Play an episode here once — Xanyme " +
+                    "finishes by itself when the site " +
+                    "saves its session."
+            } else {
+                "Verifying with the site — please wait. " +
+                    "This can take up to a minute."
+            }
         )
     }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -125,6 +137,20 @@ private fun WebUnlockPanel(
         mutableStateOf<Int?>(null)
     }
     var pageLoading by remember { mutableStateOf(true) }
+    // Watch session saved in the page's own storage
+    // (session door): probed by JS below, value never
+    // leaves the page — only yes/no reaches Kotlin.
+    var sessionEarned by remember(request.session) {
+        mutableStateOf(false)
+    }
+    // Fullscreen video custom view (site player going
+    // fullscreen): shown over the WebView, Back leaves
+    // fullscreen first.
+    var customView by remember {
+        mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback>?>(
+            null
+        )
+    }
     // Main-frame HTTP status of the current navigation
     // (null = no error status reported): the exact-
     // target probe must never pass on a 401/403/429/5xx
@@ -192,6 +218,8 @@ private fun WebUnlockPanel(
             "Retrying this source…"
         }
         status = when {
+            verified && request.sessionDoor && sessionEarned ->
+                "Session saved — " + retryWords
             verified ->
                 "Check passed — saved $count cookies " +
                     "(clearance: ${if (clearance) "yes" else "no"}). " +
@@ -268,6 +296,16 @@ private fun WebUnlockPanel(
     // underneath stays composed, so focus returns to the
     // control that opened Unlock.
     BackHandler {
+        // Fullscreen site video: Back leaves fullscreen
+        // first, never the whole panel.
+        customView?.let { (view, callback) ->
+            runCatching {
+                (view.parent as? ViewGroup)?.removeView(view)
+            }
+            runCatching { callback.onCustomViewHidden() }
+            customView = null
+            return@BackHandler
+        }
         // Result already earned and showing: Back finishes
         // now, never a dead 1.4 s wait. Otherwise Back
         // cancels as before.
@@ -342,13 +380,48 @@ private fun WebUnlockPanel(
                             mainFrameHttpStatus
                     )
             } ?: false
+            // Watch-session probe (session door): the
+            // site saves its session in page storage
+            // after an episode plays / its check passes
+            // (AniChan: localStorage anichan_ws_n). The
+            // JS answers yes/no only; the session value
+            // never leaves the page. Narrow key shape
+            // (ws / watch-session) so analytics keys
+            // cannot false-pass the door.
+            if (request.sessionDoor && !sessionEarned &&
+                !pageLoading
+            ) {
+                runCatching {
+                    view.evaluateJavascript(
+                        "(function(){try{" +
+                            "var r=/(_ws_|watch.?session" +
+                            "|session.?watch)/i;" +
+                            "for(var i=0;i<localStorage" +
+                            ".length;i++){" +
+                            "var k=localStorage.key(i);" +
+                            "if(k&&r.test(k)){" +
+                            "var v=localStorage" +
+                            ".getItem(k);" +
+                            "if(v&&v.length>0)" +
+                            "return 'yes';}}" +
+                            "return 'no';" +
+                            "}catch(e){return 'no';}})()"
+                    ) { raw ->
+                        if (raw?.contains("yes") == true) {
+                            sessionEarned = true
+                        }
+                    }
+                }
+            }
             when (
                 gate.observe(
                     elapsedMs = elapsedMs,
                     clearanceFingerprints = fingerprints,
                     challengePage = challenge,
                     pageLoaded = !pageLoading,
-                    exactTargetProbePassed = exactProbe
+                    exactTargetProbePassed = exactProbe,
+                    sessionEarned = request.sessionDoor &&
+                        sessionEarned
                 )
             ) {
                 UnlockGate.Phase.PASSED ->
@@ -361,13 +434,26 @@ private fun WebUnlockPanel(
                     timedOut = true
                     status =
                         "Still not passed after ${elapsedSec}s. " +
-                            "You can keep waiting, tap " +
-                            "\"Use anyway\" to try with what " +
-                            "the site set so far, or Close — " +
-                            "nothing was saved as unlocked."
+                            (if (request.sessionDoor) {
+                                "If the episode played, tap " +
+                                    "\"Use anyway\" — the " +
+                                    "session may already be " +
+                                    "saved. Or keep waiting, " +
+                                    "or Close."
+                            } else {
+                                "You can keep waiting, tap " +
+                                    "\"Use anyway\" to try " +
+                                    "with what the site set " +
+                                    "so far, or Close — " +
+                                    "nothing was saved as " +
+                                    "unlocked."
+                            })
                 }
                 UnlockGate.Phase.VERIFYING -> {
                     status = when {
+                        gate.confirming && request.sessionDoor ->
+                            "Session saved — confirming… " +
+                                "(${elapsedSec}s)"
                         gate.confirming ->
                             "Check looks passed — confirming " +
                                 "it stays passed… (${elapsedSec}s)"
@@ -383,6 +469,11 @@ private fun WebUnlockPanel(
                                 "browser — please wait, this " +
                                 "can take up to a minute. " +
                                 "(${elapsedSec}s)"
+                        request.sessionDoor ->
+                            "Play an episode here once — " +
+                                "Xanyme finishes by itself " +
+                                "when the site saves its " +
+                                "session. (${elapsedSec}s)"
                         else ->
                             "Verifying with the site — " +
                                 "please wait, don't tap Done " +
@@ -395,6 +486,13 @@ private fun WebUnlockPanel(
 
     DisposableEffect(Unit) {
         onDispose {
+            customView?.let { (view, callback) ->
+                runCatching {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                }
+                runCatching { callback.onCustomViewHidden() }
+            }
+            customView = null
             // Free the WebView on the way out (2 GB TV):
             // cookies live in CookieManager + the jar, not
             // in the view.
@@ -427,7 +525,9 @@ private fun WebUnlockPanel(
                     // viewer tapped; the host under it is
                     // the marker's host, never a hardcoded
                     // site. Catalog road keeps its title.
-                    if (request.videoServerHost != null) {
+                    if (request.sessionDoor) {
+                        "Unlock ${request.sourceName}"
+                    } else if (request.videoServerHost != null) {
                         "Unlock video server"
                     } else {
                         "Unlock ${request.sourceName}"
@@ -513,6 +613,11 @@ private fun WebUnlockPanel(
                 modifier = Modifier.padding(24.dp)
             )
         } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
             AndroidView(
                 factory = { ctx ->
                     try {
@@ -532,12 +637,87 @@ private fun WebUnlockPanel(
                             settings.useWideViewPort = true
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
+                            // Site video sound-no-video fix
+                            // (owner 1.22.52: episode played
+                            // with sound, no picture):
+                            // hardware layer for the video
+                            // surface, media may start
+                            // without a gesture gate, mixed
+                            // content compatible (https page
+                            // + http stream leg), content
+                            // access for player blobs.
+                            setLayerType(
+                                View.LAYER_TYPE_HARDWARE, null
+                            )
+                            settings
+                                .mediaPlaybackRequiresUserGesture =
+                                false
+                            settings.mixedContentMode =
+                                WebSettings
+                                    .MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.allowContentAccess = true
+                            settings
+                                .javaScriptCanOpenWindowsAutomatically =
+                                true
                             isFocusable = true
                             isFocusableInTouchMode = true
                             val cookies = CookieManager.getInstance()
                             cookies.setAcceptCookie(true)
                             cookies.setAcceptThirdPartyCookies(this, true)
-                            webChromeClient = WebChromeClient()
+                            webChromeClient =
+                                object : WebChromeClient() {
+                                    // Fullscreen site video:
+                                    // show the custom view
+                                    // over the panel (the
+                                    // default client drops
+                                    // it — sound, no picture).
+                                    override fun onShowCustomView(
+                                        view: View?,
+                                        callback:
+                                            CustomViewCallback?
+                                    ) {
+                                        if (view == null ||
+                                            callback == null
+                                        ) {
+                                            return
+                                        }
+                                        customView =
+                                            view to callback
+                                    }
+
+                                    override fun onHideCustomView() {
+                                        customView?.let {
+                                                (view, callback) ->
+                                            runCatching {
+                                                (view.parent
+                                                    as? ViewGroup)
+                                                    ?.removeView(view)
+                                            }
+                                            runCatching {
+                                                callback
+                                                    .onCustomViewHidden()
+                                            }
+                                        }
+                                        customView = null
+                                    }
+
+                                    // Protected-media /
+                                    // autoplay permission
+                                    // requests from the
+                                    // site player: grant
+                                    // what it asks (this
+                                    // panel exists to play
+                                    // the site's own check).
+                                    override fun onPermissionRequest(
+                                        request: PermissionRequest?
+                                    ) {
+                                        runCatching {
+                                            request?.grant(
+                                                request.resources
+                                            )
+                                        }
+                                    }
+                                }
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
@@ -651,10 +831,33 @@ private fun WebUnlockPanel(
                         android.view.View(ctx)
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize()
             )
+            // Fullscreen custom view over the WebView.
+            customView?.let { (view, _) ->
+                AndroidView(
+                    factory = { ctx ->
+                        FrameLayout(ctx).apply {
+                            setBackgroundColor(
+                                android.graphics.Color.BLACK
+                            )
+                            (view.parent as? ViewGroup)
+                                ?.removeView(view)
+                            addView(
+                                view,
+                                FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams
+                                        .MATCH_PARENT,
+                                    ViewGroup.LayoutParams
+                                        .MATCH_PARENT
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         }
     }
 }

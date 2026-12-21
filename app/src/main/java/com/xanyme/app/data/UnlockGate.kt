@@ -53,6 +53,18 @@ package com.xanyme.app.data
  *    that keeps rotating on a settled page still passes
  *    after [CONFIRMING_CAP_MS] of continuous confirming,
  *    so rotation can delay the pass, never deny it.
+ *  - Watch-session earned (1.22.53 Patch 2): some
+ *    sites save a watch session in the page's own
+ *    storage only after an episode plays / its check
+ *    passes there (AniChan shape: localStorage
+ *    anichan_ws_n). The panel probes that storage and
+ *    feeds [observe]'s sessionEarned; held stable on a
+ *    loaded non-check page it is a true pass beside
+ *    fresh clearance — the old gate knew only
+ *    clearance cookies, so a session earned in the
+ *    panel never passed and verifying ran past 120 s
+ *    until Done was tapped by hand. A homepage with
+ *    no session and no clearance still never passes.
  *  - Exact-target probe (patch 3): when the panel opened
  *    the exact failing embed/catalog page (not a
  *    homepage), that page itself loading clean — same
@@ -119,7 +131,8 @@ class UnlockGate(
         clearanceFingerprints: Map<String, Set<Int>>,
         challengePage: Boolean,
         pageLoaded: Boolean,
-        exactTargetProbePassed: Boolean = false
+        exactTargetProbePassed: Boolean = false,
+        sessionEarned: Boolean = false
     ): Phase {
         if (passed) return Phase.PASSED
         if (elapsedMs >= TIMEOUT_MS) timedOut = true
@@ -146,7 +159,7 @@ class UnlockGate(
         // page reappearing resets it below exactly as a
         // clearance rotation does.
         val eligible = clearanceEligible ||
-            exactTargetProbePassed
+            exactTargetProbePassed || sessionEarned
         if (eligible && !challengePage && pageLoaded) {
             if (confirmingSinceMs == null) {
                 confirmingSinceMs = elapsedMs

@@ -8137,6 +8137,7 @@ private fun PlayerCore(
         if (!com.xanyme.app.data.SourceWebUnlock
                 .requestVideoServer(
                     source, door.host, door.nonce,
+                    sessionDoor = door.sessionDoor,
                     // Exact failing embed/file page when
                     // the door carries one — the check is
                     // met where it stands, not on the
@@ -11306,10 +11307,17 @@ private fun PlayerCore(
         unlockDoorBesidePlayback = isPlaying &&
             servingSourceId == door.sourceId
         unlockDoor = door
-        playerNote = "The video server needs " +
-            "verification — tap " +
-            com.xanyme.app.data.UnlockHostMarker
-                .doorLabel(door.host)
+        playerNote = if (door.sessionDoor) {
+            door.sourceName + " needs its site session " +
+                "— tap " +
+                com.xanyme.app.data.UnlockHostMarker
+                    .sessionDoorLabel(door.sourceName)
+        } else {
+            "The video server needs " +
+                "verification — tap " +
+                com.xanyme.app.data.UnlockHostMarker
+                    .doorLabel(door.host)
+        }
     }
 
     // Unlock finished: when it was THIS door's
@@ -12487,8 +12495,13 @@ private fun PlayerCore(
             onOpenSources = onOpenSources,
             onOpenDiagnostics = onOpenDiagnostics,
             unlockDoorLabel = unlockDoor?.let { door ->
-                com.xanyme.app.data.UnlockHostMarker
-                    .doorLabel(door.host)
+                if (door.sessionDoor) {
+                    com.xanyme.app.data.UnlockHostMarker
+                        .sessionDoorLabel(door.sourceName)
+                } else {
+                    com.xanyme.app.data.UnlockHostMarker
+                        .doorLabel(door.host)
+                }
             },
             onUnlockDoor = if (unlockDoor != null) {
                 { openUnlockDoor() }
@@ -12771,9 +12784,17 @@ private fun PlayerCore(
                                 .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) {
                             Text(
-                                com.xanyme.app.data
-                                    .UnlockHostMarker
-                                    .doorLabel(door.host),
+                                if (door.sessionDoor) {
+                                    com.xanyme.app.data
+                                        .UnlockHostMarker
+                                        .sessionDoorLabel(
+                                            door.sourceName
+                                        )
+                                } else {
+                                    com.xanyme.app.data
+                                        .UnlockHostMarker
+                                        .doorLabel(door.host)
+                                },
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                 maxLines = 1, softWrap = false
                             )
@@ -14011,8 +14032,17 @@ private fun PlayerCore(
                         )
                 ) {
                     Text(
-                        com.xanyme.app.data.UnlockHostMarker
-                            .doorLabel(door.host),
+                        if (door.sessionDoor) {
+                            com.xanyme.app.data
+                                .UnlockHostMarker
+                                .sessionDoorLabel(
+                                    door.sourceName
+                                )
+                        } else {
+                            com.xanyme.app.data
+                                .UnlockHostMarker
+                                .doorLabel(door.host)
+                        },
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.Bold,
                         fontSize = if (isTv) su(15f) else 15.sp,

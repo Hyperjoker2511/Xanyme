@@ -74,7 +74,15 @@ object SourceWebUnlock {
          *  the post-unlock retry forces network there
          *  too when the exact page sat on a sub/parent
          *  domain of it. */
-        val homeHost: String = ""
+        val homeHost: String = "",
+        /** Watch-session door (1.22.53 Patch 2): the
+         *  site saves its session in page storage after
+         *  an episode plays / its check passes there.
+         *  The panel probes that storage for the true
+         *  pass, and the exact-page-clean probe does NOT
+         *  pass this door (an episode page loads clean
+         *  before any session exists). */
+        val sessionDoor: Boolean = false
     ) {
         override fun toString(): String =
             "UnlockRequest(sourceId=$sourceId, " +
@@ -141,7 +149,13 @@ object SourceWebUnlock {
          *  Null keeps the host-root road. May carry a
          *  token: memory only, never shown (the viewer
          *  sees [host] alone), logged or persisted. */
-        val targetUrl: String? = null
+        val targetUrl: String? = null,
+        /** Watch-session door: [host] is the source's
+         *  own effective site host and [targetUrl] its
+         *  episode page there; the label and panel say
+         *  Unlock <source> site, and the pass is the
+         *  session earned in page storage. */
+        val sessionDoor: Boolean = false
     ) {
         override fun toString(): String =
             "VideoServerDoor(sourceId=$sourceId, " +
@@ -182,7 +196,8 @@ object SourceWebUnlock {
         // ([UnlockHostMarker.synthesisedDoor]); both are
         // re-validated here, and a 429 in the evidence
         // still earns nothing.
-        hostOverride: String? = null
+        hostOverride: String? = null,
+        sessionDoor: Boolean = false
     ): Boolean {
         if (rateLimited ||
             UnlockHostMarker.isRateLimitEvidence(evidence)
@@ -207,7 +222,8 @@ object SourceWebUnlock {
             hosterType = hosterType,
             hosterLanguage = hosterLanguage,
             resolution = resolution,
-            targetUrl = target
+            targetUrl = target,
+            sessionDoor = sessionDoor
         )
         return true
     }
@@ -321,7 +337,8 @@ object SourceWebUnlock {
         source: AnimeCatalogueSource,
         host: String,
         doorNonce: Long = 0L,
-        targetUrl: String? = null
+        targetUrl: String? = null,
+        sessionDoor: Boolean = false
     ): Boolean {
         val valid = UnlockHostMarker.validHost(host)
             ?: return false
@@ -336,8 +353,13 @@ object SourceWebUnlock {
             source, url,
             videoServerHost = valid,
             doorNonce = doorNonce,
-            exactTargetUrl = exact,
-            homeHost = ""
+            // Session door: the episode page loading
+            // clean proves nothing (it loads clean
+            // before the session exists) — only the
+            // earned session / fresh clearance passes.
+            exactTargetUrl = if (sessionDoor) null else exact,
+            homeHost = "",
+            sessionDoor = sessionDoor
         )
     }
 
@@ -347,7 +369,8 @@ object SourceWebUnlock {
         videoServerHost: String?,
         doorNonce: Long,
         exactTargetUrl: String?,
-        homeHost: String
+        homeHost: String,
+        sessionDoor: Boolean = false
     ): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         val continuing = _pending.value?.takeIf {
@@ -363,7 +386,8 @@ object SourceWebUnlock {
             videoServerHost = videoServerHost,
             doorNonce = doorNonce,
             exactTargetUrl = exactTargetUrl,
-            homeHost = homeHost
+            homeHost = homeHost,
+            sessionDoor = sessionDoor
         )
         return true
     }
@@ -445,7 +469,12 @@ object SourceWebUnlock {
             videoServerHost = null,
             doorNonce = 0L,
             exactTargetUrl = null,
-            homeHost = host
+            homeHost = host,
+            // Open/Unlock new site is where a watch
+            // session is earned (AniChan): the panel
+            // finishes by itself when the site saves
+            // it, instead of verifying forever.
+            sessionDoor = true
         )
     }
 

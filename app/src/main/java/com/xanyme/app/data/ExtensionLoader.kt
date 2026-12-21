@@ -3323,6 +3323,58 @@ object ExtensionBridge {
                         targetUrl = result.doorTargetUrl,
                         hostOverride = result.doorHost
                     )
+                } else if (!rateLimited &&
+                    UnlockHostMarker.isSessionGateEvidence(
+                        listOfNotNull(failureEvidence)
+                            .plus(allDropped.map { it.detail })
+                            .joinToString("\n")
+                    )
+                ) {
+                    // Watch-session door (1.22.53 Patch
+                    // 2, automatic recovery): the
+                    // extension says its servers need a
+                    // session earned in a WebView on the
+                    // site (AniChan shape). That failure
+                    // earned no door before — the viewer
+                    // hunted Source Settings by hand.
+                    // Now the exact door stands in the
+                    // player: episode page on the
+                    // EFFECTIVE domain (main/mirror/
+                    // clone), session earned there,
+                    // same episode retried after. 429
+                    // earns nothing (judged above and in
+                    // the classifier); recording opens
+                    // nothing by itself, so no loop.
+                    val declared = runCatching {
+                        (source as? AnimeHttpSource)
+                            ?.getHomeUrl()
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: runCatching {
+                            (source as? AnimeHttpSource)
+                                ?.baseUrl
+                        }.getOrNull()
+                    val effective = SourceDomain
+                        .effectiveBase(source.id, declared)
+                    val sessionTarget = UnlockHostMarker
+                        .sessionDoorTarget(
+                            effective, episode.url
+                        )
+                    if (sessionTarget != null) {
+                        SourceWebUnlock.noteVideoServerDoor(
+                            source, episodeNumber,
+                            evidence = null,
+                            rateLimited = false,
+                            mediaId = doorMediaId,
+                            episodeUrl = episode.url,
+                            hosterType = result.doorHosterType,
+                            hosterLanguage =
+                                result.doorHosterLanguage,
+                            resolution = result.doorResolution,
+                            targetUrl = sessionTarget.second,
+                            hostOverride = sessionTarget.first,
+                            sessionDoor = true
+                        )
+                    }
                 }
             }
             // Record BEFORE any throw, so the all-failed path's

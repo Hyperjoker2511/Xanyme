@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -711,22 +712,50 @@ private fun SourceDomainSection(
         return true
     }
 
+    // Short neat Beta page (owner 1.22.52: very long,
+    // bad UI, endless scroll phone+TV): Beta label,
+    // two-line explanation, one current-domain line,
+    // comfortable buttons below. All domain logic and
+    // honesty under it unchanged.
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+    ) {
+        Text(
+            "Site domain",
+            color = MaterialTheme.colorScheme.onBackground,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            "Beta",
+            color = MaterialTheme.colorScheme.onPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.primary)
+                .padding(horizontal = 7.dp, vertical = 2.dp)
+        )
+    }
     Text(
-        "SITE DOMAIN",
+        "Beta — new feature. If this site moved, put " +
+            "its new address here and Test it. It may " +
+            "not fix every site yet.",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+        fontSize = 13.sp,
+        modifier = Modifier.padding(bottom = 6.dp)
     )
     Text(
-        "Main now: " + (profile.mainBase
-            ?: declaredBase ?: "not stated by this source") +
+        "Now: " + (SourceDomain.hostOf(
+            profile.mainBase ?: declaredBase
+        ) ?: "not stated by this source") +
             if (profile.mainBase == null &&
                 profile.mirrors.isNotEmpty() &&
                 profile.removedHosts.isNotEmpty()
             ) {
-                " (old removed — mirror used, old " +
-                    "never tried)"
+                " (old removed — mirror used)"
             } else if (profile.mainBase == null &&
                 profile.mirrors.isNotEmpty()
             ) {
@@ -738,32 +767,45 @@ private fun SourceDomainSection(
         fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold
     )
-    Text(
-        "Source default: " + (profile.declaredBase
-            ?: declaredBase ?: "not stated") +
-            if (profile.removedHosts.isNotEmpty()) {
-                " (old removed: " +
-                    profile.removedHosts.joinToString() + ")"
-            } else {
-                ""
-            },
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 13.5.sp,
-        modifier = Modifier.padding(top = 2.dp)
-    )
-    if (profile.mirrors.isNotEmpty()) {
+    val domainDetail = listOfNotNull(
+        (profile.declaredBase ?: declaredBase)
+            ?.let { SourceDomain.hostOf(it) }
+            ?.takeIf {
+                it != SourceDomain.hostOf(
+                    profile.mainBase ?: declaredBase
+                )
+            }
+            ?.let { "Default: $it" },
+        profile.mirrors.takeIf { it.isNotEmpty() }
+            ?.joinToString { m ->
+                SourceDomain.hostOf(m) ?: m
+            }?.let { "Mirrors: $it" },
+        profile.removedHosts.takeIf { it.isNotEmpty() }
+            ?.joinToString()
+            ?.let { "Old removed: $it" }
+    ).joinToString(" · ")
+    if (domainDetail.isNotBlank()) {
         Text(
-            "Mirrors: " + profile.mirrors.joinToString(),
+            domainDetail,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 13.5.sp,
+            fontSize = 13.sp,
             modifier = Modifier.padding(top = 2.dp)
         )
     }
     Text(
-        SourceDomain.tierWords(tier, isOurs),
+        if (tier == SourceDomain.Tier.NATIVE) {
+            if (isOurs) {
+                "Our source — saved in the source itself."
+            } else {
+                "Saved in the source's own domain setting."
+            }
+        } else {
+            "Xanyme sends this source's site requests " +
+                "to the new address."
+        },
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 13.sp,
-        modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+        fontSize = 12.5.sp,
+        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
     )
     OutlinedTextField(
         value = text,
@@ -834,22 +876,24 @@ private fun SourceDomainSection(
         modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
+        // Comfortable size, two per row (owner: compact
+        // never small; TV D-pad walks reading order).
+        val sized = modifier
+            .fillMaxWidth(0.48f)
+            .height(48.dp)
+            .tvFocus(isTv, RoundedCornerShape(12.dp))
         if (primary) {
             Button(
                 onClick = onClick,
                 shape = RoundedCornerShape(12.dp),
-                modifier = modifier.tvFocus(
-                    isTv, RoundedCornerShape(12.dp)
-                )
-            ) { Text(label) }
+                modifier = sized
+            ) { Text(label, maxLines = 1, softWrap = false) }
         } else {
             OutlinedButton(
                 onClick = onClick,
                 shape = RoundedCornerShape(12.dp),
-                modifier = modifier.tvFocus(
-                    isTv, RoundedCornerShape(12.dp)
-                )
-            ) { Text(label) }
+                modifier = sized
+            ) { Text(label, maxLines = 1, softWrap = false) }
         }
     }
 
@@ -860,7 +904,7 @@ private fun SourceDomainSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton(
-            if (testing) "Testing…" else "Test new site"
+            if (testing) "Testing…" else "Test"
         ) {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
@@ -897,7 +941,7 @@ private fun SourceDomainSection(
             }
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        DomainButton("Open new site", modifier = Modifier
+        DomainButton("Open site", modifier = Modifier
             .then(
                 if (isTv) {
                     Modifier.focusRequester(openRequester)
@@ -914,13 +958,13 @@ private fun SourceDomainSection(
             ) {
                 note = "No new site address to open yet."
             } else {
-                note = "Opening the new site — play an " +
-                    "episode there once if it asks for " +
-                    "its check/session, then Test again."
+                note = "Opening the site — play an " +
+                    "episode once if it asks, then " +
+                    "Test again."
             }
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        DomainButton("Unlock new site") {
+        DomainButton("Unlock site") {
             val mirror = SourceDomain.normalizeMirror(text)
                 ?: profile.effectiveBase
             val src = source
@@ -937,7 +981,7 @@ private fun SourceDomainSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        DomainButton("Set as main", primary = true) {
+        DomainButton("Set main", primary = true) {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
                 note = "Type the new site address first."
@@ -963,7 +1007,7 @@ private fun SourceDomainSection(
             )
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        DomainButton("Save as mirror") {
+        DomainButton("Save mirror") {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
                 note = "Type the new site address first."
@@ -1010,7 +1054,7 @@ private fun SourceDomainSection(
             )
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        DomainButton("Clone to new domain") {
+        DomainButton("Clone") {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
                 note = "Type the new site address first."
@@ -1096,6 +1140,7 @@ private fun SourceDomainSection(
             )
         }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+        if (profile.mirrors.isNotEmpty()) {
         DomainButton("Remove mirror") {
             val mirror = SourceDomain.normalizeMirror(text)
                 ?: profile.mirrors.firstOrNull()
@@ -1133,8 +1178,9 @@ private fun SourceDomainSection(
                 nativeMirror = null
             )
         }
+        }
         Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-        DomainButton("Restore source default") {
+        DomainButton("Restore") {
             val previous = profile.previousEncoded
                 ?.let { SourceDomain.decodeProfile(it) }
             if (previous != null &&
