@@ -88,6 +88,12 @@ object LearnedCapture {
         java.util.concurrent.ConcurrentHashMap<
             Long, String
             >()
+    // Shape-safe seed ids from query/hash (raw URL
+    // never kept; only plain id/slug/ep values).
+    private val pageIds =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, Triple<String, String, String>
+            >()
     private val selectedServer =
         java.util.concurrent.ConcurrentHashMap<
             Long, String
@@ -160,6 +166,12 @@ object LearnedCapture {
             return
         }
         pageContext[sourceId] = safe
+        val ids = learnedSeedIds(pageUrl)
+        if (ids.first.isNotBlank() ||
+            ids.second.isNotBlank() ||
+            ids.third.isNotBlank()) {
+            pageIds[sourceId] = ids
+        }
     }
 
     fun recordUaMode(sourceId: Long, mode: String) {
@@ -298,8 +310,14 @@ object LearnedCapture {
      *  re-derivation proves every leg. */
     fun seedFor(sourceId: Long): CaptureSeed {
         val page = pageContext[sourceId].orEmpty()
-        val (showId, slug, episode) =
-            learnedSeedIds(page)
+        val pathIds = learnedSeedIds(page)
+        val queryIds = pageIds[sourceId]
+        val showId = pathIds.first.ifBlank {
+            queryIds?.first.orEmpty() }
+        val slug = pathIds.second.ifBlank {
+            queryIds?.second.orEmpty() }
+        val episode = pathIds.third.ifBlank {
+            queryIds?.third.orEmpty() }
         val all = shapesFor(sourceId)
         fun hosts(kind: LearnedCaptureKind) = all
             .filter { it.kind == kind }
@@ -1333,6 +1351,7 @@ object LearnedCapture {
     fun clear(sourceId: Long) {
         sessionStartedAt.remove(sourceId)
         pageContext.remove(sourceId)
+        pageIds.remove(sourceId)
         selectedServer.remove(sourceId)
         statedSubDub.remove(sourceId)
         uaMode.remove(sourceId)

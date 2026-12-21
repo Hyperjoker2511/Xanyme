@@ -43,6 +43,18 @@ data class CaptureSeed(
     val hasPlayedPage: Boolean
         get() = pageUrl.isNotBlank() &&
             (showId.isNotBlank() || slug.isNotBlank())
+    /** Capture itself watched an episode play:
+     *  media host seen + servers stated + an
+     *  episode-phase (or any played) page. This
+     *  opens the Assisted road and portal browse
+     *  (1.22.63 circular-gate fix) — it proves NO
+     *  leg; stream ticks only after a real
+     *  assisted play hands a stream to Media3. */
+    val hasEpisodeEvidence: Boolean
+        get() = mediaHosts.isNotEmpty() &&
+            serverLabels.isNotEmpty() &&
+            (phase == LearnedCapturePhase.EPISODE ||
+                pageUrl.isNotBlank())
     /** Detail page for the played show, when the
      *  played URL shape states it. */
     fun detailUrl(baseUrl: String): String {
@@ -142,6 +154,58 @@ fun learnedSeedIds(
                 }.orEmpty()
         }
     }
+    // Query/hash ids, shape-safe (1.22.63): SPA
+    // watch URLs carry ?id= / ?anime= / #/watch/<slug>
+    // — plain id/slug values only, secret keys and
+    // opaque values refused, never stored raw.
+    if (showId.isBlank() || slug.isBlank()) {
+        val fragSegs = uri.rawFragment.orEmpty()
+            .split('/', '?', '&', '=')
+            .filter { it.isNotBlank() }
+        val pairs = mutableListOf<Pair<String,String>>()
+        for (part in uri.rawQuery.orEmpty().split('&')) {
+            pairs += part.substringBefore('=').lowercase() to
+                part.substringAfter('=', "")
+        }
+        for (i in 0 until fragSegs.size - 1) {
+            pairs += fragSegs[i].lowercase() to fragSegs[i+1]
+        }
+        fun plainId(v: String) = v.length in 2..12 &&
+            v.all { it.isDigit() }
+        fun plainSlug(v: String) = v.length in 2..80 &&
+            v.any { it.isLetter() } &&
+            v.all { it.isLetterOrDigit() || it in "-_" } &&
+            v.lowercase() !in setOf(
+                "watch","episode","ep","anime","details")
+        var qId = showId; var qSlug = slug
+        for ((k, v) in pairs) {
+            if (k in setOf("token","auth","session",
+                    "key","sig","signature","code",
+                    "secret","hash")) continue
+            if (qId.isBlank() && k in setOf(
+                    "id","animeid","anime_id","showid",
+                    "show_id","mediaid","media_id") &&
+                plainId(v)) qId = v
+            if (qSlug.isBlank() && k in setOf(
+                    "slug","anime","show","title") &&
+                plainSlug(v)) qSlug = v
+        }
+        // Hash route: #/watch/<slug>/<ep> shape.
+        if (qSlug.isBlank()) {
+            val door = fragSegs.indexOfFirst {
+                it.lowercase() in setOf(
+                    "watch","anime","series","title",
+                    "show","detail","details","play")
+            }
+            if (door >= 0) {
+                fragSegs.getOrNull(door + 1)
+                    ?.takeIf { plainSlug(it) }
+                    ?.let { qSlug = it }
+            }
+        }
+        return Triple(qId, qSlug,
+            learnedSeedEpisodeOnly(uri, segs, qId))
+    }
     var episode = ""
     for (seg in segs.asReversed()) {
         val plain = seg.takeIf {
@@ -173,6 +237,31 @@ fun learnedSeedIds(
         }
     }
     return Triple(showId, slug, episode)
+}
+
+/** Episode number only, for query/hash seed ids. */
+private fun learnedSeedEpisodeOnly(
+    uri: java.net.URI,
+    segs: List<String>,
+    showId: String
+): String {
+    for (seg in segs.asReversed()) {
+        val named = Regex(
+            """^(?:episode|ep)[-_]?(\d+(?:\.\d+)?)$""",
+            RegexOption.IGNORE_CASE
+        ).find(seg)?.groupValues?.getOrNull(1)
+        if (!named.isNullOrBlank()) return named
+        if (seg.all { it.isDigit() } && seg != showId &&
+            seg.length <= 4) return seg
+    }
+    for (part in uri.rawQuery.orEmpty().split('&')) {
+        val k = part.substringBefore('=').lowercase()
+        val v = part.substringAfter('=', "")
+        if (k in setOf("ep","episode") &&
+            v.isNotBlank() &&
+            v.all { it.isDigit() || it == '.' }) return v
+    }
+    return ""
 }
 
 /** One template plus its lineage evidence, for

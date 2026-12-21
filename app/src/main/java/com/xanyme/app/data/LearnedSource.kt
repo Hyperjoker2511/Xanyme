@@ -624,15 +624,40 @@ class LearnedSource(
         SeanimePosterArt.publish(publish)
     }
 
+    /** The played seed episode as one browse
+     *  entry (assisted road). Title from slug/id
+     *  shape only; never invented art. */
+    private fun seedAnime(): SAnime? {
+        if (!profile.assistedStream &&
+            profile.portalMode != "ANILIST") return null
+        val url = profile.seedPageUrl
+            .takeIf { it.isNotBlank() } ?: return null
+        val (_, slug, ep) = learnedSeedIds(url)
+        val title = slug.replace('-', ' ')
+            .replace('_', ' ').trim()
+            .replaceFirstChar { it.uppercase() }
+            .ifBlank { "Played episode" } +
+            if (ep.isNotBlank()) " · Episode $ep" else ""
+        return SAnime.create().apply {
+            this.url = url
+            this.title = title
+            initialized = false
+        }
+    }
+
     override suspend fun getPopularAnime(
         page: Int
     ): AnimesPage {
         val own = catalogPage(
             profile.catalogUrl.ifBlank { baseUrl }
         )
-        if (own.animes.size >= 3 ||
-            profile.portalMode != "ANILIST"
-        ) {
+        if (own.animes.size >= 3) return own
+        if (profile.portalMode != "ANILIST") {
+            if (own.animes.isEmpty()) {
+                seedAnime()?.let {
+                    return AnimesPage(listOf(it), false)
+                }
+            }
             return own
         }
         // AniList portal (honest): browse AniList,
@@ -683,11 +708,17 @@ class LearnedSource(
                 out += resolved
             }
         }
-        return if (out.isEmpty()) {
-            own
-        } else {
-            AnimesPage(out, false)
+        if (out.isNotEmpty()) {
+            return AnimesPage(out, false)
         }
+        // Seed episode stays reachable assisted
+        // even when portal search resolves nothing
+        // yet (POST search): one honest entry for
+        // the episode capture actually played.
+        seedAnime()?.let {
+            return AnimesPage(listOf(it), false)
+        }
+        return own
     }
 
     override suspend fun getLatestUpdates(
@@ -785,6 +816,20 @@ class LearnedSource(
         anime: SAnime
     ): SAnime {
         val url = anime.url
+        if (profile.assistedStream &&
+            url == profile.seedPageUrl) {
+            // SPA shell states nothing native; the
+            // seed entry itself is the details.
+            return SAnime.create().apply {
+                this.url = url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                description = "Assisted source — " +
+                    "episodes resolve with help " +
+                    "on the site page."
+                initialized = true
+            }
+        }
         val (status, html) = learnedFetch(this, url)
         learnedThrowIfBlocked(html, status, url)
         val doc = Jsoup.parse(html, baseUrl)
@@ -894,9 +939,22 @@ class LearnedSource(
     override suspend fun getEpisodeList(
         anime: SAnime
     ): List<SEpisode> {
-        val (status, html) = learnedFetch(this, anime.url)
-        learnedThrowIfBlocked(html, status, anime.url)
-        var episodes = parseLearnedEpisodes(html, baseUrl)
+        val html = try {
+            val (status, body) =
+                learnedFetch(this, anime.url)
+            learnedThrowIfBlocked(body, status, anime.url)
+            body
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines
+                    .CancellationException) throw t
+            if (!profile.assistedStream) throw t
+            ""
+        }
+        var episodes = if (html.isBlank()) {
+            emptyList()
+        } else {
+            parseLearnedEpisodes(html, baseUrl)
+        }
         if (episodes.isEmpty()) {
             // Details page may link a watch page whose
             // own list carries every episode.
@@ -942,6 +1000,22 @@ class LearnedSource(
                 }
                 if (episodes.isNotEmpty()) break
             }
+        }
+        if (episodes.isEmpty() &&
+            profile.assistedStream &&
+            anime.url == profile.seedPageUrl) {
+            val (_, _, epNum) =
+                learnedSeedIds(anime.url)
+            return listOf(SEpisode.create().apply {
+                url = anime.url
+                name = if (epNum.isNotBlank()) {
+                    "Episode $epNum"
+                } else {
+                    "Played episode"
+                }
+                episode_number =
+                    epNum.toFloatOrNull() ?: 1f
+            })
         }
         return episodes.map { ep ->
             SEpisode.create().apply {
@@ -1021,9 +1095,24 @@ class LearnedSource(
     override suspend fun getHosterList(
         episode: SEpisode
     ): List<Hoster> {
-        val (status, html) = learnedFetch(this, episode.url)
-        learnedThrowIfBlocked(html, status, episode.url)
-        val stated = parseLearnedStreams(html, baseUrl)
+        val html = try {
+            val (status, body) =
+                learnedFetch(this, episode.url)
+            learnedThrowIfBlocked(
+                body, status, episode.url)
+            body
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines
+                    .CancellationException) throw t
+            if (!profile.assistedStream &&
+                profile.serverNames.isEmpty()) throw t
+            ""
+        }
+        val stated = if (html.isBlank()) {
+            emptyList()
+        } else {
+            parseLearnedStreams(html, baseUrl)
+        }
         // Fast road protected: captured re-derive
         // only when static HTML stated nothing.
         val captured = if (stated.isEmpty()) {
@@ -2115,23 +2204,34 @@ object SiteLearner {
         // The exact episode then resolves assisted
         // on tap — labelled Assisted, never plain
         // Working. Native stream proof wins.
+        // 1.22.63 circular-gate fix: seed evidence
+        // itself (player/media + stated servers on
+        // an episode page) opens Assisted; saved
+        // assisted/server evidence keeps it open on
+        // relearn. No leg ticks from this — stream
+        // proves only on a real assisted play.
         val assisted = legs["stream"] !=
             LearnedLeg.PROVEN.name &&
-            seed.mediaHosts.isNotEmpty() &&
-            draft.serverNames.isNotEmpty() &&
-            (legs["episodes"] ==
-                LearnedLeg.PROVEN.name ||
-                seed.hasPlayedPage)
+            (seed.hasEpisodeEvidence ||
+                (draft.serverNames.isNotEmpty() &&
+                    (seed.mediaHosts.isNotEmpty() ||
+                        savedProfile?.assistedStream ==
+                        true ||
+                        draft.seedPageUrl.isNotBlank())))
         val portalMode = if (
             legs["catalog"] !=
             LearnedLeg.PROVEN.name &&
-            legs["search"] == LearnedLeg.PROVEN.name &&
-            legs["episodes"] ==
-            LearnedLeg.PROVEN.name &&
-            (legs["servers"] ==
-                LearnedLeg.PROVEN.name || assisted) &&
-            (legs["stream"] ==
-                LearnedLeg.PROVEN.name || assisted)
+            (assisted ||
+                (legs["search"] ==
+                    LearnedLeg.PROVEN.name &&
+                    legs["episodes"] ==
+                    LearnedLeg.PROVEN.name &&
+                    (legs["servers"] ==
+                        LearnedLeg.PROVEN.name ||
+                        assisted) &&
+                    (legs["stream"] ==
+                        LearnedLeg.PROVEN.name ||
+                        assisted)))
         ) {
             "ANILIST"
         } else {
