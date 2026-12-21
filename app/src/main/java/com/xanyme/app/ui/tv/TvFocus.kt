@@ -119,12 +119,12 @@ fun Modifier.tvFloatFocus(
     )
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvFloatRing"
     )
     val elevation = animateDpAsState(
         targetValue = if (focused) (if (glow) 36.dp else 22.dp) else 0.dp,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvFloatElevation"
     )
     return this
@@ -221,7 +221,7 @@ fun Modifier.tvPillFocus(
     // around the animated grow.
     val fill = animateColorAsState(
         targetValue = if (focused) focusedFill else Color.Transparent,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvPillFill"
     )
     // 1.22.11 fresh review (owner: TV Settings AniList/MAL
@@ -234,7 +234,7 @@ fun Modifier.tvPillFocus(
     // focused pill on top of the accent fill.
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvPillRing"
     )
     return this
@@ -283,12 +283,12 @@ fun Modifier.tvBoxFocus(
     // with the scale — all three used to snap.
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvBoxRing"
     )
     val elevation = animateDpAsState(
         targetValue = if (focused) 14.dp else 0.dp,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvBoxElevation"
     )
     return this
@@ -326,7 +326,7 @@ fun Modifier.tvRowFocus(accent: Color): Modifier {
     var focused by remember { mutableStateOf(false) }
     val haloAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = snap() // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvRowHalo"
     )
     return this
