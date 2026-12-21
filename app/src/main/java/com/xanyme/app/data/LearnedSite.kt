@@ -480,9 +480,22 @@ fun classifyCapturedRequest(
             LearnedCaptureKind.POST_UNOBSERVABLE
         }
     }
+    // Static page assets are honestly OTHER,
+    // never API/media shapes (1.22.60): a .js
+    // bundle under /api/ or a poster under
+    // /episode/ must not light a pill.
+    val staticAsset = listOf(
+        ".js", ".css", ".png", ".jpg", ".jpeg",
+        ".webp", ".gif", ".svg", ".ico", ".woff",
+        ".woff2", ".ttf", ".map"
+    ).any { path.endsWith(it) }
     return when {
         path.endsWith(".ts") || path.endsWith(".m4s") ->
             LearnedCaptureKind.SEGMENT
+        staticAsset &&
+            dest != "video" && dest != "track" &&
+            dest != "audio" ->
+            LearnedCaptureKind.OTHER
         learnedStreamScore(url) >= 45 ->
             LearnedCaptureKind.MEDIA
         // Header/destination widening (1.22.59):
@@ -527,9 +540,17 @@ fun classifyCapturedRequest(
             path.endsWith(".ogg") ->
             LearnedCaptureKind.AUDIO
         "/api/" in path || path.endsWith(".json") ||
+            "/ajax/" in path || "ajax" in path ||
             "servers" in path || "sources" in path ||
-            "stream" in path || "episode" in path ->
+            "stream" in path || "episode" in path ||
+            "getsource" in path ||
+            "watch" in path && "json" in accept ->
             LearnedCaptureKind.API_GET
+        // Subtitle roads stated in the path
+        // itself, extensionless included.
+        "subtitle" in path || "caption" in path ||
+            "/subs/" in path || "/sub/" in path ->
+            LearnedCaptureKind.SUBTITLE
         "/embed" in path || "/e/" in path ||
             "/player" in path ->
             LearnedCaptureKind.EMBED

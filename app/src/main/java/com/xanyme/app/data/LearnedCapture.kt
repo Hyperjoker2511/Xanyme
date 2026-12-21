@@ -164,13 +164,26 @@ object LearnedCapture {
                 }
             }
         }
-        if (mediaHost.isNotBlank()) {
+        if (mediaHost.isNotBlank() &&
+            !UnlockHostMarker
+                .isPrivateOrLoopbackHost(
+                    mediaHost.trim().lowercase()
+                )
+        ) {
             count(sourceId, "dom:media")
             shape(
                 LearnedCaptureKind.MEDIA, mediaHost
             )
         }
         embedHosts.distinct().take(4).forEach { host ->
+            if (host.isBlank() ||
+                UnlockHostMarker
+                    .isPrivateOrLoopbackHost(
+                        host.trim().lowercase()
+                    )
+            ) {
+                return@forEach
+            }
             count(sourceId, "dom:embed")
             shape(
                 LearnedCaptureKind.EMBED, host
