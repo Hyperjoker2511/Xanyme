@@ -47,12 +47,16 @@ import com.xanyme.app.data.SourceWebUnlock
 import com.xanyme.app.data.learnedPkg
 import com.xanyme.app.data.learnedRepoUrl
 import com.xanyme.app.data.learnedSourceId
+import com.xanyme.app.data.learnedStatusLabel
+import com.xanyme.app.data.learnedSubtitleLabel
 import com.xanyme.app.data.normalizeSiteInput
+import com.xanyme.app.data.redactLearnedReport
 import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -85,6 +89,37 @@ fun AddSiteScreen(
         mutableStateOf<LearnedProfile?>(null)
     }
     var showAdvanced by remember { mutableStateOf(false) }
+    var saved by remember {
+        mutableStateOf<List<LearnedProfile>>(emptyList())
+    }
+    var learnJob by remember { mutableStateOf<Job?>(null) }
+    var justAdded by remember { mutableStateOf(false) }
+    // Saved learned sites load on entry: back-out
+    // never forgets, no retype, Advanced works on
+    // the saved site (owner 1.22.56 verdict).
+    LaunchedEffect(Unit) {
+        val all = withContext(Dispatchers.IO) {
+            LearnedStore.loadAllProfiles(context)
+        }
+        saved = all
+        if (profile == null && all.isNotEmpty()) {
+            val first = all.first()
+            profile = first
+            address = first.domain
+            stages = first.stageLines
+            note = first.verdict.ifBlank {
+                first.statusLabel
+            }
+        }
+    }
+    fun refreshSaved(selected: LearnedProfile?) {
+        scope.launch {
+            saved = withContext(Dispatchers.IO) {
+                LearnedStore.loadAllProfiles(context)
+            }
+            if (selected != null) profile = selected
+        }
+    }
     // Address waiting on Unlock (reviewer P0: Learn
     // itself hit the challenge, no profile yet —
     // passing Unlock must resume learning).
@@ -108,9 +143,10 @@ fun AddSiteScreen(
             return
         }
         busy = true
+        justAdded = false
         stages = emptyList()
         note = null
-        scope.launch {
+        learnJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
                     SiteLearner.learn(context, input) { line ->
@@ -162,9 +198,17 @@ fun AddSiteScreen(
                     db.source().all().first(), context
                 )
                 profile = learned
-                note = learned.verdict
+                justAdded = true
+                note = "Added as source — " +
+                    learned.provenance + ". " +
+                    learned.verdict
+                refreshSaved(learned)
             } catch (e: CancellationException) {
-                throw e
+                // Cancel leaves prior profile intact;
+                // nothing half-saved overwrites it.
+                note = "Learning cancelled — " +
+                    "saved site unchanged"
+            }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
                 note = t.message
@@ -172,6 +216,7 @@ fun AddSiteScreen(
                     "site, then Learn again"
             } finally {
                 busy = false
+                learnJob = null
             }
         }
     }
@@ -244,6 +289,40 @@ fun AddSiteScreen(
             fontSize = 14.sp,
             modifier = Modifier.padding(vertical = 8.dp)
         )
+        if (saved.isNotEmpty()) {
+            Text(
+                "Your learned sites",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+            for (item in saved) {
+                val selected =
+                    profile?.domain == item.domain
+                Box(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    AddSiteButton(
+                        isTv, false,
+                        (if (selected) "● " else "") +
+                            item.displayName + " · " +
+                            item.domain + " · " +
+                            item.statusLabel
+                    ) {
+                        profile = item
+                        address = item.domain
+                        stages = item.stageLines
+                        note = item.verdict.ifBlank {
+                            item.statusLabel
+                        }
+                        justAdded = false
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         OutlinedTextField(
             value = address,
             onValueChange = { address = it },
@@ -264,6 +343,12 @@ fun AddSiteScreen(
             },
             primary = true
         ) { learn() }
+        if (busy) {
+            Spacer(Modifier.height(10.dp))
+            AddSiteButton(isTv, false, "Cancel learning") {
+                learnJob?.cancel()
+            }
+        }
 
         if (stages.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
@@ -312,6 +397,26 @@ fun AddSiteScreen(
                 fontSize = 13.5.sp,
                 modifier = Modifier.padding(vertical = 6.dp)
             )
+            Text(
+                learned.statusLabel + " · " +
+                    learnedSubtitleLabel(learned.legs),
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant,
+                fontSize = 13.5.sp
+            )
+            if (justAdded) {
+                Spacer(Modifier.height(8.dp))
+                AddSiteButton(
+                    isTv, false,
+                    "Use this source",
+                    primary = true
+                ) {
+                    onOpenSourcePage(
+                        learnedSourceId(learned.domain)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
             Row(
                 horizontalArrangement =
                     Arrangement.spacedBy(10.dp),
@@ -340,7 +445,7 @@ fun AddSiteScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(Modifier.weight(1f)) {
-                AddSiteButton(isTv, busy, "Unlock site") {
+                AddSiteButton(isTv, busy, "Unlock site — pass a check") {
                     if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                     val source = currentSource()
                     val opened = when {
@@ -376,7 +481,7 @@ fun AddSiteScreen(
                 }
             }
             Box(Modifier.weight(1f)) {
-                AddSiteButton(isTv, false, "Open site") {
+                AddSiteButton(isTv, false, "View in browser") {
                     val source = currentSource()
                     val base = profile?.let {
                         com.xanyme.app.data.SourceDomain
@@ -395,7 +500,7 @@ fun AddSiteScreen(
                         false
                     }
                     note = if (opened) {
-                        "Site opened"
+                        "Site opened in browser — this does not unlock playback"
                     } else {
                         "Paste a site address first"
                     }
@@ -442,7 +547,9 @@ fun AddSiteScreen(
                         note?.let { appendLine(it) }
                     }
                     clipboard.setText(
-                        AnnotatedString(report)
+                        AnnotatedString(
+                            redactLearnedReport(report)
+                        )
                     )
                     note = "Report copied"
                 }
@@ -458,11 +565,20 @@ fun AddSiteScreen(
                 "Advanced — domain, mirror, clone"
             }
         ) {
-            if (profile == null) {
-                note = "Learn a site first — domain, " +
-                    "mirror and clone live here after"
-            } else {
-                showAdvanced = !showAdvanced
+            when {
+                profile != null ->
+                    showAdvanced = !showAdvanced
+                saved.isNotEmpty() -> {
+                    val first = saved.first()
+                    profile = first
+                    address = first.domain
+                    showAdvanced = true
+                }
+                else -> note =
+                    "No learned site yet — paste a " +
+                    "site above and tap Learn site. " +
+                    "Domain, mirror and clone live " +
+                    "here after."
             }
         }
         if (showAdvanced && profile != null) {
@@ -499,13 +615,21 @@ fun AddSiteScreen(
                     }
                     profile = null
                     showAdvanced = false
-                    note = "Learned source removed"
+                    note = "Learned source removed. " +
+                        "Library, history and downloads " +
+                        "were kept."
+                    refreshSaved(null)
                 }
             }
         }
 
         Spacer(Modifier.height(16.dp))
-        AddSiteButton(isTv, false, "Back") { onBack() }
+        AddSiteButton(isTv, false, "Back") {
+            if (busy) {
+                learnJob?.cancel()
+            }
+            onBack()
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
