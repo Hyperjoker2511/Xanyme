@@ -120,8 +120,7 @@ fun InstalledSourcesScreen(
     onOpenSourcePage: (Long) -> Unit,
     onManageSources: () -> Unit,
     onBack: (() -> Unit)? = null,
-    onOpenRepositories: (() -> Unit)? = null,
-    onOpenAddSite: (() -> Unit)? = null
+    onOpenRepositories: (() -> Unit)? = null
 ) {
     // Own Back handling (1.17.11, audit B3): see
     // DiagnosticsScreen — full-screen routes carry their own
@@ -135,7 +134,11 @@ fun InstalledSourcesScreen(
         androidx.activity.compose.BackHandler { onBack() }
     }
     val context = LocalContext.current
-    val installed by db.source().all().collectAsState(initial = emptyList())
+    val installedAll by db.source().all().collectAsState(initial = emptyList())
+    // Rows of a removed origin kind never show (1.22.66).
+    val installed = installedAll.filter {
+        com.xanyme.app.data.SourceOrigin.isKnown(it.origin)
+    }
     // Row 307 per-row collection: the whole-map States are
     // held WITHOUT reading them at screen root (a `by` read
     // here recomposed the entire screen — every row and
@@ -277,40 +280,6 @@ fun InstalledSourcesScreen(
         mutableStateOf(LoadedExtensions.all())
     }
     LaunchedEffect(installed) {
-        // Learned sources visible here like every
-        // installed source (owner 1.22.63): a saved
-        // learned row whose instance is missing
-        // (load race / twin state) registers now,
-        // so its row, Browse and Uninstall show.
-        val missing = installed.filter { row ->
-            com.xanyme.app.data.isLearnedPkg(row.pkg) &&
-                LoadedExtensions.sourcesOfPkg(row.pkg)
-                    .isEmpty()
-        }
-        if (missing.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                for (row in missing) {
-                    val domain = row.repoUrl
-                        .removePrefix(
-                            com.xanyme.app.data
-                                .REPO_LEARNED_PREFIX)
-                    com.xanyme.app.data.LearnedStore
-                        .load(context, domain)
-                        ?.let { profile ->
-                            LoadedExtensions.register(
-                                listOf(
-                                    com.xanyme.app.data
-                                        .LearnedSource(
-                                            context, profile)
-                                ), row.pkg)
-                        }
-                }
-            }
-        }
-        if (missing.isNotEmpty()) {
-            LoadedExtensions.applyEnabledStates(
-                installed, context)
-        }
         loaded = LoadedExtensions.all()
     }
     LaunchedEffect(installed.isNotEmpty(), loaded.isEmpty()) {
@@ -500,8 +469,7 @@ fun InstalledSourcesScreen(
                 (health as SourceStatus.NotProven)
                     .reason to
                     MaterialTheme.colorScheme.onSurfaceVariant
-            testNow != null && testNow.allOk &&
-                source !is com.xanyme.app.data.LearnedSource -> {
+            testNow != null && testNow.allOk -> {
                 // Stored verdict + stream mark together
                 // (1.22.45 P2): a passed check never hides
                 // a failing stream road.
@@ -898,41 +866,6 @@ fun InstalledSourcesScreen(
                     )
                 }
             }
-        if (onOpenAddSite != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(bottom = if (isTv) 10.dp else ad.dp(12f))
-                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(manageCardColor(false))
-                        .clickable { onOpenAddSite() }
-                        .padding(if (isTv) 14.dp else ad.dp(12f)),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Add site",
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = if (isTv) 17.sp else ad.sp(17f),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "Paste any anime site — Xanyme learns it",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
-                            maxLines = 1, minLines = 1,
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
-                    }
-                    Text(
-                        "Open \u203a",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = ad.sp(15f),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, softWrap = false
-                    )
-                }
-        }
         if (onOpenRepositories != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -1073,10 +1006,7 @@ fun InstalledSourcesScreen(
                                         .pkgOf(source.id)
                             )
                     val h = sectionHealth(source)
-                    val learned = source as?
-                        com.xanyme.app.data.LearnedSource
-                    healthText = learned?.profile
-                        ?.statusLabel ?: h.first
+                    healthText = h.first
                     healthColor = h.second
                 } else {
                     subLine = "v${firstRow?.version ?: "?"}  \u00b7  ${group.sections.size} sections  \u00b7  " +

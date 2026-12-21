@@ -62,8 +62,8 @@ sealed interface SourceStatus {
     data object Unknown : SourceStatus
     data object Testing : SourceStatus
     data class Working(val proof: String) : SourceStatus
-    /** Browse/catalog answered, stream not proven
-     *  (learned sources): never shown as Working. */
+    /** Browse/catalog answered, stream not proven:
+     *  never shown as Working. */
     data class NotProven(val reason: String) : SourceStatus
     data class Failed(val reason: String) : SourceStatus
 }
@@ -210,52 +210,9 @@ object SourceHealth {
     fun workingSources(): List<AnimeCatalogueSource> =
         LoadedExtensions.all().filter { statusOf(it.id) is SourceStatus.Working }
 
-    private fun gateLearned(
-        sourceId: Long,
-        status: SourceStatus
-    ): SourceStatus {
-        if (status !is SourceStatus.Working) {
-            return status
-        }
-        val learned = LoadedExtensions.all()
-            .filterIsInstance<LearnedSource>()
-            .firstOrNull { it.id == sourceId }
-            ?: return status
-        val played = "Played" in status.proof ||
-            "playable" in status.proof.lowercase()
-        if (played) {
-            learned.markStreamProven(
-                assisted = learned.profile
-                    .assistedStream)
-            val label = learned.profile.statusLabel
-            return if (label == "Working") {
-                status
-            } else {
-                SourceStatus.Working(label)
-            }
-        }
-        if (!learned.profile.streamProven) {
-            return SourceStatus.NotProven(
-                "Not ready to play yet"
-            )
-        }
-        val label = learned.profile.statusLabel
-        return if (label == "Working") {
-            status
-        } else {
-            SourceStatus.Working(label)
-        }
-    }
-
     fun set(sourceId: Long, status: SourceStatus) {
-        // Learned honesty gate: browse/catalog proof
-        // never earns Working while stream leg is
-        // not proven. Real play / playable-link
-        // proof earns it and persists the leg.
-        // Search-unproven keeps its named label.
-        val gated = gateLearned(sourceId, status)
         val key = keyForId(sourceId)
-        identityStatuses.update { it + (key to gated) }
+        identityStatuses.update { it + (key to status) }
         if (!key.startsWith("id:")) {
             legacyStatuses.update { it - sourceId }
         }
@@ -266,15 +223,8 @@ object SourceHealth {
         identity: String,
         status: SourceStatus
     ) {
-        val entry = LoadedExtensions.allRegistered()
-            .firstOrNull {
-                identityKeysMatch(it.identity, identity)
-            }
-        val gated = entry?.let {
-            gateLearned(it.source.id, status)
-        } ?: status
         identityStatuses.update {
-            it + (identity to gated)
+            it + (identity to status)
         }
         republish()
     }
@@ -534,27 +484,6 @@ object SourceHealth {
         proof: String
     ) {
         if (sourceId == 0L) return
-        val learnedGate = LoadedExtensions.all()
-            .filterIsInstance<LearnedSource>()
-            .firstOrNull { it.id == sourceId }
-        if (learnedGate != null &&
-            !learnedGate.profile.streamProven &&
-            "Played" !in proof &&
-            "playable" !in proof.lowercase()
-        ) {
-            if (statusOf(sourceId) !is
-                SourceStatus.Testing
-            ) {
-                set(
-                    sourceId,
-                    SourceStatus.NotProven(
-                        learnedGate.profile
-                            .statusLabel
-                    )
-                )
-            }
-            return
-        }
         // A check running right now keeps its Testing
         // words until it lands; proven use still records
         // the durable verdict underneath it.

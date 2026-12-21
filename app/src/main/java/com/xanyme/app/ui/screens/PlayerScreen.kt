@@ -1034,19 +1034,7 @@ fun SessionPlayerScreen(
         sourceOptions = sessionSourceOptions,
         activeSourceKey = sessionActiveKey,
         switchLoader = sessionSwitchLoader,
-        // Learned site play stays on that site:
-        // failure is a plain error + server
-        // switch, never a wrong-source jump
-        // (owner 1.22.64). Manual Source pick
-        // still works.
-        nextSourceLoader = if (
-            req.source is
-            com.xanyme.app.data.LearnedSource
-        ) {
-            null
-        } else {
-            sessionNextSourceLoader
-        },
+        nextSourceLoader = sessionNextSourceLoader,
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
         // EPISODE OBJECT, on the navigation source (the
@@ -5996,30 +5984,6 @@ internal fun PlayerCore(
         playsInternal: Boolean,
         sourceKey: String
     ) {
-        val sameNameCount = com.xanyme.app.data
-            .LoadedExtensions.all()
-            .count { it.name == sourceKey }
-        val learnedBlocked = sameNameCount == 1 &&
-            com.xanyme.app.data
-            .LoadedExtensions.all()
-            .filterIsInstance<
-                com.xanyme.app.data.LearnedSource
-                >()
-            .any { learned ->
-                learned.name == sourceKey &&
-                    !com.xanyme.app.data
-                        .learnedExternalAllowed(
-                            learned.profile,
-                            link.url
-                        )
-            }
-        if (learnedBlocked) {
-            playerNote = "This learned site stream " +
-                "must play inside Xanyme — external " +
-                "player needs a proven plain stream."
-            controlsVisible = true
-            return
-        }
         externalPreparing = true
         playerNote = "Opening in the other player…"
         controlsVisible = true

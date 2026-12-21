@@ -73,9 +73,16 @@ object SourceOrigin {
     const val PACK = "pack"
     const val REPO = "repo"
     const val FILE = "file"
-    /** Add site (Beta): a site Xanyme learned itself.
-     *  Separate provider, repo sources untouched. */
-    const val LEARNED = "learned"
+
+    /** Origin kinds this build still knows. A row
+     *  naming any other kind came from a removed
+     *  feature: it is dropped on upgrade and never
+     *  shown, while library/history/downloads stay.
+     *  A blank origin is an old row and is kept. */
+    fun isKnown(origin: String?): Boolean =
+        origin.isNullOrBlank() || origin in setOf(
+            BUILTIN, PRESERVED, PACK, REPO, FILE
+        )
 
     /** Origin for a row written before the column existed,
      *  derived from what the row already says. A healed
@@ -83,8 +90,6 @@ object SourceOrigin {
      *  the other half of the test, exactly as the Ours
      *  mark already treated it. */
     fun derive(repoUrl: String?, pkg: String?): String = when {
-        isLearnedRepoUrl(repoUrl) || isLearnedPkg(pkg) ->
-            LEARNED
         repoUrl == REPO_BUILTIN -> PRESERVED
         repoUrl == SourcePackImport.REPO_PACK -> PACK
         repoUrl == SourcePackImport.REPO_FILE -> FILE

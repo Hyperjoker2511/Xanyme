@@ -192,11 +192,6 @@ internal suspend fun uninstallExtensionEverywhere(
             if (com.xanyme.app.data.isSeanimePkg(pkg)) {
                 com.xanyme.app.data.SeanimeStore
                     .uninstall(context, pkg)
-            } else if (
-                com.xanyme.app.data.isLearnedPkg(pkg)
-            ) {
-                com.xanyme.app.data.LearnedStore
-                    .uninstall(context, pkg)
             } else {
                 ExtensionLoader.uninstall(context, pkg)
             }
@@ -246,11 +241,7 @@ internal suspend fun uninstallExtensionEverywhere(
         if (noCopyLeft || removedWasActive) {
             db.sourceTests().delete(id)
         }
-        // Learned removal keeps library pairings
-        // and picks so re-adding reattaches.
-        if (noCopyLeft &&
-            !com.xanyme.app.data.isLearnedPkg(pkg)
-        ) {
+        if (noCopyLeft) {
             db.source().deletePick(id.toString())
             db.sourceShow().deleteAllForSource(id)
         }

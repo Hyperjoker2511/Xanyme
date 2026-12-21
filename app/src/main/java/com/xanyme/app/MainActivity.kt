@@ -574,6 +574,25 @@ class MainActivity : ComponentActivity() {
                         .reconcilePackRecord(db)
                 }
             }
+            // Removed-feature cleanup (1.22.66): rows
+            // whose origin kind no longer exists are
+            // dropped before loading, so no dead row
+            // shows in Manage/Sources. Library,
+            // history, downloads and picks are other
+            // tables and stay untouched; old profile
+            // files on the device are simply ignored.
+            runCatching {
+                val rows = db.source().all()
+                    .firstOrNull() ?: emptyList()
+                for (row in rows) {
+                    if (!com.xanyme.app.data
+                            .SourceOrigin
+                            .isKnown(row.origin)
+                    ) {
+                        db.source().delete(row.id)
+                    }
+                }
+            }
             // Origin map for the public-build quarantine
             // (1.22.43): only builtin-origin leftovers
             // quarantine; pack/file sources the viewer
@@ -636,27 +655,6 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                 }
-            }
-            // Add site (Beta) learned sources: profile
-            // data only, register like Seanime beside
-            // repo sources, untouched by repo switches.
-            for (profile in com.xanyme.app.data
-                .LearnedStore.loadAll(
-                    this@MainActivity, originRows
-                )
-            ) {
-                com.xanyme.app.data.LoadedExtensions
-                    .register(
-                        listOf(
-                            com.xanyme.app.data
-                                .LearnedSource(
-                                    this@MainActivity,
-                                    profile
-                                )
-                        ),
-                        com.xanyme.app.data
-                            .learnedPkg(profile.domain)
-                    )
             }
             // Startup load failures keep their FULL detail in
             // Diagnostics (1.3.0, C6): a source that failed to
@@ -1481,8 +1479,7 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
                         onManageSources = { navController.navigate("sources") },
                         onBack = { navController.popBackStack() },
-                        onOpenRepositories = { navController.navigate("repositories") },
-                        onOpenAddSite = { navController.navigate("addsite") }
+                        onOpenRepositories = { navController.navigate("repositories") }
                     )
                     }
                 }
@@ -1529,25 +1526,8 @@ fun XanymeApp(db: AppDatabase) {
                                 "repositories"
                             )
                         },
-                        onOpenAddSite = {
-                            navController.navigate("addsite")
-                        },
                         initialRepoUrl = entry.arguments
                             ?.getString("repoUrl")
-                    )
-                    }
-                }
-                composable(
-                    "addsite",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    PhoneAdaptiveScope(isTv) {
-                    com.xanyme.app.ui.screens.AddSiteScreen(
-                        isTv = isTv,
-                        db = db,
-                        onBack = { navController.popBackStack() },
-                        onOpenSourcePage = { sourceId -> navController.navigate("source/$sourceId") }
                     )
                     }
                 }

@@ -645,8 +645,6 @@ fun identityKeysMatch(a: String, b: String): Boolean {
  */
 fun sourceOriginKind(repoUrl: String?, pkg: String?): String =
     when {
-        isLearnedRepoUrl(repoUrl) || isLearnedPkg(pkg) ->
-            "learned"
         repoUrl == REPO_SEANIME || isSeanimePkg(pkg) ->
             "seanime"
         else -> "apk"
@@ -720,11 +718,6 @@ fun sourceProvenanceLabel(
 ): String {
     val url = repoUrl.orEmpty()
     return when {
-        isLearnedRepoUrl(url) ->
-            "Your site · " +
-                url.removePrefix(REPO_LEARNED_PREFIX)
-        origin == SourceOrigin.LEARNED ||
-            isLearnedPkg(pkg) -> "Your site"
         url == REPO_SEANIME || isSeanimePkg(pkg) ->
             "Seanime"
         origin == SourceOrigin.FILE ||

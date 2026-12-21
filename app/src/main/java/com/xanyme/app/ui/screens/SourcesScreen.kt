@@ -131,8 +131,7 @@ fun SourcesScreen(
     claimInitialFocus: Boolean = true,
     initialRepo: RepoId? = null,
     onOpenRepositories: (() -> Unit)? = null,
-    initialRepoUrl: String? = null,
-    onOpenAddSite: (() -> Unit)? = null
+    initialRepoUrl: String? = null
 ) {
     val shellFocus = LocalTvShellFocus.current
     val gate = entryGate ?: remember { FocusGate() }
@@ -159,8 +158,7 @@ fun SourcesScreen(
                 onInstallClaimsFocus = { installClaimsFocus = it },
                 initialRepo = initialRepo,
                 onOpenRepositories = onOpenRepositories,
-                initialRepoUrl = initialRepoUrl,
-                onOpenAddSite = onOpenAddSite
+                initialRepoUrl = initialRepoUrl
             )
         }
     } else {
@@ -174,8 +172,7 @@ fun SourcesScreen(
             claimInitialFocus = claimInitialFocus,
             initialRepo = initialRepo,
             onOpenRepositories = onOpenRepositories,
-            initialRepoUrl = initialRepoUrl,
-            onOpenAddSite = onOpenAddSite
+            initialRepoUrl = initialRepoUrl
         )
     }
 }
@@ -193,8 +190,7 @@ internal fun SourcesScreenBody(
     onInstallClaimsFocus: (Boolean) -> Unit = {},
     initialRepo: RepoId? = null,
     onOpenRepositories: (() -> Unit)? = null,
-    initialRepoUrl: String? = null,
-    onOpenAddSite: (() -> Unit)? = null
+    initialRepoUrl: String? = null
 ) {
     // Own Back handling (1.17.11, audit B3): registered ONLY
     // when a caller passes onBack (the route caller passes
@@ -211,7 +207,14 @@ internal fun SourcesScreenBody(
     // Null until Room first emits: guidance must not flash
     // "install a source" at a viewer who has sources (1.22.4).
     val installedOrNull by db.source().all().collectAsState(initial = null)
-    val installed = installedOrNull ?: emptyList()
+    // Rows of a removed origin kind never show
+    // (1.22.66); startup cleanup deletes them, this
+    // keeps the first frame honest too.
+    val installed = (installedOrNull ?: emptyList())
+        .filter {
+            com.xanyme.app.data.SourceOrigin
+                .isKnown(it.origin)
+        }
     // The Enabled/Disabled switches take effect immediately
     // (1.17.11, audit B1): every row change re-applies the flags
     // to the live registry, so a source switched off here stops
@@ -2325,42 +2328,6 @@ internal fun SourcesScreenBody(
                     )
                 }
             }
-            if (onOpenAddSite != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .padding(bottom = 8.dp)
-                        .heightIn(min = if (isTv) 52.dp else ad.dp(52f))
-                        .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SurfaceVariantDark)
-                        .clickable { onOpenAddSite() }
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "Add site",
-                            color = MaterialTheme.colorScheme.onBackground,
-                            fontSize = if (isTv) 15.sp else ad.sp(15f),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1, softWrap = false
-                        )
-                        Text(
-                            "Paste any anime site \u2014 Xanyme learns it",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.5.sp,
-                            maxLines = 1
-                        )
-                    }
-                    Text(
-                        "Open \u203a",
-                        color = MaterialTheme.colorScheme.primary,
-                        fontSize = if (isTv) 13.5.sp else ad.sp(14f),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1, softWrap = false
-                    )
-                }
-            }
             if (onOpenRepositories != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -3333,15 +3300,8 @@ internal fun SourcesScreenBody(
                     // (slow-source grace), and the row must still
                     // show that check's honest result instead of
                     // "Not checked yet".
-                    healthSummary = if (
-                        loadedSource is
-                            com.xanyme.app.data.LearnedSource &&
-                        !loadedSource.profile.streamProven
-                    ) {
-                        "Not ready to play yet"
-                    } else {
-                        storedTest?.summaryLine()
-                    },
+                    healthSummary =
+                        storedTest?.summaryLine(),
                     healthPassed = storedTest?.allOk,
                     loaded = loadedSource != null,
                     updateLine = updateRepo?.let { repo ->
