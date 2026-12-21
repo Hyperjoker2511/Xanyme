@@ -77,7 +77,15 @@ import com.xanyme.app.data.SourceUpdates
 import com.xanyme.app.data.V1_SHORTLIST
 import com.xanyme.app.data.catalogueAvailable
 import com.xanyme.app.data.catalogueIdentityKey
+import com.xanyme.app.data.dedupeCatalogueCards
+import com.xanyme.app.data.identityKeysMatch
+import com.xanyme.app.data.installedBelongsToRepoTab
 import com.xanyme.app.data.installedIdentityKey
+import com.xanyme.app.data.installedRowId
+import com.xanyme.app.data.installedTwinsOf
+import com.xanyme.app.data.loadedIdentityKey
+import com.xanyme.app.data.searchCatalogueCards
+import com.xanyme.app.data.searchInstalledCards
 import com.xanyme.app.data.sourceIdentityKey
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.FocusGate
@@ -621,6 +629,15 @@ private fun SourcesScreenBody(
     var diskCodes by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     // The installed row whose Uninstall is being confirmed.
     var uninstallTarget by remember { mutableStateOf<InstalledSource?>(null) }
+    // Patch 3 twin switch offer: (active identity,
+    // just-installed inactive identity) after an
+    // install beside a same-id copy. Plain labelled
+    // choice, phone + TV; keeping the current copy
+    // is always one tap and the other copy stays
+    // installed either way.
+    var twinOffer by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     var sourceSettingsFor by remember { mutableStateOf<Pair<String, Long>?>(null) }
     // Full install-failure reason (row 325): the row
     // shows a short form; tapping it (or the Not
@@ -677,9 +694,15 @@ private fun SourcesScreenBody(
     // off the index this screen already fetches when it opens; no
     // background service, no notifications.
     val repoByPkg = remember(available) {
+        // Update by package + name identity: the same
+        // package in two repos is one extension; the
+        // newest listed copy is the update road.
         available.filter { it.pkg.isNotBlank() }
             .groupBy { it.pkg }
-            .mapValues { it.value.first() }
+            .mapValues { (_, rows) ->
+                rows.maxByOrNull { it.versionCode }
+                    ?: rows.first()
+            }
     }
     fun installedCodeOf(row: InstalledSource): Int =
         if (row.versionCode > 0) row.versionCode else diskCodes[row.pkg] ?: 0
@@ -727,14 +750,16 @@ private fun SourcesScreenBody(
     suspend fun healStranded(catalogue: List<SourceInfo>) {
         if (installingIds.isNotEmpty()) return
         try {
-            val recordedPkgs = db.source().all().first()
+            val recordedRows = db.source().all().first()
+            val recordedPkgs = recordedRows
                 .map { it.pkg }.toSet()
             val packPkgs = db.sourcePacks().recordOnce()
                 ?.sourcePkgs?.split(',')
                 ?.map { it.trim() }?.filter { it.isNotEmpty() }
                 ?.toSet() ?: emptySet()
-            val loadedPkgs = LoadedExtensions.all()
-                .mapNotNull { LoadedExtensions.pkgOf(it.id) }
+            val loadedPkgs = LoadedExtensions
+                .allRegistered()
+                .mapNotNull { it.pkg }
                 .distinct()
             for (pkg in loadedPkgs) {
                 if (pkg in recordedPkgs) continue
@@ -742,12 +767,34 @@ private fun SourcesScreenBody(
                 val sharedName = loadedOfPkg.firstOrNull()?.name ?: continue
                 val cat = catalogue.firstOrNull {
                     it.pkg == pkg &&
-                        sourceIdentityKey(it.pkg, it.name) ==
-                        sourceIdentityKey(pkg, sharedName)
+                        it.name.equals(sharedName, true) &&
+                        com.xanyme.app.data
+                            .identityLanguage(it.language) ==
+                            com.xanyme.app.data
+                                .identityLanguage(
+                                    loadedOfPkg
+                                        .firstOrNull()
+                                        ?.lang ?: ""
+                                )
+                } ?: catalogue.firstOrNull {
+                    it.pkg == pkg &&
+                        it.name.equals(sharedName, true)
                 } ?: catalogue.firstOrNull { it.pkg == pkg }
                 db.source().upsert(
                     InstalledSource(
-                        id = cat?.id ?: "pkg:$pkg",
+                        id = installedRowId(
+                            cat?.id ?: "pkg:$pkg", pkg,
+                            loadedIdentityKey(
+                                pkg, sharedName,
+                                cat?.language
+                                    ?: loadedOfPkg
+                                        .firstOrNull()
+                                        ?.lang ?: "",
+                                loadedOfPkg.firstOrNull()
+                                    ?.id ?: 0L
+                            ),
+                            recordedRows
+                        ),
                         name = sharedName,
                         language = cat?.language
                             ?: loadedOfPkg.firstOrNull()?.lang ?: "",
@@ -883,10 +930,10 @@ private fun SourcesScreenBody(
                 )
             }
             val shortlistKeys = shortlist.map {
-                sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl
+                catalogueIdentityKey(it) + "|" + it.repoUrl
             }.toSet()
             val rest = fetched.filter {
-                sourceIdentityKey(it.pkg, it.name) + "|" + it.repoUrl !in shortlistKeys
+                catalogueIdentityKey(it) + "|" + it.repoUrl !in shortlistKeys
             }
             // A failed or PARTIAL check must not replace the
             // catalogue the viewer already had with half of
@@ -1040,7 +1087,8 @@ private fun SourcesScreenBody(
                         .install(context, repo.apkUrl, pkg)
                 }
                 LoadedExtensions.unregister(
-                    LoadedExtensions.sourcesOfPkg(pkg)
+                    LoadedExtensions.sourcesOfPkg(pkg),
+                    promoteTwin = false
                 )
                 LoadedExtensions.register(
                     listOf(installedNow.source), pkg
@@ -1079,30 +1127,17 @@ private fun SourcesScreenBody(
             }
             return
         }
-        // Repo twin beside our built-in (reviewer P0,
-        // 1.22.40): never update the twin back to life;
-        // the built-in owns this source.
-        val twinBuiltin = ExtensionLoader.builtinTwinOf(pkg)
-        val twinOrigin = twinBuiltin?.let { twin ->
-            installed.firstOrNull { it.pkg == twin }?.origin
-        }
-        if (twinBuiltin != null &&
-            installed.any { it.pkg == twinBuiltin } &&
-            ExtensionLoader.ourCopyWillLoad(twinOrigin)
-        ) {
-            updateErrors = updateErrors + (pkg to
-                "Replaced by the built-in version — " +
-                "this repo copy no longer updates.")
-            return
-        }
+        // Patch 3 twins: an inactive twin updates
+        // normally beside the active copy — update is
+        // by package + name identity, never blocked
+        // by the other copy.
         run {
             updatingPkgs = updatingPkgs + pkg
             updateErrors = updateErrors - pkg
             try {
                 val apk = withContext(Dispatchers.IO) {
                     ExtensionLoader.obtainApk(
-                        context, pkg, repo.apkUrl,
-                        twinOrigin = twinOrigin
+                        context, pkg, repo.apkUrl
                     )
                 }
                 val newCode = withContext(Dispatchers.IO) {
@@ -1120,7 +1155,9 @@ private fun SourcesScreenBody(
                     // this package's to unregister.
                     val oldSources =
                         LoadedExtensions.sourcesOfPkg(pkg)
-                    LoadedExtensions.unregister(oldSources)
+                    LoadedExtensions.unregister(
+                        oldSources, promoteTwin = false
+                    )
                     LoadedExtensions.register(loaded, pkg)
                     for (row in rows) {
                         val match = loaded.firstOrNull { it.name.equals(row.name, ignoreCase = true) }
@@ -1146,8 +1183,31 @@ private fun SourcesScreenBody(
                             )
                         } else {
                             db.source().delete(row.id)
-                            db.source().deletePick(row.id)
-                            row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
+                            row.id.toLongOrNull()?.let { id ->
+                                val identity =
+                                    loadedIdentityKey(
+                                        pkg, row.name,
+                                        row.language, id
+                                    )
+                                SourceHealth.removeIdentity(
+                                    identity, id
+                                )
+                                com.xanyme.app.data
+                                    .SourceTestStore
+                                    .removeIdentity(
+                                        identity, id
+                                    )
+                                if (!LoadedExtensions
+                                        .isTwinAmbiguous(id)
+                                ) {
+                                    db.source()
+                                        .deletePick(row.id)
+                                    db.sourceTests()
+                                        .delete(id)
+                                    db.sourceShow()
+                                        .deleteAllForSource(id)
+                                }
+                            } ?: db.source().deletePick(row.id)
                         }
                     }
                     LoadedExtensions.clearLoadError(pkg)
@@ -1727,6 +1787,25 @@ private fun SourcesScreenBody(
                 LoadedExtensions.applyEnabledStates(
                     db.source().all().first(), context
                 )
+                // Patch 3: a pack/file twin installed
+                // beside the active copy offers the
+                // plain labelled switch (claiming of
+                // legacy state already happened inside
+                // installSelected).
+                twinOffer = results.flatMap { it.loaded }
+                    .firstNotNullOfOrNull { source ->
+                        val entry = LoadedExtensions
+                            .entryOf(source)
+                        val active = LoadedExtensions
+                            .activeIdentityForId(source.id)
+                        if (entry != null && !entry.active &&
+                            active != null
+                        ) {
+                            active to entry.identity
+                        } else {
+                            null
+                        }
+                    } ?: twinOffer
                 // Background check behind the result, same
                 // road as a repo install, app-scoped
                 // (patch6): no Testing pre-set, verdict
@@ -1823,111 +1902,82 @@ private fun SourcesScreenBody(
     // (or twice by one) is ONE card, never a duplicate
     // ghost; in All the first repo in repo order wins
     // (built-in, then Yuzono, then Salman).
+    // Patch 3: one card per identity (same package
+    // in two repos = one card); a different-package
+    // same-name twin is a second labelled card. The
+    // old built-in name+language pass is deleted.
     fun dedupeSources(rows: List<SourceInfo>): List<SourceInfo> =
-        rows.withIndex().distinctBy { (index, it) ->
-            // Blank name/id rows key uniquely —
-            // never collapsed into a twin ghost.
-            if (it.pkg.isBlank() || it.name.isBlank()) {
-                "row|" + it.repoUrl + "|" + it.id +
-                    "|" + it.pkg + "|" +
-                    it.language.lowercase() + "|" +
-                    if (it.id.isBlank()) {
-                        index.toString()
-                    } else {
-                        ""
-                    }
-            } else {
-                // Row 350: origin-kind + package +
-                // name — a Seanime twin and a repo
-                // twin are two cards, labelled by
-                // provenance, never one merged ghost.
-                catalogueIdentityKey(it)
-            }
-        }.map { it.value }.let { rows ->
-            // Built-in vs repo twin (owner ghosting
-            // 2026-12-18): our bundled copy and a repo
-            // copy of the same source carry different
-            // packages, so identity alone kept both
-            // cards. A repo row whose normalised name +
-            // language matches a BUILT-IN row is the
-            // same source — one card (built-in first in
-            // All keeps ours). Genuine same-name sources
-            // from two repos both stay.
-            val builtinKeys = rows.filter {
-                isOurSourceRepo(it.repoUrl)
-            }.map {
-                it.name.lowercase()
-                    .filter { c -> c.isLetterOrDigit() } +
-                    "|" + it.language.lowercase()
-            }.toSet()
-            if (builtinKeys.isEmpty()) {
-                rows
-            } else {
-                rows.filter {
-                    isOurSourceRepo(it.repoUrl) ||
-                        (it.name.lowercase()
-                            .filter { c -> c.isLetterOrDigit() } +
-                            "|" + it.language.lowercase()) !in
-                            builtinKeys
-                }
-            }
-        }
+        dedupeCatalogueCards(rows)
     val visibleRepoSources = remember(
         repoSections, availableShown, manageFilter,
         searching, query, effectiveRepoUrl
     ) {
-        dedupeSources(when {
-        manageFilter == ManageFilter.Installed ||
-            manageFilter == ManageFilter.Storage ->
-            emptyList()
-        searching -> availableShown.filter {
-            it.name.contains(query.trim(), ignoreCase = true) &&
-                when (manageFilter) {
-                    ManageFilter.Repo -> it.repoUrl == effectiveRepoUrl
-                    else -> true
-                }
+        when {
+            // Patch 3 search: full catalogue across
+            // every tab/filter, never narrowed by the
+            // tab the viewer stands on (kick search on
+            // the Yuzono tab finds Yuzono + our pack
+            // twin below, never 0). Repo-off rows are
+            // already absent from availableShown.
+            searching -> searchCatalogueCards(
+                availableShown, query
+            )
+            manageFilter == ManageFilter.Installed ||
+                manageFilter == ManageFilter.Storage ->
+                emptyList()
+            manageFilter == ManageFilter.Repo ->
+                dedupeSources(
+                    repoSections.firstOrNull {
+                        it.first == effectiveRepoUrl
+                    }?.second ?: emptyList()
+                )
+            else -> dedupeSources(
+                repoSections.flatMap { it.second }
+            )
         }
-        manageFilter == ManageFilter.Repo ->
-            repoSections.firstOrNull { it.first == effectiveRepoUrl }
-                ?.second ?: emptyList()
-        else -> repoSections.flatMap { it.second }
-        })
     }
     val installedShown = remember(
         installed, searching, query, manageFilter,
         effectiveRepoUrl, isTv, enabledRepos,
-        customRepoStates
+        customRepoStates, available
     ) {
-        installed.filter {
-        RepoSettings.isRowVisible(context, it) &&
-        (!searching ||
-            it.name.contains(query.trim(), ignoreCase = true)) &&
-            // Installed stays on top in every view;
-            // only From storage narrows it to sources
-            // installed from a file in storage.
-            (manageFilter != ManageFilter.Storage ||
-                it.origin ==
-                com.xanyme.app.data.SourceOrigin.FILE) &&
-            // Patch 1 phone: a repo tab shows that
-            // repo's installed sources above its
-            // available list, never every installed
-            // source under every tab. TV unchanged.
-            (isTv || manageFilter != ManageFilter.Repo ||
-                it.repoUrl.equals(
-                    effectiveRepoUrl, ignoreCase = true
-                ))
-    }.distinctBy {
-        // One installed source, one card: a drifted-id twin
-        // record for the same package + name is a duplicate
-        // ghost, not a second source. Row 350: the key
-        // carries origin kind, so a Seanime copy and a
-        // repo/storage copy of the same name are two
-        // labelled cards, never collapsed into one.
-        if (it.pkg.isBlank()) {
-            "id|" + it.id
+        if (searching) {
+            // Patch 3 search: installed copies across
+            // every tab (the pack twin shows beside
+            // the repo card), repo-off still vanishes
+            // per identity.
+            searchInstalledCards(installed, query) {
+                RepoSettings.isRowVisible(context, it)
+            }
         } else {
-            installedIdentityKey(it)
-        }
+            installed.filter {
+                RepoSettings.isRowVisible(context, it) &&
+                    (manageFilter !=
+                        ManageFilter.Storage ||
+                        it.origin ==
+                        com.xanyme.app.data
+                            .SourceOrigin.FILE) &&
+                    // Phone repo tab: that repo's
+                    // installed sources, by identity —
+                    // same package listed by this repo
+                    // belongs here even when it
+                    // installed from the other repo;
+                    // a different-package twin never
+                    // belongs by name. TV unchanged.
+                    (isTv ||
+                        manageFilter !=
+                        ManageFilter.Repo ||
+                        installedBelongsToRepoTab(
+                            it, effectiveRepoUrl,
+                            available
+                        ))
+            }.distinctBy {
+                if (it.pkg.isBlank()) {
+                    "id|" + it.id
+                } else {
+                    installedIdentityKey(it)
+                }
+            }
         }
     }
     // Neighbour focus (1.17.9): uninstalling the row that
@@ -2086,7 +2136,10 @@ private fun SourcesScreenBody(
         ) {
             item(key = "filter-all") {
                 ManagePill(
-                    "All", dedupeSources(availableShown).size + installed.size,
+                    "All", dedupeSources(availableShown).size +
+                        installed.distinctBy {
+                            installedIdentityKey(it)
+                        }.size,
                     manageFilter == ManageFilter.All, isTv,
                     heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.All }
@@ -2113,7 +2166,9 @@ private fun SourcesScreenBody(
             }
             item(key = "filter-installed") {
                 ManagePill(
-                    "Installed", installed.size,
+                    "Installed", installed.distinctBy {
+                        installedIdentityKey(it)
+                    }.size,
                     manageFilter == ManageFilter.Installed, isTv,
                     heightDp = if (isTv) 42 else 36
                 ) { manageFilter = ManageFilter.Installed }
@@ -2165,14 +2220,18 @@ private fun SourcesScreenBody(
                 ManagePill(
                     "All",
                     dedupeSources(availableShown).size +
-                        installed.size,
+                        installed.distinctBy {
+                            installedIdentityKey(it)
+                        }.size,
                     manageFilter == ManageFilter.All,
                     isTv = false, heightDp = 44
                 ) { manageFilter = ManageFilter.All }
             }
             item(key = "filter-installed") {
                 ManagePill(
-                    "Installed", installed.size,
+                    "Installed", installed.distinctBy {
+                        installedIdentityKey(it)
+                    }.size,
                     manageFilter ==
                         ManageFilter.Installed,
                     isTv = false, heightDp = 44
@@ -2455,9 +2514,9 @@ private fun SourcesScreenBody(
                         if (installedOrNull == null) {
                             "Loading…"
                         } else if (appVersion.isBlank()) {
-                            "${installed.size} installed"
+                            "${installed.distinctBy { installedIdentityKey(it) }.size} installed"
                         } else {
-                            "${installed.size} installed" +
+                            "${installed.distinctBy { installedIdentityKey(it) }.size} installed" +
                                 "  ·  v$appVersion"
                         },
                         color = MaterialTheme.colorScheme
@@ -3355,10 +3414,17 @@ private fun SourcesScreenBody(
                 Box(
                     modifier = Modifier.onFocusChanged { state ->
                         if (state.hasFocus) {
-                            neighbourFocus.focusedKey = src.id
+                            // Patch 3: twins share the
+                            // source id — focus memory
+                            // keys on identity.
+                            val focusKey =
+                                installedIdentityKey(src)
+                            neighbourFocus.focusedKey =
+                                focusKey
                             if (isTv) {
                                 reportRow(
-                                    neighbourFocus.gateFor(src.id),
+                                    neighbourFocus
+                                        .gateFor(focusKey),
                                     rowIndex
                                 )
                             }
@@ -3418,6 +3484,21 @@ private fun SourcesScreenBody(
                 }.distinctBy { it.id }
                 val loadedSource = sectionsOfRow
                     .firstOrNull()
+                // Patch 3 twin state for this row: its
+                // own identity, whether it is the copy
+                // in use, and whether a same-name twin
+                // is installed beside it.
+                val rowIdentity = installedIdentityKey(src)
+                val rowEntry = loadedSource?.let {
+                    LoadedExtensions.entryOf(it)
+                }
+                val isActiveCopy = rowEntry?.active ?: true
+                val hasTwin = installedTwinsOf(
+                    src, installed
+                ).isNotEmpty() || (loadedSource?.let {
+                    LoadedExtensions.identitiesForId(it.id)
+                        .size > 1
+                } ?: false)
                 // Every loaded section of this row's extension
                 // (1.3.0 fix): a multi-source extension's row used
                 // to speak for only the first same-named section —
@@ -3427,16 +3508,42 @@ private fun SourcesScreenBody(
                 // unactionable here. They are listed under the
                 // row below, each with its own check words and
                 // its own Browse door.
-                val health by remember(loadedSource?.id) {
+                val health by remember(
+                    loadedSource?.id, rowIdentity,
+                    isActiveCopy
+                ) {
                     derivedStateOf {
-                        loadedSource?.let {
-                            healthState.value[it.id]
-                        } ?: SourceStatus.Unknown
+                        // Reading the published flow
+                        // keeps this row recomposing;
+                        // the inactive twin reads its
+                        // OWN identity health, never
+                        // the active copy's.
+                        healthState.value
+                        if (isActiveCopy) {
+                            loadedSource?.let {
+                                healthState.value[it.id]
+                            } ?: SourceStatus.Unknown
+                        } else {
+                            com.xanyme.app.data.SourceHealth
+                                .statusOfIdentity(rowIdentity)
+                        }
                     }
                 }
-                val storedTest by remember(loadedSource?.id) {
+                val storedTest by remember(
+                    loadedSource?.id, rowIdentity,
+                    isActiveCopy
+                ) {
                     derivedStateOf {
-                        testState.value[loadedSource?.id ?: -1]
+                        testState.value
+                        if (isActiveCopy) {
+                            testState.value[
+                                loadedSource?.id ?: -1
+                            ]
+                        } else {
+                            com.xanyme.app.data
+                                .SourceTestStore
+                                .ofIdentity(rowIdentity)
+                        }
                     }
                 }
                 val updateRepo = updateRepoFor(src)
@@ -3453,7 +3560,14 @@ private fun SourcesScreenBody(
                     // like repo sources; a storage
                     // install says "Installed from
                     // storage" under its name.
-                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${com.xanyme.app.data.sourceProvenanceLabel(src.repoUrl, src.origin, src.pkg)}",
+                    metaLine = "${src.language.uppercase()}  \u2022  v${src.version}  \u2022  ${com.xanyme.app.data.sourceProvenanceLabel(src.repoUrl, src.origin, src.pkg)}" +
+                        if (!hasTwin) {
+                            ""
+                        } else if (isActiveCopy) {
+                            "  \u2022  Copy in use"
+                        } else {
+                            "  \u2022  Not the copy in use"
+                        },
                     health = health,
                     // The stored verdict speaks whenever one
                     // exists (Round 1): after a FIRST failed
@@ -3468,7 +3582,9 @@ private fun SourcesScreenBody(
                         "Update available — v${src.version} → v${repo.version}"
                     },
                     updating = src.pkg in updatingPkgs,
-                    anyBusy = src.pkg in updatingPkgs || src.id in installingIds,
+                    anyBusy = src.pkg in updatingPkgs ||
+                        installedIdentityKey(src) in
+                        installingIds,
                     uninstallEnabled = src.pkg !in updatingPkgs,
                     updateError = updateErrors[src.pkg],
                     enabled = src.enabled,
@@ -3476,8 +3592,43 @@ private fun SourcesScreenBody(
                     // Patch 1 phone: same neat row as
                     // browse, tap opens the actions.
                     compactTapActions = !isTv,
-                    claimGate = neighbourFocus.gateFor(src.id),
-                    onOpen = loadedSource?.let { ls -> { onOpenSourcePage(ls.id) } },
+                    claimGate = neighbourFocus.gateFor(
+                        installedIdentityKey(src)
+                    ),
+                    isActiveCopy = isActiveCopy,
+                    onUseThisCopy = if (hasTwin &&
+                        !isActiveCopy && loadedSource != null
+                    ) {
+                        {
+                            scope.launch {
+                                com.xanyme.app.data
+                                    .TwinSwitch.switchTo(
+                                        context, rowIdentity
+                                    )
+                                LoadedExtensions
+                                    .applyEnabledStates(
+                                        db.source().all()
+                                            .first(),
+                                        context
+                                    )
+                                loadedSource.let { ls ->
+                                    SourceHealth
+                                        .launchSelfTests(
+                                            listOf(ls), db,
+                                            manual = false
+                                        )
+                                }
+                            }
+                            Unit
+                        }
+                    } else {
+                        null
+                    },
+                    onOpen = loadedSource
+                        ?.takeIf { isActiveCopy }
+                        ?.let { ls ->
+                            { onOpenSourcePage(ls.id) }
+                        },
                     onUpdate = { doUpdate(src.pkg) },
                     onTest = {
                         // Every section of the extension, not just
@@ -3500,6 +3651,7 @@ private fun SourcesScreenBody(
                         }
                     },
                     onUnlock = loadedSource
+                        ?.takeIf { isActiveCopy }
                         ?.takeIf {
                             // 429 never Unlock (catalog
                             // road): a rate-limited last
@@ -3539,6 +3691,7 @@ private fun SourcesScreenBody(
                     // TV: "source settings are not
                     // there").
                     onSourceSettings = loadedSource
+                        ?.takeIf { isActiveCopy }
                         ?.let { ls -> { sourceSettingsFor = ls.name to ls.id } }
                 )
                 // The extension's sections, filed under its row
@@ -3552,15 +3705,47 @@ private fun SourcesScreenBody(
                 // removable — it is one file.
                 if (sectionsOfRow.size > 1) {
                     for (section in sectionsOfRow) {
-                        val sHealth by remember(section.id) {
+                        val sectionEntry =
+                            LoadedExtensions.entryOf(section)
+                        val sectionActive =
+                            sectionEntry?.active ?: true
+                        val sectionIdentity =
+                            sectionEntry?.identity
+                        val sHealth by remember(
+                            section.id, sectionIdentity,
+                            sectionActive
+                        ) {
                             derivedStateOf {
-                                healthState.value[section.id]
-                                    ?: SourceStatus.Unknown
+                                healthState.value
+                                if (sectionActive) {
+                                    healthState.value[section.id]
+                                        ?: SourceStatus.Unknown
+                                } else if (sectionIdentity != null) {
+                                    com.xanyme.app.data
+                                        .SourceHealth
+                                        .statusOfIdentity(
+                                            sectionIdentity
+                                        )
+                                } else {
+                                    SourceStatus.Unknown
+                                }
                             }
                         }
-                        val sTest by remember(section.id) {
+                        val sTest by remember(
+                            section.id, sectionIdentity,
+                            sectionActive
+                        ) {
                             derivedStateOf {
-                                testState.value[section.id]
+                                testState.value
+                                if (sectionActive) {
+                                    testState.value[section.id]
+                                } else {
+                                    sectionIdentity?.let {
+                                        com.xanyme.app.data
+                                            .SourceTestStore
+                                            .ofIdentity(it)
+                                    }
+                                }
                             }
                         }
                         // Local copy: smart cast cannot
@@ -3596,7 +3781,11 @@ private fun SourcesScreenBody(
                                         isOurSource(src.repoUrl, src.pkg, src.origin)
                                     )
                                 )
-                                .clickable { onOpenSourcePage(section.id) }
+                                .clickable {
+                                    if (sectionActive) {
+                                        onOpenSourcePage(section.id)
+                                    }
+                                }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -3798,6 +3987,12 @@ private fun SourcesScreenBody(
                     // filter switches (no duplicate ghost
                     // placement while scrolling).
                     itemsIndexed(langSources, key = { _, it -> "avail-" + it.repoUrl + "|" + it.id + "|" + sourceIdentityKey(it.pkg, it.name) + "|" + it.language.lowercase() }) { availIndex, src ->
+                        // Patch 3: install state keys on
+                        // identity — twins share the
+                        // catalogue id and must not spin /
+                        // error on each other's row.
+                        val installKey =
+                            catalogueIdentityKey(src)
                         val availGate = rowGate(
                             "avail-" + sourceIdentityKey(src.pkg, src.name) +
                                 "|" + src.language.lowercase()
@@ -3815,9 +4010,9 @@ private fun SourcesScreenBody(
                                         .isSeanimePkg(src.pkg)
                                 ) {
                                     installingIds =
-                                        installingIds + src.id
+                                        installingIds + installKey
                                     installErrors =
-                                        installErrors - src.id
+                                        installErrors - installKey
                                     try {
                                         val installedNow =
                                             withContext(
@@ -3840,24 +4035,39 @@ private fun SourcesScreenBody(
                                                 ),
                                                 src.pkg
                                             )
+                                        twinOffer = com.xanyme
+                                            .app.data.TwinSwitch
+                                            .noteTwinInstalled(
+                                                context,
+                                                listOf(
+                                                    installedNow
+                                                        .source
+                                                )
+                                            ) ?: twinOffer
                                         val myKey =
-                                            sourceIdentityKey(
-                                                src.pkg,
-                                                src.name
+                                            catalogueIdentityKey(
+                                                src
                                             )
                                         installed.filter {
                                             it.id != src.id &&
-                                                sourceIdentityKey(
-                                                    it.pkg,
-                                                    it.name
-                                                ) == myKey
+                                                identityKeysMatch(
+                                                    installedIdentityKey(
+                                                        it
+                                                    ),
+                                                    myKey
+                                                )
                                         }.forEach {
                                             db.source()
                                                 .delete(it.id)
                                         }
                                         db.source().upsert(
                                             InstalledSource(
-                                                id = src.id,
+                                                id = installedRowId(
+                                                    src.id,
+                                                    src.pkg,
+                                                    myKey,
+                                                    installed
+                                                ),
                                                 name = src.name,
                                                 language =
                                                     src.language,
@@ -3880,10 +4090,10 @@ private fun SourcesScreenBody(
                                         )
                                         installingIds =
                                             installingIds -
-                                                src.id
+                                                installKey
                                         installErrors =
                                             installErrors -
-                                                src.id
+                                                installKey
                                         if (isTv) {
                                             scope.launch {
                                                 kotlinx
@@ -3945,81 +4155,43 @@ private fun SourcesScreenBody(
                                             )
                                         installErrors =
                                             installErrors +
-                                                (src.id to
+                                                (installKey to
                                                     t.userReason())
                                     } finally {
                                         installingIds =
                                             installingIds -
-                                                src.id
+                                                installKey
                                     }
                                     return@launch
                                 }
-                                // Repo-twin suppression
-                                // (reviewer P0, 1.22.40): a
-                                // stale catalogue card for
-                                // the repo twin of a
-                                // built-in source (same id,
-                                // or same name+language)
-                                // never installs beside
-                                // ours. ExtensionLoader
-                                // .obtainApk guards the
-                                // installed-built-in case
-                                // again at the choke point.
-                                val builtinTwin = if (
-                                    isOurSourceRepo(src.repoUrl)
-                                ) {
-                                    null
-                                } else {
-                                    available.firstOrNull {
-                                        isOurSourceRepo(
-                                            it.repoUrl
-                                        ) && (it.id == src.id ||
-                                            (it.name.equals(
-                                                src.name, true
-                                            ) && it.language
-                                                .equals(
-                                                    src.language,
-                                                    true
-                                                )))
-                                    }
-                                }
-                                if (builtinTwin != null) {
-                                    installErrors =
-                                        installErrors +
-                                        (src.id to
-                                            "The built-in " +
-                                            "version of " +
-                                            "${src.name} is " +
-                                            "already " +
-                                            "included, so " +
-                                            "the repo copy " +
-                                            "is not " +
-                                            "installed.")
-                                    return@launch
-                                }
-                                installingIds = installingIds + src.id
-                                installErrors = installErrors - src.id
+                                // Patch 3 twins: install
+                                // beside a same-name copy
+                                // is always allowed. The
+                                // registry keeps one ACTIVE
+                                // copy per source id; the
+                                // labelled switch is offered
+                                // after install.
+                                installingIds = installingIds + installKey
+                                installErrors = installErrors - installKey
                                 try {
                                     val apk = withContext(Dispatchers.IO) {
-                                        val twinPkg = ExtensionLoader
-                                            .builtinTwinOf(src.pkg)
                                         ExtensionLoader.obtainApk(
                                             context, src.pkg,
-                                            src.apkUrl,
-                                            twinOrigin = twinPkg?.let { twin ->
-                                                installed.firstOrNull {
-                                                    it.pkg == twin
-                                                }?.origin
-                                            }
+                                            src.apkUrl
                                         )
                                     }
                                     val loaded = withContext(Dispatchers.IO) {
                                         ExtensionLoader.loadApk(context, apk)
                                     }
                                     if (loaded.isEmpty()) {
-                                        installErrors = installErrors + (src.id to "Couldn't load this extension — no working source inside it.")
+                                        installErrors = installErrors + (installKey to "Couldn't load this extension — no working source inside it.")
                                     } else {
                                         LoadedExtensions.register(loaded, src.pkg)
+                                        twinOffer = com.xanyme
+                                            .app.data.TwinSwitch
+                                            .noteTwinInstalled(
+                                                context, loaded
+                                            ) ?: twinOffer
                                         // Instant install (owner:
                                         // install felt slow — the
                                         // four-leg check ran inline
@@ -4045,10 +4217,14 @@ private fun SourcesScreenBody(
                                         // under a drifted index id is
                                         // replaced, not joined by a
                                         // twin — one source, one row.
-                                        val myKey = sourceIdentityKey(src.pkg, src.name)
+                                        val myKey =
+                                            catalogueIdentityKey(src)
                                         installed.filter {
                                             it.id != src.id &&
-                                                sourceIdentityKey(it.pkg, it.name) == myKey
+                                                identityKeysMatch(
+                                                    installedIdentityKey(it),
+                                                    myKey
+                                                )
                                         }.forEach { db.source().delete(it.id) }
                                         // Focus stays in the list
                                         // (TV): this row leaves
@@ -4060,9 +4236,10 @@ private fun SourcesScreenBody(
                                         val neighbourGate = if (isTv) {
                                             val idx = visibleRepoSources
                                                 .indexOfFirst {
-                                                    sourceIdentityKey(
-                                                        it.pkg, it.name
-                                                    ) == myKey &&
+                                                    identityKeysMatch(
+                                                        catalogueIdentityKey(it),
+                                                        myKey
+                                                    ) &&
                                                         it.repoUrl ==
                                                             src.repoUrl
                                                 }
@@ -4086,7 +4263,10 @@ private fun SourcesScreenBody(
                                         }
                                         db.source().upsert(
                                             InstalledSource(
-                                                id = src.id,
+                                                id = installedRowId(
+                                                    src.id, src.pkg,
+                                                    myKey, installed
+                                                ),
                                                 name = src.name,
                                                 language = src.language,
                                                 version = src.version,
@@ -4105,9 +4285,9 @@ private fun SourcesScreenBody(
                                         // busy state before any
                                         // checking starts.
                                         installingIds =
-                                            installingIds - src.id
+                                            installingIds - installKey
                                         installErrors =
-                                            installErrors - src.id
+                                            installErrors - installKey
                                         if (isTv) {
                                             scope.launch {
                                                 kotlinx.coroutines
@@ -4161,14 +4341,15 @@ private fun SourcesScreenBody(
                                     com.xanyme.app.data.Diagnostics.record(
                                         db, src.name, src.id, "Install", t
                                     )
-                                    installErrors = installErrors + (src.id to t.userReason())
+                                    installErrors = installErrors + (installKey to t.userReason())
                                 } finally {
-                                    installingIds = installingIds - src.id
+                                    installingIds = installingIds - installKey
                                 }
                             }
                         }
-                        val rowInstalling = src.id in installingIds
-                        val rowError = installErrors[src.id]
+                        val rowInstalling =
+                            installKey in installingIds
+                        val rowError = installErrors[installKey]
                         val isOur = false
                         val cardText: @Composable (Modifier) -> Unit = { blockModifier ->
                             Row(
@@ -4679,6 +4860,22 @@ private fun SourcesScreenBody(
                         .clearBreakers(srcId)
                     com.xanyme.app.data.SourceHealth
                         .remove(srcId)
+                    // Patch 3: reset the ACTIVE copy
+                    // only, parked snapshot included —
+                    // or switching away and back would
+                    // resurrect the reset settings.
+                    // The twin's settings are untouched.
+                    LoadedExtensions
+                        .activeIdentityForId(srcId)
+                        ?.let { identity ->
+                            com.xanyme.app.data.TwinSwitch
+                                .forgetSettings(
+                                    context, identity
+                                )
+                            com.xanyme.app.data
+                                .SourceRateGate
+                                .forgetGateIdentity(identity)
+                        }
                     sourceSettingsFor = null
                     }
                 ) { Text("Reset source settings") }
@@ -4697,6 +4894,146 @@ private fun SourcesScreenBody(
                     Text("Close")
                 }
             }
+        )
+    }
+    // Patch 3 twin offer: a copy was just installed
+    // beside the copy in use. Both stay installed;
+    // the viewer picks which one the app uses, in
+    // plain provenance words. Focus starts on
+    // keeping the current copy (no stray switch).
+    twinOffer?.let { (activeIdentity, newIdentity) ->
+        fun labelFor(identity: String): String {
+            val row = installed.firstOrNull {
+                identityKeysMatch(
+                    installedIdentityKey(it), identity
+                )
+            }
+            return if (row != null) {
+                row.name + " — " +
+                    com.xanyme.app.data
+                        .sourceProvenanceLabel(
+                            row.repoUrl, row.origin,
+                            row.pkg
+                        )
+            } else {
+                LoadedExtensions.allRegistered()
+                    .firstOrNull {
+                        identityKeysMatch(
+                            it.identity, identity
+                        )
+                    }?.source?.name ?: "This source"
+            }
+        }
+        val activeLabel = labelFor(activeIdentity)
+        val newLabel = labelFor(newIdentity)
+        AlertDialog(
+            onDismissRequest = { twinOffer = null },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    "Two copies installed",
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = if (isTv) 22.sp else 19.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement =
+                        Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Both copies stay installed. " +
+                            "The app uses one copy at " +
+                            "a time — pick which one. " +
+                            "You can switch any time " +
+                            "in Manage sources.",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = 15.sp
+                    )
+                    Button(
+                        onClick = { twinOffer = null },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = (if (isTv) {
+                            Modifier.tvInitialFocus()
+                        } else {
+                            Modifier
+                        }).fillMaxWidth().height(50.dp)
+                            .tvFocus(
+                                isTv,
+                                RoundedCornerShape(12.dp),
+                                focusedScale = 1.03f,
+                                ringColor = MaterialTheme
+                                    .colorScheme.onPrimary
+                            )
+                    ) {
+                        Text(
+                            "Keep using $activeLabel",
+                            fontSize = 16.sp,
+                            maxLines = 2
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            twinOffer = null
+                            scope.launch {
+                                com.xanyme.app.data
+                                    .TwinSwitch.switchTo(
+                                        context, newIdentity
+                                    )
+                                LoadedExtensions
+                                    .applyEnabledStates(
+                                        db.source().all()
+                                            .first(),
+                                        context
+                                    )
+                                LoadedExtensions
+                                    .allRegistered()
+                                    .firstOrNull {
+                                        identityKeysMatch(
+                                            it.identity,
+                                            newIdentity
+                                        )
+                                    }?.source?.let { src ->
+                                        SourceHealth
+                                            .launchSelfTests(
+                                                listOf(src), db,
+                                                manual = false
+                                            )
+                                    }
+                            }
+                        },
+                        colors = ButtonDefaults
+                            .buttonColors(
+                                containerColor = MaterialTheme
+                                    .colorScheme.primary,
+                                contentColor = MaterialTheme
+                                    .colorScheme.onPrimary
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(50.dp)
+                            .tvFocus(
+                                isTv,
+                                RoundedCornerShape(12.dp),
+                                focusedScale = 1.03f,
+                                ringColor = MaterialTheme
+                                    .colorScheme.onPrimary
+                            )
+                    ) {
+                        Text(
+                            "Use $newLabel",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
         )
     }
     // Uninstall confirmation (1.1.4): two big choices, and focus
@@ -4813,12 +5150,22 @@ internal suspend fun uninstallExtensionEverywhere(
         LoadedExtensions.sourcesOfPkg(pkg)
     } else {
         rows.flatMap { row ->
-            LoadedExtensions.all().filter {
-                it.name.equals(row.name, ignoreCase = true) &&
-                    LoadedExtensions.pkgOf(it.id) == null
-            }
+            LoadedExtensions.allRegistered().filter {
+                it.source.name.equals(
+                    row.name, ignoreCase = true
+                ) && it.pkg.isNullOrBlank()
+            }.map { it.source }
         }.distinctBy { it.id }
     }
+    // Patch 3: capture this copy's registry entries
+    // BEFORE removal — identity + active flag decide
+    // what state dies with it and what the promoted
+    // twin gets back. A same-id twin of another
+    // package is never in this list.
+    val removedEntries = loadedOfPkg.mapNotNull {
+        LoadedExtensions.entryOf(it)
+    }
+    val removedIds = loadedOfPkg.map { it.id }.toSet()
     if (pkg.isNotBlank()) {
         withContext(Dispatchers.IO) {
             if (com.xanyme.app.data.isSeanimePkg(pkg)) {
@@ -4830,19 +5177,68 @@ internal suspend fun uninstallExtensionEverywhere(
         }
         LoadedExtensions.clearLoadError(pkg)
     }
+    // Forget this copy's identity state while the
+    // registry still knows it was active/ambiguous,
+    // so legacy id-keyed records cannot pass to the
+    // twin that stays.
+    for (entry in removedEntries) {
+        com.xanyme.app.data.TwinSwitch.forgetIdentity(
+            context, entry.identity, entry.source.id
+        )
+    }
+    // Rows with no loaded entry (load failed): forget
+    // by row identity too.
+    for (row in rows) {
+        val rowIdentity = installedIdentityKey(row)
+        if (removedEntries.none {
+                identityKeysMatch(it.identity, rowIdentity)
+            }
+        ) {
+            row.id.toLongOrNull()?.let { id ->
+                com.xanyme.app.data.TwinSwitch
+                    .forgetIdentity(context, rowIdentity, id)
+            }
+        }
+    }
     LoadedExtensions.unregister(loadedOfPkg)
-    for (s in loadedOfPkg) {
-        SourceHealth.remove(s.id)
-        com.xanyme.app.data.SourceTestStore.remove(s.id)
-        db.sourceTests().delete(s.id)
-        db.source().deletePick(s.id.toString())
-        db.sourceShow().deleteAllForSource(s.id)
+    // Promoted twin gets its own settings/breaker.
+    com.xanyme.app.data.TwinSwitch.afterRemoval(
+        context, removedEntries
+    )
+    for (id in removedIds) {
+        val noCopyLeft = LoadedExtensions
+            .activeIdentityForId(id) == null
+        val removedWasActive = removedEntries.any {
+            it.source.id == id && it.active
+        }
+        // The stored verdict was the ACTIVE copy's:
+        // it dies with that copy even when a twin is
+        // promoted, or the twin would inherit it on
+        // next load. Pick/pairings name the source
+        // itself (same id, same name), so they stay
+        // with the promoted twin.
+        if (noCopyLeft || removedWasActive) {
+            db.sourceTests().delete(id)
+        }
+        if (noCopyLeft) {
+            db.source().deletePick(id.toString())
+            db.sourceShow().deleteAllForSource(id)
+        }
     }
     for (row in rows) {
         db.source().delete(row.id)
-        db.source().deletePick(row.id)
-        row.id.toLongOrNull()?.let { SourceHealth.remove(it) }
+        val rowSourceId = row.id.toLongOrNull()
+        if (rowSourceId == null ||
+            LoadedExtensions.activeIdentityForId(
+                rowSourceId
+            ) == null
+        ) {
+            db.source().deletePick(row.id)
+        }
     }
+    LoadedExtensions.applyEnabledStates(
+        db.source().all().first(), context
+    )
     // Stale pack record (reviewer P1): an individual
     // uninstall leaves the record claiming a package
     // the pack no longer owns — reconcile it away.
@@ -4910,7 +5306,12 @@ fun InstalledSourceRow(
     onUnlock: (() -> Unit)? = null,
     onToggleEnabled: (Boolean) -> Unit,
     onUninstall: () -> Unit,
-    onSourceSettings: (() -> Unit)? = null
+    onSourceSettings: (() -> Unit)? = null,
+    // Patch 3 twins: false = installed beside the
+    // copy in use. Test/Open/settings stay with the
+    // active copy; this row offers the switch.
+    isActiveCopy: Boolean = true,
+    onUseThisCopy: (() -> Unit)? = null
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val testing = health is SourceStatus.Testing
@@ -4943,6 +5344,10 @@ fun InstalledSourceRow(
         SourceStatus.Unknown -> {
             healthText = when {
                 !loaded -> "Not loaded — reopen the app"
+                !isActiveCopy ->
+                    healthSummary
+                        ?: "Installed — not checked as " +
+                        "the copy in use"
                 healthSummary != null -> healthSummary
                 else -> "Not checked yet"
             }
@@ -5176,10 +5581,46 @@ fun InstalledSourceRow(
                 )
             }
         }
+        if (onUseThisCopy != null) {
+            Button(
+                onClick = onUseThisCopy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme
+                        .colorScheme.primary,
+                    contentColor = MaterialTheme
+                        .colorScheme.onPrimary
+                ),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = smallPadding,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .height(if (isTv) 40.dp else ad.dp(38f))
+                    .tvFocus(
+                        isTv, RoundedCornerShape(12.dp),
+                        focusedScale = 1f,
+                        ringColor = MaterialTheme
+                            .colorScheme.onPrimary
+                    )
+            ) {
+                Text(
+                    "Use this copy",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (isTv) 12.sp else ad.sp(13f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
         OutlinedButton(
-            onClick = { if (loaded && !testing) onTest() },
+            onClick = {
+                if (loaded && isActiveCopy && !testing) {
+                    onTest()
+                }
+            },
             colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = if (loaded && !testing) {
+                contentColor = if (loaded && isActiveCopy &&
+                    !testing
+                ) {
                     MaterialTheme.colorScheme.onBackground
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -5459,6 +5900,17 @@ fun InstalledSourceRow(
                             .onSurfaceVariant,
                         fontSize = ad.sp(13f)
                     )
+                    if (onUseThisCopy != null) {
+                        actionRow(
+                            "Use this copy",
+                            MaterialTheme.colorScheme
+                                .primary,
+                            true
+                        ) {
+                            showActions = false
+                            onUseThisCopy()
+                        }
+                    }
                     if (onOpen != null) {
                         actionRow(
                             "Open source",
@@ -5492,7 +5944,7 @@ fun InstalledSourceRow(
                         },
                         MaterialTheme.colorScheme
                             .onBackground,
-                        loaded && !testing
+                        loaded && isActiveCopy && !testing
                     ) {
                         showActions = false
                         onTest()
@@ -5515,6 +5967,9 @@ fun InstalledSourceRow(
                     actionRow(
                         if (onSourceSettings != null) {
                             "Source settings"
+                        } else if (!isActiveCopy) {
+                            "Source settings — use this " +
+                                "copy first"
                         } else {
                             "Source settings — turn its " +
                                 "repo on first"

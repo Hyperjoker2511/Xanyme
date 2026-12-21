@@ -263,19 +263,22 @@ class Proof12240ContractTest {
     }
 
     @Test fun kickAssTwinBuiltinWinsOwnership() {
+        // SUPERSEDED by 1.22.54 Patch 3 (universal
+        // twins): the built-in/package-tail twin
+        // blocking this test pinned is DELETED.
+        // Both copies install and load; one ACTIVE
+        // copy per source id, plain labelled switch.
+        // See TwinIdentityContractTest.
         val loader = src("data/ExtensionLoader.kt")
-        // Register: built-in wins either order, losing
-        // twin never overwrites the owner record.
-        assertTrue(loader.contains("isBuiltinPackage"))
-        assertTrue(loader.contains("builtinTwinOf"))
-        assertTrue(loader.contains("Replaced by the built-in version"))
-        // Catalogue: repo row with a built-in id is
-        // suppressed before it can list/install.
+        assertFalse(loader.contains("builtinTwinOf"))
+        assertTrue(loader.contains("object TwinSwitch"))
         val sources = src("data/Sources.kt")
-        assertTrue(sources.contains("builtinIds"))
-        // Install guard in Manage for a stale card.
+        assertFalse(sources.contains("builtinIds"))
         val screen = src("ui/screens/SourcesScreen.kt")
-        assertTrue(screen.contains("builtinTwin"))
+        assertFalse(
+            screen.contains("repo copy is not installed")
+        )
+        assertTrue(screen.contains("Use this copy"))
     }
 
     @Test fun externalParkedAndAutoAdvanceP1() {

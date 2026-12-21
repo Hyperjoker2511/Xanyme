@@ -532,21 +532,12 @@ object RepoIndex {
         }
         val builtins = context?.let { builtinRows(it) }
             ?: emptyList()
-        // Repo-twin suppression (reviewer P0, 1.22.40):
-        // a network row carrying a built-in source's id
-        // (Yuzono KickAssAnime beside ours) is the same
-        // source — it never lists as a second installable
-        // card while the built-in is in the bundle. The
-        // Manage dedupe + install guard cover a stale
-        // cached catalogue; a public build has no
-        // built-ins and suppresses nothing.
-        val builtinIds = builtins.map { it.id }
-            .filter { it.isNotBlank() }.toSet()
-        val network = if (builtinIds.isEmpty()) {
-            out
-        } else {
-            out.filter { it.id !in builtinIds }
-        }
+        // Patch 3 twins: no id/name suppression here.
+        // Zero built-ins ship; a repo row beside our
+        // pack copy (same name, different package) is
+        // a second labelled card the viewer may
+        // install, never a hidden duplicate.
+        val network = out
         return FetchOutcome(
             rows = mergeCatalogueRows(network) + builtins,
             complete = answered == repos.size,
@@ -585,9 +576,60 @@ object RepoIndex {
 // sources of one multi-source extension keep distinct names, so
 // they keep distinct keys.
 
-/** Stable identity of one source: its extension package + name. */
-fun sourceIdentityKey(pkg: String, name: String): String =
-    pkg.trim().lowercase() + "|" + name.lowercase().filter { it.isLetterOrDigit() }
+/** Language as identity sees it (Patch 3): "all"
+ *  (repo index) and "multi" (loaded source) are the
+ *  same statement; blank stays blank (unknown). Pure. */
+fun identityLanguage(language: String?): String =
+    when (val l = language.orEmpty().trim().lowercase()) {
+        "all" -> "multi"
+        else -> l
+    }
+
+/** Normalised source name for identity/twin grouping. */
+fun identityName(name: String): String =
+    name.lowercase().filter { it.isLetterOrDigit() }
+
+/** Stable identity of one source: extension package +
+ *  name (+ language when stated, Patch 3 — one
+ *  package can carry same-named sections in two
+ *  languages; they are two sources). Callers that
+ *  only know package + name keep the old key shape;
+ *  identity comparisons go through
+ *  [identityKeysMatch], which treats an unstated
+ *  language as compatible, never as a different
+ *  source. */
+fun sourceIdentityKey(
+    pkg: String,
+    name: String,
+    language: String = ""
+): String =
+    pkg.trim().lowercase() + "|" + identityName(name) +
+        if (language.isBlank()) {
+            ""
+        } else {
+            "|" + identityLanguage(language)
+        }
+
+/** Do two identity keys name the same source? Exact,
+ *  or one side simply did not state a language
+ *  (legacy rows / blank index language). Two stated,
+ *  different languages never match. Pure. */
+fun identityKeysMatch(a: String, b: String): Boolean {
+    if (a == b) return true
+    val pa = a.split('|')
+    val pb = b.split('|')
+    // origin|pkg|name[|language]
+    if (pa.size < 3 || pb.size < 3) return false
+    if (pa[0] != pb[0] || pa[1] != pb[1] ||
+        pa[2] != pb[2]
+    ) {
+        return false
+    }
+    val la = pa.getOrNull(3).orEmpty()
+    val lb = pb.getOrNull(3).orEmpty()
+    return la.isBlank() || lb.isBlank() ||
+        identityLanguage(la) == identityLanguage(lb)
+}
 
 /**
  * Origin kind of a source row (row 350): a Seanime
@@ -611,12 +653,54 @@ fun sourceOriginKind(repoUrl: String?, pkg: String?): String =
 /** Catalogue identity with origin kind (row 350). */
 fun catalogueIdentityKey(row: SourceInfo): String =
     sourceOriginKind(row.repoUrl, row.pkg) + "|" +
-        sourceIdentityKey(row.pkg, row.name)
+        sourceIdentityKey(row.pkg, row.name, row.language)
 
 /** Installed-row identity with origin kind (row 350). */
 fun installedIdentityKey(row: InstalledSource): String =
     sourceOriginKind(row.repoUrl, row.pkg) + "|" +
-        sourceIdentityKey(row.pkg, row.name)
+        sourceIdentityKey(row.pkg, row.name, row.language)
+
+/** Identity of a LOADED source (Patch 3 registry /
+ *  health / domain / settings key): origin kind +
+ *  package + name + language. A package-unknown
+ *  source falls back to its id — and that fallback
+ *  is only ever trusted when the id is unique among
+ *  registered sources (see LoadedExtensions). Pure. */
+fun loadedIdentityKey(
+    pkg: String?,
+    name: String,
+    language: String,
+    sourceId: Long
+): String =
+    if (pkg.isNullOrBlank()) {
+        "id|$sourceId"
+    } else {
+        sourceOriginKind(null, pkg) + "|" +
+            sourceIdentityKey(pkg, name, language)
+    }
+
+/** Twin group (Patch 3): same normalised name +
+ *  language. Copies in one group under DIFFERENT
+ *  packages/origins are twins — two labelled cards,
+ *  both installable. Grouping never suppresses,
+ *  merges or binds anything by itself. Pure. */
+fun twinGroupKey(name: String, language: String): String =
+    identityName(name) + "|" + identityLanguage(language)
+
+/** Installed twins of [row]: same name + language,
+ *  different identity (another package, or Seanime
+ *  beside APK). Pure. */
+fun installedTwinsOf(
+    row: InstalledSource,
+    installed: List<InstalledSource>
+): List<InstalledSource> {
+    val group = twinGroupKey(row.name, row.language)
+    val mine = installedIdentityKey(row)
+    return installed.filter {
+        twinGroupKey(it.name, it.language) == group &&
+            !identityKeysMatch(installedIdentityKey(it), mine)
+    }
+}
 
 /**
  * Plain provenance label under a source name (row
@@ -727,61 +811,182 @@ fun mergeCatalogueRows(rows: List<SourceInfo>): List<SourceInfo> {
 }
 
 /**
- * The catalogue rows that are NOT installed. A row counts as
- * installed when ANY installed record shares its identity
- * (package + name) — regardless of which repo or which index id
- * either side carries.
+ * The catalogue rows that are NOT installed. A row
+ * counts as installed only when an installed record
+ * shares its FULL identity (origin + package + name
+ * + language) — regardless of which repo or which
+ * index id either side carries. Patch 3: the old
+ * name+language suppression is DELETED. Our pack
+ * copy of KickAssAnime (all.*) no longer hides the
+ * Yuzono copy (en.*), and Salman Miruro.tv installs
+ * beside ours: different package = a different,
+ * labelled card, always installable.
  */
 fun catalogueAvailable(rows: List<SourceInfo>, installed: List<InstalledSource>): List<SourceInfo> {
     if (installed.isEmpty()) return rows
-    // A quarantined builtin leftover in a public build
-    // (reviewer P1) suppresses nothing: its repo twin
-    // card must list and install, or neither copy can
-    // ever load there.
+    // A quarantined builtin leftover suppresses
+    // nothing: its repo twin card must list and
+    // install, or neither copy can ever load there.
     val live = installed.filter {
         !ExtensionLoader.isQuarantinedBuiltin(it.pkg, it.origin)
     }
-    val keys = live.map { installedIdentityKey(it) }.toSet()
-    // Built-in vs repo twin: same normalised name +
-    // language under a different package is the same
-    // source already installed — never a second card.
-    val nameLang = live.filter {
-        // Our copy, however it arrived (bundled built-in
-        // in a proof build, or sources pack in any
-        // build), suppresses the repo twin card.
-        it.origin == SourceOrigin.PACK ||
-            it.origin == SourceOrigin.PRESERVED ||
-            it.origin == SourceOrigin.BUILTIN ||
-            it.repoUrl == REPO_BUILTIN
-    }.map {
-        it.name.lowercase().filter { c -> c.isLetterOrDigit() } +
-            "|" + it.language.lowercase()
-    }.toSet()
-    return rows.filter {
-        catalogueIdentityKey(it) !in keys &&
-            // Row 350: name+language suppression is an
-            // APK-twin rule only. A Seanime provider
-            // beside our APK copy is a different
-            // origin the viewer may still install —
-            // never suppressed, never merged.
-            (sourceOriginKind(it.repoUrl, it.pkg) ==
-                "seanime" ||
-                (it.name.lowercase()
-                    .filter { c -> c.isLetterOrDigit() } +
-                    "|" + it.language.lowercase()) !in
-                    nameLang)
+    val keys = live.map { installedIdentityKey(it) }
+    return rows.filter { row ->
+        val key = catalogueIdentityKey(row)
+        keys.none { identityKeysMatch(it, key) }
     }
 }
 
-/** The installed record matching this catalogue row's identity, if any. */
+/** The installed record matching this catalogue
+ *  row's identity, if any. A same-name twin under
+ *  another package never matches. */
 fun SourceInfo.installedRecordIn(installed: List<InstalledSource>): InstalledSource? {
     val key = catalogueIdentityKey(this)
     return installed.firstOrNull {
-        installedIdentityKey(it) == key
+        identityKeysMatch(installedIdentityKey(it), key)
+    }
+}
+
+/**
+ * One card per identity (Patch 3): the same package
+ * + name + language listed by two repos is ONE
+ * card (first row wins — repo order is the caller's
+ * order); a different-package same-name twin is a
+ * SECOND card. No name+language pass ever removes
+ * a twin. Blank package/name rows key uniquely and
+ * never collapse. Pure; Manage dedupe delegates
+ * here so phone + TV dedupe identically.
+ */
+fun dedupeCatalogueCards(rows: List<SourceInfo>): List<SourceInfo> =
+    rows.withIndex().distinctBy { (index, it) ->
+        if (it.pkg.isBlank() || it.name.isBlank()) {
+            "row|" + it.repoUrl + "|" + it.id +
+                "|" + it.pkg + "|" +
+                it.language.lowercase() + "|" +
+                if (it.id.isBlank()) index.toString() else ""
+        } else {
+            catalogueIdentityKey(it)
+        }
+    }.map { it.value }
+
+/**
+ * Manage search (Patch 3): a search reads the FULL
+ * catalogue across every tab — the tab/filter the
+ * viewer happens to stand on never narrows it, so
+ * searching "kick" on the Yuzono tab finds the
+ * Yuzono card AND our installed pack twin (the
+ * installed half is [searchInstalledCards]), never
+ * 0 while a copy exists. Repo-off rows are already
+ * absent from [available] (the caller's repo
+ * visibility filter), so a switched-off repo still
+ * vanishes per identity. Pure.
+ */
+fun searchCatalogueCards(
+    available: List<SourceInfo>,
+    query: String
+): List<SourceInfo> {
+    val q = query.trim()
+    if (q.isBlank()) return dedupeCatalogueCards(available)
+    return dedupeCatalogueCards(
+        available.filter {
+            it.name.contains(q, ignoreCase = true)
+        }
+    )
+}
+
+/** Installed half of Manage search (Patch 3): every
+ *  repo-visible installed row matching, across tabs
+ *  and storage filter alike, one card per identity.
+ *  [visible] is the caller's repo-visibility verdict
+ *  per row (repo-off vanishes per identity). Pure. */
+fun searchInstalledCards(
+    installed: List<InstalledSource>,
+    query: String,
+    visible: (InstalledSource) -> Boolean
+): List<InstalledSource> {
+    val q = query.trim()
+    return installed.filter {
+        visible(it) &&
+            (q.isBlank() ||
+                it.name.contains(q, ignoreCase = true))
+    }.distinctBy {
+        if (it.pkg.isBlank()) "id|" + it.id
+        else installedIdentityKey(it)
+    }
+}
+
+/**
+ * Does an installed row belong on a repo tab
+ * (Patch 3)? Its own repo, OR the same identity
+ * (same package + name + language) is listed by
+ * that repo — the same-package-two-repos card
+ * shows once on each repo's tab, labelled with the
+ * provenance it really installed from, instead of
+ * vanishing from the other repo's tab because its
+ * available row was already covered by the
+ * installed record. A different-package twin never
+ * belongs by name. Pure.
+ */
+fun installedBelongsToRepoTab(
+    row: InstalledSource,
+    repoUrl: String?,
+    repoRows: List<SourceInfo>
+): Boolean {
+    if (repoUrl.isNullOrBlank()) return false
+    if (row.repoUrl.equals(repoUrl, ignoreCase = true)) {
+        return true
+    }
+    val key = installedIdentityKey(row)
+    return repoRows.any {
+        it.repoUrl.equals(repoUrl, ignoreCase = true) &&
+            identityKeysMatch(catalogueIdentityKey(it), key)
     }
 }
 
 
+
+/**
+ * Row id for a new installed record (Patch 3):
+ * installed_sources is keyed by the source id, but
+ * twins SHARE that id — upserting the second twin
+ * under the bare id would overwrite the first
+ * twin's row (package, provenance, enabled switch
+ * and all). When another identity already owns
+ * [preferredId], this copy's row id is qualified
+ * with its package ("<id>@<pkg>"); every identity
+ * road (registry/health/domain/settings) keys on
+ * package + name + language, and id-parsing roads
+ * simply skip the qualified form instead of
+ * binding to the twin. Same identity re-installing
+ * keeps its existing row id. Pure.
+ */
+fun installedRowId(
+    preferredId: String,
+    pkg: String,
+    identity: String,
+    existing: List<InstalledSource>
+): String {
+    val owner = existing.firstOrNull { it.id == preferredId }
+        ?: return preferredId
+    if (identityKeysMatch(
+            installedIdentityKey(owner), identity
+        )
+    ) {
+        return preferredId
+    }
+    val qualified = preferredId + "@" + pkg
+    val qualifiedOwner = existing.firstOrNull {
+        it.id == qualified
+    } ?: return qualified
+    return if (identityKeysMatch(
+            installedIdentityKey(qualifiedOwner), identity
+        )
+    ) {
+        qualified
+    } else {
+        qualified + "|" + identity
+    }
+}
 
 /**
  * Partial catalogue merge (Patch 2 Add Repo root cause):

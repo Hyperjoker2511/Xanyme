@@ -23,24 +23,132 @@ import okhttp3.Request
  * the stored rows in at startup; every test run writes both.
  */
 object SourceTestStore {
-    private val _results = MutableStateFlow<Map<Long, SourceTestResult>>(emptyMap())
-    val results: StateFlow<Map<Long, SourceTestResult>> = _results.asStateFlow()
+    // Patch 3 twins: verdicts keyed by IDENTITY in
+    // memory; [results] publishes the ACTIVE copy
+    // per id for existing screens. The Room table
+    // stays id-keyed (no schema change in this
+    // patch): a stored row loads only while its id
+    // is unambiguous — with twins registered it is
+    // dropped rather than inherited by either copy,
+    // and each copy re-earns its verdict. In-session
+    // verdicts survive switches under their identity.
+    private val identityResults =
+        MutableStateFlow<Map<String, SourceTestResult>>(
+            emptyMap()
+        )
+    private val legacyResults =
+        MutableStateFlow<Map<Long, SourceTestResult>>(
+            emptyMap()
+        )
+    private val _results =
+        MutableStateFlow<Map<Long, SourceTestResult>>(
+            emptyMap()
+        )
+    val results: StateFlow<Map<Long, SourceTestResult>> =
+        _results.asStateFlow()
 
-    fun of(sourceId: Long): SourceTestResult? = _results.value[sourceId]
+    private fun keyForId(sourceId: Long): String =
+        LoadedExtensions.activeIdentityForId(sourceId)
+            ?: "id:$sourceId"
+
+    fun of(sourceId: Long): SourceTestResult? =
+        identityResults.value[keyForId(sourceId)]
+            ?: if (
+                !LoadedExtensions.isTwinAmbiguous(sourceId)
+            ) {
+                legacyResults.value[sourceId]
+            } else {
+                null
+            }
+
+    fun ofIdentity(identity: String): SourceTestResult? =
+        identityResults.value[identity]
 
     fun set(result: SourceTestResult) {
-        _results.update { it + (result.sourceId to result) }
+        val key = keyForId(result.sourceId)
+        identityResults.update { it + (key to result) }
+        if (!key.startsWith("id:")) {
+            legacyResults.update { it - result.sourceId }
+        }
+        republish()
     }
 
     fun loadAll(rows: List<SourceTestResult>) {
-        _results.value = rows.associateBy { it.sourceId }
+        val identity = mutableMapOf<String, SourceTestResult>()
+        val legacy = mutableMapOf<Long, SourceTestResult>()
+        for (row in rows) {
+            if (LoadedExtensions
+                    .isTwinAmbiguous(row.sourceId)
+            ) {
+                // Ambiguous legacy verdict: neither
+                // twin inherits it.
+                continue
+            }
+            val active = LoadedExtensions
+                .activeIdentityForId(row.sourceId)
+            if (active != null) {
+                identity[active] = row
+            } else {
+                legacy[row.sourceId] = row
+            }
+        }
+        identityResults.value = identity
+        legacyResults.value = legacy
+        republish()
+    }
+
+    fun claimLegacyForIdentity(
+        sourceId: Long,
+        identity: String
+    ) {
+        legacyResults.value[sourceId]?.let { result ->
+            if (identity !in identityResults.value) {
+                identityResults.update {
+                    it + (identity to result)
+                }
+            }
+            legacyResults.update { it - sourceId }
+        }
+        republish()
     }
 
     fun remove(sourceId: Long) {
-        _results.update { it - sourceId }
+        identityResults.update { it - keyForId(sourceId) }
+        legacyResults.update { it - sourceId }
+        republish()
+    }
+
+    fun removeIdentity(identity: String, sourceId: Long) {
+        identityResults.update { it - identity }
+        val active = LoadedExtensions
+            .activeIdentityForId(sourceId)
+        if (active == null ||
+            identityKeysMatch(active, identity) ||
+            LoadedExtensions.isTwinAmbiguous(sourceId)
+        ) {
+            legacyResults.update { it - sourceId }
+        }
+        republish()
+    }
+
+    fun republish() {
+        val byId = mutableMapOf<Long, SourceTestResult>()
+        for (entry in LoadedExtensions.allRegistered()) {
+            if (!entry.active) continue
+            of(entry.source.id)?.let {
+                byId[entry.source.id] = it
+            }
+        }
+        for ((id, result) in legacyResults.value) {
+            if (id !in byId &&
+                !LoadedExtensions.isTwinAmbiguous(id)
+            ) {
+                byId[id] = result
+            }
+        }
+        _results.value = byId
     }
 }
-
 /**
  * The four-leg source check (1.1.9, the owner's stand-on-its-own
  * ruling): search → episodes → video links → playable-link check.

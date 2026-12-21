@@ -85,10 +85,113 @@ sealed interface StreamStatus {
  * their real reason here so every screen can show it.
  */
 object SourceHealth {
-    private val _statuses = MutableStateFlow<Map<Long, SourceStatus>>(emptyMap())
-    val statuses: StateFlow<Map<Long, SourceStatus>> = _statuses.asStateFlow()
+    // Patch 3 twins: health is keyed by IDENTITY
+    // (origin + package + name + language), never by
+    // the bare source id twins share. The id-keyed
+    // StateFlows below are a published view of the
+    // ACTIVE copy per id, so existing screens keep
+    // reading [statuses]/[streamStatuses] by id and
+    // always see the active twin's verdict. Legacy
+    // id-keyed records apply only while the id is
+    // unambiguous (one registered copy); once twins
+    // exist they are claimed by the then-active copy
+    // at install time or ignored — never inherited
+    // by the other copy.
+    private val identityStatuses =
+        MutableStateFlow<Map<String, SourceStatus>>(
+            emptyMap()
+        )
+    private val legacyStatuses =
+        MutableStateFlow<Map<Long, SourceStatus>>(
+            emptyMap()
+        )
+    private val _statuses =
+        MutableStateFlow<Map<Long, SourceStatus>>(
+            emptyMap()
+        )
+    val statuses: StateFlow<Map<Long, SourceStatus>> =
+        _statuses.asStateFlow()
 
-    fun statusOf(sourceId: Long): SourceStatus = _statuses.value[sourceId] ?: SourceStatus.Unknown
+    private fun keyForId(sourceId: Long): String =
+        LoadedExtensions.activeIdentityForId(sourceId)
+            ?: "id:$sourceId"
+
+    private fun legacyApplies(sourceId: Long): Boolean =
+        !LoadedExtensions.isTwinAmbiguous(sourceId)
+
+    fun statusOf(sourceId: Long): SourceStatus {
+        identityStatuses.value[keyForId(sourceId)]
+            ?.let { return it }
+        if (legacyApplies(sourceId)) {
+            legacyStatuses.value[sourceId]?.let { return it }
+        }
+        return SourceStatus.Unknown
+    }
+
+    /** Verdict of one exact copy (Manage twin row). */
+    fun statusOfIdentity(identity: String): SourceStatus =
+        identityStatuses.value[identity]
+            ?: SourceStatus.Unknown
+
+    /** Republish the id-keyed active view (twin
+     *  switch / registration changes). */
+    fun republish() {
+        val statusById = mutableMapOf<Long, SourceStatus>()
+        val streamById = mutableMapOf<Long, StreamStatus>()
+        for (entry in LoadedExtensions.allRegistered()) {
+            if (!entry.active) continue
+            val id = entry.source.id
+            val status = statusOf(id)
+            if (status !is SourceStatus.Unknown) {
+                statusById[id] = status
+            }
+            val stream = streamStatusOf(id)
+            if (stream !is StreamStatus.Unknown) {
+                streamById[id] = stream
+            }
+        }
+        for ((id, status) in legacyStatuses.value) {
+            if (id !in statusById && legacyApplies(id)) {
+                statusById[id] = status
+            }
+        }
+        for ((id, stream) in legacyStreamStatuses.value) {
+            if (id !in streamById && legacyApplies(id)) {
+                streamById[id] = stream
+            }
+        }
+        _statuses.value = statusById
+        _streamStatuses.value = streamById
+    }
+
+    /** Claim legacy id-keyed health for the copy that
+     *  was active when its twin installed. */
+    fun claimLegacyForIdentity(
+        sourceId: Long,
+        identity: String
+    ) {
+        legacyStatuses.value[sourceId]?.let { status ->
+            if (identity !in identityStatuses.value) {
+                identityStatuses.update {
+                    it + (identity to status)
+                }
+            }
+            legacyStatuses.update { it - sourceId }
+        }
+        legacyStreamStatuses.value[sourceId]?.let { stream ->
+            if (identity !in identityStreamStatuses.value) {
+                identityStreamStatuses.update {
+                    it + (identity to stream)
+                }
+            }
+            legacyStreamStatuses.update { it - sourceId }
+            persistStream()
+        }
+        legacyLastSuccess.remove(sourceId)?.let { at ->
+            lastStreamSuccessAt.putIfAbsent(identity, at)
+        }
+        republish()
+    }
 
     /**
      * True only when at least one currently-loaded source has PROVEN
@@ -105,16 +208,59 @@ object SourceHealth {
         LoadedExtensions.all().filter { statusOf(it.id) is SourceStatus.Working }
 
     fun set(sourceId: Long, status: SourceStatus) {
-        _statuses.update { it + (sourceId to status) }
+        val key = keyForId(sourceId)
+        identityStatuses.update { it + (key to status) }
+        if (!key.startsWith("id:")) {
+            legacyStatuses.update { it - sourceId }
+        }
+        republish()
+    }
+
+    fun setForIdentity(
+        identity: String,
+        status: SourceStatus
+    ) {
+        identityStatuses.update { it + (identity to status) }
+        republish()
     }
 
     /** Forget one source's status entirely (used on uninstall, so
      *  nothing keeps reporting the state of a removed source). */
     fun remove(sourceId: Long) {
-        testingPrevious.remove(sourceId)
-        _statuses.update { it - sourceId }
-        _streamStatuses.update { it - sourceId }
+        val key = keyForId(sourceId)
+        testingPrevious.remove(key)
+        identityStatuses.update { it - key }
+        identityStreamStatuses.update { it - key }
+        lastStreamSuccessAt.remove(key)
+        legacyStatuses.update { it - sourceId }
+        legacyStreamStatuses.update { it - sourceId }
+        legacyLastSuccess.remove(sourceId)
         persistStream()
+        republish()
+    }
+
+    /** Forget ONE copy's health (uninstall). The
+     *  twin's verdict is untouched; legacy id state
+     *  is dropped only when this copy was the active
+     *  one (or the id is ambiguous), so it can never
+     *  pass to the promoted twin. */
+    fun removeIdentity(identity: String, sourceId: Long) {
+        testingPrevious.remove(identity)
+        identityStatuses.update { it - identity }
+        identityStreamStatuses.update { it - identity }
+        lastStreamSuccessAt.remove(identity)
+        val active = LoadedExtensions
+            .activeIdentityForId(sourceId)
+        if (active == null ||
+            identityKeysMatch(active, identity) ||
+            LoadedExtensions.isTwinAmbiguous(sourceId)
+        ) {
+            legacyStatuses.update { it - sourceId }
+            legacyStreamStatuses.update { it - sourceId }
+            legacyLastSuccess.remove(sourceId)
+        }
+        persistStream()
+        republish()
     }
 
     // Stream-failing marks persist across restart
@@ -129,50 +275,117 @@ object SourceHealth {
             "source_stream_health",
             android.content.Context.MODE_PRIVATE
         )
-        val restored = prefs.getStringSet("failing", emptySet())
-            .orEmpty().mapNotNull { line ->
+        // Patch 3 lines: "idn\t<identity>\t<reason>"
+        // for a named copy; legacy "id|reason" applies
+        // only while that id is unambiguous.
+        val identityRestored =
+            mutableMapOf<String, StreamStatus>()
+        val legacyRestored =
+            mutableMapOf<Long, StreamStatus>()
+        for (line in prefs.getStringSet(
+            "failing", emptySet()
+        ).orEmpty()) {
+            if (line.startsWith("idn\t")) {
+                val parts = line.split('\t', limit = 3)
+                val identity = parts.getOrNull(1)
+                    ?: continue
+                identityRestored[identity] =
+                    StreamStatus.Failing(
+                        parts.getOrNull(2)
+                            ?: "stream failing"
+                    )
+            } else {
                 val id = line.substringBefore('|')
-                    .toLongOrNull() ?: return@mapNotNull null
-                id to StreamStatus.Failing(
-                    line.substringAfter('|', "stream failing")
+                    .toLongOrNull() ?: continue
+                legacyRestored[id] = StreamStatus.Failing(
+                    line.substringAfter(
+                        '|', "stream failing"
+                    )
                 )
-            }.toMap()
-        if (restored.isNotEmpty()) {
-            _streamStatuses.update { restored + it }
+            }
         }
+        if (identityRestored.isNotEmpty()) {
+            identityStreamStatuses.update {
+                identityRestored + it
+            }
+        }
+        if (legacyRestored.isNotEmpty()) {
+            legacyStreamStatuses.update {
+                legacyRestored + it
+            }
+        }
+        republish()
     }
 
     private fun persistStream() {
         val context = appContext ?: return
-        val lines = _streamStatuses.value.entries
-            .mapNotNull { (id, status) ->
-                (status as? StreamStatus.Failing)?.let {
-                    "$id|${it.reason.replace('|', '/')}"
-                }
-            }.toSet()
+        val lines = mutableSetOf<String>()
+        for ((identity, status) in
+            identityStreamStatuses.value) {
+            (status as? StreamStatus.Failing)?.let {
+                lines += "idn\t" + identity + "\t" +
+                    it.reason.replace('\t', ' ')
+                        .replace('\n', ' ')
+            }
+        }
+        for ((id, status) in legacyStreamStatuses.value) {
+            (status as? StreamStatus.Failing)?.let {
+                lines += "$id|${it.reason.replace('|', '/')}"
+            }
+        }
         context.getSharedPreferences(
             "source_stream_health",
             android.content.Context.MODE_PRIVATE
         ).edit().putStringSet("failing", lines).apply()
     }
 
+    private val identityStreamStatuses =
+        MutableStateFlow<Map<String, StreamStatus>>(
+            emptyMap()
+        )
+    private val legacyStreamStatuses =
+        MutableStateFlow<Map<Long, StreamStatus>>(
+            emptyMap()
+        )
     private val _streamStatuses =
-        MutableStateFlow<Map<Long, StreamStatus>>(emptyMap())
+        MutableStateFlow<Map<Long, StreamStatus>>(
+            emptyMap()
+        )
     val streamStatuses: StateFlow<Map<Long, StreamStatus>> =
         _streamStatuses.asStateFlow()
 
-    fun streamStatusOf(sourceId: Long): StreamStatus =
-        _streamStatuses.value[sourceId] ?: StreamStatus.Unknown
+    fun streamStatusOf(sourceId: Long): StreamStatus {
+        identityStreamStatuses.value[keyForId(sourceId)]
+            ?.let { return it }
+        if (legacyApplies(sourceId)) {
+            legacyStreamStatuses.value[sourceId]
+                ?.let { return it }
+        }
+        return StreamStatus.Unknown
+    }
+
+    fun streamStatusOfIdentity(
+        identity: String
+    ): StreamStatus =
+        identityStreamStatuses.value[identity]
+            ?: StreamStatus.Unknown
 
     // Last stream success per source (1.22.54 Patch 1):
     // failover order is pick / last-working / health,
     // never package alphabet. In-memory (a restart
     // falls back to health rank, honestly).
     private val lastStreamSuccessAt =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val legacyLastSuccess =
         java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     fun lastStreamSuccessAtMs(sourceId: Long): Long =
-        lastStreamSuccessAt[sourceId] ?: 0L
+        lastStreamSuccessAt[keyForId(sourceId)]
+            ?: if (legacyApplies(sourceId)) {
+                legacyLastSuccess[sourceId] ?: 0L
+            } else {
+                0L
+            }
 
     /** Health rank for failover order: 0 ready/working,
      *  1 unknown/testing, 2 failed/failing. Breaker-open
@@ -189,22 +402,32 @@ object SourceHealth {
      *  playable). Catalog status is untouched. */
     fun markStreamFailing(sourceId: Long, reason: String) {
         if (sourceId == 0L) return
-        lastStreamSuccessAt.remove(sourceId)
-        _streamStatuses.update {
-            it + (sourceId to StreamStatus.Failing(reason))
+        val key = keyForId(sourceId)
+        lastStreamSuccessAt.remove(key)
+        identityStreamStatuses.update {
+            it + (key to StreamStatus.Failing(reason))
+        }
+        if (!key.startsWith("id:")) {
+            legacyStreamStatuses.update { it - sourceId }
         }
         persistStream()
+        republish()
     }
 
     /** A stream actually played: the only clear. */
     fun markStreamReady(sourceId: Long) {
         if (sourceId == 0L) return
-        lastStreamSuccessAt[sourceId] =
+        val key = keyForId(sourceId)
+        lastStreamSuccessAt[key] =
             System.currentTimeMillis()
-        _streamStatuses.update {
-            it + (sourceId to StreamStatus.Ready)
+        identityStreamStatuses.update {
+            it + (key to StreamStatus.Ready)
+        }
+        if (!key.startsWith("id:")) {
+            legacyStreamStatuses.update { it - sourceId }
         }
         persistStream()
+        republish()
     }
 
     /** Plain suffix for status lines, or null when the
@@ -292,7 +515,7 @@ object SourceHealth {
     // verdict instead of Unknown. Background batches
     // never pre-set Testing at all (below).
     private val testingPrevious =
-        java.util.concurrent.ConcurrentHashMap<Long, SourceStatus>()
+        java.util.concurrent.ConcurrentHashMap<String, SourceStatus>()
 
     /** Manual tap feedback: Testing NOW, remembering the
      *  verdict underneath it. Only for the viewer's own
@@ -301,7 +524,7 @@ object SourceHealth {
     fun beginManualTesting(sourceId: Long) {
         val current = statusOf(sourceId)
         if (current !is SourceStatus.Testing) {
-            testingPrevious[sourceId] = current
+            testingPrevious[keyForId(sourceId)] = current
             set(sourceId, SourceStatus.Testing)
         }
     }
@@ -312,7 +535,7 @@ object SourceHealth {
     internal fun previousBeforeTesting(
         sourceId: Long
     ): SourceStatus =
-        testingPrevious.remove(sourceId)
+        testingPrevious.remove(keyForId(sourceId))
             ?: statusOf(sourceId)
                 .takeUnless { it is SourceStatus.Testing }
             ?: SourceStatus.Unknown
@@ -404,10 +627,18 @@ object SourceHealth {
         // explicitly opened off repo must not wake it).
         // A hand test (manual) still may: management
         // roads test a disabled source on purpose.
-        val distinct = sources.distinctBy { it.id }
-            .filter {
-                manual || LoadedExtensions.isEnabled(it)
-            }
+        // Patch 3: one check per IDENTITY; an
+        // inactive twin never checks (its health /
+        // domain / settings are its own and only the
+        // active copy may earn them) — switch first.
+        val distinct = sources.distinctBy {
+            LoadedExtensions.identityOf(it)
+                ?: "id:" + it.id
+        }.filter {
+            val entry = LoadedExtensions.entryOf(it)
+            (entry == null || entry.active) &&
+                (manual || LoadedExtensions.isEnabled(it))
+        }
         if (manual) {
             distinct.forEach { beginManualTesting(it.id) }
         } else if (installQuiet && distinct.isNotEmpty()) {

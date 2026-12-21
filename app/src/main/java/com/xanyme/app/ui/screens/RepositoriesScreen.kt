@@ -278,6 +278,20 @@ fun RepositoriesScreen(
                                                             .id
                                                     )
                                             )
+                                        // Patch 3: a
+                                        // Seanime twin
+                                        // beside an APK
+                                        // copy claims no
+                                        // legacy state;
+                                        // it waits in
+                                        // Manage as the
+                                        // labelled switch.
+                                        com.xanyme.app.data
+                                            .TwinSwitch
+                                            .noteTwinInstalled(
+                                                context,
+                                                listOf(source)
+                                            )
                                     }
                                     LoadedExtensions
                                         .applyEnabledStates(
@@ -285,7 +299,12 @@ fun RepositoriesScreen(
                                         )
                                 }
                             } else {
-                                LoadedExtensions.all()
+                                // Patch 3: inactive
+                                // Seanime twins close
+                                // their sessions too.
+                                LoadedExtensions
+                                    .allRegistered()
+                                    .map { it.source }
                                     .filterIsInstance<
                                         com.xanyme.app.data
                                             .SeanimeSource

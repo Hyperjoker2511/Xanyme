@@ -326,9 +326,18 @@ fun InstalledSourcesScreen(
         val pkg = LoadedExtensions.pkgOf(source.id)
         val row = installed.firstOrNull {
             !pkg.isNullOrBlank() && it.pkg == pkg &&
+                it.name.equals(source.name, true) &&
+                com.xanyme.app.data.identityLanguage(
+                    it.language
+                ) == com.xanyme.app.data
+                    .identityLanguage(source.lang)
+        } ?: installed.firstOrNull {
+            !pkg.isNullOrBlank() && it.pkg == pkg &&
                 it.name.equals(source.name, true)
         } ?: installed.firstOrNull {
-            it.id == source.id.toString()
+            it.id == source.id.toString() &&
+                (pkg.isNullOrBlank() || it.pkg == pkg ||
+                    it.pkg.isBlank())
         } ?: installed.filter {
             it.name.equals(source.name, true)
         }.singleOrNull()

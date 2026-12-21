@@ -48,34 +48,83 @@ object SourceDomain {
     // rewrote nothing, and called the removed old
     // host as-is. Readers now see the whole old table
     // or the whole new one, never the gap.
+    // Patch 3 twins: profiles keyed by IDENTITY
+    // (origin + package + name + language); a legacy
+    // id-keyed profile lives under "id:<id>" and
+    // applies only while that id is unambiguous.
+    // Id-based roads below resolve to the ACTIVE
+    // copy's identity, so a twin never inherits the
+    // other copy's domain.
     private data class LiveState(
-        val profiles: Map<Long, Profile>,
+        val profiles: Map<String, Profile>,
         val rewrites: Map<String, Pair<String, String>>
     )
 
     @Volatile
     private var live = LiveState(emptyMap(), emptyMap())
     private val liveLock = Any()
-    private val profiles: Map<Long, Profile>
+    private val profiles: Map<String, Profile>
         get() = live.profiles
     private val rewrites: Map<String, Pair<String, String>>
         get() = live.rewrites
 
-    private fun putLiveProfile(id: Long, profile: Profile) {
+    private fun keyForId(sourceId: Long): String =
+        LoadedExtensions.activeIdentityForId(sourceId)
+            ?: "id:$sourceId"
+
+    private fun legacyApplies(sourceId: Long): Boolean =
+        !LoadedExtensions.isTwinAmbiguous(sourceId)
+
+    /** Stored prefs key for one identity profile.
+     *  Base64url so any identity shape round-trips.
+     *  Pure. */
+    fun identityProfileKey(identity: String): String =
+        "profile2_" + java.util.Base64.getUrlEncoder()
+            .withoutPadding()
+            .encodeToString(
+                identity.toByteArray(Charsets.UTF_8)
+            )
+
+    fun identityFromProfileKey(key: String): String? {
+        if (!key.startsWith("profile2_")) return null
+        return runCatching {
+            String(
+                java.util.Base64.getUrlDecoder().decode(
+                    key.removePrefix("profile2_")
+                ),
+                Charsets.UTF_8
+            )
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun putLiveProfile(
+        key: String,
+        profile: Profile
+    ) {
         synchronized(liveLock) {
             live = live.copy(
-                profiles = live.profiles + (id to profile)
+                profiles = live.profiles + (key to profile)
             )
         }
     }
 
-    private fun removeLiveProfile(id: Long) {
+    private fun removeLiveProfile(key: String) {
         synchronized(liveLock) {
             live = live.copy(
-                profiles = live.profiles - id
+                profiles = live.profiles - key
             )
         }
     }
+
+    private fun liveProfileForId(
+        sourceId: Long
+    ): Profile? =
+        profiles[keyForId(sourceId)]
+            ?: if (legacyApplies(sourceId)) {
+                profiles["id:$sourceId"]
+            } else {
+                null
+            }
 
     /** Validate + normalize a typed mirror. Returns the
      *  canonical "https://host[:port][/path]" or null.
@@ -231,12 +280,24 @@ object SourceDomain {
         context.applicationContext
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun mirrorFor(context: Context, sourceId: Long): String? =
-        prefs(context).getString("mirror_$sourceId", null)
+    fun mirrorFor(context: Context, sourceId: Long): String? {
+        // Active copy's profile first; the legacy
+        // mirror key only while unambiguous.
+        profileFor(context, sourceId).mainBase
+            ?.let { return it }
+        if (!legacyApplies(sourceId)) return null
+        return prefs(context)
+            .getString("mirror_$sourceId", null)
             ?.let { normalizeMirror(it) }
+    }
 
-    fun originalFor(context: Context, sourceId: Long): String? =
-        prefs(context).getString("original_$sourceId", null)
+    fun originalFor(context: Context, sourceId: Long): String? {
+        profileFor(context, sourceId).declaredBase
+            ?.let { return it }
+        if (!legacyApplies(sourceId)) return null
+        return prefs(context)
+            .getString("original_$sourceId", null)
+    }
 
     /** Save (or clear, when [mirror] is null/blank) one
      *  source's mirror and refresh the live rewrite for
@@ -264,6 +325,35 @@ object SourceDomain {
             }
         }
         editor.apply()
+        // Patch 3: the same save lands under the
+        // active copy's identity; with twins present
+        // the legacy keys above are removed again so
+        // neither copy inherits through them.
+        val key = keyForId(sourceId)
+        if (!key.startsWith("id:")) {
+            val identityEditor = prefs(context).edit()
+            if (normalized == null) {
+                identityEditor.remove(identityProfileKey(key))
+            } else {
+                identityEditor.putString(
+                    identityProfileKey(key),
+                    encodeProfile(
+                        Profile(
+                            declaredBase = originalBase,
+                            mainBase = normalized,
+                            mode = Mode.MAIN
+                        )
+                    )
+                )
+            }
+            if (!legacyApplies(sourceId)) {
+                identityEditor
+                    .remove("profile_$sourceId")
+                    .remove("mirror_$sourceId")
+                    .remove("original_$sourceId")
+            }
+            identityEditor.apply()
+        }
         reload(context)
     }
 
@@ -317,11 +407,41 @@ object SourceDomain {
         return out
     }
 
-    fun reload(context: Context) {
-        appContext = context.applicationContext
-        val all = prefs(context).all
-        val nextProfiles = profilesFromStored(all)
-        // host -> set of (original, main) claims
+    /** Identity-keyed profiles from storage (Patch
+     *  3): profile2_ keys by identity, legacy
+     *  profile_/mirror_ keys under "id:<id>". Pure. */
+    fun identityProfilesFromStored(
+        all: Map<String, *>
+    ): Map<String, Profile> {
+        val out = HashMap<String, Profile>()
+        for ((key, value) in all) {
+            val identity = identityFromProfileKey(key)
+                ?: continue
+            decodeProfile(value as? String)?.let {
+                out[identity] = it
+            }
+        }
+        for ((id, profile) in profilesFromStored(all)) {
+            out.putIfAbsent("id:$id", profile)
+        }
+        return out
+    }
+
+    /** Global rewrite table from live profiles.
+     *  Only ACTIVE identities claim a host once the
+     *  registry knows the copies (an inactive twin's
+     *  domain must never move the active copy's
+     *  traffic on the identity-less global road);
+     *  legacy id profiles claim only while
+     *  unambiguous. Same-host differing mains claim
+     *  neither (existing collision rule). */
+    private fun computeRewrites(
+        profiles: Map<String, Profile>
+    ): Map<String, Pair<String, String>> {
+        val registered = LoadedExtensions.allRegistered()
+        val activeIdentities = registered
+            .filter { it.active }.map { it.identity }
+            .toSet()
         val claims =
             HashMap<String, MutableSet<Pair<String, String>>>()
         fun claim(original: String?, main: String?) {
@@ -332,20 +452,51 @@ object SourceDomain {
                 mutableSetOf()
             }.add(original to m)
         }
-        for ((_, profile) in nextProfiles) {
-            claim(profile.declaredBase, profile.mainBase)
+        for ((key, profile) in profiles) {
+            val claimsHost = when {
+                key.startsWith("id:") -> {
+                    val id = key.removePrefix("id:")
+                        .toLongOrNull()
+                    id == null || legacyApplies(id)
+                }
+                registered.isEmpty() -> true
+                else -> activeIdentities.any {
+                    identityKeysMatch(it, key)
+                }
+            }
+            if (claimsHost) {
+                claim(profile.declaredBase, profile.mainBase)
+            }
         }
         val next = HashMap<String, Pair<String, String>>()
         for ((host, entries) in claims) {
-            // Ambiguous same-host claims: no global
-            // rewrite for that host at all.
-            if (entries.map { it.second }.distinct().size != 1) {
+            if (entries.map { it.second }
+                    .distinct().size != 1
+            ) {
                 continue
             }
             val entry = entries.first()
             next[host] = entry
             next["www.$host"] = entry
         }
+        return next
+    }
+
+    /** Recompute the global rewrite table after a
+     *  twin switch / registration change. */
+    fun refreshGlobalRewrites() {
+        synchronized(liveLock) {
+            live = live.copy(
+                rewrites = computeRewrites(live.profiles)
+            )
+        }
+    }
+
+    fun reload(context: Context) {
+        appContext = context.applicationContext
+        val all = prefs(context).all
+        val nextProfiles = identityProfilesFromStored(all)
+        val next = computeRewrites(nextProfiles)
         // One atomic swap of profiles+rewrites.
         synchronized(liveLock) {
             live = LiveState(nextProfiles, next)
@@ -493,48 +644,145 @@ object SourceDomain {
         )
     }
 
+    // Staged-Test profiles keyed by identity too:
+    // a Test on the active copy never rewrites the
+    // twin (which makes no requests while inactive).
     private val testProfiles =
-        ConcurrentHashMap<Long, Profile>()
+        ConcurrentHashMap<String, Profile>()
     @Volatile
     private var appContext: Context? = null
 
     fun profileFor(
         context: Context, sourceId: Long
     ): Profile {
-        profiles[sourceId]?.let { return it }
+        val key = keyForId(sourceId)
+        profiles[key]?.let { return it }
+        if (!key.startsWith("id:")) {
+            val stored = decodeProfile(
+                prefs(context).getString(
+                    identityProfileKey(key), null
+                )
+            )
+            if (stored != null) {
+                putLiveProfile(key, stored)
+                return stored
+            }
+            // No identity profile yet. A legacy
+            // id-keyed profile migrates to this copy
+            // ONLY while the id is unambiguous; with
+            // twins present it stays parked and this
+            // copy starts from its own declared base.
+            if (!legacyApplies(sourceId)) {
+                return Profile()
+            }
+        }
         val stored = decodeProfile(
             prefs(context)
                 .getString("profile_$sourceId", null)
         )
         if (stored != null) {
-            putLiveProfile(sourceId, stored)
+            putLiveProfile(key, stored)
             return stored
         }
         // Legacy one-mirror migration: it was main
         // replacement behaviour, labelled as such.
-        val legacy = mirrorFor(context, sourceId)
-        val original = originalFor(context, sourceId)
+        val legacy = prefs(context)
+            .getString("mirror_$sourceId", null)
+            ?.let { normalizeMirror(it) }
+        val original = prefs(context)
+            .getString("original_$sourceId", null)
         return if (legacy != null) {
             Profile(
                 declaredBase = original,
                 mainBase = legacy, mode = Mode.MAIN
-            ).also { putLiveProfile(sourceId, it) }
+            ).also { putLiveProfile(key, it) }
         } else {
             Profile(declaredBase = original)
         }
     }
 
+    /** Claim a legacy id-keyed profile for the copy
+     *  that was active when its twin installed, and
+     *  remove the legacy keys so neither copy can
+     *  inherit through them afterwards. */
+    fun claimLegacyForIdentity(
+        context: Context,
+        sourceId: Long,
+        identity: String
+    ) {
+        val legacy = profiles["id:$sourceId"]
+            ?: decodeProfile(
+                prefs(context)
+                    .getString("profile_$sourceId", null)
+            )
+            ?: prefs(context)
+                .getString("mirror_$sourceId", null)
+                ?.let { normalizeMirror(it) }
+                ?.let { mirror ->
+                    Profile(
+                        declaredBase = prefs(context)
+                            .getString(
+                                "original_$sourceId", null
+                            ),
+                        mainBase = mirror,
+                        mode = Mode.MAIN
+                    )
+                }
+        val editor = prefs(context).edit()
+            .remove("profile_$sourceId")
+            .remove("mirror_$sourceId")
+            .remove("original_$sourceId")
+        if (legacy != null &&
+            profiles[identity] == null &&
+            prefs(context).getString(
+                identityProfileKey(identity), null
+            ) == null
+        ) {
+            editor.putString(
+                identityProfileKey(identity),
+                encodeProfile(legacy)
+            )
+            putLiveProfile(identity, legacy)
+        }
+        editor.apply()
+        removeLiveProfile("id:$sourceId")
+        refreshGlobalRewrites()
+    }
+
     fun saveProfile(
         context: Context, sourceId: Long, profile: Profile
     ) {
+        val key = keyForId(sourceId)
         val editor = prefs(context).edit()
-        editor.putString(
-            "profile_$sourceId", encodeProfile(profile)
-        )
-        // Legacy keys kept in step for older roads:
-        // MAIN only — writing a fallback mirror here
-        // made the global road silently replace the
-        // declared domain (reviewer fix).
+        if (key.startsWith("id:")) {
+            editor.putString(
+                "profile_$sourceId", encodeProfile(profile)
+            )
+        } else {
+            editor.putString(
+                identityProfileKey(key),
+                encodeProfile(profile)
+            )
+            // With twins present the legacy keys must
+            // not carry this copy's domain to the
+            // other copy: remove, never write.
+            if (!legacyApplies(sourceId)) {
+                editor.remove("profile_$sourceId")
+                    .remove("mirror_$sourceId")
+                    .remove("original_$sourceId")
+                editor.apply()
+                putLiveProfile(key, profile)
+                reload(context)
+                return
+            }
+            editor.putString(
+                "profile_$sourceId", encodeProfile(profile)
+            )
+        }
+        // Legacy keys kept in step for older roads
+        // (unambiguous id only): MAIN only — writing
+        // a fallback mirror here made the global road
+        // silently replace the declared domain.
         val effective = profile.mainBase
         if (effective == null) {
             editor.remove("mirror_$sourceId")
@@ -549,16 +797,50 @@ object SourceDomain {
             )
         }
         editor.apply()
-        putLiveProfile(sourceId, profile)
+        putLiveProfile(key, profile)
         reload(context)
     }
 
     fun clearProfile(context: Context, sourceId: Long) {
-        prefs(context).edit()
-            .remove("profile_$sourceId")
+        val key = keyForId(sourceId)
+        val editor = prefs(context).edit()
+        if (!key.startsWith("id:")) {
+            editor.remove(identityProfileKey(key))
+        }
+        // Clearing the active copy also drops legacy
+        // keys: a parked legacy profile must never
+        // resurrect onto either twin.
+        editor.remove("profile_$sourceId")
             .remove("mirror_$sourceId")
-            .remove("original_$sourceId").apply()
-        removeLiveProfile(sourceId)
+            .remove("original_$sourceId")
+            .apply()
+        removeLiveProfile(key)
+        removeLiveProfile("id:$sourceId")
+        reload(context)
+    }
+
+    /** Forget ONE copy's domain profile (uninstall).
+     *  The twin's profile is untouched. */
+    fun removeIdentityProfile(
+        context: Context,
+        identity: String,
+        sourceId: Long
+    ) {
+        val editor = prefs(context).edit()
+            .remove(identityProfileKey(identity))
+        val active = LoadedExtensions
+            .activeIdentityForId(sourceId)
+        if (active == null ||
+            identityKeysMatch(active, identity) ||
+            !legacyApplies(sourceId)
+        ) {
+            editor.remove("profile_$sourceId")
+                .remove("mirror_$sourceId")
+                .remove("original_$sourceId")
+            removeLiveProfile("id:$sourceId")
+        }
+        editor.apply()
+        removeLiveProfile(identity)
         reload(context)
     }
 
@@ -569,7 +851,7 @@ object SourceDomain {
         sourceId: Long, declaredBase: String?
     ): String? {
         val p = activeTestProfile(sourceId)
-            ?: profiles[sourceId]
+            ?: liveProfileForId(sourceId)
             ?: appContext?.let {
                 runCatching { profileFor(it, sourceId) }
                     .getOrNull()
@@ -588,7 +870,7 @@ object SourceDomain {
     // domain too — requests carry no test identity an
     // interceptor could separate by.
     private val testExpiry =
-        ConcurrentHashMap<Long, Long>()
+        ConcurrentHashMap<String, Long>()
 
     /** Longer than the whole staged-Test budget
      *  (site 15s + catalog 45s + episodes 45s +
@@ -599,12 +881,13 @@ object SourceDomain {
     const val TEST_PROFILE_TTL_MS = 420_000L
 
     fun setTestProfile(sourceId: Long, profile: Profile?) {
+        val key = keyForId(sourceId)
         if (profile == null) {
-            testProfiles.remove(sourceId)
-            testExpiry.remove(sourceId)
+            testProfiles.remove(key)
+            testExpiry.remove(key)
         } else {
-            testProfiles[sourceId] = profile
-            testExpiry[sourceId] =
+            testProfiles[key] = profile
+            testExpiry[key] =
                 System.currentTimeMillis() +
                     TEST_PROFILE_TTL_MS
         }
@@ -613,8 +896,9 @@ object SourceDomain {
     /** Keep a running Test's profile alive between
      *  stages; no-op when no Test is running. */
     fun extendTestProfile(sourceId: Long) {
-        if (testProfiles.containsKey(sourceId)) {
-            testExpiry[sourceId] =
+        val key = keyForId(sourceId)
+        if (testProfiles.containsKey(key)) {
+            testExpiry[key] =
                 System.currentTimeMillis() +
                     TEST_PROFILE_TTL_MS
         }
@@ -630,7 +914,7 @@ object SourceDomain {
         if (activeTestProfile(sourceId) != null) {
             return true
         }
-        val p = profiles[sourceId] ?: return false
+        val p = liveProfileForId(sourceId) ?: return false
         return p.mainBase != null ||
             p.mirrors.isNotEmpty() ||
             p.removedHosts.isNotEmpty() ||
@@ -638,13 +922,14 @@ object SourceDomain {
     }
 
     fun activeTestProfile(sourceId: Long): Profile? {
-        val p = testProfiles[sourceId] ?: return null
-        val expiry = testExpiry[sourceId] ?: 0L
+        val key = keyForId(sourceId)
+        val p = testProfiles[key] ?: return null
+        val expiry = testExpiry[key] ?: 0L
         if (System.currentTimeMillis() > expiry ||
-            !audit.containsKey(sourceId)
+            !audit.containsKey(key)
         ) {
-            testProfiles.remove(sourceId)
-            testExpiry.remove(sourceId)
+            testProfiles.remove(key)
+            testExpiry.remove(key)
             return null
         }
         return p
@@ -721,7 +1006,7 @@ object SourceDomain {
     // Host audit for staged Test: hosts actually called,
     // host only, never query/token.
     private val audit =
-        ConcurrentHashMap<Long, MutableSet<String>>()
+        ConcurrentHashMap<String, MutableSet<String>>()
 
     fun beginAudit(sourceId: Long) {
         // BOTH buckets (re-review P1): the scoped road
@@ -731,41 +1016,41 @@ object SourceDomain {
         // the scoped bucket made every global-road call
         // vanish, so a source still calling its old
         // domain through network.client tested green.
-        audit[sourceId] =
+        audit[keyForId(sourceId)] =
             java.util.Collections.newSetFromMap(
                 ConcurrentHashMap<String, Boolean>()
             )
-        audit[0L] =
+        audit["id:0"] =
             java.util.Collections.newSetFromMap(
                 ConcurrentHashMap<String, Boolean>()
             )
-        redirectRemoved.remove(sourceId)
-        redirectRemoved.remove(0L)
+        redirectRemoved.remove(keyForId(sourceId))
+        redirectRemoved.remove("id:0")
     }
 
     fun recordAuditHost(sourceId: Long, host: String?) {
         val h = host?.lowercase()?.trimEnd('.')
             ?.takeIf { it.isNotBlank() } ?: return
-        audit[sourceId]?.add(h)
-        audit[0L]?.add(h)
+        audit[keyForId(sourceId)]?.add(h)
+        audit["id:0"]?.add(h)
     }
 
     fun auditHosts(sourceId: Long): Set<String> =
-        (audit[sourceId].orEmpty() +
-            audit[0L].orEmpty()).toSet()
+        (audit[keyForId(sourceId)].orEmpty() +
+            audit["id:0"].orEmpty()).toSet()
 
     fun endAudit(sourceId: Long) {
-        audit.remove(sourceId)
-        audit.remove(0L)
+        audit.remove(keyForId(sourceId))
+        audit.remove("id:0")
     }
 
     private val redirectRemoved =
-        ConcurrentHashMap<Long, MutableSet<String>>()
+        ConcurrentHashMap<String, MutableSet<String>>()
 
     fun noteRedirectToRemoved(
         sourceId: Long, host: String
     ) {
-        redirectRemoved.getOrPut(sourceId) {
+        redirectRemoved.getOrPut(keyForId(sourceId)) {
             java.util.Collections.newSetFromMap(
                 ConcurrentHashMap<String, Boolean>()
             )
@@ -773,12 +1058,12 @@ object SourceDomain {
     }
 
     fun redirectsToRemoved(sourceId: Long): Set<String> =
-        (redirectRemoved[sourceId].orEmpty() +
-            redirectRemoved[0L].orEmpty()).toSet()
+        (redirectRemoved[keyForId(sourceId)].orEmpty() +
+            redirectRemoved["id:0"].orEmpty()).toSet()
 
     fun clearRedirectNotes(sourceId: Long) {
-        redirectRemoved.remove(sourceId)
-        redirectRemoved.remove(0L)
+        redirectRemoved.remove(keyForId(sourceId))
+        redirectRemoved.remove("id:0")
     }
 
     /** Global-road redirect judgement (re-review P1):
@@ -794,7 +1079,14 @@ object SourceDomain {
         if (!hadRedirect || finalHost.isNullOrBlank()) {
             return
         }
-        for ((id, profile) in testProfiles) {
+        for ((key, profile) in testProfiles) {
+            val id = LoadedExtensions.allRegistered()
+                .firstOrNull {
+                    identityKeysMatch(it.identity, key)
+                }?.source?.id
+                ?: key.removePrefix("id:")
+                    .toLongOrNull()
+                ?: continue
             if (activeTestProfile(id) == null) continue
             if (isRedirectToOld(
                     finalHost,
@@ -956,7 +1248,7 @@ object SourceDomain {
         sourceId: Long, host: String
     ): Boolean {
         val p = activeTestProfile(sourceId)
-            ?: profiles[sourceId] ?: return false
+            ?: liveProfileForId(sourceId) ?: return false
         val h = host.lowercase().removePrefix("www.")
         if (h !in p.removedHosts.map {
                 it.lowercase().removePrefix("www.")
@@ -988,7 +1280,8 @@ object SourceDomain {
         sourceId: Long, url: String
     ): List<String> {
         val p = activeTestProfile(sourceId)
-            ?: profiles[sourceId] ?: return listOf(url)
+            ?: liveProfileForId(sourceId)
+            ?: return listOf(url)
         return candidatesForProfile(p, url)
     }
 

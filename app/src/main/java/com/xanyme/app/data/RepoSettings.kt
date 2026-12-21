@@ -142,15 +142,23 @@ object RepoSettings {
         enabled: Set<RepoId>
     ): Boolean = isVisible(repoOf(row), enabled)
 
-    /** Registry identity of one row/source: package +
-     *  normalised name (the catalogue identity). Hiding
-     *  keys on THIS, never on the bare name — our pack
-     *  twin and the repo twin share a name (KickAssAnime
-     *  all.* beside en.*), and turning the repo off must
-     *  hide only the repo copy, never ours. Pure. */
-    fun identityKey(pkg: String?, name: String): String =
-        pkg.orEmpty().trim().lowercase() + "|" +
-            name.lowercase().filter { it.isLetterOrDigit() }
+    /** Registry identity of one row/source: origin +
+     *  package + normalised name + language (the
+     *  catalogue identity, Patch 3). Hiding keys on
+     *  THIS, never on the bare name — our pack twin
+     *  and the repo twin share a name (KickAssAnime
+     *  all.* beside en.*), and turning the repo off
+     *  must hide only the repo copy, never ours.
+     *  Pure. */
+    fun identityKey(
+        pkg: String?,
+        name: String,
+        language: String = ""
+    ): String =
+        loadedIdentityKey(pkg, name, language, 0L)
+            .takeIf { !pkg.isNullOrBlank() }
+            ?: ("|" + identityName(name) + "|" +
+                identityLanguage(language))
 
     /** Is a loaded source hidden by [hiddenRows] (the
      *  switched-off / disabled rows), given every row
@@ -163,14 +171,19 @@ object RepoSettings {
         sourcePkg: String?,
         sourceName: String,
         hiddenRows: List<InstalledSource>,
-        allRows: List<InstalledSource>
+        allRows: List<InstalledSource>,
+        sourceLanguage: String = ""
     ): Boolean {
         if (hiddenRows.isEmpty()) return false
         if (!sourcePkg.isNullOrBlank()) {
-            val key = identityKey(sourcePkg, sourceName)
+            val key = identityKey(
+                sourcePkg, sourceName, sourceLanguage
+            )
             return hiddenRows.any {
                 it.pkg.isNotBlank() &&
-                    identityKey(it.pkg, it.name) == key
+                    identityKeysMatch(
+                        installedIdentityKey(it), key
+                    )
             }
         }
         val name = sourceName.lowercase()
@@ -181,10 +194,14 @@ object RepoSettings {
             return false
         }
         val hiddenKeys = hiddenRows
-            .map { identityKey(it.pkg, it.name) }.toSet()
+            .map { installedIdentityKey(it) }
         return allRows.none {
             it.name.lowercase() == name &&
-                identityKey(it.pkg, it.name) !in hiddenKeys
+                hiddenKeys.none { h ->
+                    identityKeysMatch(
+                        h, installedIdentityKey(it)
+                    )
+                }
         }
     }
 

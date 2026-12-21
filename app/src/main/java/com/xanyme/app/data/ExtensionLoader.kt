@@ -193,14 +193,6 @@ object ExtensionLoader {
         pkg != null && pkg in BUILTIN_EXTENSION_PACKAGES &&
             origin == SourceOrigin.BUILTIN
 
-    /** True when our copy with this origin will actually
-     *  load in this build, so it may own the twin slot. */
-    internal fun ourCopyWillLoad(origin: String?): Boolean =
-        origin == SourceOrigin.PRESERVED ||
-            origin == SourceOrigin.PACK ||
-            origin == SourceOrigin.FILE ||
-            origin == SourceOrigin.REPO
-
     /** Signing certificates of the installed APK for
      *  [pkg] (empty when not installed/unreadable). */
     internal fun installedSignerDigests(
@@ -211,27 +203,6 @@ object ExtensionLoader {
             ?.takeIf { it.exists() }
             ?.let { apkSignerDigests(context, it) }
             ?: emptySet()
-
-    /** The built-in package a repo package twins (same
-     *  final segment: en.kickassanime beside our
-     *  all.kickassanime — same source id, reviewer P0
-     *  1.22.40), or null. */
-    internal fun builtinTwinOf(pkg: String): String? {
-        // No build-flag gate (1.22.43): our copy can be
-        // installed from the sources pack in a public
-        // build too. Every caller checks the twin is
-        // actually installed before suppressing anything,
-        // so a public build with no pack installed still
-        // lets the repo copy install and load normally.
-        if (pkg in BUILTIN_EXTENSION_PACKAGES) {
-            return null
-        }
-        val tail = pkg.substringAfterLast('.')
-        return BUILTIN_EXTENSION_PACKAGES.firstOrNull {
-            it.substringAfterLast('.') == tail
-        }
-    }
-
 
     data class InstalledExtension(
         val pkg: String,
@@ -488,8 +459,7 @@ object ExtensionLoader {
     suspend fun obtainApk(
         context: Context,
         pkg: String,
-        apkUrl: String,
-        twinOrigin: String? = null
+        apkUrl: String
     ): File {
         // Removed built-in (1.22.40): a stale catalogue
         // row can never reinstall it.
@@ -502,24 +472,13 @@ object ExtensionLoader {
                     "and can no longer be installed."
             )
         }
-        // Repo-twin suppression at the install choke
-        // point (reviewer P0): with our built-in copy
-        // installed, the repo twin (same source id)
-        // does not install over/beside it, whatever
-        // stale card offered it.
-        if (!apkUrl.startsWith(ASSET_APK_PREFIX)) {
-            val twinBuiltin = builtinTwinOf(pkg)
-            if (twinBuiltin != null &&
-                isInstalled(context, twinBuiltin) &&
-                !isQuarantinedBuiltin(twinBuiltin, twinOrigin)
-            ) {
-                throw java.io.IOException(
-                    "Our version of this source is " +
-                        "already installed, so the repo " +
-                        "copy is not installed."
-                )
-            }
-        }
+        // Patch 3 twins: install is ALWAYS allowed
+        // beside a same-name copy under another
+        // package. The package-tail block that refused
+        // the repo copy while ours was installed is
+        // deleted; the registry keeps one ACTIVE copy
+        // per source id and Manage offers the plain
+        // labelled switch (TwinSwitch).
         if (apkUrl.startsWith(ASSET_APK_PREFIX)) {
             throw java.io.IOException(
                 "Built-in sources are no longer included " +
@@ -545,8 +504,7 @@ object ExtensionLoader {
         context: Context,
         pkg: String,
         staged: File,
-        origin: String,
-        twinOrigin: String? = null
+        origin: String
     ): File {
         if (pkg in REMOVED_EXTENSION_PACKAGES ||
             isRemovedBuiltinCopy(context, staged, pkg)
@@ -556,11 +514,10 @@ object ExtensionLoader {
                     "and can no longer be installed."
             )
         }
-        // Repo-twin suppression at the choke point, same
-        // as obtainApk: a single plugin file that twins
-        // our installed copy (built-in or pack) does not
-        // install beside it. Our own pack packages are
-        // the twin target itself, never the twin.
+        // Patch 3 twins: a file copy beside a same-name
+        // installed copy installs too — no package-tail
+        // block. One ACTIVE copy per source id is the
+        // registry's job, with a labelled switch.
         // Single-plugin identity (reviewer P1): a file
         // reusing one of OUR packages must carry our
         // pinned signer, or it would take the twin slot
@@ -575,18 +532,6 @@ object ExtensionLoader {
                     "but was not signed with our key, so it " +
                     "can't be installed. Use our sources pack."
             )
-        }
-        if (origin == SourceOrigin.FILE) {
-            val twinBuiltin = builtinTwinOf(pkg)
-            if (twinBuiltin != null &&
-                isInstalled(context, twinBuiltin) &&
-                !isQuarantinedBuiltin(twinBuiltin, twinOrigin)
-            ) {
-                throw java.io.IOException(
-                    "Our version of this source is already " +
-                        "installed, so this file copy is not installed."
-                )
-            }
         }
         val file = apkFileFor(context, pkg)
             ?: throw java.io.IOException("Invalid extension package name: $pkg")
@@ -755,11 +700,11 @@ object ExtensionLoader {
         val apkFiles = dir.listFiles { f ->
             f.name.endsWith(".apk")
         }.orEmpty()
-        val presentPkgs = apkFiles
-            .map { it.nameWithoutExtension }.toSet()
-        // Deterministic order: built-ins first, then by
-        // package — a repo twin can never win the
-        // registry by filesystem listing order.
+        // Deterministic order: our packages first, then
+        // by package — with no saved twin choice the
+        // copy that used to win (ours) stays the ACTIVE
+        // one by registration order, never by filesystem
+        // listing order. Both twins LOAD (Patch 3).
         val ordered = apkFiles.sortedWith(
             compareBy(
                 { it.nameWithoutExtension !in
@@ -799,29 +744,6 @@ object ExtensionLoader {
                     pkg,
                     "Source needs its update to finish",
                     "Legacy built-in row awaiting migration."
-                )
-                return@mapNotNull null
-            }
-            // Repo-twin suppression (reviewer P0): when
-            // our copy is installed AND will load, the
-            // repo twin (same source id) does not load.
-            // A quarantined/removed our-copy leaves the
-            // twin free to load as the one owner.
-            val twinBuiltin = builtinTwinOf(pkg)
-            if (twinBuiltin != null &&
-                twinBuiltin in presentPkgs &&
-                !isQuarantinedBuiltin(
-                    twinBuiltin, originsByPkg[twinBuiltin]
-                ) &&
-                !isRemovedBuiltinCopy(context, null, twinBuiltin)
-            ) {
-                LoadedExtensions.recordLoadError(
-                    pkg,
-                    "Replaced by our version",
-                    "Our version of this source is " +
-                        "installed, so the repo copy does " +
-                        "not load. Uninstalling ours lets " +
-                        "the repo copy be installed again."
                 )
                 return@mapNotNull null
             }
@@ -918,35 +840,53 @@ object ExtensionLoader {
 }
 
 /**
- * In-memory registry of the extension sources currently loaded in this
- * process. The Sources screen fills it on install; MainActivity fills
- * it on startup from the APKs already in private storage. The player
- * and Details screen read from it.
+ * In-memory registry of loaded extension sources
+ * (Patch 3 twins). Identity is origin + package +
+ * name + language ([loadedIdentityKey]); the bare
+ * source id is NOT identity — twins under different
+ * packages (our pack KickAssAnime all.* beside
+ * Yuzono en.*, Salman Miruro.tv beside ours, a
+ * Seanime provider beside an APK copy) routinely
+ * share it, because the id hashes name+language.
+ *
+ * Both twins LOAD and stay registered. Exactly one
+ * copy per source id is ACTIVE: [all], [enabled],
+ * [byId] and [pkgOf] speak for the active copy, so
+ * every id-keyed road downstream (player, Details,
+ * picks, browse) keeps working unchanged and never
+ * binds to the wrong twin. The inactive copy is
+ * visible in Manage as its own labelled card with a
+ * plain "Use this copy" switch ([TwinSwitch]);
+ * installing it is never blocked.
+ *
+ * Default active = first registered (load order is
+ * our packages first, then package order — the copy
+ * that won before Patch 3 keeps winning until the
+ * viewer chooses). An explicit choice persists and
+ * wins over registration order. If the active copy
+ * is disabled or its repo is switched off, the
+ * visible twin becomes active (settings parked /
+ * restored by [TwinSwitch] reconciliation in
+ * [applyEnabledStates]); turning it back on returns
+ * to the viewer's chosen copy.
  */
 object LoadedExtensions {
-    private val sources = mutableListOf<AnimeCatalogueSource>()
-    private val byId = mutableMapOf<Long, AnimeCatalogueSource>()
-    private val byName = mutableMapOf<String, AnimeCatalogueSource>()
 
-    // Which extension package each loaded source came from
-    // (next-patch fix, 1.4.0 box proof). The registry used to hold
-    // bare sources: a screen that needed a source's PACKAGE (the
-    // Sources tab's grouping, its Uninstall target) had to borrow
-    // it from a database row matched by name — and an extension
-    // whose install-time check failed HAS no database row (the
-    // install handler wrote the row only for a passing check), so
-    // its package was unknowable on the tab and it could not be
-    // uninstalled from anywhere. The loader and the installer know
-    // the package at register time; it is recorded here, beside
-    // the source it belongs to.
-    private val pkgById = mutableMapOf<Long, String>()
+    /** One registered source copy. */
+    data class Entry(
+        val source: AnimeCatalogueSource,
+        val pkg: String?,
+        val identity: String,
+        var active: Boolean
+    )
 
-    // Registry revision (patch5 reviewer): bumped whenever
-    // the loaded/enabled set changes, so derived UI over
-    // enabled() (Home's all-sources-down banner) recomputes
-    // on install/uninstall/enable-toggle too — before, it
-    // only moved when a health status happened to change,
-    // and a banner could sit stale over a changed set.
+    private val entries = mutableListOf<Entry>()
+
+    // Viewer's explicit active-twin choices (identity
+    // keys), persisted in "twin_active_choices".
+    private val savedChoices = mutableSetOf<String>()
+    private var appContext: Context? = null
+
     private val _revision = MutableStateFlow(0L)
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
@@ -954,246 +894,705 @@ object LoadedExtensions {
         _revision.value += 1
     }
 
-    private val _loadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _loadErrors =
+        MutableStateFlow<Map<String, String>>(emptyMap())
 
-    /** Per-package load failures (package name → plain reason), so a
-     *  source that failed to load says why instead of just vanishing. */
-    val loadErrors: StateFlow<Map<String, String>> = _loadErrors.asStateFlow()
+    /** Per-package load failures (package name → plain
+     *  reason), so a source that failed to load says
+     *  why instead of just vanishing. */
+    val loadErrors: StateFlow<Map<String, String>> =
+        _loadErrors.asStateFlow()
 
-    // The FULL technical chain behind each plain reason (1.3.0,
-    // C6), kept beside it so the startup path can persist it to
-    // Diagnostics — the screens keep reading the plain map.
-    private val _loadErrorDetails = MutableStateFlow<Map<String, String>>(emptyMap())
-    val loadErrorDetails: StateFlow<Map<String, String>> = _loadErrorDetails.asStateFlow()
+    private val _loadErrorDetails =
+        MutableStateFlow<Map<String, String>>(emptyMap())
+    val loadErrorDetails: StateFlow<Map<String, String>> =
+        _loadErrorDetails.asStateFlow()
 
-    fun recordLoadError(pkg: String, reason: String, detail: String? = null) {
+    fun recordLoadError(
+        pkg: String,
+        reason: String,
+        detail: String? = null
+    ) {
         _loadErrors.update { it + (pkg to reason) }
         if (detail != null) {
             _loadErrorDetails.update { it + (pkg to detail) }
         }
     }
 
-    fun loadErrorDetail(pkg: String): String? = _loadErrorDetails.value[pkg]
+    fun loadErrorDetail(pkg: String): String? =
+        _loadErrorDetails.value[pkg]
 
     fun clearLoadError(pkg: String) {
         _loadErrors.update { it - pkg }
         _loadErrorDetails.update { it - pkg }
     }
 
+    /** Load persisted twin choices. Called at startup
+     *  before registration and from every
+     *  [applyEnabledStates] with a context, so a
+     *  choice made in any screen is honoured. */
     @Synchronized
-    fun register(list: List<AnimeCatalogueSource>, pkg: String? = null) {
+    fun initTwinChoices(context: Context) {
+        appContext = context.applicationContext
+        val stored = context.applicationContext
+            .getSharedPreferences(
+                "twin_active_choices", Context.MODE_PRIVATE
+            )
+            .getStringSet("identities", emptySet())
+            .orEmpty()
+        savedChoices.clear()
+        savedChoices += stored
+    }
+
+    @Synchronized
+    internal fun persistTwinChoices() {
+        val context = appContext ?: return
+        context.getSharedPreferences(
+            "twin_active_choices", Context.MODE_PRIVATE
+        ).edit()
+            .putStringSet("identities", savedChoices.toSet())
+            .apply()
+    }
+
+    @Synchronized
+    fun register(
+        list: List<AnimeCatalogueSource>,
+        pkg: String? = null
+    ) {
         for (s in list) {
-            val existing = byId[s.id]
-            if (existing == null) {
-                if (!pkg.isNullOrBlank()) pkgById[s.id] = pkg
-                sources += s
-                byId[s.id] = s
-                byName[s.name.lowercase()] = s
-                if (RepoSettings.isHiddenByRows(
-                        pkg, s.name, disabledRows, allRows
-                    )
-                ) {
-                    disabledIds += s.id
-                }
-                if (RepoSettings.isHiddenByRows(
-                        pkg, s.name, repoHiddenRows, allRows
-                    )
-                ) {
-                    repoHiddenIds += s.id
-                }
+            val identity = loadedIdentityKey(
+                pkg, s.name, s.lang, s.id
+            )
+            val existing = entries.firstOrNull {
+                identityKeysMatch(it.identity, identity) &&
+                    it.source.id == s.id
+            }
+            if (existing != null) {
+                // Same identity re-registering (update /
+                // reinstall of the same copy): replace
+                // the instance, keep its active state.
+                val at = entries.indexOf(existing)
+                entries[at] = existing.copy(
+                    source = s,
+                    pkg = pkg ?: existing.pkg,
+                    identity = identity
+                )
                 continue
             }
-            // Same source id from another package (the
-            // KickAssAnime twin: Yuzono en.* beside our
-            // all.*, reviewer P0 1.22.40). Ownership is
-            // deterministic and consistent: the built-in
-            // wins whichever registers first, the same
-            // package re-registering replaces its own
-            // instance, and a losing twin NEVER
-            // overwrites pkgById (the old code kept the
-            // first source but recorded the second
-            // package as its owner).
-            val existingPkg = pkgById[s.id]
-            val replace = when {
-                pkg.isNullOrBlank() -> false
-                existingPkg == pkg -> true
-                ExtensionLoader.isOurExtensionPackage(pkg) &&
-                    !ExtensionLoader.isOurExtensionPackage(
-                        existingPkg
-                    ) -> true
+            val group = entries.filter { it.source.id == s.id }
+            val active = when {
+                group.none { it.active } -> true
+                identity in savedChoices -> {
+                    group.forEach { it.active = false }
+                    true
+                }
                 else -> false
             }
-            if (!replace) continue
-            val at = sources.indexOf(existing)
-            if (at >= 0) sources[at] = s else sources += s
-            byId[s.id] = s
-            if (existing.name.lowercase() !=
-                s.name.lowercase() &&
-                byName[existing.name.lowercase()] == existing
-            ) {
-                byName.remove(existing.name.lowercase())
-            }
-            byName[s.name.lowercase()] = s
-            pkgById[s.id] = pkg!!
-            disabledIds.remove(s.id)
-            if (RepoSettings.isHiddenByRows(
-                    pkg, s.name, disabledRows, allRows
-                )
-            ) {
-                disabledIds += s.id
-            }
-            repoHiddenIds.remove(s.id)
-            if (RepoSettings.isHiddenByRows(
-                    pkg, s.name, repoHiddenRows, allRows
-                )
-            ) {
-                repoHiddenIds += s.id
-            }
+            entries += Entry(s, pkg, identity, active)
         }
         bumpRevision()
     }
 
+    /**
+     * Remove registered instances. Only the exact
+     * registered instance unregisters — a twin never
+     * evicts the other copy. Removing the ACTIVE copy
+     * promotes the next registered twin for that id
+     * (uninstalling ours lets the repo copy load at
+     * once, no restart), unless [promoteTwin] is
+     * false (update roads unregister-then-register
+     * the same identity and must not hand active to
+     * the twin in between). Returns promoted
+     * identities by source id for settings restore.
+     */
     @Synchronized
-    fun unregister(pkgSources: List<AnimeCatalogueSource>) {
+    fun unregister(
+        pkgSources: List<AnimeCatalogueSource>,
+        promoteTwin: Boolean = true
+    ): Map<Long, String> {
+        val promoted = mutableMapOf<Long, String>()
         for (s in pkgSources) {
-            // Only the registered instance unregisters:
-            // a suppressed twin must never evict the
-            // built-in source that owns the id.
-            if (byId[s.id] != s) continue
-            sources.remove(s)
-            byId.remove(s.id)
-            if (byName[s.name.lowercase()] == s) {
-                byName.remove(s.name.lowercase())
+            val entry = entries.firstOrNull {
+                it.source === s
+            } ?: continue
+            val wasActive = entry.active
+            entries.remove(entry)
+            if (wasActive && promoteTwin) {
+                val next = entries.firstOrNull {
+                    it.source.id == s.id
+                }
+                if (next != null) {
+                    next.active = true
+                    promoted[s.id] = next.identity
+                }
             }
-            pkgById.remove(s.id)
-            disabledIds.remove(s.id)
-            repoHiddenIds.remove(s.id)
         }
         bumpRevision()
+        return promoted
     }
 
-    // The viewer's Enabled/Disabled switch (1.17.11, audit B1).
-    // Before this round the switch wrote the DB flag and NOTHING
-    // read it: a "disabled" source still matched, resolved, played
-    // and self-tested. The registry now carries the disabled set —
-    // applied from the installed_sources rows by name, the same
-    // row↔source mapping the Sources screen itself uses — and
-    // every consumption path reads [enabled] instead of [all].
-    // [all] stays the full registry: the management screens (Sources,
-    // Installed) must still see a disabled source to show it, test
-    // it by hand and switch it back on.
-    private val disabledIds = mutableSetOf<Long>()
-    // Patch 4 reviewer: hiding keys on package+name
-    // identity, never the bare name — a same-named twin
-    // (our pack copy beside the repo copy) must not be
-    // hidden/disabled by the other copy's switch.
+    // Enabled/Disabled + repo-off hiding, keyed by
+    // IDENTITY (Patch 3): disabling or repo-hiding
+    // one twin never hides the other.
+    private val disabledIdentities = mutableSetOf<String>()
+    private val repoHiddenIdentities = mutableSetOf<String>()
     private var disabledRows: List<InstalledSource> =
+        emptyList()
+    private var repoHiddenRows: List<InstalledSource> =
         emptyList()
     private var allRows: List<InstalledSource> = emptyList()
 
-    // Patch 2: sources installed from a switched-off
-    // repository (Yuzono/Salman/Seanime) vanish from
-    // every consumption road exactly like a disabled
-    // source, while their rows/APKs stay installed.
-    // Management roads that must still see them use
-    // [all]; Repositories is the way back on.
-    private val repoHiddenIds = mutableSetOf<Long>()
-    private var repoHiddenRows: List<InstalledSource> =
-        emptyList()
+    private fun hiddenBy(
+        entry: Entry,
+        rows: List<InstalledSource>
+    ): Boolean = RepoSettings.isHiddenByRows(
+        entry.pkg, entry.source.name, rows, allRows,
+        entry.source.lang
+    )
 
-    /** Recompute the disabled set from the DB rows. Called at
-     *  startup after registration and whenever the rows change. */
+    private fun isHidden(entry: Entry): Boolean =
+        entry.identity in disabledIdentities ||
+            entry.identity in repoHiddenIdentities
+
+    /**
+     * Re-evaluate which copy of each id is active
+     * after visibility/choice changes. Preferred =
+     * viewer's saved choice when visible, else first
+     * visible copy, else saved choice / first copy.
+     * Returns (sourceId, oldIdentity, newIdentity)
+     * changes so the caller can park/restore the
+     * per-copy settings file. Pure registry state;
+     * no I/O here.
+     */
     @Synchronized
-    fun applyEnabledStates(rows: List<InstalledSource>) {
-        allRows = rows
-        disabledRows = rows.filter { !it.enabled }
-        disabledIds.clear()
-        for (s in sources) {
-            if (RepoSettings.isHiddenByRows(
-                    pkgById[s.id], s.name, disabledRows, rows
-                )
-            ) {
-                disabledIds += s.id
+    internal fun reconcileActive():
+        List<Triple<Long, String, String>> {
+        val changes =
+            mutableListOf<Triple<Long, String, String>>()
+        for ((id, group) in entries.groupBy {
+            it.source.id
+        }) {
+            if (group.size < 2) {
+                group.firstOrNull()?.active = true
+                continue
+            }
+            val chosen = group.firstOrNull {
+                it.identity in savedChoices
+            }
+            val preferred = when {
+                chosen != null && !isHidden(chosen) ->
+                    chosen
+                else -> group.firstOrNull { !isHidden(it) }
+                    ?: chosen ?: group.first()
+            }
+            val current = group.firstOrNull { it.active }
+            if (current !== preferred) {
+                group.forEach { it.active = it === preferred }
+                if (current != null) {
+                    changes += Triple(
+                        id, current.identity,
+                        preferred.identity
+                    )
+                }
             }
         }
-        bumpRevision()
+        if (changes.isNotEmpty()) bumpRevision()
+        return changes
     }
 
-    /** Apply BOTH the per-source switches and the
-     *  repository switches (Patch 2). Every road that
-     *  re-applies row state passes the context so a
-     *  repo toggle takes effect without a restart. */
+    /** Recompute disabled/repo-hidden identity sets
+     *  from the DB rows and reconcile the active twin
+     *  per id (settings park/restore included). */
     @Synchronized
     fun applyEnabledStates(
         rows: List<InstalledSource>,
-        context: android.content.Context
+        context: Context
     ) {
+        initTwinChoices(context)
+        allRows = rows
+        disabledRows = rows.filter { !it.enabled }
         repoHiddenRows = rows.filter {
             !RepoSettings.isRowVisible(context, it)
         }
-        repoHiddenIds.clear()
-        for (s in sources) {
-            if (RepoSettings.isHiddenByRows(
-                    pkgById[s.id], s.name,
-                    repoHiddenRows, rows
-                )
-            ) {
-                repoHiddenIds += s.id
+        disabledIdentities.clear()
+        repoHiddenIdentities.clear()
+        for (entry in entries) {
+            if (hiddenBy(entry, disabledRows)) {
+                disabledIdentities += entry.identity
+            }
+            if (hiddenBy(entry, repoHiddenRows)) {
+                repoHiddenIdentities += entry.identity
             }
         }
-        applyEnabledStates(rows)
+        val changes = reconcileActive()
+        for ((id, oldIdentity, newIdentity) in changes) {
+            TwinSwitch.parkAndRestoreSettings(
+                context, id, oldIdentity, newIdentity
+            )
+            SourceRateGate.swapGate(
+                id, oldIdentity, newIdentity
+            )
+        }
+        // Always republish/refresh (Patch 3): at
+        // startup the domain table is computed before
+        // registration, so an inactive twin could
+        // claim hosts until the first switch. The
+        // active-copy view is the truth from here.
+        SourceHealth.republish()
+        SourceTestStore.republish()
+        SourceDomain.refreshGlobalRewrites()
+        bumpRevision()
     }
 
     @Synchronized
     fun isRepoHidden(source: AnimeCatalogueSource): Boolean =
-        source.id in repoHiddenIds
+        entryOf(source)?.let {
+            it.identity in repoHiddenIdentities
+        } ?: false
 
+    /** Enabled = the ACTIVE copy and not switched
+     *  off / repo-hidden. An inactive twin is never
+     *  enabled: it does not match, resolve, play or
+     *  self-test until the viewer switches to it. */
     @Synchronized
-    fun isEnabled(source: AnimeCatalogueSource): Boolean =
-        source.id !in disabledIds && source.id !in repoHiddenIds
+    fun isEnabled(source: AnimeCatalogueSource): Boolean {
+        val entry = entryOf(source) ?: return false
+        return entry.active && !isHidden(entry)
+    }
 
-    /** Loaded sources the viewer has NOT switched off — the list
-     *  matching, resolution, playback, the search fan-out and the
-     *  self-test sweeps consume. */
     @Synchronized
     fun enabled(): List<AnimeCatalogueSource> =
-        sources.filter {
-            it.id !in disabledIds && it.id !in repoHiddenIds
+        entries.filter { it.active && !isHidden(it) }
+            .map { it.source }
+
+    /** The registered entry for this exact instance. */
+    @Synchronized
+    fun entryOf(source: AnimeCatalogueSource): Entry? =
+        entries.firstOrNull { it.source === source }
+
+    /** Identity of this exact instance, if registered. */
+    @Synchronized
+    fun identityOf(source: AnimeCatalogueSource): String? =
+        entryOf(source)?.identity
+
+    /** Package of this exact instance (twin-safe). */
+    @Synchronized
+    fun pkgOfSource(source: AnimeCatalogueSource): String? =
+        entryOf(source)?.pkg
+
+    /** Is this exact instance the active copy? */
+    @Synchronized
+    fun isActive(source: AnimeCatalogueSource): Boolean =
+        entryOf(source)?.active == true
+
+    /** Every registered copy, active and inactive
+     *  twins alike (Manage binding). */
+    @Synchronized
+    fun allRegistered(): List<Entry> = entries.toList()
+
+    /** Registered identities for one source id. */
+    @Synchronized
+    fun identitiesForId(sourceId: Long): List<String> =
+        entries.filter { it.source.id == sourceId }
+            .map { it.identity }
+
+    /** Active identity for one source id, if any. */
+    @Synchronized
+    fun activeIdentityForId(sourceId: Long): String? =
+        entries.firstOrNull {
+            it.source.id == sourceId && it.active
+        }?.identity
+
+    /** True when this id is twin-ambiguous: more
+     *  than one registered identity shares it, so a
+     *  legacy id-keyed record must not be inherited
+     *  by either copy. */
+    @Synchronized
+    fun isTwinAmbiguous(sourceId: Long): Boolean =
+        identitiesForId(sourceId).distinct().size > 1
+
+    /** Package of the ACTIVE copy for [sourceId]. */
+    @Synchronized
+    fun pkgOf(sourceId: Long): String? =
+        entries.firstOrNull {
+            it.source.id == sourceId && it.active
+        }?.pkg
+
+    /** Every registered source of one package,
+     *  inactive twins included (uninstall/update
+     *  must reach them; Manage binds its row). */
+    @Synchronized
+    fun sourcesOfPkg(
+        pkg: String
+    ): List<AnimeCatalogueSource> =
+        entries.filter { it.pkg == pkg }.map { it.source }
+
+    /** Entries of one package. */
+    @Synchronized
+    fun entriesOfPkg(pkg: String): List<Entry> =
+        entries.filter { it.pkg == pkg }
+
+    /** ACTIVE copies only — the list every consumption
+     *  road (Details, player, search, Installed page)
+     *  reads. One entry per source id. */
+    @Synchronized
+    fun all(): List<AnimeCatalogueSource> =
+        entries.filter { it.active }.map { it.source }
+
+    /** The active copy for [id], if loaded. */
+    @Synchronized
+    fun byId(id: Long): AnimeCatalogueSource? =
+        entries.firstOrNull {
+            it.source.id == id && it.active
+        }?.source
+
+    /** Name lookup is a fallback ONLY when unique
+     *  among registered copies (Patch 3): with twins
+     *  present a bare name decides nothing. */
+    @Synchronized
+    fun byName(name: String): AnimeCatalogueSource? =
+        entries.filter {
+            it.source.name.equals(name, ignoreCase = true)
+        }.singleOrNull()?.source
+
+    /** Explicit viewer switch to [identity]: make it
+     *  the active copy of its id and remember the
+     *  choice. Settings park/restore is
+     *  [TwinSwitch.switchTo]'s job; this flips
+     *  registry state only. Returns the previous
+     *  active identity, or null when already active /
+     *  unknown. */
+    @Synchronized
+    internal fun activateIdentity(
+        identity: String
+    ): String? {
+        val target = entries.firstOrNull {
+            identityKeysMatch(it.identity, identity)
+        } ?: return null
+        if (target.active) return null
+        val previous = entries.firstOrNull {
+            it.source.id == target.source.id && it.active
         }
+        entries.filter { it.source.id == target.source.id }
+            .forEach { it.active = it === target }
+        savedChoices.removeAll { saved ->
+            entries.any {
+                it.source.id == target.source.id &&
+                    identityKeysMatch(it.identity, saved)
+            }
+        }
+        savedChoices += target.identity
+        persistTwinChoices()
+        bumpRevision()
+        return previous?.identity
+    }
 
-    /** The extension package a loaded source came from, when the
-     *  register call knew it (startup and install both do). */
+    /** Forget a saved choice (uninstall). */
     @Synchronized
-    fun pkgOf(sourceId: Long): String? = pkgById[sourceId]
+    internal fun forgetChoice(identity: String) {
+        if (savedChoices.removeAll {
+                identityKeysMatch(it, identity)
+            }
+        ) {
+            persistTwinChoices()
+        }
+    }
 
-    /** Every loaded source of one extension package. */
+    /** Record [identity] as the chosen copy without
+     *  flipping (promotion after uninstall). */
     @Synchronized
-    fun sourcesOfPkg(pkg: String): List<AnimeCatalogueSource> =
-        sources.filter { pkgById[it.id] == pkg }
-
-    @Synchronized
-    fun all(): List<AnimeCatalogueSource> = sources.toList()
-
-    @Synchronized
-    fun byId(id: Long): AnimeCatalogueSource? = byId[id]
-
-    @Synchronized
-    fun byName(name: String): AnimeCatalogueSource? = byName[name.lowercase()]
+    internal fun rememberChoice(identity: String) {
+        val entry = entries.firstOrNull {
+            identityKeysMatch(it.identity, identity)
+        }
+        if (entry != null) {
+            savedChoices.removeAll { saved ->
+                entries.any {
+                    it.source.id == entry.source.id &&
+                        identityKeysMatch(it.identity, saved)
+                }
+            }
+        }
+        savedChoices += identity
+        persistTwinChoices()
+    }
 
     @Synchronized
     fun clear() {
-        sources.clear()
-        byId.clear()
-        byName.clear()
-        pkgById.clear()
-        disabledIds.clear()
+        entries.clear()
+        disabledIdentities.clear()
+        repoHiddenIdentities.clear()
         disabledRows = emptyList()
-        allRows = emptyList()
-        repoHiddenIds.clear()
         repoHiddenRows = emptyList()
+        allRows = emptyList()
         bumpRevision()
         _loadErrors.value = emptyMap()
         _loadErrorDetails.value = emptyMap()
+    }
+}
+
+/**
+ * Twin switch orchestration (Patch 3): the plain
+ * labelled choice Manage offers when two installed
+ * copies share a source id and cannot both be the
+ * active copy.
+ *
+ * Health, domain profile and test verdict are keyed
+ * by identity in their own stores, so they never
+ * cross between twins and need no swapping. The
+ * one store that cannot be rekeyed is the source's
+ * OWN settings file: extensions read
+ * "source_<id>" themselves (the Aniyomi contract),
+ * so on switch the outgoing copy's file is parked
+ * under its identity and the incoming copy's parked
+ * file (or a clean file — its own defaults) is
+ * restored. Rate-limit breakers swap the same way.
+ */
+object TwinSwitch {
+
+    private fun snapshotPrefs(
+        context: Context,
+        identity: String
+    ) = context.applicationContext.getSharedPreferences(
+        "twin_settings_" + sha256Hex(identity),
+        Context.MODE_PRIVATE
+    )
+
+    private fun sha256Hex(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /** Park the live "source_<id>" settings under
+     *  [identity]. Typed values keep their type via a
+     *  one-letter prefix; unknown shapes are dropped
+     *  rather than corrupted. */
+    fun parkSettings(
+        context: Context,
+        sourceId: Long,
+        identity: String
+    ) {
+        val live = context.applicationContext
+            .getSharedPreferences(
+                "source_$sourceId", Context.MODE_PRIVATE
+            ).all
+        val editor = snapshotPrefs(context, identity)
+            .edit().clear()
+        editor.putBoolean("__parked", true)
+        for ((key, value) in live) {
+            when (value) {
+                is String -> editor.putString("s:$key", value)
+                is Boolean -> editor.putBoolean("b:$key", value)
+                is Int -> editor.putInt("i:$key", value)
+                is Long -> editor.putLong("l:$key", value)
+                is Float -> editor.putFloat("f:$key", value)
+                is Set<*> -> editor.putStringSet(
+                    "t:$key",
+                    value.filterIsInstance<String>().toSet()
+                )
+            }
+        }
+        editor.commit()
+    }
+
+    /** Restore [identity]'s parked settings into the
+     *  live "source_<id>" file. No parked snapshot =
+     *  this copy never owned the file: it starts from
+     *  its own defaults, never the twin's choices. */
+    fun restoreSettings(
+        context: Context,
+        sourceId: Long,
+        identity: String
+    ) {
+        val snapshot = snapshotPrefs(context, identity)
+        val editor = context.applicationContext
+            .getSharedPreferences(
+                "source_$sourceId", Context.MODE_PRIVATE
+            ).edit().clear()
+        if (snapshot.getBoolean("__parked", false)) {
+            for ((key, value) in snapshot.all) {
+                if (key.length < 3 || key[1] != ':') continue
+                val realKey = key.substring(2)
+                when (key[0]) {
+                    's' -> (value as? String)?.let {
+                        editor.putString(realKey, it)
+                    }
+                    'b' -> (value as? Boolean)?.let {
+                        editor.putBoolean(realKey, it)
+                    }
+                    'i' -> (value as? Int)?.let {
+                        editor.putInt(realKey, it)
+                    }
+                    'l' -> (value as? Long)?.let {
+                        editor.putLong(realKey, it)
+                    }
+                    'f' -> (value as? Float)?.let {
+                        editor.putFloat(realKey, it)
+                    }
+                    't' -> (value as? Set<*>)?.let {
+                        editor.putStringSet(
+                            realKey,
+                            it.filterIsInstance<String>()
+                                .toSet()
+                        )
+                    }
+                }
+            }
+        }
+        editor.commit()
+    }
+
+    fun parkAndRestoreSettings(
+        context: Context,
+        sourceId: Long,
+        outgoingIdentity: String,
+        incomingIdentity: String
+    ) {
+        parkSettings(context, sourceId, outgoingIdentity)
+        restoreSettings(context, sourceId, incomingIdentity)
+    }
+
+    /** Delete one identity's parked settings
+     *  (uninstall of that copy). */
+    fun forgetSettings(context: Context, identity: String) {
+        snapshotPrefs(context, identity).edit().clear()
+            .commit()
+    }
+
+    /**
+     * The viewer's explicit switch: [identity]
+     * becomes the active copy, its settings/domain/
+     * health are its own, the outgoing copy keeps
+     * everything parked for when they switch back.
+     * Returns true when a switch happened.
+     */
+    fun switchTo(context: Context, identity: String): Boolean {
+        val target = LoadedExtensions.allRegistered()
+            .firstOrNull {
+                identityKeysMatch(it.identity, identity)
+            } ?: return false
+        if (target.active) return false
+        val previous = LoadedExtensions
+            .activateIdentity(target.identity)
+            ?: return false
+        parkAndRestoreSettings(
+            context, target.source.id,
+            previous, target.identity
+        )
+        SourceRateGate.swapGate(
+            target.source.id, previous, target.identity
+        )
+        SourceHealth.republish()
+        SourceTestStore.republish()
+        SourceDomain.refreshGlobalRewrites()
+        return true
+    }
+
+    /**
+     * A twin was just installed beside the active
+     * copy: legacy id-keyed state (domain profile,
+     * health, verdict) belongs to the copy that was
+     * active before, so claim it under that identity
+     * NOW, while ownership is still known — after
+     * this, id-keyed legacy records are ambiguous
+     * and neither copy may inherit them. Returns the
+     * (active, inactive) identity pair when a switch
+     * choice should be offered, else null.
+     */
+    fun noteTwinInstalled(
+        context: Context,
+        loaded: List<AnimeCatalogueSource>
+    ): Pair<String, String>? {
+        var offer: Pair<String, String>? = null
+        for (source in loaded) {
+            val entry = LoadedExtensions.entryOf(source)
+                ?: continue
+            if (entry.active) continue
+            val activeIdentity = LoadedExtensions
+                .activeIdentityForId(source.id) ?: continue
+            SourceDomain.claimLegacyForIdentity(
+                context, source.id, activeIdentity
+            )
+            SourceHealth.claimLegacyForIdentity(
+                source.id, activeIdentity
+            )
+            SourceTestStore.claimLegacyForIdentity(
+                source.id, activeIdentity
+            )
+            if (offer == null) {
+                offer = activeIdentity to entry.identity
+            }
+        }
+        return offer
+    }
+
+    /**
+     * Forget ONE copy's identity-keyed state on
+     * uninstall (Patch 3): parked settings, saved
+     * switch choice, domain profile, health,
+     * verdict and parked rate breaker. Call BEFORE
+     * unregistering, while the registry still knows
+     * this copy was the active/ambiguous one — that
+     * is what stops legacy id-keyed records passing
+     * to the twin that stays. The live
+     * "source_<id>" settings are NOT touched here:
+     * [afterRemoval] decides who owns them next.
+     */
+    fun forgetIdentity(
+        context: Context,
+        identity: String,
+        sourceId: Long
+    ) {
+        forgetSettings(context, identity)
+        LoadedExtensions.forgetChoice(identity)
+        SourceDomain.removeIdentityProfile(
+            context, identity, sourceId
+        )
+        SourceHealth.removeIdentity(identity, sourceId)
+        SourceTestStore.removeIdentity(identity, sourceId)
+        SourceRateGate.forgetGateIdentity(identity)
+    }
+
+    /**
+     * After the active copy was uninstalled and the
+     * registry promoted its twin: the promoted copy
+     * gets ITS OWN parked settings and rate breaker
+     * back — never the removed copy's live ones.
+     * [removed] are the entries captured before
+     * unregister. No twin left = previous behaviour
+     * (live settings stay for a reinstall).
+     */
+    fun afterRemoval(
+        context: Context,
+        removed: List<LoadedExtensions.Entry>
+    ) {
+        var changed = false
+        for (entry in removed) {
+            if (!entry.active) continue
+            val promoted = LoadedExtensions
+                .activeIdentityForId(entry.source.id)
+                ?: continue
+            if (identityKeysMatch(
+                    promoted, entry.identity
+                )
+            ) {
+                continue
+            }
+            restoreSettings(
+                context, entry.source.id, promoted
+            )
+            SourceRateGate.swapGate(
+                entry.source.id, entry.identity,
+                promoted, parkOutgoing = false
+            )
+            LoadedExtensions.rememberChoice(promoted)
+            changed = true
+        }
+        if (changed) {
+            SourceHealth.republish()
+            SourceTestStore.republish()
+            SourceDomain.refreshGlobalRewrites()
+        }
     }
 }
 
@@ -1376,12 +1775,33 @@ object SourceRateGate {
         val now = System.currentTimeMillis()
         for (line in prefs.getStringSet("breakers", emptySet())
             .orEmpty()) {
+            // Patch 3: a parked twin's breakers ride as
+            // "idn\t<identity>\t<breaker line>".
+            val parkedIdentity = if (
+                line.startsWith("idn\t")
+            ) {
+                line.split('\t').getOrNull(1)
+            } else {
+                null
+            }
+            val breakerLine = if (parkedIdentity != null) {
+                line.split('\t', limit = 3)
+                    .getOrNull(2) ?: continue
+            } else {
+                line
+            }
             val decoded = StreamWalkPolicy.decodeBreaker(
-                line, now
+                breakerLine, now
             ) ?: continue
-            val gate = gates.computeIfAbsent(
-                decoded[0] as Long
-            ) { Gate() }
+            val gate = if (parkedIdentity != null) {
+                parkedGates.computeIfAbsent(
+                    parkedIdentity
+                ) { Gate() }
+            } else {
+                gates.computeIfAbsent(
+                    decoded[0] as Long
+                ) { Gate() }
+            }
             synchronized(gate) {
                 // Strikes decay across restart too
                 // (1.22.46): a day-old strike count no
@@ -1436,6 +1856,30 @@ object SourceRateGate {
                 }
             }
         }
+        for ((identity, gate) in parkedGates) {
+            synchronized(gate) {
+                if (gate.streamStrikes > 0) {
+                    lines += "idn\t" + identity + "\t" +
+                        StreamWalkPolicy.encodeBreaker(
+                            0L, "stream", gate.streamUntil,
+                            gate.streamStrikes,
+                            gate.streamLastStrikeAt,
+                            gate.streamManualStrike,
+                            gate.streamManualTryUsed
+                        )
+                }
+                if (gate.catalogStrikes > 0) {
+                    lines += "idn\t" + identity + "\t" +
+                        StreamWalkPolicy.encodeBreaker(
+                            0L, "catalog", gate.catalogUntil,
+                            gate.catalogStrikes,
+                            gate.catalogLastStrikeAt,
+                            gate.catalogManualStrike,
+                            gate.catalogManualTryUsed
+                        )
+                }
+            }
+        }
         context.getSharedPreferences(
             "source_rate_gate", Context.MODE_PRIVATE
         // commit(), not apply() (1.22.46): a strike
@@ -1447,6 +1891,68 @@ object SourceRateGate {
     }
 
     private val gates = ConcurrentHashMap<Long, Gate>()
+
+    // Patch 3 twins: breakers of the INACTIVE copy,
+    // parked by identity. The live gate (keyed by id)
+    // always belongs to the active copy; a switch
+    // swaps breaker state, never shares it.
+    private val parkedGates =
+        ConcurrentHashMap<String, Gate>()
+
+    private fun copyBreakers(from: Gate, to: Gate) {
+        to.bgQuietUntil = from.bgQuietUntil
+        to.serverWaitUntil = from.serverWaitUntil
+        to.catalogUntil = from.catalogUntil
+        to.catalogStrikes = from.catalogStrikes
+        to.catalogLastStrikeAt = from.catalogLastStrikeAt
+        to.catalogManualStrike = from.catalogManualStrike
+        to.catalogManualTryUsed = from.catalogManualTryUsed
+        to.streamUntil = from.streamUntil
+        to.streamStrikes = from.streamStrikes
+        to.streamLastStrikeAt = from.streamLastStrikeAt
+        to.streamManualStrike = from.streamManualStrike
+        to.streamManualTryUsed = from.streamManualTryUsed
+        to.lastStrikeThrowable = null
+        to.lastStrikeAt = 0L
+        to.lastStrikeRoad = null
+    }
+
+    /** Twin switch: park the outgoing copy's breakers
+     *  under its identity, restore the incoming
+     *  copy's (clean when it never earned any). */
+    fun swapGate(
+        sourceId: Long,
+        outgoingIdentity: String,
+        incomingIdentity: String,
+        parkOutgoing: Boolean = true
+    ) {
+        val live = gates.computeIfAbsent(sourceId) { Gate() }
+        synchronized(live) {
+            if (parkOutgoing) {
+                val parked = Gate()
+                copyBreakers(live, parked)
+                parkedGates[outgoingIdentity] = parked
+            }
+            val incoming = parkedGates.remove(
+                incomingIdentity
+            )
+            if (incoming == null) {
+                copyBreakers(Gate(), live)
+            } else {
+                synchronized(incoming) {
+                    copyBreakers(incoming, live)
+                }
+            }
+        }
+        persist()
+    }
+
+    /** Uninstall of one copy: its parked breakers go. */
+    fun forgetGateIdentity(identity: String) {
+        if (parkedGates.remove(identity) != null) {
+            persist()
+        }
+    }
 
     /** Domain/mirror change or reset (Patch 2): forget
      *  this source's 429 breakers and background quiet —

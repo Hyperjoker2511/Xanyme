@@ -1138,16 +1138,8 @@ object SourcePackImport {
                 baseOrigin
             }
             try {
-                val twinPkg = ExtensionLoader.builtinTwinOf(item.pkg)
-                val twinOrigin = if (twinPkg == null) {
-                    null
-                } else {
-                    db.source().all().first()
-                        .firstOrNull { it.pkg == twinPkg }?.origin
-                }
                 val apk = ExtensionLoader.installFromFile(
-                    context, item.pkg, item.stagedFile, baseOrigin,
-                    twinOrigin = twinOrigin
+                    context, item.pkg, item.stagedFile, baseOrigin
                 )
                 val loaded = ExtensionLoader.loadApk(context, apk)
                 if (loaded.isEmpty()) {
@@ -1163,34 +1155,22 @@ object SourcePackImport {
                         "Couldn't load this source — no working source inside it."
                     )
                 }
-                // Retire the repo twin BEFORE registering
-                // ours (reviewer P1 id collision): twin
-                // and pack copy share the source id, so
-                // retiring after register found no twin
-                // in the registry, left its verdict/pick
-                // state stranded under our id, and lost
-                // its disabled switch. Retiring first,
-                // keeping the ids our copy carries,
-                // transfers pick/pairings to the same
-                // source and clears only the twin's
-                // verdict, which ours must earn itself.
-                var twinDisabledNames = emptySet<String>()
-                if (ExtensionLoader.isOurExtensionPackage(item.pkg) &&
-                    origin != SourceOrigin.FILE
-                ) {
-                    twinDisabledNames = retireRepoTwins(
-                        context, db, item.pkg,
-                        keepIds = loaded.map { it.id }.toSet()
-                    )
-                }
+                // Patch 3 twins: installing our copy
+                // beside a repo twin NEVER retires the
+                // twin (the old retireRepoTwins deleted
+                // its APK, rows and verdict). Both stay
+                // installed as labelled cards; one is
+                // ACTIVE per source id and Manage offers
+                // the plain switch. Legacy id-keyed
+                // state is claimed for the copy that was
+                // active before this install.
                 LoadedExtensions.unregister(
-                    LoadedExtensions.sourcesOfPkg(item.pkg)
+                    LoadedExtensions.sourcesOfPkg(item.pkg),
+                    promoteTwin = false
                 )
                 LoadedExtensions.register(loaded, item.pkg)
-                writeRows(
-                    db, item, loaded, origin,
-                    disabledNames = twinDisabledNames
-                )
+                TwinSwitch.noteTwinInstalled(context, loaded)
+                writeRows(db, item, loaded, origin)
                 LoadedExtensions.clearLoadError(item.pkg)
                 results += ImportResult(
                     item = item,
@@ -1315,62 +1295,6 @@ object SourcePackImport {
         }
     }
 
-    /** Remove repo twins of our just-installed package
-     *  BEFORE ours registers: APK, registry entry and
-     *  rows go; id-keyed pick/pairings for [keepIds]
-     *  (the same source under our copy) transfer,
-     *  while the twin's health/verdict for those ids
-     *  clears so ours earns its own. Returns the
-     *  twin's disabled source names so the switch
-     *  survives the ownership change. */
-    private suspend fun retireRepoTwins(
-        context: Context,
-        db: AppDatabase,
-        ourPkg: String,
-        keepIds: Set<Long>
-    ): Set<String> {
-        val rows = db.source().all().first()
-        val twinPkgs = rows.map { it.pkg }.distinct().filter {
-            it != ourPkg &&
-                ExtensionLoader.builtinTwinOf(it) == ourPkg
-        }
-        val disabledNames = mutableSetOf<String>()
-        for (twinPkg in twinPkgs) {
-            val twinRows = rows.filter { it.pkg == twinPkg }
-            twinRows.filter { !it.enabled }
-                .forEach { disabledNames += it.name.lowercase() }
-            val twinLoaded = LoadedExtensions.sourcesOfPkg(twinPkg)
-            ExtensionLoader.uninstall(context, twinPkg)
-            LoadedExtensions.unregister(twinLoaded)
-            LoadedExtensions.clearLoadError(twinPkg)
-            for (source in twinLoaded) {
-                SourceHealth.remove(source.id)
-                SourceTestStore.remove(source.id)
-                db.sourceTests().delete(source.id)
-                if (source.id !in keepIds) {
-                    db.source().deletePick(source.id.toString())
-                    db.sourceShow().deleteAllForSource(source.id)
-                }
-            }
-            for (row in twinRows) {
-                db.source().delete(row.id)
-                val rowId = row.id.toLongOrNull()
-                if (rowId == null || rowId !in keepIds) {
-                    db.source().deletePick(row.id)
-                    rowId?.let { id ->
-                        db.sourceShow().deleteAllForSource(id)
-                    }
-                }
-                rowId?.let { id ->
-                    SourceHealth.remove(id)
-                    SourceTestStore.remove(id)
-                    db.sourceTests().delete(id)
-                }
-            }
-        }
-        return disabledNames
-    }
-
     /** DB rows for one installed extension: existing rows
      *  keep id + enabled, gain version/origin; a section
      *  the new version no longer carries loses its row,
@@ -1379,11 +1303,10 @@ object SourcePackImport {
         db: AppDatabase,
         item: ImportItem,
         loaded: List<AnimeCatalogueSource>,
-        origin: String,
-        disabledNames: Set<String> = emptySet()
+        origin: String
     ) {
-        val existing = db.source().all().first()
-            .filter { it.pkg == item.pkg }
+        val allRows = db.source().all().first()
+        val existing = allRows.filter { it.pkg == item.pkg }
         val repoUrl = when (origin) {
             SourceOrigin.PACK -> REPO_PACK
             SourceOrigin.PRESERVED -> REPO_PACK
@@ -1404,14 +1327,21 @@ object SourcePackImport {
             if (match != null) usedRowIds += match.id
             db.source().upsert(
                 InstalledSource(
-                    id = match?.id ?: source.id.toString(),
+                    // Patch 3: a same-id twin's row is
+                    // never overwritten — qualify ours.
+                    id = match?.id ?: installedRowId(
+                        source.id.toString(), item.pkg,
+                        loadedIdentityKey(
+                            item.pkg, source.name,
+                            source.lang, source.id
+                        ),
+                        allRows
+                    ),
                     name = source.name,
                     language = source.lang,
                     version = item.version,
                     repoUrl = repoUrl,
-                    enabled = match?.enabled
-                        ?: (source.name.lowercase()
-                            !in disabledNames),
+                    enabled = match?.enabled ?: true,
                     pkg = item.pkg,
                     apkUrl = apkUrl,
                     versionCode = item.versionCode,
@@ -1424,13 +1354,21 @@ object SourcePackImport {
             // Same identity under a drifted id is replaced,
             // never joined by a twin row.
             db.source().delete(row.id)
-            db.source().deletePick(row.id)
             row.id.toLongOrNull()?.let { id ->
-                SourceHealth.remove(id)
-                SourceTestStore.remove(id)
-                db.sourceTests().delete(id)
-                db.sourceShow().deleteAllForSource(id)
-            }
+                // Identity-keyed cleanup (Patch 3): a
+                // same-id twin keeps its verdict,
+                // pick and pairings.
+                val identity = loadedIdentityKey(
+                    item.pkg, row.name, row.language, id
+                )
+                SourceHealth.removeIdentity(identity, id)
+                SourceTestStore.removeIdentity(identity, id)
+                if (!LoadedExtensions.isTwinAmbiguous(id)) {
+                    db.source().deletePick(row.id)
+                    db.sourceTests().delete(id)
+                    db.sourceShow().deleteAllForSource(id)
+                }
+            } ?: db.source().deletePick(row.id)
         }
     }
 

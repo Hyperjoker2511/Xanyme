@@ -278,6 +278,11 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.data.SourceRateGate.init(this)
         com.xanyme.app.data.SourceDomain.reload(this)
         com.xanyme.app.data.SourceHealth.init(this)
+        // Patch 3: the viewer's active-twin choices
+        // load before any source registers, so the
+        // chosen copy is active from the first frame.
+        com.xanyme.app.data.LoadedExtensions
+            .initTwinChoices(this)
         intent?.data?.toString()?.let {
             com.xanyme.app.data.MalRedirectBus.publish(it)
             com.xanyme.app.data.QrPairingBus.publish(it)
@@ -438,18 +443,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // Upgrade migration (1.22.40, reviewer P0s),
-            // plainly recorded in Diagnostics:
-            //  - a removed built-in (DesiDubAnime)
-            //    installed under an earlier proof build
-            //    is uninstalled: APK, row, pick, health.
-            //  - a repo twin of an installed built-in
-            //    (same source id, e.g. Yuzono
-            //    KickAssAnime beside ours) is likewise
-            //    removed so the built-in is the one
-            //    owner; without the built-in installed
-            //    the twin is untouched.
-            // The loader quarantines both shapes too, so
-            // a migration failure still never loads them.
+            // plainly recorded in Diagnostics: a removed
+            // built-in (DesiDubAnime) installed under an
+            // earlier proof build is uninstalled: APK,
+            // row, pick, health. Patch 3: a repo twin
+            // beside our copy is NOT removed any more —
+            // both stay installed as labelled cards, one
+            // active per source id, switch in Manage.
             runCatching {
                 val loader =
                     com.xanyme.app.data.ExtensionLoader
@@ -505,47 +505,43 @@ class MainActivity : ComponentActivity() {
                             "installed instead."
                     }
                 }
-                for (row in rows) {
-                    val twinBuiltin =
-                        loader.builtinTwinOf(row.pkg)
-                            ?: continue
-                    // Public-build quarantine (reviewer
-                    // P1): a builtin-origin leftover that
-                    // will not load here must never retire
-                    // its repo twin — the twin is the copy
-                    // that can actually play. Only a twin
-                    // target that will load (proof builtin,
-                    // or pack/file/repo origin) owns it.
-                    val twinOrigin = rows.firstOrNull {
-                        it.pkg == twinBuiltin
-                    }?.origin
-                    if ((twinBuiltin in rowPkgs ||
-                            loader.isInstalled(
-                                this@MainActivity, twinBuiltin
-                            )) &&
-                        loader.ourCopyWillLoad(twinOrigin) &&
-                        twinBuiltin in rowPkgs
-                    ) {
-                        migrate[row.pkg] =
-                            "Repo copy replaced by the " +
-                            "built-in version of " +
-                            "${row.name}; the repo copy " +
-                            "was uninstalled so the " +
-                            "built-in is the one owner."
-                    }
-                }
                 for ((pkg, note) in migrate) {
                     for (row in rows.filter { it.pkg == pkg }) {
                         db.source().delete(row.id)
-                        db.source().deletePick(row.id)
+                        // Patch 3: id-keyed state goes only
+                        // when no same-id twin row remains;
+                        // identity state of THIS copy goes
+                        // either way.
+                        val twinRemains = rows.any {
+                            it.pkg != pkg && it.id == row.id
+                        }
+                        if (!twinRemains) {
+                            db.source().deletePick(row.id)
+                        }
                         row.id.toLongOrNull()?.let { id ->
+                            val identity = com.xanyme.app
+                                .data.loadedIdentityKey(
+                                    pkg, row.name,
+                                    row.language, id
+                                )
                             com.xanyme.app.data.SourceHealth
-                                .remove(id)
+                                .removeIdentity(identity, id)
                             com.xanyme.app.data
-                                .SourceTestStore.remove(id)
-                            db.sourceTests().delete(id)
-                            db.sourceShow()
-                                .deleteAllForSource(id)
+                                .SourceTestStore
+                                .removeIdentity(identity, id)
+                            com.xanyme.app.data.TwinSwitch
+                                .forgetSettings(
+                                    this@MainActivity,
+                                    identity
+                                )
+                            com.xanyme.app.data
+                                .LoadedExtensions
+                                .forgetChoice(identity)
+                            if (!twinRemains) {
+                                db.sourceTests().delete(id)
+                                db.sourceShow()
+                                    .deleteAllForSource(id)
+                            }
                         }
                     }
                     loader.uninstall(this@MainActivity, pkg)
