@@ -322,13 +322,20 @@ private fun WebUnlockPanel(
         val count = SourceWebUnlock.captureCookies(
             visitedUrls(), includeClearance = true
         )
+        val clearance = SourceWebUnlock.clearanceFor(request.url)
         // UA lockstep: OkHttp replays the exact UA this
         // clearance was earned under, for these hosts.
-        SourceWebUnlock.rememberCapturedUserAgent(
-            visitedUrls() + request.url,
-            capturedUserAgent
-        )
-        val clearance = SourceWebUnlock.clearanceFor(request.url)
+        // Reviewer fix: only when a pass was verified
+        // or a clearance actually stands — an
+        // unverified "Use anyway" that earned nothing
+        // must not pin this UA over a source's own UA
+        // on every visited host.
+        if (verified || clearance) {
+            SourceWebUnlock.rememberCapturedUserAgent(
+                visitedUrls() + request.url,
+                capturedUserAgent
+            )
+        }
         // A second-domain unlock retries the same
         // episode on the same source; the catalog road
         // retries the source's own pages. Same capture

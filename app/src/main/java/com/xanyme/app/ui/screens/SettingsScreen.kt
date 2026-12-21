@@ -880,7 +880,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Clear"
             ) {
                 settingsScope.launch {
-                    val ok = withContext(Dispatchers.IO) {
+                    val playing = CacheCare.playbackActive()
+                    val ok = !playing &&
+                        withContext(Dispatchers.IO) {
                         runCatching {
                             PlaybackCache.clear(context)
                             // Manual Clear also sweeps the
@@ -896,7 +898,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         CacheCare.statusLine(context)
                     settingsPlainToast(
                         context,
-                        if (ok) {
+                        if (playing) {
+                            "Cache not cleared while " +
+                                "playing — it cleans " +
+                                "itself automatically."
+                        } else if (ok) {
                             "Playback cache cleared."
                         } else {
                             "The cache couldn't be " +

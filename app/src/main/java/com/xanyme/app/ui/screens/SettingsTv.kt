@@ -1029,7 +1029,10 @@ internal fun TvSettingsHub(
                                         showChevron = false
                                     ) {
                                         hubScope.launch {
-                                            val ok =
+                                            val playing =
+                                                CacheCare
+                                                    .playbackActive()
+                                            val ok = !playing &&
                                                 withContext(
                                                     Dispatchers.IO
                                                 ) {
@@ -1056,7 +1059,12 @@ internal fun TvSettingsHub(
                                                     )
                                             settingsPlainToast(
                                                 context,
-                                                if (ok) {
+                                                if (playing) {
+                                                    "Cache not " +
+                                                        "cleared " +
+                                                        "while " +
+                                                        "playing."
+                                                } else if (ok) {
                                                     "Playback " +
                                                         "cache " +
                                                         "cleared."

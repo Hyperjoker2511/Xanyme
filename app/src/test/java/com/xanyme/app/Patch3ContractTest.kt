@@ -95,6 +95,34 @@ class Patch3ContractTest {
     }
 
     @Test
+    fun globalRoadEntriesAreStageFiltered() {
+        // Reviewer fix: a browse and a self-test armed
+        // at once share the global ring; each report
+        // sees only its own session's global calls.
+        CallLedger.arm(43L, "browse Popular")
+        CallLedger.record(
+            0L,
+            entry(
+                "shared.example",
+                stage = "browse Popular (global road)"
+            )
+        )
+        CallLedger.record(
+            0L,
+            entry(
+                "other.example",
+                stage = "self-test (global road)"
+            )
+        )
+        val mine = CallLedger.entriesFor(
+            43L, "browse Popular"
+        )
+        assertEquals(1, mine.size)
+        assertEquals("shared.example", mine.first().host)
+        CallLedger.disarm(43L)
+    }
+
+    @Test
     fun ringIsBoundedNewestWin() {
         CallLedger.arm(42L, "domain Test")
         repeat(CallLedger.MAX_ENTRIES + 15) { i ->

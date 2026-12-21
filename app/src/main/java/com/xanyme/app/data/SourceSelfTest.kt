@@ -670,7 +670,8 @@ object SourceSelfTest {
                         leg.detail.ifBlank { leg.note } +
                             if (!ledgerAttached &&
                                 CallLedger.hasEntries(
-                                    result.sourceId
+                                    result.sourceId,
+                                    "self-test"
                                 )
                             ) {
                                 ledgerAttached = true
@@ -678,7 +679,8 @@ object SourceSelfTest {
                                     result.sourceName,
                                     "self-test",
                                     CallLedger.entriesFor(
-                                        result.sourceId
+                                        result.sourceId,
+                                        "self-test"
                                     ),
                                     SourceDomain
                                         .ledgerProfileLineFor(

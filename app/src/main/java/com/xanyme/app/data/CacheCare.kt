@@ -207,6 +207,7 @@ object CacheCare {
         }
         var deleted = 0
         var freed = 0L
+        var interrupted = false
         runCatching {
             val roots = listOfNotNull(
                 app.cacheDir, app.externalCacheDir
@@ -250,7 +251,10 @@ object CacheCare {
                     val f = byPath[pick.path] ?: continue
                     // Re-check at delete time: playback
                     // may have started during the walk.
-                    if (playbackActive()) break
+                    if (playbackActive()) {
+                        interrupted = true
+                        break
+                    }
                     if (runCatching { f.delete() }
                             .getOrDefault(false)
                     ) {
@@ -267,10 +271,16 @@ object CacheCare {
                 }
             }
         }
-        prefs.edit()
-            .putLong(KEY_LAST_CLEAN, now)
-            .putLong(KEY_LAST_FREED, freed)
-            .apply()
+        // Reviewer fix: a clean playback interrupted
+        // (or that failed outright) does not move the
+        // daily stamp — the next start retries instead
+        // of waiting a day on a half-done sweep.
+        if (!interrupted) {
+            prefs.edit()
+                .putLong(KEY_LAST_CLEAN, now)
+                .putLong(KEY_LAST_FREED, freed)
+                .apply()
+        }
         return if (deleted > 0) {
             "deleted $deleted cache files, freed $freed bytes"
         } else {

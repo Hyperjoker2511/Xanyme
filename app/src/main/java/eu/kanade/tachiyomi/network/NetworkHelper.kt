@@ -457,25 +457,38 @@ class NetworkHelper(context: Context) {
     // a mismatched UA is the classic reason a solved
     // check "doesn't stick" on the app road. Every
     // other host is untouched: one map lookup, the
-    // happy playback path pays nothing. Persisted
-    // beside the clearance cookie's own lifetime;
-    // bounded to the newest few hosts.
+    // happy playback path pays nothing. Reviewer
+    // fix: entries EXPIRE (30 days, about a
+    // clearance cookie's own lifetime) — a lockstep
+    // UA remembered forever would keep overriding
+    // a source's own UA on that host long after
+    // the clearance died, with no way to clear it.
+    // Bounded to the newest few hosts.
     private val unlockUserAgents =
         java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val unlockUserAgentAt =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     init {
         runCatching {
             val prefs = appContext.getSharedPreferences(
                 "unlock_ua_lockstep", Context.MODE_PRIVATE
             )
+            val now = System.currentTimeMillis()
             for ((host, ua) in prefs.all) {
                 val key = com.xanyme.app.data.UnlockReplay
                     .userAgentHostKey(host)
+                // Stored as "<earnedAtMs>|<ua>".
                 val value = ua as? String
-                if (key != null &&
-                    !value.isNullOrBlank()
+                val at = value?.substringBefore('|')
+                    ?.toLongOrNull()
+                val agent = value?.substringAfter('|', "")
+                if (key != null && at != null &&
+                    !agent.isNullOrBlank() &&
+                    now - at < UNLOCK_UA_TTL_MS
                 ) {
-                    unlockUserAgents[key] = value
+                    unlockUserAgents[key] = agent
+                    unlockUserAgentAt[key] = at
                 }
             }
         }
@@ -489,12 +502,15 @@ class NetworkHelper(context: Context) {
         val ua = userAgent.trim()
             .takeIf { it.isNotEmpty() && it.length <= 512 }
             ?: return
+        val now = System.currentTimeMillis()
         unlockUserAgents[key] = ua
+        unlockUserAgentAt[key] = now
         runCatching {
             val prefs = appContext.getSharedPreferences(
                 "unlock_ua_lockstep", Context.MODE_PRIVATE
             )
-            val edit = prefs.edit().putString(key, ua)
+            val edit = prefs.edit()
+                .putString(key, "$now|$ua")
             // Bounded: forget hosts beyond the newest
             // few (their clearance has long expired).
             val keys = prefs.all.keys + key
@@ -503,6 +519,7 @@ class NetworkHelper(context: Context) {
                     if (old != key) {
                         edit.remove(old)
                         unlockUserAgents.remove(old)
+                        unlockUserAgentAt.remove(old)
                     }
                 }
             }
@@ -510,11 +527,21 @@ class NetworkHelper(context: Context) {
         }
     }
 
-    /** The lockstep UA for [host], or null. */
-    fun unlockUserAgentFor(host: String): String? =
-        com.xanyme.app.data.UnlockReplay
-            .userAgentHostKey(host)
-            ?.let { unlockUserAgents[it] }
+    /** The lockstep UA for [host], or null when
+     *  none stands or it has expired. */
+    fun unlockUserAgentFor(host: String): String? {
+        val key = com.xanyme.app.data.UnlockReplay
+            .userAgentHostKey(host) ?: return null
+        val at = unlockUserAgentAt[key] ?: return null
+        if (System.currentTimeMillis() - at >=
+            UNLOCK_UA_TTL_MS
+        ) {
+            unlockUserAgents.remove(key)
+            unlockUserAgentAt.remove(key)
+            return null
+        }
+        return unlockUserAgents[key]
+    }
 
     /**
      * The one UA write for every OkHttp road: the
@@ -1513,6 +1540,8 @@ class NetworkHelper(context: Context) {
 
     companion object {
         private const val CACHE_SIZE_BYTES = 10L * 1024 * 1024
+        private const val UNLOCK_UA_TTL_MS =
+            30L * 24 * 60 * 60 * 1000
         private const val DNS_CACHE_SIZE_BYTES = 1L * 1024 * 1024
 
         @Volatile

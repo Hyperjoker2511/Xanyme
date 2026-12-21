@@ -161,8 +161,17 @@ object CallLedger {
     /** Entries for this source plus the global road,
      *  oldest first. Global entries are the shared-
      *  client calls made while armed; known app-
-     *  service hosts are filtered at record time. */
-    fun entriesFor(sourceId: Long): List<Entry> {
+     *  service hosts are filtered at record time.
+     *  Reviewer fix: when [stage] is named, global
+     *  entries must carry THAT session's stage — a
+     *  browse and a self-test armed at once share
+     *  the global ring, and one session's report
+     *  must never present the other's calls as its
+     *  own evidence. */
+    fun entriesFor(
+        sourceId: Long,
+        stage: String? = null
+    ): List<Entry> {
         fun snapshot(key: String): List<Entry> {
             val ring = rings[key] ?: return emptyList()
             return synchronized(ring) {
@@ -171,13 +180,19 @@ object CallLedger {
         }
         val own = snapshot(keyFor(sourceId))
         if (sourceId == 0L) return own
-        val global = snapshot("id:0")
+        val global = snapshot("id:0").filter {
+            stage == null ||
+                it.stage == stage + " (global road)"
+        }
         if (global.isEmpty()) return own
         return (own + global).sortedBy { it.atMs }
     }
 
-    fun hasEntries(sourceId: Long): Boolean =
-        entriesFor(sourceId).isNotEmpty()
+    fun hasEntries(
+        sourceId: Long,
+        stage: String? = null
+    ): Boolean =
+        entriesFor(sourceId, stage).isNotEmpty()
 
     /** Plain annotation for one call (pure): names
      *  the old-host / not-rewritten case in words a
@@ -321,7 +336,7 @@ object CallLedger {
         stage: String,
         profileLine: String? = null
     ): String = report(
-        sourceName, stage, entriesFor(sourceId),
+        sourceName, stage, entriesFor(sourceId, stage),
         profileLine
     )
 

@@ -720,14 +720,15 @@ class SeanimeContractTest {
 
     @Test
     fun posterBatchQueryAndExactMatch() {
-        // One aliased Page(perPage: 5) request per
+        // One aliased Page(perPage: 10) request per
         // chunk of titles — never a bare Media alias
         // (its no-match 404 killed the whole chunk);
-        // exact-name acceptance vs up to 5 hits.
+        // exact-name acceptance vs up to 10 hits
+        // (1.22.55 Patch 3 widened the window).
         val q = seanimePosterBatchQuery(3)
         assertTrue(
             q.contains(
-                "a0: Page(page: 1, perPage: 5)"
+                "a0: Page(page: 1, perPage: 10)"
             )
         )
         assertTrue(
