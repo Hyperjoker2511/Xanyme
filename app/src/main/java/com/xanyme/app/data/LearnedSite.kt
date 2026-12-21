@@ -2020,6 +2020,31 @@ fun parseLearnedStreams(
 /** Page classification for the learner + Unlock
  *  honesty: challenge only on evidence, 429 handled
  *  by status before this is ever called. Pure. */
+/** Server class from evidence only (P3):
+ *  embed iframe = Embed; direct stream on the
+ *  site's own host = Built-in; anything else
+ *  Unknown — never guessed from a host name.
+ *  Quality/subtitles come from the active
+ *  server's own manifest/candidate only. Pure. */
+fun learnedServerClass(
+    url: String,
+    domain: String,
+    kind: String
+): String {
+    if (kind == "embed") return "Embed"
+    val host = runCatching {
+        java.net.URI(url).host.orEmpty()
+            .lowercase()
+    }.getOrDefault("")
+    return if (host == domain ||
+        host.endsWith("." + domain)
+    ) {
+        "Built-in"
+    } else {
+        "Unknown"
+    }
+}
+
 /** Named archetype road (1.22.65 P1): every
  *  shape gets a named road or named block.
  *  Pure; evidence strings only. */
