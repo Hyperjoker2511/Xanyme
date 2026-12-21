@@ -32,6 +32,7 @@ fun isLearnedRepoUrl(repoUrl: String?): Boolean =
  *  copy of the same site (different package/origin). */
 fun learnedPkg(domain: String): String =
     "learned." + domain.lowercase()
+        .replace("-", "--")
         .replace('.', '-')
         .filter { it.isLetterOrDigit() || it == '-' }
 
@@ -130,7 +131,8 @@ private val TITLE_BADGE_RX = listOf(
     Regex("""^\s*watch\s+(ep|episode)\s*\d+\s*[:.\-]?\s*""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(ep|episode)\s*\d+\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(sub|dub|hard sub|soft sub)\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
-    Regex("""\s+\d+(\.\d+)?\s*(★|/10)?\s*$"""),
+    Regex("""\s+\d+\.\d+\s*(★|/10)?\s*$"""),
+    Regex("""\s+\d+\s*(★|/10)\s*$"""),
     Regex("""\s+\d+\s*eps?\s*$""", RegexOption.IGNORE_CASE)
 )
 
@@ -290,6 +292,17 @@ fun capturedApiTemplate(
         return null
     }
     var path = uri.path.orEmpty()
+    // Secret-shaped path segments (JWT/long hex/
+    // long opaque) are never stored in a profile.
+    for (seg in path.split('/')) {
+        val opaque = seg.length >= 24 &&
+            seg.all {
+                it.isLetterOrDigit() || it in "-_."
+            }
+        val jwt = seg.count { it == '.' } == 2 &&
+            seg.length >= 24
+        if (opaque || jwt) return null
+    }
     if (showId.isNotBlank()) {
         path = path.replace("/$showId/", "/{id}/")
             .replace("/$showId", "/{id}")
@@ -312,13 +325,20 @@ fun capturedApiTemplate(
     // plain values (category/tier shapes); secret
     // keys were refused above.
     val query = uri.rawQuery.orEmpty()
-    val kept = query.split('&').filter { part ->
-        part.isNotBlank() &&
-            part.substringBefore('=').lowercase() in
-            setOf(
-                "category", "tier", "type", "server",
-                "sub", "dub", "lang", "episode", "ep"
-            )
+    val kept = query.split('&').mapNotNull { part ->
+        val key = part.substringBefore('=').lowercase()
+        when (key) {
+            "category", "tier", "type", "lang" ->
+                part.takeIf {
+                    it.substringAfter('=', "")
+                        .all { c ->
+                            c.isLetterOrDigit() ||
+                                c in "-_"
+                        }
+                }
+            "episode", "ep" -> "$key={ep}"
+            else -> null
+        }
     }
     val base = "https://$host$path"
     return if (kept.isEmpty()) {
@@ -613,7 +633,14 @@ private fun collectJsonItems(
                 (slug.isNotBlank() || id.isNotBlank())
             ) {
                 val url = when {
-                    slug.startsWith("http") -> slug
+                    slug.startsWith("https://") &&
+                        !UnlockHostMarker
+                            .isPrivateOrLoopbackHost(
+                                runCatching {
+                                    java.net.URI(slug)
+                                        .host.orEmpty()
+                                }.getOrDefault("")
+                            ) -> slug
                     slug.startsWith("/") ->
                         absUrl(baseUrl, slug)
                     slug.isNotBlank() && id.isNotBlank() ->
@@ -763,6 +790,14 @@ fun parseLearnedStreams(
             val host = runCatching {
                 java.net.URI(url).host.orEmpty()
             }.getOrDefault("")
+            if (listOf(
+                    "recaptcha", "disqus",
+                    "doubleclick", "googlesyndication",
+                    "google-analytics", "facebook.com"
+                ).any { it in host.lowercase() }
+            ) {
+                continue
+            }
             out.putIfAbsent(
                 url,
                 LearnedStreamCandidate(
@@ -858,7 +893,9 @@ object LearnedStore {
         domain: String
     ): File = File(
         root(context),
-        domain.lowercase().replace('.', '-')
+        domain.lowercase()
+            .replace("-", "--")
+            .replace('.', '-')
             .filter { it.isLetterOrDigit() || it == '-' }
     )
 
@@ -906,7 +943,31 @@ object LearnedStore {
             if (parsed != null &&
                 parsed.domain.isNotBlank()
             ) {
-                return parsed
+                // Gson bypasses Kotlin defaults:
+                // fields added in newer schema can
+                // arrive null. Repair, never crash.
+                @Suppress("UNNECESSARY_SAFE_CALL")
+                return parsed.copy(
+                    displayName = parsed.displayName
+                        ?: "",
+                    baseUrl = parsed.baseUrl ?: "",
+                    catalogUrl = parsed.catalogUrl
+                        ?: "",
+                    searchTemplate =
+                        parsed.searchTemplate ?: "",
+                    archetype = parsed.archetype
+                        ?: "SSR_HTML",
+                    legs = parsed.legs ?: emptyMap(),
+                    verdict = parsed.verdict ?: "",
+                    stageLines = parsed.stageLines
+                        ?: emptyList(),
+                    apiTemplates = parsed.apiTemplates
+                        ?: emptyList(),
+                    embedHosts = parsed.embedHosts
+                        ?: emptyList(),
+                    captureNote = parsed.captureNote
+                        ?: ""
+                )
             }
         }
         return null
@@ -922,8 +983,7 @@ object LearnedStore {
             ?.filter { it.isDirectory }
             .orEmpty()
         return dirs.mapNotNull { dir ->
-            load(context, dir.name.replace('-', '.'))
-                ?: runCatching {
+            runCatching {
                     // Folder slug is lossy for dotted
                     // subdomains; read the file direct.
                     Gson().fromJson(
@@ -931,7 +991,14 @@ object LearnedStore {
                             .readText(Charsets.UTF_8),
                         LearnedProfile::class.java
                     )
-                }.getOrNull()
+                }.getOrNull()?.let { parsed ->
+                    if (parsed.domain.isBlank()) {
+                        null
+                    } else {
+                        load(context, parsed.domain)
+                            ?: parsed
+                    }
+                }
         }.filter { it.domain.isNotBlank() }
             .distinctBy { it.domain.lowercase() }
             .sortedBy { it.displayName.lowercase() }

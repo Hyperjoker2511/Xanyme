@@ -210,29 +210,43 @@ object SourceHealth {
     fun workingSources(): List<AnimeCatalogueSource> =
         LoadedExtensions.all().filter { statusOf(it.id) is SourceStatus.Working }
 
+    private fun gateLearned(
+        sourceId: Long,
+        status: SourceStatus
+    ): SourceStatus {
+        if (status !is SourceStatus.Working) {
+            return status
+        }
+        val learned = LoadedExtensions.all()
+            .filterIsInstance<LearnedSource>()
+            .firstOrNull { it.id == sourceId }
+            ?: return status
+        val played = "Played" in status.proof ||
+            "playable" in status.proof.lowercase()
+        if (played) {
+            learned.markStreamProven()
+            return status
+        }
+        if (!learned.profile.streamProven) {
+            return SourceStatus.NotProven(
+                "Stream not proven"
+            )
+        }
+        val label = learned.profile.statusLabel
+        return if (label == "Working") {
+            status
+        } else {
+            SourceStatus.Working(label)
+        }
+    }
+
     fun set(sourceId: Long, status: SourceStatus) {
         // Learned honesty gate: browse/catalog proof
         // never earns Working while stream leg is
         // not proven. Real play / playable-link
-        // proof still earns it (stream proved then).
-        val gated = if (status is SourceStatus.Working) {
-            val learned = LoadedExtensions.all()
-                .filterIsInstance<LearnedSource>()
-                .firstOrNull { it.id == sourceId }
-            if (learned != null &&
-                !learned.profile.streamProven &&
-                "Played" !in status.proof &&
-                "playable" !in status.proof.lowercase()
-            ) {
-                SourceStatus.NotProven(
-                    "Stream not proven"
-                )
-            } else {
-                status
-            }
-        } else {
-            status
-        }
+        // proof earns it and persists the leg.
+        // Search-unproven keeps its named label.
+        val gated = gateLearned(sourceId, status)
         val key = keyForId(sourceId)
         identityStatuses.update { it + (key to gated) }
         if (!key.startsWith("id:")) {
@@ -245,7 +259,16 @@ object SourceHealth {
         identity: String,
         status: SourceStatus
     ) {
-        identityStatuses.update { it + (identity to status) }
+        val entry = LoadedExtensions.allRegistered()
+            .firstOrNull {
+                identityKeysMatch(it.identity, identity)
+            }
+        val gated = entry?.let {
+            gateLearned(it.source.id, status)
+        } ?: status
+        identityStatuses.update {
+            it + (identity to gated)
+        }
         republish()
     }
 

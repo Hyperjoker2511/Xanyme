@@ -979,7 +979,7 @@ internal fun SourceBrowseHeader(
     // over this page on phone. The detail lives in Manage
     // (Test again) and Diagnostics, not here.
     val statusText = when (health) {
-        is SourceStatus.Working -> "Working"
+        is SourceStatus.Working -> if (health.proof.startsWith("Working ·")) health.proof else "Working"
         is SourceStatus.NotProven -> health.reason
         is SourceStatus.Failed -> "Check failed"
         SourceStatus.Testing -> "Checking…"

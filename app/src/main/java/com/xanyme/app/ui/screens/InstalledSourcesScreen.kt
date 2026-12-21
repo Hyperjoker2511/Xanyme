@@ -459,7 +459,7 @@ fun InstalledSourcesScreen(
                     stream as?
                         com.xanyme.app.data.StreamStatus.Failing
                     )?.let { "Working · stream failing" }
-                (streamWords ?: "Working") to
+                (streamWords ?: if ((health as? SourceStatus.Working)?.proof?.startsWith("Working ·") == true) (health as SourceStatus.Working).proof else "Working") to
                     MaterialTheme.colorScheme.onBackground
             }
             health is SourceStatus.NotProven ->
@@ -1064,6 +1064,7 @@ fun InstalledSourcesScreen(
                                 val t = testState.value[id]
                                 val h = healthState.value[id]
                                 when {
+                                    h is SourceStatus.NotProven -> Unit
                                     h is SourceStatus.Working ||
                                         (t != null && t.allOk) -> working++
                                     (t != null && !t.allOk) ||

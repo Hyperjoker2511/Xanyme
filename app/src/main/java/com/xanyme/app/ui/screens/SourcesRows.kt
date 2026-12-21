@@ -246,7 +246,11 @@ internal suspend fun uninstallExtensionEverywhere(
         if (noCopyLeft || removedWasActive) {
             db.sourceTests().delete(id)
         }
-        if (noCopyLeft) {
+        // Learned removal keeps library pairings
+        // and picks so re-adding reattaches.
+        if (noCopyLeft &&
+            !com.xanyme.app.data.isLearnedPkg(pkg)
+        ) {
             db.source().deletePick(id.toString())
             db.sourceShow().deleteAllForSource(id)
         }
@@ -371,7 +375,7 @@ fun InstalledSourceRow(
     when (health) {
         is SourceStatus.Working -> {
             // Proven use beats a stored failed summary.
-            healthText = "Working"
+            healthText = if (health.proof.startsWith("Working ·")) health.proof else "Working"
             healthColor = MaterialTheme.colorScheme.onBackground
         }
         is SourceStatus.NotProven -> {

@@ -1754,7 +1754,7 @@ internal fun tvBufferLabel(presetName: String): String = when (presetName) {
 
 /** Health words for one source: (short value, plain subtitle). */
 internal fun tvHealthWords(status: SourceStatus): Pair<String, String> = when (status) {
-    is SourceStatus.Working -> "Working" to status.proof
+    is SourceStatus.Working -> (if (status.proof.startsWith("Working ·")) status.proof else "Working") to status.proof
     is SourceStatus.NotProven ->
         status.reason to "Browse works, stream not proven yet"
     is SourceStatus.Failed -> "Down" to status.reason

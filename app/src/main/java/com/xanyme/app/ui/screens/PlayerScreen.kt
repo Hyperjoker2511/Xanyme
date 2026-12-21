@@ -5978,6 +5978,26 @@ internal fun PlayerCore(
         playsInternal: Boolean,
         sourceKey: String
     ) {
+        val learnedBlocked = com.xanyme.app.data
+            .LoadedExtensions.all()
+            .filterIsInstance<
+                com.xanyme.app.data.LearnedSource
+                >()
+            .any { learned ->
+                learned.name == sourceKey &&
+                    !com.xanyme.app.data
+                        .learnedExternalAllowed(
+                            learned.profile,
+                            link.url
+                        )
+            }
+        if (learnedBlocked) {
+            playerNote = "This learned site stream " +
+                "must play inside Xanyme — external " +
+                "player needs a proven plain stream."
+            controlsVisible = true
+            return
+        }
         externalPreparing = true
         playerNote = "Opening in the other player…"
         controlsVisible = true

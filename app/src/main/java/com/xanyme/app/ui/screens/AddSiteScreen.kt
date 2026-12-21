@@ -94,6 +94,7 @@ fun AddSiteScreen(
     }
     var learnJob by remember { mutableStateOf<Job?>(null) }
     var justAdded by remember { mutableStateOf(false) }
+    var removeArmed by remember { mutableStateOf(false) }
     // Saved learned sites load on entry: back-out
     // never forgets, no retype, Advanced works on
     // the saved site (owner 1.22.56 verdict).
@@ -155,7 +156,30 @@ fun AddSiteScreen(
                         }
                     }
                 }
-                val learned = result.profile
+                val oldProfile = withContext(
+                    Dispatchers.IO
+                ) {
+                    LearnedStore.load(
+                        context, result.profile.domain
+                    )
+                }
+                val learned = result.profile.copy(
+                    apiTemplates = result.profile
+                        .apiTemplates.ifEmpty {
+                            oldProfile?.apiTemplates
+                                .orEmpty()
+                        },
+                    embedHosts = result.profile
+                        .embedHosts.ifEmpty {
+                            oldProfile?.embedHosts
+                                .orEmpty()
+                        },
+                    searchTemplate = result.profile
+                        .searchTemplate.ifBlank {
+                            oldProfile?.searchTemplate
+                                .orEmpty()
+                        }
+                )
                 val existingRows = db.source().all().first()
                 val wasEnabled = existingRows.firstOrNull {
                     it.pkg == learnedPkg(learned.domain)
@@ -208,7 +232,6 @@ fun AddSiteScreen(
                 // nothing half-saved overwrites it.
                 note = "Learning cancelled — " +
                     "saved site unchanged"
-            }
             } catch (t: Throwable) {
                 if (t is OutOfMemoryError) throw t
                 note = t.message
@@ -236,7 +259,10 @@ fun AddSiteScreen(
                 address = current.domain
                 learn()
             }
-            pending != null -> {
+            pending != null &&
+                normalizeSiteInput(pending)?.let {
+                    learnedSourceId(it.first)
+                } == done.sourceId -> {
                 pendingUnlockAddress = null
                 note = "Unlock finished — learning again…"
                 address = pending
@@ -305,7 +331,7 @@ fun AddSiteScreen(
                         .padding(vertical = 4.dp)
                 ) {
                     AddSiteButton(
-                        isTv, false,
+                        isTv, busy,
                         (if (selected) "● " else "") +
                             item.displayName + " · " +
                             item.domain + " · " +
@@ -325,7 +351,21 @@ fun AddSiteScreen(
         }
         OutlinedTextField(
             value = address,
-            onValueChange = { address = it },
+            onValueChange = { value ->
+                address = value
+                val domain = normalizeSiteInput(value)
+                    ?.first
+                if (profile != null &&
+                    domain != profile?.domain
+                ) {
+                    // Typing a new site clears the old
+                    // selection: doors never act on
+                    // the wrong site.
+                    profile = null
+                    justAdded = false
+                    showAdvanced = false
+                }
+            },
             label = { Text("Site address") },
             placeholder = { Text("kanzentv.com") },
             singleLine = true,
@@ -593,10 +633,26 @@ fun AddSiteScreen(
                 isTv = isTv
             )
             Spacer(Modifier.height(10.dp))
-            AddSiteButton(isTv, busy, "Remove source") {
+            AddSiteButton(
+                isTv, busy,
+                if (removeArmed) {
+                    "Tap again to remove — library kept"
+                } else {
+                    "Remove source"
+                }
+            ) {
                 if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
+                if (!removeArmed) {
+                    removeArmed = true
+                    note = "Remove this learned source? " +
+                        "Library, history and downloads " +
+                        "stay. Tap Remove again."
+                    return@AddSiteButton
+                }
+                removeArmed = false
                 val learned = profile ?: return@AddSiteButton
                 scope.launch {
+                  try {
                     val rows = db.source().all().first()
                     val target = rows.firstOrNull {
                         it.pkg == learnedPkg(learned.domain)
@@ -618,7 +674,17 @@ fun AddSiteScreen(
                     note = "Learned source removed. " +
                         "Library, history and downloads " +
                         "were kept."
+                    com.xanyme.app.data.LearnedCapture
+                        .clear(
+                            learnedSourceId(learned.domain)
+                        )
                     refreshSaved(null)
+                  } catch (t: Throwable) {
+                    if (t is CancellationException) {
+                        throw t
+                    }
+                    note = "Remove failed — try again"
+                  }
                 }
             }
         }
@@ -655,7 +721,7 @@ private fun AddSiteButton(
                     SurfaceVariantDark
                 }
             )
-            .clickable { onClick() }
+            .clickable(enabled = !busy) { onClick() }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {

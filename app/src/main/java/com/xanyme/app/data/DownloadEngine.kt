@@ -263,6 +263,21 @@ object DownloadEngine {
                     )
                     return@launch
                 }
+                if (source is LearnedSource &&
+                    !learnedDownloadAllowed(
+                        source.profile, video.videoUrl
+                    )
+                ) {
+                    insertFailed(
+                        base, source.name,
+                        "This learned site stream is " +
+                            "not proven plain yet, so " +
+                            "it can't be downloaded. " +
+                            "Play it inside Xanyme.",
+                        "Learned download gate"
+                    )
+                    return@launch
+                }
                 if (cancelled.contains(base.id)) return@launch
                 insertResolved(rowFromVideo(StoredDownload(base, source.name, "", emptyList(), emptyList(), null), video, source))
             } finally {

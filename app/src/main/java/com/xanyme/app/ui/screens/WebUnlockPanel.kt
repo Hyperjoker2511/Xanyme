@@ -1069,11 +1069,28 @@ private fun WebUnlockPanel(
                                     req: WebResourceRequest?
                                 ): WebResourceResponse? {
                                     runCatching {
+                                        val isLearned =
+                                            com.xanyme.app.data
+                                                .LoadedExtensions
+                                                .all()
+                                                .filterIsInstance<
+                                                    com.xanyme.app.data.LearnedSource
+                                                    >()
+                                                .any {
+                                                    it.id ==
+                                                        request.sourceId
+                                                }
+                                        if (!isLearned) {
+                                            return@runCatching
+                                        }
                                         val url = req?.url
                                             ?.toString()
                                             .orEmpty()
                                         val segs = android.net.Uri
-                                            .parse(request.url)
+                                            .parse(
+                                                view?.url
+                                                    ?: request.url
+                                            )
                                             .pathSegments
                                             .orEmpty()
                                         val showId = segs
@@ -1082,12 +1099,17 @@ private fun WebUnlockPanel(
                                                     c.isDigit()
                                                 }
                                             }.orEmpty()
-                                        val slug = segs
-                                            .getOrNull(
+                                        val slug = if (
+                                            showId.isBlank()
+                                        ) {
+                                            ""
+                                        } else {
+                                            segs.getOrNull(
                                                 segs.indexOf(
                                                     showId
                                                 ) + 1
                                             ).orEmpty()
+                                        }
                                         val ep = segs
                                             .lastOrNull {
                                                 it.all { c ->

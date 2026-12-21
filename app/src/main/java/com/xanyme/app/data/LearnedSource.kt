@@ -36,6 +36,16 @@ internal suspend fun learnedFetch(
     url: String,
     referer: String? = null
 ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    val uri = runCatching { java.net.URI(url) }
+        .getOrNull()
+    val host = uri?.host.orEmpty().lowercase()
+    if (uri?.scheme != "https" || host.isBlank() ||
+        UnlockHostMarker.isPrivateOrLoopbackHost(host)
+    ) {
+        throw LearnedSiteException(
+            "This address is not a public https site"
+        )
+    }
     val builder = Request.Builder().url(url)
         .headers(source.headers)
     if (!referer.isNullOrBlank()) {
@@ -43,8 +53,27 @@ internal suspend fun learnedFetch(
     }
     source.client.newCall(builder.build()).execute()
         .use { response ->
-            val body = response.body?.string().orEmpty()
-                .take(2_500_000)
+            // Bounded read: never download an
+            // unbounded hostile page into RAM.
+            val body = response.body?.byteStream()
+                ?.use { stream ->
+                    val buffer = ByteArray(64 * 1024)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (total < 2_500_000) {
+                        val read = stream.read(
+                            buffer, 0,
+                            minOf(
+                                buffer.size,
+                                2_500_000 - total
+                            )
+                        )
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                    out.toString("UTF-8")
+                }.orEmpty()
             when {
                 response.code == 429 -> throw
                     LearnedSiteException(
@@ -253,6 +282,22 @@ class LearnedSource(
         get() = profile.baseUrl
 
     val statedBaseUrl: String get() = profile.baseUrl
+
+    /** Real play proved the stream: persist the
+     *  leg so Working survives restart. */
+    fun markStreamProven() {
+        if (profile.streamProven) return
+        runCatching {
+            LearnedStore.save(
+                context,
+                profile.copy(
+                    legs = profile.legs +
+                        ("stream" to
+                            LearnedLeg.PROVEN.name)
+                )
+            )
+        }
+    }
 
     private fun itemToAnime(item: LearnedItem): SAnime =
         SAnime.create().apply {
@@ -493,7 +538,7 @@ class LearnedSource(
         val templates = (
             profile.apiTemplates +
                 LearnedCapture.apiTemplatesFor(id)
-            ).distinct().take(6)
+            ).distinct().take(3)
         if (templates.isEmpty()) return emptyList()
         val segs = runCatching {
             java.net.URI(episodeUrl).path.orEmpty()
@@ -512,7 +557,32 @@ class LearnedSource(
             val url = fillCapturedTemplate(
                 template, showId, slug, ep
             )
-            if ("{" in url) continue
+            if ("{" in url ||
+                learnedUrlLooksSigned(url)
+            ) {
+                continue
+            }
+            val templateHost = runCatching {
+                java.net.URI(url).host.orEmpty()
+                    .lowercase()
+            }.getOrDefault("")
+            val hostOk = templateHost ==
+                profile.domain ||
+                templateHost.endsWith(
+                    "." + profile.domain
+                ) ||
+                profile.domain.endsWith(
+                    "." + templateHost
+                ) ||
+                templateHost in profile.embedHosts
+            if (!hostOk ||
+                UnlockHostMarker
+                    .isPrivateOrLoopbackHost(
+                        templateHost
+                    )
+            ) {
+                continue
+            }
             val got = try {
                 val (status, body) = learnedFetch(
                     this, url, episodeUrl
@@ -789,8 +859,13 @@ object SiteLearner {
                 // Details leg needs a real details
                 // call, not episodes alone (P1).
                 detailsOk = try {
-                    probe.getAnimeDetails(anime)
-                        .title.isNotBlank()
+                    val details =
+                        probe.getAnimeDetails(anime)
+                    !details.description.isNullOrBlank() ||
+                        details.title != item.title ||
+                        (details.thumbnail_url != null &&
+                            details.thumbnail_url !=
+                            item.poster)
                 } catch (t: Throwable) {
                     rethrowIfStop(t)
                     false
@@ -847,7 +922,11 @@ object SiteLearner {
             for (video in videos.take(2)) {
                 if (probeStream(probe, video)) {
                     streamOk = true
-                    if (video.subtitleTracks.isNotEmpty()) {
+                    val track = video.subtitleTracks
+                        .firstOrNull()
+                    if (track != null &&
+                        probeSubtitle(probe, track.url)
+                    ) {
                         subtitleNote = video
                             .subtitleTracks
                             .joinToString(", ") { it.lang }
@@ -869,7 +948,9 @@ object SiteLearner {
             subtitleNote.isNotBlank() ->
                 LearnedLeg.PROVEN.name
             hosters.any {
-                it.hosterName.contains("hard", true)
+                it.hosterName.contains(
+                    "hard sub", true
+                )
             } -> "HARD_SUB"
             else -> LearnedLeg.NOT_PROVEN.name
         }
@@ -924,6 +1005,46 @@ object SiteLearner {
         )
     }
 
+    /** Subtitle proof: fetch head, must look like
+     *  a subtitle file. Regex alone never proves. */
+    private suspend fun probeSubtitle(
+        source: LearnedSource,
+        url: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url(url)
+                .headers(source.headers)
+                .header("Range", "bytes=0-4095")
+                .build()
+            source.client.newCall(request).execute()
+                .use { response ->
+                    if (!response.isSuccessful) {
+                        return@use false
+                    }
+                    val head = response.body
+                        ?.byteStream()?.use { stream ->
+                            val buffer = ByteArray(4096)
+                            val read = stream.read(buffer)
+                            if (read > 0) {
+                                String(
+                                    buffer, 0, read,
+                                    Charsets.UTF_8
+                                )
+                            } else {
+                                ""
+                            }
+                        }.orEmpty()
+                    "WEBVTT" in head || "-->" in head ||
+                        "[Script Info]" in head
+                }
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
     /** Manifest probe: fetch + parse shape only.
      *  HLS must state #EXTM3U; MP4 must answer with
      *  a video content type. Never downloads media. */
@@ -931,13 +1052,13 @@ object SiteLearner {
         source: LearnedSource,
         video: Video
     ): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val builder = Request.Builder()
                 .url(video.videoUrl)
-                .header("Range", "bytes=0-8191")
                 .headers(
                     video.headers ?: source.headers
                 )
+                .header("Range", "bytes=0-8191")
             source.client.newCall(builder.build())
                 .execute().use { response ->
                     if (!response.isSuccessful) {
@@ -969,6 +1090,11 @@ object SiteLearner {
                             type.contains("octet-stream")
                     }
                 }
-        }.getOrDefault(false)
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            false
+        }
     }
 }
