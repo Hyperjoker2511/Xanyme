@@ -124,7 +124,15 @@ data class LearnedProfile(
     val attemptShapes: String = "",
     val attemptLegsChanged: String = "",
     val nextRoad: String = "",
-    val lastCaptureAt: Long = 0L
+    val lastCaptureAt: Long = 0L,
+    // Per-leg tiers (1.22.62): leg -> NATIVE /
+    // ASSISTED / PORTAL / TERMINAL. Assisted stream
+    // is never plain Working. postShapes are guarded
+    // POST shape templates (field names/types and
+    // placeholders only — never raw bodies/secrets).
+    val legTiers: Map<String, String> = emptyMap(),
+    val assistedStream: Boolean = false,
+    val postShapes: List<String> = emptyList()
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -132,7 +140,25 @@ data class LearnedProfile(
         get() = legs["catalog"] == LearnedLeg.PROVEN.name
     /** Honest short label everywhere (rows, verdict). */
     val statusLabel: String
-        get() = learnedStatusLabel(legs, portalMode)
+        get() = learnedStatusLabel(
+            legs, portalMode, assistedStream
+        )
+    /** Tier per leg, derived when an old profile
+     *  has none stored. */
+    val tiers: Map<String, LearnedTier>
+        get() = if (legTiers.isNotEmpty()) {
+            legTiers.mapValues { (_, v) ->
+                runCatching {
+                    LearnedTier.valueOf(v)
+                }.getOrDefault(LearnedTier.TERMINAL)
+            }
+        } else {
+            learnedLegTiers(
+                legs, portalMode,
+                learnedPostLegNames(postRoads),
+                assistedStream, nextRoad
+            )
+        }
     /** Plain provenance: Learned site · domain. */
     val provenance: String
         get() = "Learned site · $domain"
@@ -146,11 +172,26 @@ data class LearnedProfile(
  *  Stream missing forbids Working everywhere. Pure. */
 fun learnedStatusLabel(
     legs: Map<String, String>,
-    portalMode: String = ""
+    portalMode: String = "",
+    assistedStream: Boolean = false
 ): String {
     fun proven(name: String) =
         legs[name] == LearnedLeg.PROVEN.name
-    if (!proven("stream")) return "Stream not proven"
+    if (!proven("stream")) {
+        return if (assistedStream) {
+            "Assisted · play to prove"
+        } else {
+            "Stream not proven"
+        }
+    }
+    // Assisted is honest help, never plain Working.
+    if (assistedStream) {
+        return if (portalMode == "ANILIST") {
+            "AniList portal · assisted stream"
+        } else {
+            "Assisted · stream proven"
+        }
+    }
     val core = listOf(
         "catalog", "details", "episodes", "servers"
     ).all { proven(it) }
@@ -1231,18 +1272,79 @@ fun parseEmbeddedJsonItems(
     baseUrl: String
 ): List<LearnedItem> {
     val out = LinkedHashMap<String, LearnedItem>()
-    val scripts = runCatching {
+    val doc = runCatching {
         Jsoup.parse(html, baseUrl)
-            .select("script[type*=json], script#__NEXT_DATA__")
     }.getOrNull() ?: return emptyList()
-    for (script in scripts) {
+    // Easy-site inline JSON (1.22.62): Next/Nuxt/
+    // Remix/SvelteKit initial-state blobs and
+    // ld+json, same nav/title/link gates below —
+    // a nav blob (Explore/Schedule) learns nothing.
+    val blobs = mutableListOf<String>()
+    for (script in doc.select(
+        "script[type*=json], script#__NEXT_DATA__, " +
+            "script#__NUXT_DATA__, script#sveltekit-data"
+    )) {
+        blobs += script.data()
+    }
+    for (script in doc.select("script:not([src])")) {
+        val data = script.data()
+        if (data.length > 2_000_000) continue
+        for (marker in listOf(
+            "__NEXT_DATA__", "__NUXT__",
+            "__INITIAL_STATE__", "__PRELOADED_STATE__",
+            "__remixContext", "window.__DATA__"
+        )) {
+            val at = data.indexOf(marker)
+            if (at < 0) continue
+            val start = data.indexOf('{', at)
+            if (start < 0) continue
+            extractBalancedJson(data, start)
+                ?.let { blobs += it }
+        }
+    }
+    for (blob in blobs.distinct()) {
+        if (blob.length > 2_000_000) continue
         val root = runCatching {
-            JsonParser.parseString(script.data())
+            JsonParser.parseString(blob.trim())
         }.getOrNull() ?: continue
         collectJsonItems(root, baseUrl, out, 0)
         if (out.size >= 60) break
     }
     return out.values.toList()
+}
+
+"/** Balanced {...} slice starting at [start],
+ *  string/escape aware. Null when unbalanced.
+ *  Pure; hostile page text stays data. */
+internal fun extractBalancedJson(
+    text: String,
+    start: Int
+): String? {
+    if (start < 0 || start >= text.length ||
+        text[start] != '{'
+    ) {
+        return null
+    }
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (i in start until text.length) {
+        val c = text[i]
+        when {
+            escaped -> escaped = false
+            inString && c == '\\' -> escaped = true
+            c == '"' -> inString = !inString
+            !inString && c == '{' -> depth++
+            !inString && c == '}' -> {
+                depth--
+                if (depth == 0) {
+                    return text.substring(start, i + 1)
+                }
+            }
+        }
+        if (i - start > 2_000_000) return null
+    }
+    return null
 }
 
 /** Catalog items from a raw JSON API answer

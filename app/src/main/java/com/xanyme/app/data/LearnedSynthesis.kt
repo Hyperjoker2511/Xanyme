@@ -599,6 +599,15 @@ fun mergeLearnedProfiles(
             .ifBlank { old.seedServer },
         seedSubDub = learned.seedSubDub
             .ifBlank { old.seedSubDub },
+        legTiers = learned.legTiers
+            .ifEmpty { old.legTiers },
+        assistedStream = learned.assistedStream ||
+            (old.assistedStream &&
+                learned.legs["stream"] !=
+                LearnedLeg.PROVEN.name),
+        postShapes = (
+            learned.postShapes + old.postShapes
+            ).distinct(),
         portalMode = learned.portalMode
             .ifBlank {
                 // Portal survives only while its

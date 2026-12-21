@@ -104,6 +104,13 @@ object LearnedCapture {
         java.util.concurrent.ConcurrentHashMap<
             Long, MutableMap<String, String>
             >()
+    // Guarded POST shapes (1.22.62): encoded
+    // field-name/type/placeholder templates only,
+    // already secret-refused by LearnedPostShape.
+    private val postShapes =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<String>
+            >()
     private val synthesisEvidence =
         java.util.concurrent.ConcurrentHashMap<
             Long, MutableList<String>
@@ -1096,6 +1103,18 @@ object LearnedCapture {
                         }
                 )
             }
+            appendLine(
+                "WebView UA: " +
+                    uaModeFor(sourceId)
+                        .ifBlank { "MOBILE (default)" }
+            )
+            if (postShapesFor(sourceId).isNotEmpty()) {
+                appendLine(
+                    "POST shapes recorded: " +
+                        postShapesFor(sourceId).size +
+                        " (field names/types only)"
+                )
+            }
             synthesisEvidenceFor(sourceId)
                 .forEach { appendLine(it) }
             shapesFor(sourceId).forEach { shape ->
@@ -1124,6 +1143,32 @@ object LearnedCapture {
         }.trim()
     }
 
+    fun recordPostShapes(
+        sourceId: Long,
+        shapes: List<String>
+    ) {
+        if (shapes.isEmpty()) return
+        val list = atomicGetOrPut(postShapes, sourceId) {
+            java.util.Collections.synchronizedList(
+                mutableListOf()
+            )
+        }
+        synchronized(list) {
+            for (shape in shapes) {
+                if (shape.isNotBlank() &&
+                    shape !in list && list.size < 12
+                ) {
+                    list += shape
+                }
+            }
+        }
+    }
+
+    fun postShapesFor(sourceId: Long): List<String> =
+        postShapes[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+
     fun clear(sourceId: Long) {
         sessionStartedAt.remove(sourceId)
         pageContext.remove(sourceId)
@@ -1132,6 +1177,7 @@ object LearnedCapture {
         uaMode.remove(sourceId)
         serverHosts.remove(sourceId)
         synthesisEvidence.remove(sourceId)
+        postShapes.remove(sourceId)
         evidence.remove(sourceId)
         shapes.remove(sourceId)
         serverNames.remove(sourceId)

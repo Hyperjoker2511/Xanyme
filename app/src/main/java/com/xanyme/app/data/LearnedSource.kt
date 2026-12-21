@@ -177,15 +177,28 @@ class LearnedSource(
 
     /** Real play proved the stream: persist the
      *  leg so Working survives restart. */
-    fun markStreamProven() {
-        if (profile.streamProven) return
+    fun markStreamProven(assisted: Boolean = false) {
+        if (profile.streamProven &&
+            profile.assistedStream == assisted
+        ) {
+            return
+        }
         runCatching {
+            val legs = profile.legs +
+                ("stream" to LearnedLeg.PROVEN.name)
+            val tiers = learnedLegTiers(
+                legs, profile.portalMode,
+                learnedPostLegNames(profile.postRoads),
+                assisted, profile.nextRoad
+            )
             LearnedStore.save(
                 context,
                 profile.copy(
-                    legs = profile.legs +
-                        ("stream" to
-                            LearnedLeg.PROVEN.name)
+                    legs = legs,
+                    assistedStream = assisted,
+                    legTiers = tiers.mapValues {
+                        it.value.name
+                    }
                 )
             )
         }
@@ -1270,7 +1283,13 @@ object SiteLearner {
                 savedProfile?.seedSubDub.orEmpty()
             },
             fieldMap = savedProfile?.fieldMap
-                .orEmpty()
+                .orEmpty(),
+            postShapes = (
+                LearnedCapture.postShapesFor(captureId) +
+                    savedProfile?.postShapes.orEmpty()
+                ).distinct(),
+            assistedStream =
+                savedProfile?.assistedStream == true
         )
         if (seed.hasPlayedPage) {
             stage(
@@ -1689,19 +1708,41 @@ object SiteLearner {
         // catalog 0 because legs test independently
         // from the seed. Honest label, exact-only
         // resolve, catalog leg stays not proven.
+        // Assisted road (Tier-2): capture watched
+        // the site player play (media host seen)
+        // and servers are stated by name, but the
+        // native stream leg did not re-derive.
+        // The exact episode then resolves assisted
+        // on tap — labelled Assisted, never plain
+        // Working. Native stream proof wins.
+        val assisted = legs["stream"] !=
+            LearnedLeg.PROVEN.name &&
+            seed.mediaHosts.isNotEmpty() &&
+            draft.serverNames.isNotEmpty() &&
+            (legs["episodes"] ==
+                LearnedLeg.PROVEN.name ||
+                seed.hasPlayedPage)
         val portalMode = if (
             legs["catalog"] !=
             LearnedLeg.PROVEN.name &&
             legs["search"] == LearnedLeg.PROVEN.name &&
             legs["episodes"] ==
             LearnedLeg.PROVEN.name &&
-            legs["servers"] == LearnedLeg.PROVEN.name &&
-            legs["stream"] == LearnedLeg.PROVEN.name
+            (legs["servers"] ==
+                LearnedLeg.PROVEN.name || assisted) &&
+            (legs["stream"] ==
+                LearnedLeg.PROVEN.name || assisted)
         ) {
             "ANILIST"
         } else {
             ""
         }
+        val legTiers = learnedLegTiers(
+            legs, portalMode,
+            learnedPostLegNames(postRoads),
+            assisted,
+            ""
+        )
         val shapes = LearnedCapture
             .shapesFor(captureId)
         val attemptShapes =
@@ -1724,13 +1765,23 @@ object SiteLearner {
             mediaHosts = seed.mediaHosts,
             postRoads = postRoads,
             phasesSeen = phasesSeen,
+            legTiers = legTiers.mapValues {
+                it.value.name
+            },
+            assistedStream = assisted,
+            postShapes = draft.postShapes,
             attemptShapes = attemptShapes,
             previousShapes = savedProfile
                 ?.attemptShapes.orEmpty(),
             portalMode = portalMode
         )
-        val label = learnedStatusLabel(legs, portalMode)
+        val label = learnedStatusLabel(legs, portalMode, assisted)
         val verdict = when {
+            assisted || portalMode == "ANILIST" ->
+                learnedTierVerdict(
+                    legs, legTiers, portalMode,
+                    displayName
+                )
             label == "Working" ->
                 "Working — catalogue to stream proved"
             antiLoop.verdict.isNotBlank() &&
@@ -1806,6 +1857,11 @@ object SiteLearner {
             seedPageUrl = draft.seedPageUrl,
             seedServer = draft.seedServer,
             seedSubDub = draft.seedSubDub,
+            legTiers = legTiers.mapValues {
+                it.value.name
+            },
+            assistedStream = assisted,
+            postShapes = draft.postShapes,
             attemptShapes = attemptShapes,
             attemptLegsChanged = legsChanged,
             nextRoad = antiLoop.nextRoad,
