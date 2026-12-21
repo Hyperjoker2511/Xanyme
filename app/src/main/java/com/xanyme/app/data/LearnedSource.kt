@@ -2257,11 +2257,6 @@ object SiteLearner {
             },
             assistedStream = assisted,
             postShapes = draft.postShapes,
-            legTiers = legTiers.mapValues {
-                it.value.name
-            },
-            assistedStream = assisted,
-            postShapes = draft.postShapes,
             attemptShapes = attemptShapes,
             attemptLegsChanged = legsChanged,
             nextRoad = antiLoop.nextRoad,
