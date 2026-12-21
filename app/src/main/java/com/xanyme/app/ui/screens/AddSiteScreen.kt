@@ -139,18 +139,23 @@ fun AddSiteScreen(
         }
         saved = all
         if (profile == null && all.isNotEmpty()) {
-            // Restore the site in the address box
-            // first (back from browse/Unlock),
-            // never a stale first site.
+            // Empty box on fresh open (owner
+            // 1.22.65): a new user sees an empty
+            // address; saved sites are tapped to
+            // fill it. Restore ONLY when the box
+            // already holds that site (back from
+            // its browse/Unlock) — never pick a
+            // saved site for the user.
             val typed = normalizeSiteInput(address)
                 ?.first
-            val first = all.firstOrNull {
+            val restored = all.firstOrNull {
                 it.domain == typed
-            } ?: all.first()
-            profile = first
-            address = first.domain
-            stages = first.stageLines
-            note = null
+            }
+            if (restored != null) {
+                profile = restored
+                stages = restored.stageLines
+                note = null
+            }
         }
     }
     fun refreshSaved(selected: LearnedProfile?) {
@@ -1160,10 +1165,9 @@ fun AddSiteScreen(
                 profile != null ->
                     showAdvanced = !showAdvanced
                 saved.isNotEmpty() -> {
-                    val first = saved.first()
-                    profile = first
-                    address = first.domain
-                    showAdvanced = true
+                    note = "Tap one of your sites " +
+                        "above first — advanced " +
+                        "opens for that site."
                 }
                 else -> note =
                     "No site added yet — paste a " +

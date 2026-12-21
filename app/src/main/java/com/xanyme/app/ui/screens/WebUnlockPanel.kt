@@ -620,7 +620,8 @@ private fun WebUnlockPanel(
             // seed (shape-safe path only).
             com.xanyme.app.data.LearnedCapture
                 .recordPageContext(
-                    request.sourceId, it
+                    request.sourceId, it,
+                    webView?.title.orEmpty()
                 )
         }
         com.xanyme.app.data.LearnedCapture
@@ -892,7 +893,8 @@ private fun WebUnlockPanel(
                                     )
                         capture.recordPageContext(
                             request.sourceId,
-                            currentUrl
+                            currentUrl,
+                            view.title.orEmpty()
                         )
                         val guided = com.xanyme.app
                             .data.learnedGuidedStep(

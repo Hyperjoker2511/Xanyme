@@ -693,14 +693,26 @@ class LearnedSource(
         val url = profile.seedPageUrl
             .takeIf { it.isNotBlank() } ?: return null
         val (_, slug, ep) = learnedSeedIds(url)
-        val title = slug.replace('-', ' ')
-            .replace('_', ' ').trim()
-            .replaceFirstChar { it.uppercase() }
-            .ifBlank { "Played episode" } +
-            if (ep.isNotBlank()) " · Episode $ep" else ""
+        val episode = profile.seedEpisode
+            .ifBlank { ep }
+        val title = profile.seedTitle.ifBlank {
+            slug.replace('-', ' ')
+                .replace('_', ' ').trim()
+                .replaceFirstChar { it.uppercase() }
+                .ifBlank { "Played episode" }
+        } + if (episode.isNotBlank() &&
+            "episode" !in profile.seedTitle
+                .lowercase()
+        ) {
+            " · Episode $episode"
+        } else {
+            ""
+        }
         return SAnime.create().apply {
             this.url = url
             this.title = title
+            thumbnail_url = profile.seedPoster
+                .takeIf { it.isNotBlank() }
             initialized = false
         }
     }
@@ -2066,7 +2078,31 @@ object SiteLearner {
                     savedProfile?.postShapes.orEmpty()
                 ).distinct(),
             assistedStream =
-                savedProfile?.assistedStream == true
+                savedProfile?.assistedStream == true,
+            seedTitle =
+                savedProfile?.seedTitle.orEmpty(),
+            seedAniListId =
+                savedProfile?.seedAniListId ?: 0,
+            seedPoster =
+                savedProfile?.seedPoster.orEmpty(),
+            seedEpisode = seed.episode.ifBlank {
+                savedProfile?.seedEpisode.orEmpty()
+            },
+            seedMediaHosts = (
+                seed.mediaHosts +
+                    savedProfile?.seedMediaHosts
+                        .orEmpty()
+                ).distinct(),
+            seedSubtitleHosts = (
+                seed.subtitleHosts +
+                    savedProfile?.seedSubtitleHosts
+                        .orEmpty()
+                ).distinct(),
+            seedStreamSeen = seed.streamSeen ||
+                savedProfile?.seedStreamSeen == true,
+            seedSubtitleSeen = seed.subtitleSeen ||
+                savedProfile?.seedSubtitleSeen ==
+                true
         )
         if (seed.hasPlayedPage) {
             stage(
@@ -2485,7 +2521,10 @@ object SiteLearner {
         legs["subtitles"] = when {
             subtitleNote.isNotBlank() ||
                 seed.subtitleSeen ||
-                seed.subtitleHosts.isNotEmpty() ->
+                seed.subtitleHosts.isNotEmpty() ||
+                draft.seedSubtitleSeen ||
+                draft.seedSubtitleHosts
+                    .isNotEmpty() ->
                 LearnedLeg.PROVEN.name
             hosters.any {
                 it.hosterName.contains(
@@ -2585,6 +2624,16 @@ object SiteLearner {
             mediaHosts = seed.mediaHosts,
             postRoads = postRoads,
             phasesSeen = phasesSeen,
+            seedTitle = seedTitle,
+            seedAniListId = seedAniListId,
+            seedPoster = seedPoster,
+            seedEpisode = draft.seedEpisode,
+            seedMediaHosts = draft.seedMediaHosts,
+            seedSubtitleHosts =
+                draft.seedSubtitleHosts,
+            seedStreamSeen = draft.seedStreamSeen,
+            seedSubtitleSeen =
+                draft.seedSubtitleSeen,
             attemptShapes = attemptShapes,
             previousShapes = savedProfile
                 ?.attemptShapes.orEmpty(),
@@ -2628,6 +2677,74 @@ object SiteLearner {
         val cookieRequired = probeCookieRequired(
             probe, baseUrl
         ) || (savedProfile?.cookieRequired == true)
+        // Seed identity (P0): real title from the
+        // played page / catalog match / slug, in
+        // that order; poster from the catalog
+        // match; AniList id+poster only on an
+        // EXACT single title match (ambiguous =
+        // none, never a wrong show).
+        val seedCatalogItem = items.firstOrNull {
+            learnedShowKey(it.url) ==
+                learnedShowKey(
+                    seed.detailUrl(baseUrl)
+                )
+        }
+        var seedTitle = cleanLearnedTitle(
+            seed.pageTitle
+                .substringBefore('|')
+                .substringBefore(" - Watch")
+        ).takeIf {
+            it.isNotBlank() &&
+                !it.equals(displayName, true) &&
+                it.lowercase() !in siteWords
+        } ?: seedCatalogItem?.title
+            ?.let { cleanLearnedTitle(it) }
+            ?.takeIf { it.isNotBlank() }
+            ?: draft.seedTitle.ifBlank {
+                seed.slug.replace('-', ' ')
+                    .replace('_', ' ').trim()
+                    .replaceFirstChar {
+                        it.uppercase()
+                    }
+            }
+        var seedAniListId = draft.seedAniListId
+        var seedPoster = seedCatalogItem?.poster
+            .orEmpty().ifBlank { draft.seedPoster }
+        if (seedTitle.isNotBlank() &&
+            seedAniListId == 0 &&
+            !pastDeadline()
+        ) {
+            val exact = try {
+                kotlinx.coroutines
+                    .withTimeoutOrNull(4_000L) {
+                        AniListApi.search(
+                            seedTitle, 1, 10
+                        ).first
+                    }.orEmpty().filter { media ->
+                        listOfNotNull(
+                            media.title?.english,
+                            media.title?.romaji
+                        ).any {
+                            cleanLearnedTitle(it)
+                                .equals(
+                                    seedTitle, true
+                                )
+                        }
+                    }.singleOrNull()
+            } catch (e: kotlinx.coroutines
+                    .CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+            if (exact != null) {
+                seedAniListId = exact.id
+                if (seedPoster.isBlank()) {
+                    seedPoster = exact.coverImage
+                        ?.large.orEmpty()
+                }
+            }
+        }
         val profile = draft.copy(
             displayName = displayName,
             catalogUrl = catalogUrl,

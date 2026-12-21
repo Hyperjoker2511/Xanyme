@@ -18,6 +18,7 @@ import com.xanyme.app.data.cleanLearnedTitle
 import com.xanyme.app.data.learnedExternalAllowed
 import com.xanyme.app.data.learnedShowKey
 import com.xanyme.app.data.learnedStatusLabel
+import com.xanyme.app.data.mergeLearnedProfiles
 import com.xanyme.app.data.learnedSubtitleLabel
 import com.xanyme.app.data.fillCapturedTemplate
 import com.xanyme.app.data.learnedCatalogProven
@@ -634,6 +635,62 @@ class AddSiteLearnerContractTest {
         assertFalse(
             learnedStatusLabel(legs, "ANILIST") ==
                 "Working"
+        )
+    }
+
+    @Test
+    fun relearnNeverDowngradesSavedEvidence() {
+        val saved = LearnedProfile(
+            domain = "anistream.one",
+            legs = mapOf(
+                "catalog" to "NOT_PROVEN",
+                "episodes" to "PROVEN",
+                "servers" to "PROVEN",
+                "stream" to "PROVEN",
+                "subtitles" to "PROVEN"
+            ),
+            verdict = "Plays with help",
+            portalMode = "ANILIST",
+            legTiers = mapOf(
+                "stream" to "ASSISTED",
+                "catalog" to "PORTAL"
+            ),
+            assistedStream = true,
+            seedTitle = "Naruto",
+            seedAniListId = 20,
+            seedPoster = "https://img.example/n.jpg",
+            seedEpisode = "3",
+            seedMediaHosts = listOf("cdn.example"),
+            seedStreamSeen = true,
+            seedSubtitleSeen = true
+        )
+        val weak = LearnedProfile(
+            domain = "anistream.one",
+            legs = mapOf(
+                "catalog" to "FAILED",
+                "episodes" to "NOT_PROVEN",
+                "stream" to "NOT_PROVEN",
+                "subtitles" to "NOT_PROVEN"
+            ),
+            verdict = "Not ready",
+            legTiers = mapOf(
+                "stream" to "TERMINAL"
+            )
+        )
+        val merged = mergeLearnedProfiles(weak, saved)
+        assertEquals("PROVEN", merged.legs["stream"])
+        assertEquals("PROVEN", merged.legs["subtitles"])
+        assertEquals("ANILIST", merged.portalMode)
+        assertEquals("ASSISTED", merged.legTiers["stream"])
+        assertTrue(merged.assistedStream)
+        assertEquals("Naruto", merged.seedTitle)
+        assertEquals(20, merged.seedAniListId)
+        assertTrue(merged.seedStreamSeen)
+        assertTrue(
+            merged.verdict.contains("saved source kept")
+        )
+        assertEquals(
+            "Plays with help", merged.statusLabel
         )
     }
 }

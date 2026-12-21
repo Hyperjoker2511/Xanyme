@@ -132,7 +132,21 @@ data class LearnedProfile(
     // placeholders only — never raw bodies/secrets).
     val legTiers: Map<String, String> = emptyMap(),
     val assistedStream: Boolean = false,
-    val postShapes: List<String> = emptyList()
+    val postShapes: List<String> = emptyList(),
+    // Seed identity (1.22.65 P0): the played show
+    // remembered after close/update/relearn.
+    // Title/poster/episode + exact AniList id
+    // (0 = no exact match, ambiguous = none) and
+    // media/subtitle HOSTS + seen flags only —
+    // never signed URLs, cookies or secrets.
+    val seedTitle: String = "",
+    val seedAniListId: Int = 0,
+    val seedPoster: String = "",
+    val seedEpisode: String = "",
+    val seedMediaHosts: List<String> = emptyList(),
+    val seedSubtitleHosts: List<String> = emptyList(),
+    val seedStreamSeen: Boolean = false,
+    val seedSubtitleSeen: Boolean = false
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -2177,7 +2191,27 @@ object LearnedStore {
                     attemptLegsChanged =
                         parsed.attemptLegsChanged
                             ?: "",
-                    nextRoad = parsed.nextRoad ?: ""
+                    nextRoad = parsed.nextRoad ?: "",
+                    // Newer fields (pre-1.22.62/65
+                    // profiles): repair, never null
+                    // into tiers/post replay/seed.
+                    legTiers = parsed.legTiers
+                        ?.filterValues { it != null }
+                        ?: emptyMap(),
+                    postShapes = parsed.postShapes
+                        ?.filterNotNull() ?: emptyList(),
+                    seedTitle = parsed.seedTitle ?: "",
+                    seedPoster = parsed.seedPoster ?: "",
+                    seedEpisode =
+                        parsed.seedEpisode ?: "",
+                    seedMediaHosts =
+                        parsed.seedMediaHosts
+                            ?.filterNotNull()
+                            ?: emptyList(),
+                    seedSubtitleHosts =
+                        parsed.seedSubtitleHosts
+                            ?.filterNotNull()
+                            ?: emptyList()
                 )
             }
         }

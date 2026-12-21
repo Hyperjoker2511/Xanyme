@@ -90,6 +90,10 @@ object LearnedCapture {
             >()
     // Shape-safe seed ids from query/hash (raw URL
     // never kept; only plain id/slug/ep values).
+    private val pageTitles =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
     private val pageIds =
         java.util.concurrent.ConcurrentHashMap<
             Long, Triple<String, String, String>
@@ -152,7 +156,8 @@ object LearnedCapture {
      *  kept over a later home page. */
     fun recordPageContext(
         sourceId: Long,
-        pageUrl: String
+        pageUrl: String,
+        pageTitle: String = ""
     ) {
         val safe = learnedSeedPageUrl(pageUrl)
         if (safe.isBlank()) return
@@ -166,6 +171,15 @@ object LearnedCapture {
             return
         }
         pageContext[sourceId] = safe
+        val cleanTitle = pageTitle
+            .replace(Regex("\\s+"), " ").trim()
+            .take(160)
+        if (cleanTitle.isNotBlank() &&
+            learnedPhaseFromUrl(safe) ==
+            LearnedCapturePhase.EPISODE
+        ) {
+            pageTitles[sourceId] = cleanTitle
+        }
         val ids = learnedSeedIds(pageUrl)
         if (ids.first.isNotBlank() ||
             ids.second.isNotBlank() ||
@@ -367,7 +381,9 @@ object LearnedCapture {
                 (countersFor(sourceId)[
                     "kind:SUBTITLE"] ?: 0) > 0 ||
                 (countersFor(sourceId)[
-                    "dom:tracks"] ?: 0) > 0
+                    "dom:tracks"] ?: 0) > 0,
+            pageTitle = pageTitles[sourceId]
+                .orEmpty()
         )
     }
 
@@ -1366,6 +1382,7 @@ object LearnedCapture {
     fun clear(sourceId: Long) {
         sessionStartedAt.remove(sourceId)
         pageContext.remove(sourceId)
+        pageTitles.remove(sourceId)
         pageIds.remove(sourceId)
         selectedServer.remove(sourceId)
         statedSubDub.remove(sourceId)

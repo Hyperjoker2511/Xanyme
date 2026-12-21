@@ -44,7 +44,11 @@ data class CaptureSeed(
     // DOM tracks) even when no host shape stored
     // (blob/MSE/HLS-embedded subs) — 1.22.64.
     val streamSeen: Boolean = false,
-    val subtitleSeen: Boolean = false
+    val subtitleSeen: Boolean = false,
+    // Page title stated by the site while the
+    // episode played (cleaned in Learn, never
+    // invented). "" when the page stated none.
+    val pageTitle: String = ""
 ) {
     val hasPlayedPage: Boolean
         get() = pageUrl.isNotBlank() &&
@@ -635,7 +639,97 @@ fun mergeLearnedProfiles(
         ).distinct()
     val phases = old.apiTemplatePhases +
         learned.apiTemplatePhases
+    // Never downgrade (1.22.65 P0): best-of per
+    // leg. A relearn that fails to re-derive a
+    // leg (slow site, challenge, capture memory
+    // gone after reopen) must not erase what the
+    // owner already proved. PROVEN stays absent
+    // a named contradiction — a weaker relearn
+    // is not a contradiction.
+    fun rank(state: String?): Int = when (state) {
+        LearnedLeg.PROVEN.name -> 3
+        "HARD_SUB" -> 2
+        LearnedLeg.NOT_PROVEN.name -> 1
+        LearnedLeg.FAILED.name -> 0
+        else -> -1
+    }
+    val legNames = learned.legs.keys + old.legs.keys
+    val mergedLegs = legNames.associateWith { name ->
+        val fresh = learned.legs[name]
+        val saved = old.legs[name]
+        if (rank(saved) > rank(fresh)) {
+            saved!!
+        } else {
+            fresh ?: saved!!
+        }
+    }
+    val keptSavedLeg = legNames.any { name ->
+        rank(old.legs[name]) >
+            rank(learned.legs[name])
+    }
+    val assisted = learned.assistedStream ||
+        (old.assistedStream &&
+            mergedLegs["stream"] !=
+            LearnedLeg.PROVEN.name)
+    val portal = learned.portalMode.ifBlank {
+        // Portal is saved evidence too: it stays
+        // while merged legs still support it.
+        if (old.portalMode == "ANILIST" &&
+            (assisted ||
+                mergedLegs["episodes"] ==
+                LearnedLeg.PROVEN.name)
+        ) {
+            old.portalMode
+        } else {
+            ""
+        }
+    }
+    // Tier best-of per leg: native proof never
+    // downgrades to assisted/portal/terminal.
+    fun tierRank(tier: String?): Int = when (tier) {
+        "NATIVE" -> 3
+        "ASSISTED" -> 2
+        "PORTAL" -> 1
+        "TERMINAL" -> 0
+        else -> -1
+    }
+    val tierNames =
+        learned.legTiers.keys + old.legTiers.keys
+    val mergedTiers = if (tierNames.isEmpty()) {
+        emptyMap()
+    } else {
+        tierNames.associateWith { name ->
+            val fresh = learned.legTiers[name]
+            val saved = old.legTiers[name]
+            if (tierRank(saved) > tierRank(fresh)) {
+                saved!!
+            } else {
+                fresh ?: saved!!
+            }
+        }
+    }
+    val note = "Relearn did not re-prove " +
+        "everything — saved source kept"
     return learned.copy(
+        legs = mergedLegs,
+        verdict = if (keptSavedLeg &&
+            old.verdict.isNotBlank()
+        ) {
+            if (note in old.verdict) {
+                old.verdict
+            } else {
+                old.verdict + " · " + note
+            }
+        } else {
+            learned.verdict
+        },
+        stageLines = if (keptSavedLeg) {
+            learned.stageLines + note
+        } else {
+            learned.stageLines
+        },
+        captureNote = learned.captureNote
+            .ifBlank { old.captureNote },
         apiTemplates = templates,
         apiTemplatePhases = phases.filterKeys {
             it in templates
@@ -668,28 +762,38 @@ fun mergeLearnedProfiles(
             .ifBlank { old.seedServer },
         seedSubDub = learned.seedSubDub
             .ifBlank { old.seedSubDub },
-        legTiers = learned.legTiers
-            .ifEmpty { old.legTiers },
-        assistedStream = learned.assistedStream ||
-            (old.assistedStream &&
-                learned.legs["stream"] !=
-                LearnedLeg.PROVEN.name),
+        seedTitle = learned.seedTitle
+            .ifBlank { old.seedTitle },
+        seedAniListId = if (
+            learned.seedAniListId != 0
+        ) {
+            learned.seedAniListId
+        } else {
+            old.seedAniListId
+        },
+        seedPoster = learned.seedPoster
+            .ifBlank { old.seedPoster },
+        seedEpisode = learned.seedEpisode
+            .ifBlank { old.seedEpisode },
+        seedMediaHosts = (
+            learned.seedMediaHosts +
+                old.seedMediaHosts
+            ).distinct(),
+        seedSubtitleHosts = (
+            learned.seedSubtitleHosts +
+                old.seedSubtitleHosts
+            ).distinct(),
+        seedStreamSeen = learned.seedStreamSeen ||
+            old.seedStreamSeen,
+        seedSubtitleSeen =
+            learned.seedSubtitleSeen ||
+                old.seedSubtitleSeen,
+        legTiers = mergedTiers,
+        assistedStream = assisted,
         postShapes = (
             learned.postShapes + old.postShapes
             ).distinct(),
-        portalMode = learned.portalMode
-            .ifBlank {
-                // Portal survives only while its
-                // legs still stand in the new run.
-                if (learnedStatusLabel(
-                        learned.legs, old.portalMode
-                    ).startsWith("AniList portal")
-                ) {
-                    old.portalMode
-                } else {
-                    ""
-                }
-            }
+        portalMode = portal
     )
 }
 
