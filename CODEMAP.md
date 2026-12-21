@@ -85,4 +85,4 @@ can break at once. See `CONTRIBUTING.md`.
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
 
-Proof build 1.22.62 (code 116): per-leg tiers, beautiful verdict UI, Tier-2 assisted resolve, guarded POST recorder/replay, inline-JSON easy extractor. Proof only, no release; stable 1.22.18 untouched.
+Proof build 1.22.63 (code 117): seed-evidence assisted/portal gate, recorder page-start + zero-shape reason, easy title/dedupe/poster/resolve polish, learned row on Sources page, learner delete one/all. Proof only, no release; stable 1.22.18 untouched.
