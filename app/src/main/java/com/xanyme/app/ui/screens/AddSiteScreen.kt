@@ -229,6 +229,9 @@ fun AddSiteScreen(
                 val wasEnabled = existingRows.firstOrNull {
                     it.pkg == learnedPkg(learned.domain)
                 }?.enabled ?: true
+                if (generation != learnGeneration) {
+                    return@launch
+                }
                 withContext(Dispatchers.IO) {
                     LearnedStore.save(context, learned)
                     db.source().upsert(
@@ -249,6 +252,9 @@ fun AddSiteScreen(
                             origin = SourceOrigin.LEARNED
                         )
                     )
+                }
+                if (generation != learnGeneration) {
+                    return@launch
                 }
                 // Relearn replaces this package's old
                 // instance even if the site title (and

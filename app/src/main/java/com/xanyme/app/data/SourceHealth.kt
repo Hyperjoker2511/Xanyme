@@ -548,7 +548,8 @@ object SourceHealth {
                 set(
                     sourceId,
                     SourceStatus.NotProven(
-                        "Not ready to play yet"
+                        learnedGate.profile
+                            .statusLabel
                     )
                 )
             }

@@ -223,7 +223,7 @@ private fun WebUnlockPanel(
             when (request.purpose) {
                 SourceWebUnlock.UnlockPurpose
                     .ASSISTED_RESOLVE ->
-                    "Assisted play — " +
+                    "Playing with help — " +
                         (request.assistedServer
                             .ifBlank { "server" }) +
                         " selected here. Play " +
@@ -231,10 +231,8 @@ private fun WebUnlockPanel(
                         "Xanyme plays it."
                 SourceWebUnlock.UnlockPurpose
                     .CAPTURE_LEARN ->
-                    "Learning this site's " +
-                        "request shapes — play " +
-                        "an episode here once, " +
-                        "then Done."
+                    "Play an episode here once, " +
+                        "then tap Done."
                 SourceWebUnlock.UnlockPurpose.VIEW ->
                     "Viewing the site — this does " +
                         "not unlock playback."
@@ -648,17 +646,13 @@ private fun WebUnlockPanel(
                 capturedUserAgent
             )
         }
-        val summary = com.xanyme.app.data
-            .LearnedCapture.summaryFor(request.sourceId)
         status = when {
             viewMode ->
-                "Done viewing. Nothing was unlocked."
+                "Done viewing."
             sessionEarned ->
-                "Session saved. $summary " +
-                    "Learning again…"
+                "Saved. Finishing…"
             else ->
-                "$summary Learning again with " +
-                    "what the site stated…"
+                "Finishing…"
         }
         pendingResultCount = count
     }
@@ -883,12 +877,6 @@ private fun WebUnlockPanel(
                         finishCapture()
                     } else if (pollTicks % 2 == 0) {
                         captureTick++
-                        val summary =
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .summaryFor(
-                                    request.sourceId
-                                )
                         // Latest probe only: early
                         // no-player never sticks
                         // while video plays.
@@ -1549,7 +1537,7 @@ private fun WebUnlockPanel(
                     // the marker's host, never a hardcoded
                     // site. Catalog road keeps its title.
                     if (assistedMode) {
-                        "Assisted play · " +
+                        "Playing with help · " +
                             request.assistedServer
                                 .ifBlank { "Server" }
                     } else if (captureMode) {

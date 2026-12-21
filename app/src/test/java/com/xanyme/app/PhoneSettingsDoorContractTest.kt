@@ -142,8 +142,8 @@ class PhoneSettingsDoorContractTest {
             .assertIsDisplayed()
 
         // Help group: the Diagnostics entry.
-        list.performScrollToNode(hasText("Diagnostics"))
-        composeRule.onNodeWithText("Diagnostics").assertIsDisplayed()
+        list.performScrollToNode(hasText("Problem history"))
+        composeRule.onNodeWithText("Problem history").assertIsDisplayed()
 
         // Your data group: the backup entry, then the restore
         // entry directly under it (each scrolled to in turn —

@@ -420,7 +420,7 @@ class PlayerHygieneContractTest {
         // Every control exists as its own clickable stop.
         composeRule.onNodeWithText("123Anime").assertHasClickAction()
         composeRule.onNodeWithText("Update").assertHasClickAction()
-        composeRule.onNodeWithText("Test again").assertHasClickAction()
+        composeRule.onNodeWithText("Check again").assertHasClickAction()
         composeRule.onNodeWithText("Uninstall").assertHasClickAction()
 
         // The trap's signature: a clickable node whose bounds

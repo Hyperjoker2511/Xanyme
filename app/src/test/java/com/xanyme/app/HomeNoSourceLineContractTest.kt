@@ -262,7 +262,7 @@ class HomeNoSourceLineContractTest {
         // surface on Home now: present, and its Diagnostics
         // door opens Diagnostics.
         composeRule.onNodeWithText("Your sources aren't answering right now").assertIsDisplayed()
-        composeRule.onNodeWithText("See Diagnostics").performClick()
+        composeRule.onNodeWithText("See problem history").performClick()
         settle()
         assertTrue(
             "clicking the banner's See Diagnostics must fire onOpenDiagnostics",

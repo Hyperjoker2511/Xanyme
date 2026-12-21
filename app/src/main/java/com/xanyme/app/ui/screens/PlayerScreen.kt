@@ -1034,7 +1034,19 @@ fun SessionPlayerScreen(
         sourceOptions = sessionSourceOptions,
         activeSourceKey = sessionActiveKey,
         switchLoader = sessionSwitchLoader,
-        nextSourceLoader = sessionNextSourceLoader,
+        // Learned site play stays on that site:
+        // failure is a plain error + server
+        // switch, never a wrong-source jump
+        // (owner 1.22.64). Manual Source pick
+        // still works.
+        nextSourceLoader = if (
+            req.source is
+            com.xanyme.app.data.LearnedSource
+        ) {
+            null
+        } else {
+            sessionNextSourceLoader
+        },
         // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
         // EPISODE OBJECT, on the navigation source (the

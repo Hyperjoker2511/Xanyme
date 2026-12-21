@@ -208,19 +208,19 @@ class AddSiteLearnerContractTest {
             learnedStatusLabel(legs("PROVEN", "PROVEN"))
         )
         assertEquals(
-            "Working · search not proven",
+            "Working · search may not work",
             learnedStatusLabel(
                 legs("NOT_PROVEN", "PROVEN")
             )
         )
         assertEquals(
-            "Stream not proven",
+            "Not ready to play yet",
             learnedStatusLabel(
                 legs("PROVEN", "NOT_PROVEN")
             )
         )
         assertEquals(
-            "Subtitles not proven",
+            "Subtitles unknown",
             learnedSubtitleLabel(
                 legs("PROVEN", "PROVEN")
             )
@@ -628,7 +628,7 @@ class AddSiteLearnerContractTest {
             "stream" to LearnedLeg.PROVEN.name
         )
         assertEquals(
-            "AniList portal · stream proven",
+            "AniList portal · plays",
             learnedStatusLabel(legs, "ANILIST")
         )
         assertFalse(

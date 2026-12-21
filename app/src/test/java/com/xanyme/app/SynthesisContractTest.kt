@@ -85,7 +85,7 @@ class SynthesisContractTest {
             "stream" to LearnedLeg.PROVEN.name
         )
         assertEquals(
-            "Stream proven · repair needed",
+            "Can play · repair needed",
             learnedStatusLabel(legs, "")
         )
         // Portal: honest label, never Working,
@@ -96,7 +96,7 @@ class SynthesisContractTest {
             "episodes" to LearnedLeg.PROVEN.name
         )
         assertEquals(
-            "AniList portal · stream proven",
+            "AniList portal · plays",
             learnedStatusLabel(portalLegs, "ANILIST")
         )
         assertFalse(

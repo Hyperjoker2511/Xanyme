@@ -264,6 +264,14 @@ class LearnedSource(
         mutableMapOf<String, String>()
     internal var lastSuccessfulTemplateUrl: String =
         ""
+    // Learn deadline (1.22.64 reviewer P1):
+    // template walks inside one leg check it too.
+    @Volatile
+    internal var learnDeadlineMs: Long = 0L
+    internal fun pastLearnDeadline(): Boolean =
+        learnDeadlineMs > 0L &&
+            System.currentTimeMillis() >
+            learnDeadlineMs
     // Resolve reuse (1.22.63): embed hoster lists
     // per episode, memory only. Direct/signed
     // video lists are never cached — fresh every
@@ -274,6 +282,9 @@ class LearnedSource(
     private val embedVideoCache =
         java.util.concurrent.ConcurrentHashMap<
             String, List<Video>>()
+    private val episodeCache =
+        java.util.concurrent.ConcurrentHashMap<
+            String, List<SEpisode>>()
 
     internal fun noteFieldMap(body: String) {
         for ((role, key) in
@@ -489,6 +500,7 @@ class LearnedSource(
         }
         val out = mutableListOf<String>()
         for (shape in shapes) {
+            if (pastLearnDeadline()) break
             val body = learnedPostReplayBody(
                 shape, values
             ) ?: continue
@@ -551,6 +563,7 @@ class LearnedSource(
             emptySet()
         )
         for (template in templates) {
+            if (pastLearnDeadline()) break
             val url = fillCapturedTemplate(
                 template, "", "", ""
             )
@@ -741,8 +754,14 @@ class LearnedSource(
         // through the site's own search road. No
         // match = skipped, never a wrong show, and
         // one title failing never ends the page.
+        val portalDeadlineMs =
+            System.currentTimeMillis() + 8_000L
         val trending = try {
-            AniListApi.trending(page, 12)
+            kotlinx.coroutines.withTimeoutOrNull(
+                5_000L
+            ) {
+                AniListApi.trending(page, 12)
+            } ?: return AnimesPage(out, false)
         } catch (e: kotlinx.coroutines
                 .CancellationException) {
             throw e
@@ -759,10 +778,22 @@ class LearnedSource(
             var resolved: SAnime? = null
             var stop = false
             for (title in titles) {
+                val remainingMs = portalDeadlineMs -
+                    System.currentTimeMillis()
+                if (remainingMs < 500L) {
+                    stop = true
+                    break
+                }
                 val found = try {
-                    getSearchAnime(
-                        1, title, AnimeFilterList()
-                    ).animes
+                    kotlinx.coroutines
+                        .withTimeoutOrNull(
+                            remainingMs
+                        ) {
+                            getSearchAnime(
+                                1, title,
+                                AnimeFilterList()
+                            ).animes
+                        } ?: emptyList()
                 } catch (e: kotlinx.coroutines
                         .CancellationException) {
                     throw e
@@ -932,7 +963,7 @@ class LearnedSource(
                 this.url = url
                 title = anime.title
                 thumbnail_url = anime.thumbnail_url
-                description = "Assisted source — " +
+                description = "Plays with help — " +
                     "episodes resolve with help " +
                     "on the site page."
                 initialized = true
@@ -1047,6 +1078,15 @@ class LearnedSource(
     override suspend fun getEpisodeList(
         anime: SAnime
     ): List<SEpisode> {
+        episodeCache[anime.url]?.let { return it }
+        // Finish plain (owner Naruto stuck
+        // loading): extra roads stop at the
+        // deadline and the page offers Retry,
+        // never infinite loading.
+        val deadlineMs = System.currentTimeMillis() +
+            30_000L
+        fun pastDeadline() =
+            System.currentTimeMillis() > deadlineMs
         val html = try {
             val (status, body) =
                 learnedFetch(this, anime.url)
@@ -1066,7 +1106,8 @@ class LearnedSource(
         } else {
             parseLearnedEpisodes(html, baseUrl)
         }
-        if (episodes.isEmpty()) {
+        if (episodes.isEmpty() &&
+            !pastDeadline()) {
             // Details page may link a watch page whose
             // own list carries every episode.
             val animeSegs = anime.url
@@ -1088,10 +1129,12 @@ class LearnedSource(
                 episodes = parseLearnedEpisodes(h2, baseUrl)
             }
         }
-        if (episodes.isEmpty()) {
+        if (episodes.isEmpty() &&
+            !pastDeadline()) {
             episodes = capturedEpisodes(anime.url)
         }
-        if (episodes.isEmpty()) {
+        if (episodes.isEmpty() &&
+            !pastDeadline()) {
             val (showId, slug, _) =
                 learnedSeedIds(anime.url)
             for (body in postReplayBodies(
@@ -1129,13 +1172,26 @@ class LearnedSource(
                     epNum.toFloatOrNull() ?: 1f
             })
         }
-        return episodes.map { ep ->
+        if (episodes.isEmpty() && pastDeadline()) {
+            throw LearnedSiteException(
+                "Episodes took too long to " +
+                    "load — tap Retry"
+            )
+        }
+        val out = episodes.map { ep ->
             SEpisode.create().apply {
                 url = ep.url
                 name = ep.name
                 episode_number = ep.number
             }
         }
+        if (out.isNotEmpty()) {
+            if (episodeCache.size >= 8) {
+                episodeCache.clear()
+            }
+            episodeCache[anime.url] = out
+        }
+        return out
     }
 
     /** Episodes through captured GET API shapes
@@ -1154,6 +1210,7 @@ class LearnedSource(
         val (showId, slug, _) =
             learnedSeedIds(animeUrl)
         for (template in templates) {
+            if (pastLearnDeadline()) break
             if ("{server}" in template) continue
             val url = fillCapturedTemplate(
                 template, showId, slug, "1"
@@ -1259,7 +1316,11 @@ class LearnedSource(
                 )
             }
         }
-        val candidates = merged.values.toList()
+        // Direct streams first: Play starts on a
+        // stated stream, embed resolve is the
+        // slower road behind it (1.22.64).
+        val candidates = merged.values
+            .sortedBy { if (it.kind == "embed") 1 else 0 }
         if (candidates.isEmpty()) {
             // Tier-2 assisted road: stated servers
             // resolve one at a time on tap through
@@ -1287,7 +1348,7 @@ class LearnedSource(
                                 side, "UTF-8"
                             ),
                         hosterName = listOf(
-                            server, side, "Assisted"
+                            server, side, "With help"
                         ).filter { it.isNotBlank() }
                             .joinToString(" · "),
                         lazy = true
@@ -1379,6 +1440,7 @@ class LearnedSource(
         val collected = LinkedHashMap<
             String, LearnedStreamCandidate>()
         for (template in templates) {
+          if (pastLearnDeadline()) break
           val serverLoop = if ("{server}" in template) {
               servers
           } else {
@@ -1585,7 +1647,7 @@ class LearnedSource(
         if (session == null) {
             LearnedCapture.disarmAssisted(id)
             throw LearnedSiteException(
-                "Assisted resolve could not open " +
+                "Could not open " +
                     "this exact episode page — " +
                     "Repair can relearn the site"
             )
@@ -1605,7 +1667,7 @@ class LearnedSource(
         if (result?.ok != true) {
             LearnedCapture.disarmAssisted(id)
             throw LearnedSiteException(
-                "Assisted resolve cancelled — " +
+                "Cancelled — " +
                     "tap the server again to retry"
             )
         }
@@ -1992,6 +2054,7 @@ object SiteLearner {
             context.applicationContext, draft
         )
         activeProbe = probe
+        probe.learnDeadlineMs = deadlineMs
         val (status, homeHtml) = learnedFetch(
             probe, baseUrl
         )

@@ -827,7 +827,29 @@ fun SourceBrowseScreen(
                     if (!(isSeanime &&
                             activeQuery.isBlank())
                     ) {
+                        Spacer(
+                            modifier = Modifier
+                                .height(16.dp)
+                        )
+                        OutlinedButton(
+                            shape = RoundedCornerShape(
+                                12.dp
+                            ),
+                            onClick = {
+                                scope.launch {
+                                    loadPage(1, false)
+                                }
+                            },
+                            modifier = Modifier.tvFocus(
+                                isTv,
+                                RoundedCornerShape(
+                                    12.dp
+                                )
+                            )
+                        ) {
+                            Text("Retry")
                         }
+                    }
                 }
             }
             else -> {

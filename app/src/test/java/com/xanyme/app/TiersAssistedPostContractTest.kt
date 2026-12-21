@@ -55,7 +55,7 @@ class TiersAssistedPostContractTest {
             "Working", learnedStatusLabel(all)
         )
         assertEquals(
-            "Assisted · stream proven",
+            "Plays with help",
             learnedStatusLabel(
                 all, "", assistedStream = true
             )
@@ -79,7 +79,7 @@ class TiersAssistedPostContractTest {
         )
         assertTrue(
             learnedLegPills(all, tiers).any {
-                it.label == "Stream · Assisted ✓"
+                it.label == "Stream · With help ✓"
             }
         )
     }
@@ -252,7 +252,7 @@ class TiersAssistedPostContractTest {
         assertEquals(LearnedTier.PORTAL, tiers["catalog"])
         assertEquals(LearnedTier.ASSISTED, tiers["stream"])
         assertEquals(
-            "Assisted · play to prove",
+            "Plays with help",
             learnedStatusLabel(
                 legs(), "ANILIST", assistedStream = true)
         )
