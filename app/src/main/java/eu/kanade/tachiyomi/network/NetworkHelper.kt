@@ -554,6 +554,134 @@ class NetworkHelper(context: Context) {
     fun consumeForceNetworkFor(host: String): Boolean =
         consumeForceNetwork(host)
 
+    /** CallLedger record for one finished call
+     *  (Patch 3). Gate first, before any cookie-jar
+     *  read: armed browse/Test/self-test sessions
+     *  record every call; unarmed scoped calls
+     *  record failures only; the global road
+     *  (sourceId 0, shared client, app traffic too)
+     *  records only while armed. Hosts/counts only
+     *  — no path, query or header value is stored.
+     *  Redirect hops each get a line. Never throws
+     *  into the request road. */
+    private fun ledgerRecord(
+        sourceId: Long,
+        originalHost: String?,
+        sent: okhttp3.Request,
+        response: okhttp3.Response?,
+        error: Throwable?,
+        stageSuffix: String = ""
+    ) {
+        runCatching {
+            val ledger = com.xanyme.app.data.CallLedger
+            val armed = ledger.isArmed(sourceId)
+            if (!armed && (sourceId == 0L ||
+                    !ledger.shouldRecordUnarmed(
+                        response?.code, error != null
+                    ))
+            ) {
+                return
+            }
+            val domain = com.xanyme.app.data.SourceDomain
+            val profile = if (sourceId == 0L) {
+                null
+            } else {
+                domain.profileForLedger(sourceId)
+            }
+            val oldHost = profile?.let {
+                domain.hostOf(it.rewriteFromBase)
+            }
+            val newHost = profile?.let {
+                domain.hostOf(it.mainBase)
+                    ?: it.mirrors.firstOrNull()
+                        ?.let { m -> domain.hostOf(m) }
+            }
+            val removed = profile?.removedHosts
+                ?: emptySet()
+            val stage = ledger.stageFor(sourceId)
+                .ifBlank { "failure" } + stageSuffix
+            val ua = sent.header("User-Agent")
+            val uaAligned = ua?.let {
+                it == defaultUserAgentProvider()
+            }
+            val cookies = runCatching {
+                cookieJar.loadForRequest(sent.url).size +
+                    (sent.header("Cookie")
+                        ?.split(';')
+                        ?.count { it.isNotBlank() } ?: 0)
+            }.getOrNull()
+            val now = System.currentTimeMillis()
+            if (response == null) {
+                ledger.record(
+                    sourceId,
+                    com.xanyme.app.data.CallLedger.Entry(
+                        atMs = now,
+                        stage = stage,
+                        method = sent.method,
+                        host = sent.url.host,
+                        originalHost = originalHost
+                            ?.takeIf {
+                                it != sent.url.host
+                            },
+                        uaAligned = uaAligned,
+                        cookiesSent = cookies,
+                        annotation = ledger.annotate(
+                            originalHost, sent.url.host,
+                            sent.url.host, oldHost,
+                            newHost, removed
+                        ),
+                        error = error?.let {
+                            // Our own blocked-host words
+                            // are safe and plain; other
+                            // messages may carry URLs,
+                            // so only the class is kept.
+                            it.message?.takeIf { m ->
+                                m.startsWith("blocked:")
+                            } ?: it::class.simpleName
+                                ?: "network error"
+                        }
+                    )
+                )
+                return
+            }
+            val hops = mutableListOf<okhttp3.Response>()
+            var hop: okhttp3.Response? = response
+            while (hop != null && hops.size < 6) {
+                hops += hop
+                hop = hop.priorResponse
+            }
+            for (h in hops.asReversed()) {
+                val hopHost = h.request.url.host
+                ledger.record(
+                    sourceId,
+                    com.xanyme.app.data.CallLedger.Entry(
+                        atMs = now,
+                        stage = stage,
+                        method = h.request.method,
+                        host = hopHost,
+                        originalHost = originalHost
+                            ?.takeIf { it != hopHost },
+                        status = h.code,
+                        contentType = h.header(
+                            "Content-Type"
+                        )?.substringBefore(';')?.trim(),
+                        sizeBytes = h.header(
+                            "Content-Length"
+                        )?.toLongOrNull()
+                            ?.takeIf { it >= 0 },
+                        uaAligned = uaAligned,
+                        cookiesSent = cookies,
+                        annotation = ledger.annotate(
+                            originalHost,
+                            sent.url.host, hopHost,
+                            oldHost, newHost, removed
+                        )
+                    )
+                )
+            }
+        }
+    }
+
     private val userAgentInterceptor = Interceptor { chain ->
         val originalRequest = chain.request()
         // Patch 2 mirror host-rewrite: a source with no
@@ -651,12 +779,31 @@ class NetworkHelper(context: Context) {
         RequestDeadline.registerCall(
             deadlineEntry, chain.call()
         )
+        val sentRequest = builder.build()
         val response = try {
             RequestDeadline.applyToChain(chain, deadlineEntry)
-                .proceed(builder.build())
+                .proceed(sentRequest)
+        } catch (e: java.io.IOException) {
+            // Global road ledger: armed sessions only,
+            // never app-service traffic (Patch 3).
+            if (!appRoad) {
+                ledgerRecord(
+                    0L, originalRequest.url.host,
+                    sentRequest, null, e,
+                    stageSuffix = " (global road)"
+                )
+            }
+            throw e
         } finally {
             RequestDeadline.unregisterCall(
                 deadlineEntry, chain.call()
+            )
+        }
+        if (!appRoad) {
+            ledgerRecord(
+                0L, originalRequest.url.host,
+                sentRequest, response, null,
+                stageSuffix = " (global road)"
             )
         }
         // Proven check only, GET only, never 429.
@@ -881,15 +1028,32 @@ class NetworkHelper(context: Context) {
                 RequestDeadline.registerCall(
                     entry, chain.call()
                 )
+                val sentFast = rb.build()
                 val resp = try {
                     RequestDeadline
                         .applyToChain(chain, entry)
-                        .proceed(rb.build())
+                        .proceed(sentFast)
+                } catch (e: java.io.IOException) {
+                    // Armed browse/Test records even on
+                    // the no-profile fast path (an empty
+                    // catalog with no domain change is
+                    // exactly the report case); unarmed
+                    // failures record too. Success
+                    // unarmed: gate inside, no record.
+                    ledgerRecord(
+                        sourceId, original.url.host,
+                        sentFast, null, e
+                    )
+                    throw e
                 } finally {
                     RequestDeadline.unregisterCall(
                         entry, chain.call()
                     )
                 }
+                ledgerRecord(
+                    sourceId, original.url.host,
+                    sentFast, resp, null
+                )
                 recordChallengedIfProven(
                     original.method,
                     resp.request.url.toString(),
@@ -919,6 +1083,13 @@ class NetworkHelper(context: Context) {
                     )
                 }.getOrDefault(false)
             ) {
+                ledgerRecord(
+                    sourceId, original.url.host, original,
+                    null,
+                    java.io.IOException(
+                        "blocked: removed old host"
+                    )
+                )
                 throw java.io.IOException(
                     "Old domain " + original.url.host +
                         " was removed for this source — " +
@@ -1000,10 +1171,19 @@ class NetworkHelper(context: Context) {
                 RequestDeadline.registerCall(
                     deadlineEntry, chain.call()
                 )
+                val sentCandidate = rb.build()
                 try {
                     val resp = RequestDeadline
                         .applyToChain(chain, deadlineEntry)
-                        .proceed(rb.build())
+                        .proceed(sentCandidate)
+                    // Every candidate attempt is ledger
+                    // evidence while armed (fallback
+                    // attempts included); unarmed only
+                    // failures pass the gate inside.
+                    ledgerRecord(
+                        sourceId, original.url.host,
+                        sentCandidate, resp, null
+                    )
                     // Fallback where appropriate
                     // (re-review P1): a 403 from the OLD
                     // declared/removed host, or a
@@ -1034,8 +1214,14 @@ class NetworkHelper(context: Context) {
                                 appContext, sourceId
                             )
                         }.getOrNull()
+                    // Rewrite-from (declared, else
+                    // learned — Patch 3): a placeholder-
+                    // declared source's old host is the
+                    // learned one; judging redirect-to-
+                    // old against declared alone missed
+                    // it entirely.
                     val oldHost = profile?.let {
-                        domain.hostOf(it.declaredBase)
+                        domain.hostOf(it.rewriteFromBase)
                     }
                     val redirectToOld = profile != null &&
                         resp.priorResponse != null &&
@@ -1112,6 +1298,10 @@ class NetworkHelper(context: Context) {
                     response = resp
                     break
                 } catch (e: java.io.IOException) {
+                    ledgerRecord(
+                        sourceId, original.url.host,
+                        sentCandidate, null, e
+                    )
                     RequestDeadline.unregisterCall(
                         deadlineEntry, chain.call()
                     )
@@ -1175,7 +1365,7 @@ class NetworkHelper(context: Context) {
                         appContext, sourceId
                     )
                 val oldHost = domain.hostOf(
-                    profile.declaredBase
+                    profile.rewriteFromBase
                 )
                 val newHost = domain.hostOf(
                     profile.mainBase

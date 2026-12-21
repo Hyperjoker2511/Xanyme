@@ -435,6 +435,27 @@ object SourceSelfTest {
         previous: SourceStatus,
         manual: Boolean = false
     ): SourceTestResult {
+        // CallLedger armed for the check only
+        // (Patch 3): failed legs carry the per-call
+        // report into Diagnostics (publishResult).
+        CallLedger.arm(source.id, "self-test")
+        try {
+            return runLegsArmed(
+                source, db, generation, previous,
+                manual
+            )
+        } finally {
+            CallLedger.disarm(source.id)
+        }
+    }
+
+    private suspend fun runLegsArmed(
+        source: AnimeCatalogueSource,
+        db: AppDatabase?,
+        generation: Long,
+        previous: SourceStatus,
+        manual: Boolean = false
+    ): SourceTestResult {
 
         // Leg 1 — search.
         var probeShow: SAnime? = null
@@ -638,12 +659,40 @@ object SourceSelfTest {
             } catch (t: Throwable) {
                 // The in-memory verdict stands even if the write fails.
             }
+            var ledgerAttached = false
             for ((legName, leg) in legs) {
                 if (!leg.ok) {
+                    // Per-call report rides the FIRST
+                    // failed leg (Patch 3), bounded to
+                    // the newest calls so the detail
+                    // cap keeps the evidence readable.
+                    val detail =
+                        leg.detail.ifBlank { leg.note } +
+                            if (!ledgerAttached &&
+                                CallLedger.hasEntries(
+                                    result.sourceId
+                                )
+                            ) {
+                                ledgerAttached = true
+                                "\n" + CallLedger.report(
+                                    result.sourceName,
+                                    "self-test",
+                                    CallLedger.entriesFor(
+                                        result.sourceId
+                                    ),
+                                    SourceDomain
+                                        .ledgerProfileLineFor(
+                                            result.sourceId
+                                        ),
+                                    maxEntries = 20
+                                )
+                            } else {
+                                ""
+                            }
                     Diagnostics.record(
                         db, result.sourceName, result.sourceId.toString(),
                         "Source check — $legName", leg.note,
-                        leg.detail.ifBlank { leg.note }
+                        detail
                     )
                 }
             }

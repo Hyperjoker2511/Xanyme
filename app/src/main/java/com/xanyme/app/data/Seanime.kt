@@ -548,14 +548,131 @@ fun seanimeTitleNorm(title: String): String =
         .trim()
         .replace(Regex("""\s+"""), " ")
 
+private val SEANIME_ROMAN = mapOf(
+    "ii" to 2, "iii" to 3, "iv" to 4, "v" to 5,
+    "vi" to 6, "vii" to 7, "viii" to 8
+)
+
+/** Canonical title for poster matching (Patch 3):
+ *  the SAME season/part/format facts written the
+ *  provider way and the AniList way compare equal
+ *  — "Foo Season 2" = "Foo 2nd Season" = "Foo II"
+ *  = "Foo 2", "Foo Part 2" = "Foo Cour 2",
+ *  "Foo (2024)" = "Foo", "Tom & Jerry" = "Tom and
+ *  Jerry", leading "The" and trailing "TV" never
+ *  decide, OVA/ONA/Special/Movie stay DISTINCT
+ *  facts (an OVA card never takes the TV poster
+ *  through this road). Applied identically to the
+ *  result title and every candidate name. Pure. */
+fun seanimeTitleCanon(title: String): String {
+    val words = seanimePosterSearchTitle(title)
+        .lowercase()
+        .replace("&", " and ")
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
+        .trim()
+        .split(Regex("""\s+"""))
+        .filter { it.isNotBlank() }
+        .toMutableList()
+    if (words.size > 1 && words.first() == "the") {
+        words.removeAt(0)
+    }
+    // Trailing year / TV tag never decide.
+    if (words.size > 1 &&
+        words.last().matches(Regex("""(19|20)\d\d"""))
+    ) {
+        words.removeAt(words.lastIndex)
+    }
+    if (words.size > 1 && words.last() == "tv") {
+        words.removeAt(words.lastIndex)
+    }
+    // Format words normalised, never dropped:
+    // "the movie"/"film" -> movie, plurals singular.
+    if (words.size > 2 &&
+        words[words.lastIndex - 1] == "the" &&
+        words.last() == "movie"
+    ) {
+        words.removeAt(words.lastIndex - 1)
+    }
+    if (words.size > 1) {
+        when (words.lastOrNull()) {
+            "film" -> words[words.lastIndex] = "movie"
+            "specials" ->
+                words[words.lastIndex] = "special"
+            "ovas" -> words[words.lastIndex] = "ova"
+            "onas" -> words[words.lastIndex] = "ona"
+        }
+    }
+    fun numberOf(word: String): Int? =
+        word.toIntOrNull()
+            ?: Regex("""(\d+)(?:st|nd|rd|th)""")
+                .matchEntire(word)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            ?: SEANIME_ROMAN[word]
+    val out = mutableListOf<String>()
+    var i = 0
+    while (i < words.size) {
+        val word = words[i]
+        val next = words.getOrNull(i + 1)
+        when {
+            // "season 2" / "season ii"
+            word == "season" && next != null &&
+                numberOf(next) != null -> {
+                out += "season${numberOf(next)}"
+                i += 2
+            }
+            // "2nd season"
+            next == "season" &&
+                numberOf(word) != null -> {
+                out += "season${numberOf(word)}"
+                i += 2
+            }
+            // "part 2" / "cour 2"
+            (word == "part" || word == "cour") &&
+                next != null &&
+                numberOf(next) != null -> {
+                out += "part${numberOf(next)}"
+                i += 2
+            }
+            else -> {
+                out += word
+                i++
+            }
+        }
+    }
+    // Trailing roman / bare digit = that season
+    // ("Overlord IV", "Foo 2"), only when a real
+    // title stands before it and no season/part
+    // fact is already stated.
+    if (out.size > 1 &&
+        out.none {
+            it.startsWith("season") ||
+                it.startsWith("part")
+        }
+    ) {
+        val last = out.last()
+        val season = SEANIME_ROMAN[last]
+            ?: last.toIntOrNull()
+                ?.takeIf { it in 2..9 }
+        if (season != null) {
+            out[out.lastIndex] = "season$season"
+        }
+    }
+    return out.joinToString(" ")
+}
+
 /**
  * Poster for one search result from AniList
  * candidates (each: its name set to its cover URL).
- * Exact normalised name match ONLY — never loose
- * containment, in either direction: "One Piece"
- * art on a "One Piece Film: Red" card (or the
- * reverse) is a wrong poster, and a wrong poster
- * is worse than a blank one. Pure.
+ * Exact normalised name match first; then the
+ * canonical season/part/format form (Patch 3),
+ * accepted ONLY when exactly one distinct cover
+ * matches it — two different shows collapsing to
+ * one canonical form is ambiguity, and ambiguity
+ * stays blank. Never loose containment, in either
+ * direction: "One Piece" art on a "One Piece
+ * Film: Red" card (or the reverse) is a wrong
+ * poster, and a wrong poster is worse than a
+ * blank one. Pure.
  */
 fun seanimePosterMatch(
     resultTitle: String,
@@ -569,12 +686,93 @@ fun seanimePosterMatch(
             return cover
         }
     }
-    return null
+    val canon = seanimeTitleCanon(resultTitle)
+    if (canon.isBlank() || canon == norm) return null
+    val covers = candidates
+        .filter { (names, cover) ->
+            cover.isNotBlank() && names.any {
+                seanimeTitleCanon(it) == canon
+            }
+        }
+        .map { it.second }
+        .distinct()
+    return covers.singleOrNull()
+}
+
+/** Retry search word for an answered-no-match
+ *  title (Patch 3): the base title with trailing
+ *  season/part/format/year facts stripped, so
+ *  AniList search can surface the exact entry
+ *  (its synonym may be the full provider title,
+ *  e.g. "Hakuouki OVA") that the full-title
+ *  search ranked below the candidate window.
+ *  Acceptance stays exact/canonical-unique —
+ *  this only widens WHICH candidates are seen.
+ *  Null when stripping changes nothing. Pure. */
+fun seanimePosterRetrySearchTitle(
+    title: String
+): String? {
+    var words = seanimePosterSearchTitle(title)
+        .split(Regex("""\s+"""))
+        .filter { it.isNotBlank() }
+        .toMutableList()
+    fun bare(word: String) = word.lowercase()
+        .trim('(', ')', '[', ']', ':', '-', '·')
+    var changed = true
+    while (changed && words.size > 1) {
+        changed = false
+        val last = bare(words.last())
+        val prev = words.getOrNull(
+            words.lastIndex - 1
+        )?.let { bare(it) }
+        when {
+            last in setOf(
+                "ova", "ovas", "ona", "onas",
+                "special", "specials", "movie",
+                "film", "tv"
+            ) -> {
+                words.removeAt(words.lastIndex)
+                changed = true
+            }
+            last.matches(Regex("""\(?(19|20)\d\d\)?""")) -> {
+                words.removeAt(words.lastIndex)
+                changed = true
+            }
+            prev in setOf("season", "part", "cour") &&
+                (last.toIntOrNull() != null ||
+                    last in SEANIME_ROMAN ||
+                    last.matches(
+                        Regex("""\d+(st|nd|rd|th)""")
+                    )) -> {
+                words.removeAt(words.lastIndex)
+                words.removeAt(words.lastIndex)
+                changed = true
+            }
+            last == "season" && prev != null &&
+                prev.matches(
+                    Regex("""\d+(st|nd|rd|th)""")
+                ) -> {
+                words.removeAt(words.lastIndex)
+                words.removeAt(words.lastIndex)
+                changed = true
+            }
+        }
+    }
+    val retry = words.joinToString(" ")
+        .trim('-', '·', ':', ' ')
+    if (retry.isBlank() ||
+        seanimeTitleNorm(retry) ==
+        seanimeTitleNorm(title)
+    ) {
+        return null
+    }
+    return retry
 }
 
 /** Exact-name poster match for title-batched
  *  lookup: AniList's search hits for a title (up
- *  to five candidates) are accepted only when one
+ *  to ten candidates, Patch 3) are accepted only
+ *  when one
  *  candidate's name IS that title (normalised,
  *  side tags stripped on both sides) — the first
  *  hit alone rejected the correct season whenever
@@ -589,7 +787,7 @@ fun seanimePosterExactMatch(
 ): String? {
     if (candidates == null) return null
     return seanimePosterMatch(
-        resultTitle, candidates.take(5)
+        resultTitle, candidates.take(10)
     )
 }
 
@@ -604,16 +802,16 @@ fun seanimePosterCacheable(
 ): Boolean = candidates != null
 
 /** Aliased AniList poster query for [count] titles:
- *  one GraphQL request, one `Page(perPage: 5)`
+ *  one GraphQL request, one `Page(perPage: 10)`
  *  alias per title (`a0`, `a1`, …), variables
  *  `s0`, `s1`, …. Page, never a bare `Media`
  *  alias: AniList answers a no-match Media search
  *  with HTTP 404 + partial data, Retrofit throws,
  *  and ONE obscure title used to kill the whole
- *  24-title chunk (every card blank). A Page with
+ *  whole chunk (every card blank). A Page with
  *  no hits is a plain empty list — an answered
  *  "no candidates", never a chunk failure — and
- *  five hits let exact-match find the right season
+ *  ten hits let exact-match find the right season
  *  even when AniList ranks a sibling first. Pure. */
 fun seanimePosterBatchQuery(count: Int): String {
     val n = count.coerceIn(1, 25)
@@ -621,7 +819,7 @@ fun seanimePosterBatchQuery(count: Int): String {
         "\$s$it: String"
     }
     val fields = (0 until n).joinToString("\n") {
-        "a$it: Page(page: 1, perPage: 5) { " +
+        "a$it: Page(page: 1, perPage: 10) { " +
             "media(search: \$s$it, type: ANIME, " +
             "isAdult: false, sort: SEARCH_MATCH) " +
             "{ title { romaji english native } " +

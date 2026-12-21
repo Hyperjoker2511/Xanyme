@@ -634,6 +634,11 @@ private fun SourceDomainSection(
     var lastTest by remember(sourceId) {
         mutableStateOf<DomainTestResult?>(null)
     }
+    var testReportCopied by remember(sourceId) {
+        mutableStateOf(false)
+    }
+    val clipboard = androidx.compose.ui.platform
+        .LocalClipboardManager.current
     var mirrorEditing by remember(sourceId) {
         mutableStateOf(false)
     }
@@ -796,7 +801,90 @@ private fun SourceDomainSection(
                 return
             }
         }
-        val toSave = next.copy(
+        // Atomic carry (Patch 3, Miruro seam): the
+        // panel snapshot can be stale — catalog/Test
+        // learning may have saved a learnedBase (or
+        // mappings) after this panel opened, and the
+        // last Test's audit evidence may live only
+        // in the evidence store (panel reopened).
+        // Merge fresh stored + evidence into the
+        // profile being saved, in ONE saveProfile,
+        // so Clone/Set-main/Save-mirror can never
+        // persist a profile with no rewrite-from
+        // host while Test had just proved one. The
+        // Clone snapshot is completed the same way,
+        // so Restore cannot lose the learned base.
+        val storedFresh =
+            SourceDomain.profileFor(context, sourceId)
+        val evidenceMirror = next.mainBase
+            ?: next.mirrors.firstOrNull()
+        val evidence = evidenceMirror?.let { m ->
+            lastTest?.takeIf { it.mirror == m }?.let {
+                SourceDomain.TestEvidence(
+                    it.mirror, it.learnedBase,
+                    it.auditHosts, 0L
+                )
+            } ?: SourceDomain.testEvidenceFor(
+                sourceId, m
+            )
+        }
+        val merged = if (evidenceMirror != null) {
+            SourceDomain.mergeCarriedProfile(
+                next, storedFresh, evidence,
+                evidenceMirror
+            )
+        } else {
+            next.copy(
+                declaredBase = next.declaredBase
+                    ?: storedFresh.declaredBase,
+                learnedBase = next.learnedBase
+                    ?: storedFresh.learnedBase,
+                hostMappings =
+                    storedFresh.hostMappings +
+                        next.hostMappings
+            )
+        }.let { m ->
+            val snapshot = m.previousEncoded
+                ?.let { SourceDomain.decodeProfile(it) }
+            if (m.mode == SourceDomain.Mode.CLONE &&
+                snapshot != null
+            ) {
+                m.copy(
+                    previousEncoded = SourceDomain
+                        .encodeProfile(
+                            snapshot.copy(
+                                declaredBase =
+                                    snapshot.declaredBase
+                                        ?: storedFresh
+                                            .declaredBase,
+                                learnedBase =
+                                    snapshot.learnedBase
+                                        ?: storedFresh
+                                            .learnedBase,
+                                hostMappings =
+                                    storedFresh
+                                        .hostMappings +
+                                        snapshot
+                                            .hostMappings
+                            )
+                        )
+                )
+            } else {
+                m
+            }
+        }
+        val carriedNote = merged.hostMappings
+            .filterKeys {
+                it !in profile.hostMappings
+            }
+            .takeIf { it.isNotEmpty() }
+            ?.let {
+                " Hosts moving with it: " +
+                    it.entries.joinToString {
+                        e -> "${e.key} → ${e.value}"
+                    } + "."
+            }.orEmpty()
+        val toSave = merged.copy(
             // Never persist the effective domain as
             // "declared" (replacement-4 P1): vet the
             // declared base against the PREVIOUS
@@ -810,7 +898,7 @@ private fun SourceDomainSection(
             // main/mirrors either.
             declaredBase = SourceDomain
                 .sanitizedDeclaredBase(
-                    next.declaredBase, declaredBase,
+                    merged.declaredBase, declaredBase,
                     profile.mainBase, profile.mirrors
                 ),
             removedHosts = SourceDomain
@@ -852,7 +940,8 @@ private fun SourceDomainSection(
             SourceHealth.remove(sourceId)
         }
         reloadSource()
-        note = successNote + fallbackNote
+        note = successNote + fallbackNote +
+            if ("→" in successNote) "" else carriedNote
         onChanged()
         if (isTv) {
             runCatching { openRequester.requestFocus() }
@@ -873,7 +962,14 @@ private fun SourceDomainSection(
                 domainPref != null,
                 hasLearnedOrAuditMappings =
                     profile.learnedBase != null ||
-                        lastTest != null
+                        lastTest != null ||
+                        SourceDomain.normalizeMirror(text)
+                            ?.let {
+                                SourceDomain
+                                    .testEvidenceFor(
+                                        sourceId, it
+                                    )
+                            } != null
             )
         ) {
             return false
@@ -892,19 +988,30 @@ private fun SourceDomainSection(
     fun carriedMappings(
         mirror: String
     ): Map<String, String> {
-        val fromTest = lastTest
+        // Last Test in this panel, else the
+        // evidence store (panel reopened after
+        // Test — Patch 3 atomic carry).
+        val evidence = lastTest
             ?.takeIf { it.mirror == mirror }
             ?.let {
-                SourceDomain.auditHostMappings(
-                    SourceDomain.hostOf(
-                        it.learnedBase
-                            ?: profile.learnedBase
-                            ?: profile.declaredBase
-                            ?: declaredBase
-                    ),
-                    mirror, it.auditHosts
+                SourceDomain.TestEvidence(
+                    it.mirror, it.learnedBase,
+                    it.auditHosts, 0L
                 )
-            }.orEmpty()
+            } ?: SourceDomain.testEvidenceFor(
+                sourceId, mirror
+            )
+        val fromTest = evidence?.let {
+            SourceDomain.auditHostMappings(
+                SourceDomain.hostOf(
+                    it.learnedBase
+                        ?: profile.learnedBase
+                        ?: profile.declaredBase
+                        ?: declaredBase
+                ),
+                mirror, it.auditHosts
+            )
+        }.orEmpty()
         val confirmed = if (confirmMappings) {
             suggestedMappings
         } else {
@@ -1126,6 +1233,7 @@ private fun SourceDomainSection(
                 testing = false
                 note = verdict.verdict
                 lastTest = verdict
+                testReportCopied = false
                 // Learn the website host for Now /
                 // Clone (Patch 4), identity-keyed.
                 verdict.learnedBase?.let { learned ->
@@ -1349,6 +1457,35 @@ private fun SourceDomainSection(
                 )
             }
         }
+        // Copyable per-call Test report (Patch 3):
+        // hosts actually called, old-host calls
+        // named, secrets never included.
+        lastTest?.let { result ->
+            OutlinedButton(
+                shape = RoundedCornerShape(12.dp),
+                onClick = {
+                    clipboard.setText(
+                        androidx.compose.ui.text
+                            .AnnotatedString(result.report)
+                    )
+                    testReportCopied = true
+                },
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .height(44.dp)
+                    .tvFocus(
+                        isTv, RoundedCornerShape(12.dp)
+                    )
+            ) {
+                Text(
+                    if (testReportCopied) {
+                        "Report copied"
+                    } else {
+                        "Copy Test report"
+                    }
+                )
+            }
+        }
     }
     FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -1543,7 +1680,9 @@ private data class DomainTestResult(
     val verdict: String,
     val suggestions: Map<String, String>,
     val auditHosts: Set<String>,
-    val learnedBase: String?
+    val learnedBase: String?,
+    /** Copyable per-call ledger report (Patch 3). */
+    val report: String
 )
 
 private suspend fun stagedDomainTest(
@@ -1672,6 +1811,18 @@ private suspend fun stagedDomainTest(
     SourceDomain.beginAudit(sourceId)
     SourceDomain.clearRedirectNotes(sourceId)
     SourceDomain.setTestProfile(sourceId, testProfile)
+    // Per-call ledger armed for the Test (Patch 3)
+    // + bounded total budget across stages.
+    com.xanyme.app.data.CallLedger.arm(
+        sourceId, "domain Test"
+    )
+    val testStartedAt = System.currentTimeMillis()
+    fun stageTimeoutMs(capMs: Long): Long =
+        SourceDomain.testStageTimeoutMs(
+            capMs,
+            System.currentTimeMillis() - testStartedAt
+        )
+    var budgetNote = ""
     (source as? com.xanyme.app.data.SeanimeSource)
         ?.closeSession()
     var siteAnswered = false
@@ -1683,6 +1834,13 @@ private suspend fun stagedDomainTest(
     var catalogCloudflare = false
     var redirectToOld = false
     var syntheticServersNote = ""
+    // Catalog-path honesty (Patch 3): which road
+    // answered, Popular or Search, with counts.
+    var popularTried = false
+    var popularCount = 0
+    var popularFailed = false
+    var searchTried = false
+    var searchCount = 0
     fun classify(t: Throwable?) {
         if (t == null) return
         val text = generateSequence(t) { it.cause }
@@ -1753,6 +1911,46 @@ private suspend fun stagedDomainTest(
                 SourceDomain.recordAuditHost(
                     sourceId, finalHost
                 )
+                // Site stage ledger line (Patch 3):
+                // this client bypasses NetworkHelper,
+                // so record here — hosts/counts only.
+                com.xanyme.app.data.CallLedger.record(
+                    sourceId,
+                    com.xanyme.app.data.CallLedger.Entry(
+                        atMs = System
+                            .currentTimeMillis(),
+                        stage = "domain Test site",
+                        method = "GET",
+                        host = finalHost,
+                        originalHost = newHost
+                            ?.takeIf { it != finalHost },
+                        status = resp.code,
+                        contentType = resp.header(
+                            "Content-Type"
+                        )?.substringBefore(';')
+                            ?.trim(),
+                        sizeBytes = resp.header(
+                            "Content-Length"
+                        )?.toLongOrNull()
+                            ?.takeIf { it >= 0 },
+                        uaAligned = true,
+                        cookiesSent = runCatching {
+                            eu.kanade.tachiyomi.network
+                                .NetworkHelper.get()
+                                .cookieJar
+                                .loadForRequest(
+                                    resp.request.url
+                                ).size
+                        }.getOrNull(),
+                        annotation = com.xanyme.app.data
+                            .CallLedger.annotate(
+                                newHost, newHost,
+                                finalHost, oldHost,
+                                newHost,
+                                testProfile.removedHosts
+                            )
+                    )
+                )
                 eu.kanade.tachiyomi.network.NetworkHelper
                     .get().recordChallengedIfProven(
                         "GET",
@@ -1776,6 +1974,19 @@ private suspend fun stagedDomainTest(
                 resp.code in 200..499 &&
                     resp.code !in 300..399
             }
+        }.onFailure { t ->
+            com.xanyme.app.data.CallLedger.record(
+                sourceId,
+                com.xanyme.app.data.CallLedger.Entry(
+                    atMs = System.currentTimeMillis(),
+                    stage = "domain Test site",
+                    method = "GET",
+                    host = newHost ?: "unknown",
+                    uaAligned = true,
+                    error = t::class.simpleName
+                        ?: "network error"
+                )
+            )
         }.getOrDefault(false)
         if (rateLimited || redirectToOld) {
             // Still finish through the verdict below.
@@ -1783,28 +1994,54 @@ private suspend fun stagedDomainTest(
             SourceDomain.extendTestProfile(sourceId)
             // Stage 2: actual source catalog/search.
             // Seanime has no catalog: search is its road.
-            val pageResult = runCatching {
-                kotlinx.coroutines.withTimeout(45_000) {
-                    val popular =
-                        if (source.supportsLatest) {
-                            runCatching {
-                                source.getPopularAnime(1)
-                            }.onFailure { classify(it) }
-                                .getOrNull()
-                        } else {
-                            null
-                        }
-                    if (popular?.animes
-                            ?.isNotEmpty() == true
+            // Bounded by the total Test budget (Patch
+            // 3); Popular vs Search tracked honestly.
+            val catalogTimeout = stageTimeoutMs(40_000)
+            val pageResult = if (catalogTimeout <= 0) {
+                budgetNote =
+                    "\nTest time budget used up " +
+                    "before the catalog stage."
+                Result.failure(
+                    java.io.IOException(
+                        "Test time budget used up"
+                    )
+                )
+            } else {
+                runCatching {
+                    kotlinx.coroutines.withTimeout(
+                        catalogTimeout
                     ) {
-                        popular
-                    } else {
-                        source.getSearchAnime(
-                            1, "demon",
-                            eu.kanade.tachiyomi
-                                .animesource.model
-                                .AnimeFilterList()
-                        )
+                        val popular =
+                            if (source.supportsLatest) {
+                                popularTried = true
+                                runCatching {
+                                    source
+                                        .getPopularAnime(1)
+                                }.onFailure {
+                                    classify(it)
+                                    popularFailed = true
+                                }.getOrNull()
+                            } else {
+                                null
+                            }
+                        popularCount =
+                            popular?.animes?.size ?: 0
+                        if (popular?.animes
+                                ?.isNotEmpty() == true
+                        ) {
+                            popular
+                        } else {
+                            searchTried = true
+                            source.getSearchAnime(
+                                1, "demon",
+                                eu.kanade.tachiyomi
+                                    .animesource.model
+                                    .AnimeFilterList()
+                            ).also {
+                                searchCount =
+                                    it.animes.size
+                            }
+                        }
                     }
                 }
             }
@@ -1816,25 +2053,67 @@ private suspend fun stagedDomainTest(
             if (first != null && !rateLimited) {
                 SourceDomain.extendTestProfile(sourceId)
                 // Stage 3: details/episodes.
-                val episodesResult = runCatching {
-                    kotlinx.coroutines.withTimeout(45_000) {
-                        source.getEpisodeList(first)
+                val episodesTimeout =
+                    stageTimeoutMs(30_000)
+                val episodesResult =
+                    if (episodesTimeout <= 0) {
+                        budgetNote =
+                            "\nTest time budget used " +
+                            "up — episodes and " +
+                            "servers were not tested."
+                        Result.failure(
+                            java.io.IOException(
+                                "Test time budget " +
+                                    "used up"
+                            )
+                        )
+                    } else {
+                        runCatching {
+                            kotlinx.coroutines.withTimeout(
+                                episodesTimeout
+                            ) {
+                                source.getEpisodeList(first)
+                            }
+                        }
                     }
-                }
                 classify(episodesResult.exceptionOrNull())
                 refreshLearnedBase()
                 val episodes = episodesResult.getOrNull()
-                episodesOk = !episodes.isNullOrEmpty()
+                episodesOk = if (episodesTimeout <= 0) {
+                    null
+                } else {
+                    !episodes.isNullOrEmpty()
+                }
                 val episode = episodes?.firstOrNull()
                 if (episode != null && !rateLimited) {
                     SourceDomain.extendTestProfile(sourceId)
                     // Stage 4: servers, no playback.
-                    val hostersResult = runCatching {
-                        kotlinx.coroutines
-                            .withTimeout(60_000) {
-                                source.getHosterList(episode)
+                    val serversTimeout =
+                        stageTimeoutMs(40_000)
+                    val hostersResult =
+                        if (serversTimeout <= 0) {
+                            budgetNote =
+                                "\nTest time budget " +
+                                "used up — servers " +
+                                "were not tested."
+                            Result.failure(
+                                java.io.IOException(
+                                    "Test time budget " +
+                                        "used up"
+                                )
+                            )
+                        } else {
+                            runCatching {
+                                kotlinx.coroutines
+                                    .withTimeout(
+                                        serversTimeout
+                                    ) {
+                                        source.getHosterList(
+                                            episode
+                                        )
+                                    }
                             }
-                    }
+                        }
                     classify(
                         hostersResult.exceptionOrNull()
                     )
@@ -1860,21 +2139,50 @@ private suspend fun stagedDomainTest(
                                 "\nSeanime stated no " +
                                 "servers to test."
                         } else {
-                            val videosResult = runCatching {
-                                kotlinx.coroutines
-                                    .withTimeout(60_000) {
-                                        source.getVideoList(
-                                            firstHoster
-                                        )
+                            val videoTimeout =
+                                stageTimeoutMs(40_000)
+                            val videosResult =
+                                if (videoTimeout <= 0) {
+                                    budgetNote =
+                                        "\nTest time " +
+                                        "budget used " +
+                                        "up — server " +
+                                        "contact was " +
+                                        "not tested."
+                                    Result.failure(
+                                        java.io
+                                            .IOException(
+                                                "Test time " +
+                                                    "budget " +
+                                                    "used up"
+                                            )
+                                    )
+                                } else {
+                                    runCatching {
+                                        kotlinx.coroutines
+                                            .withTimeout(
+                                                videoTimeout
+                                            ) {
+                                                source
+                                                    .getVideoList(
+                                                        firstHoster
+                                                    )
+                                            }
                                     }
-                            }
+                                }
                             classify(
                                 videosResult
                                     .exceptionOrNull()
                             )
-                            serversOk = videosResult
-                                .getOrNull()
-                                ?.isNotEmpty() == true
+                            serversOk =
+                                if (videoTimeout <= 0) {
+                                    null
+                                } else {
+                                    videosResult
+                                        .getOrNull()
+                                        ?.isNotEmpty() ==
+                                        true
+                                }
                             serversError = videosResult
                                 .exceptionOrNull()?.let {
                                     it.message ?: it
@@ -1887,8 +2195,13 @@ private suspend fun stagedDomainTest(
                                 "list alone is not contact)."
                         }
                     } else {
-                        serversOk = hosters
-                            ?.isNotEmpty() == true
+                        serversOk =
+                            if (serversTimeout <= 0) {
+                                null
+                            } else {
+                                hosters
+                                    ?.isNotEmpty() == true
+                            }
                     }
                     refreshLearnedBase()
                 }
@@ -1896,6 +2209,7 @@ private suspend fun stagedDomainTest(
         }
     } finally {
         SourceDomain.setTestProfile(sourceId, null)
+        com.xanyme.app.data.CallLedger.disarm(sourceId)
         (source as? com.xanyme.app.data.SeanimeSource)
             ?.closeSession()
     }
@@ -1940,12 +2254,37 @@ private suspend fun stagedDomainTest(
         } ?: SourceDomain.learnedWebsiteFromAudit(
             hosts, oldHost, newHost
         )
+    // Evidence for atomic Clone/Set-main/Save-
+    // mirror carry (Patch 3), identity-keyed,
+    // this typed address only.
+    SourceDomain.rememberTestEvidence(
+        sourceId, mirror, learnedWebsite, hosts
+    )
+    val catalogNote = "\n" + SourceDomain
+        .catalogPathNote(
+            popularTried, popularCount,
+            popularFailed, searchTried, searchCount
+        )
+    val report = com.xanyme.app.data.CallLedger
+        .reportFor(
+            sourceId, source.name, "domain Test",
+            SourceDomain.ledgerProfileLine(
+                testProfile.copy(
+                    declaredBase = learnedBase
+                        ?: testProfile.declaredBase,
+                    learnedBase = learnedWebsite
+                )
+            ) + "\nVerdict: " + verdict +
+                catalogNote + budgetNote
+        )
     return DomainTestResult(
         mirror = mirror,
-        verdict = verdict + syntheticServersNote +
+        verdict = verdict + catalogNote +
+            budgetNote + syntheticServersNote +
             hostLine,
         suggestions = suggestions,
         auditHosts = hosts,
-        learnedBase = learnedWebsite
+        learnedBase = learnedWebsite,
+        report = report
     )
 }

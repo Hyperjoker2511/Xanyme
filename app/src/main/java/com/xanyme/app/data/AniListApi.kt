@@ -426,10 +426,10 @@ object AniListApi {
      * has no hit for answers an empty list, NEVER
      * the HTTP 404 a bare Media alias returned —
      * one obscure title used to throw away the
-     * whole 24-title chunk and every card stayed
+     * whole chunk and every card stayed
      * blank. Result aligns with [titles]: each
      * entry is that title's candidate list (up to
-     * five, each a name set to cover URL; empty =
+     * ten, each a name set to cover URL; empty =
      * AniList answered, no candidates), or null
      * when that alias was NOT answered (GraphQL
      * error on it / missing from the reply) —
@@ -448,7 +448,13 @@ object AniListApi {
      */
     suspend fun postersByTitles(
         titles: List<String>,
-        maxGateWaitMs: Long? = null
+        maxGateWaitMs: Long? = null,
+        // Retry search words aligned with [titles]
+        // (Patch 3): base title without season/
+        // format facts, so the exact entry can
+        // surface. Acceptance stays the caller's
+        // exact check against the full title.
+        searchWords: List<String>? = null
     ): List<List<Pair<List<String>, String>>?>? {
         val wanted = titles.take(25)
         if (wanted.isEmpty()) return emptyList()
@@ -465,7 +471,9 @@ object AniListApi {
         return try {
             AniListRateGate.shared.acquire()
             val variables = wanted.mapIndexed { i, t ->
-                "s$i" to seanimePosterSearchTitle(t) as Any?
+                "s$i" to seanimePosterSearchTitle(
+                    searchWords?.getOrNull(i) ?: t
+                ) as Any?
             }.toMap()
             val response = service.raw(
                 GraphQlRequest(

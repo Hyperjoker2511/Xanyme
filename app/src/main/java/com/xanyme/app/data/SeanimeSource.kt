@@ -672,18 +672,23 @@ class SeanimeSource(
      * each result's OWN title, batched. Provider
      * art first (already set, never overwritten),
      * cache by normalised title, first screenful
-     * (24 distinct titles) in ONE aliased
-     * Page(perPage: 5) request with a short cap so
-     * search is never blocked by art, the rest in
-     * background chunks through the rate gate as
-     * the grid scrolls. Every fill also publishes
-     * to [SeanimePosterArt] so background art
-     * appears without a scroll, phone and TV.
-     * Exact-name acceptance against up to five
-     * candidates only — never a wrong poster.
-     * Only ANSWERED titles are cached; a rejected
-     * alias stays unknown and may be asked again
-     * on a later search. Best-effort throughout.
+     * (24 distinct titles) in aliased
+     * Page(perPage: 10) requests of 12 titles with
+     * a short cap so search is never blocked by
+     * art, the rest in background chunks through
+     * the rate gate as the grid scrolls. Every
+     * fill also publishes to [SeanimePosterArt]
+     * so background art appears without a scroll,
+     * phone and TV. Exact/canonical-unique
+     * acceptance against up to ten candidates only
+     * — never a wrong poster (Patch 3). An
+     * answered-no-match title with a season/OVA/
+     * part suffix gets ONE background retry with
+     * the base title as search word before its
+     * "no poster" answer is cached. Only ANSWERED
+     * titles are cached; a rejected alias stays
+     * unknown and may be asked again on a later
+     * search. Best-effort throughout.
      */
     private suspend fun enrichPosters(
         results: List<SAnime>,
@@ -770,9 +775,51 @@ class SeanimeSource(
         SeanimePosterArt.publish(cacheFound)
         if (uncached.isEmpty()) return
 
+        // One answered chunk: fills + caches, and
+        // returns titles whose answered-no-match
+        // still has a retry search word (Patch 3).
+        // Those are NOT cached yet — caching "no
+        // poster" before the retry would blank the
+        // card for the cache's whole life.
+        suspend fun applyAnswers(
+            chunk: List<String>,
+            found: List<List<Pair<List<String>, String>>?>,
+            retryPending: MutableList<String>
+        ) {
+            val publish = mutableMapOf<String, String>()
+            chunk.forEachIndexed { i, title ->
+                val candidates = found.getOrNull(i)
+                // Never cache a rejection: an
+                // unanswered alias stays unknown.
+                if (!seanimePosterCacheable(candidates)) {
+                    return@forEachIndexed
+                }
+                val cover = seanimePosterExactMatch(
+                    title, candidates
+                )
+                if (cover.isNullOrBlank() &&
+                    seanimePosterRetrySearchTitle(
+                        title
+                    ) != null
+                ) {
+                    retryPending += title
+                    return@forEachIndexed
+                }
+                SeanimePosterTitleCache.put(title, cover)
+                if (!cover.isNullOrBlank()) {
+                    animesOf(title).forEach {
+                        it.thumbnail_url = cover
+                    }
+                    publish[title] = cover
+                }
+            }
+            SeanimePosterArt.publish(publish)
+        }
+
         suspend fun fillChunk(
             chunk: List<String>,
-            maxGateWaitMs: Long? = null
+            maxGateWaitMs: Long? = null,
+            retryPending: MutableList<String>
         ): Boolean {
             val found = try {
                 AniListApi.postersByTitles(
@@ -783,11 +830,30 @@ class SeanimeSource(
             } catch (t: Throwable) {
                 null
             } ?: return false
+            applyAnswers(chunk, found, retryPending)
+            return true
+        }
+
+        // Background retry: base-title search word,
+        // exact acceptance against the full title.
+        // Answered here caches cover or honest null;
+        // unanswered stays unknown.
+        suspend fun fillRetry(chunk: List<String>) {
+            val words = chunk.map {
+                seanimePosterRetrySearchTitle(it) ?: it
+            }
+            val found = try {
+                AniListApi.postersByTitles(
+                    chunk, searchWords = words
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            } ?: return
             val publish = mutableMapOf<String, String>()
             chunk.forEachIndexed { i, title ->
                 val candidates = found.getOrNull(i)
-                // Never cache a rejection: an
-                // unanswered alias stays unknown.
                 if (!seanimePosterCacheable(candidates)) {
                     return@forEachIndexed
                 }
@@ -803,23 +869,34 @@ class SeanimeSource(
                 }
             }
             SeanimePosterArt.publish(publish)
-            return true
         }
 
         val first = uncached.take(24)
         val rest = uncached.drop(24)
-        // First screenful now, but art never blocks
-        // search: if the rate gate's wait alone
-        // would eat most of the budget the chunk is
-        // deferred untouched (no queueing, no
-        // timeout inside the gate); a slow AniList
-        // times out here and the chunk joins the
-        // background walk instead.
+        // First screenful now (12-title chunks at
+        // ten candidates each), but art never
+        // blocks search: if the rate gate's wait
+        // alone would eat most of the budget the
+        // chunk is deferred untouched (no queueing,
+        // no timeout inside the gate); a slow
+        // AniList times out here and the titles
+        // join the background walk instead.
+        val firstRetry = mutableListOf<String>()
         val filledFirst = try {
             kotlinx.coroutines.withTimeoutOrNull(3_500L) {
-                fillChunk(
-                    first, maxGateWaitMs = 2_500L
-                )
+                var ok = true
+                for (chunk in first.chunked(12)) {
+                    if (!fillChunk(
+                            chunk,
+                            maxGateWaitMs = 2_500L,
+                            retryPending = firstRetry
+                        )
+                    ) {
+                        ok = false
+                        break
+                    }
+                }
+                ok
             } ?: false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -831,10 +908,23 @@ class SeanimeSource(
         } else {
             first + rest
         }
-        if (background.isNotEmpty()) {
+        if (background.isNotEmpty() ||
+            firstRetry.isNotEmpty()
+        ) {
             seanimePosterScope.launch {
-                for (chunk in background.chunked(24)) {
-                    runCatching { fillChunk(chunk) }
+                val retry = mutableListOf<String>()
+                if (filledFirst) {
+                    retry += firstRetry
+                }
+                for (chunk in background.chunked(12)) {
+                    runCatching {
+                        fillChunk(
+                            chunk, retryPending = retry
+                        )
+                    }
+                }
+                for (chunk in retry.chunked(12)) {
+                    runCatching { fillRetry(chunk) }
                 }
             }
         }

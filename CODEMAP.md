@@ -38,6 +38,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
 | `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |
+| `CallLedger.kt` | Per-call evidence ring (hosts/status/UA/cookies, old-host annotation) armed only on browse/domain Test/self-test or failure; copyable report on empty/failed states |
 | `SourcePackImport.kt` | Installing source packs and single-source files |
 | `ExternalPlayer.kt`, `ExternalStreamProxy.kt` | External player handoff and stream proxying |
 | `AniListApi.kt`, `MalApi.kt` | Tracker APIs and sync |

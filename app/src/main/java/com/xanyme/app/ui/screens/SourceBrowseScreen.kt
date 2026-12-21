@@ -76,6 +76,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
 import com.xanyme.app.data.SourceStatus
+import com.xanyme.app.data.fullReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.tvFocus
@@ -370,6 +371,14 @@ fun SourceBrowseScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var moreError by remember { mutableStateOf<String?>(null) }
+    // CallLedger report for the empty/failed state
+    // (Patch 3): hosts actually called, copyable.
+    var ledgerReport by remember {
+        mutableStateOf<String?>(null)
+    }
+    var reportCopied by remember {
+        mutableStateOf(false)
+    }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     // Long-press / Menu-key poster actions target, and a plain note
@@ -490,14 +499,29 @@ fun SourceBrowseScreen(
             hasNext = false
             loading = false
             loadError = null
+            ledgerReport = null
             return
         }
         if (reset) {
             loading = true; loadError = null; moreError = null
+            ledgerReport = null; reportCopied = false
         } else {
             if (loadingMore) return
             loadingMore = true; moreError = null
         }
+        // Arm the call ledger for this browse only
+        // (Patch 3): empty/failed gets a copyable
+        // per-call report; a good page records
+        // nothing beyond this bounded session and
+        // playback is never armed.
+        val ledgerStage = when {
+            activeQuery.isNotBlank() -> "browse search"
+            tab != 0 -> "browse Latest"
+            else -> "browse Popular"
+        } + if (reset) "" else " page $p"
+        com.xanyme.app.data.CallLedger.arm(
+            source.id, ledgerStage
+        )
         try {
             // Through the bridge on IO, manual: straight to
             // the extension like Aniyomi, never gated.
@@ -549,11 +573,52 @@ fun SourceBrowseScreen(
                 hasNext = nextPageExists(result.hasNextPage, result.animes.size, fresh.size)
             }
             page = p
+            // Empty first page is evidence too
+            // (Patch 3): record it with the ledger
+            // so Diagnostics holds the hosts called.
+            // A blank Seanime search box is not a
+            // failure and records nothing; an empty
+            // SEARCH is copyable below but not
+            // recorded (no spam per search word).
+            if (reset && items.isEmpty() &&
+                activeQuery.isBlank()
+            ) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, source.name,
+                    source.id.toString(),
+                    "Source browse",
+                    "Source returned nothing here",
+                    com.xanyme.app.data.CallLedger
+                        .reportFor(
+                            source.id, source.name,
+                            ledgerStage,
+                            com.xanyme.app.data
+                                .SourceDomain
+                                .ledgerProfileLineFor(
+                                    source.id
+                                )
+                        )
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             com.xanyme.app.data.Diagnostics.record(
-                db, source.name, source.id.toString(), "Source browse", t
+                db, source.name,
+                source.id.toString(),
+                "Source browse",
+                t.userReason(),
+                t.fullReason() + "\n" +
+                    com.xanyme.app.data.CallLedger
+                        .reportFor(
+                            source.id, source.name,
+                            ledgerStage,
+                            com.xanyme.app.data
+                                .SourceDomain
+                                .ledgerProfileLineFor(
+                                    source.id
+                                )
+                        )
             )
             if (reset) {
                 loading = false
@@ -561,6 +626,25 @@ fun SourceBrowseScreen(
             } else {
                 loadingMore = false
                 moreError = t.userReason()
+            }
+        } finally {
+            com.xanyme.app.data.CallLedger.disarm(
+                source.id
+            )
+            if (reset &&
+                (loadError != null || items.isEmpty())
+            ) {
+                ledgerReport =
+                    com.xanyme.app.data.CallLedger
+                        .reportFor(
+                            source.id, source.name,
+                            ledgerStage,
+                            com.xanyme.app.data
+                                .SourceDomain
+                                .ledgerProfileLineFor(
+                                    source.id
+                                )
+                        )
             }
         }
     }
@@ -628,6 +712,48 @@ fun SourceBrowseScreen(
     // Primary action on a fresh visit is the search box; on a return
     // from a show, the remembered poster takes focus instead.
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
+    val clipboard = androidx.compose.ui.platform
+        .LocalClipboardManager.current
+
+    // Copyable per-call report on the empty/failed
+    // state (Patch 3): hosts actually called, so a
+    // bug report carries evidence, not a guess.
+    @Composable
+    fun CopyReportButton() {
+        val report = ledgerReport ?: return
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedButton(
+            shape = RoundedCornerShape(12.dp),
+            onClick = {
+                clipboard.setText(
+                    androidx.compose.ui.text
+                        .AnnotatedString(report)
+                )
+                reportCopied = true
+            },
+            modifier = Modifier.tvFocus(
+                isTv, RoundedCornerShape(12.dp)
+            )
+        ) {
+            Text(
+                if (reportCopied) {
+                    "Report copied"
+                } else {
+                    "Copy report"
+                }
+            )
+        }
+        if (reportCopied) {
+            Text(
+                "Paste it with your bug report — " +
+                    "hosts only, no secrets.",
+                color = MaterialTheme
+                    .colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize()
@@ -706,6 +832,7 @@ fun SourceBrowseScreen(
                             ) { Text("Unlock site") }
                         }
                     }
+                    CopyReportButton()
                 }
             }
             items.isEmpty() -> {
@@ -735,6 +862,14 @@ fun SourceBrowseScreen(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium
                     )
+                    // Seanime blank search is a plain
+                    // instruction, not a failure: no
+                    // report button there.
+                    if (!(isSeanime &&
+                            activeQuery.isBlank())
+                    ) {
+                        CopyReportButton()
+                    }
                 }
             }
             else -> {

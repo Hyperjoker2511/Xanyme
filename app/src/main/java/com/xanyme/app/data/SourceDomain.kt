@@ -85,6 +85,12 @@ object SourceDomain {
         LoadedExtensions.activeIdentityForId(sourceId)
             ?: "id:$sourceId"
 
+    /** Identity key for per-copy evidence stores
+     *  (CallLedger rings, Test evidence): twins
+     *  never share evidence, same rule as profiles. */
+    fun identityKeyForId(sourceId: Long): String =
+        keyForId(sourceId)
+
     private fun legacyApplies(sourceId: Long): Boolean =
         !LoadedExtensions.isTwinAmbiguous(sourceId)
 
@@ -2217,6 +2223,219 @@ object SourceDomain {
             host != new &&
                 (host == old || host.endsWith(".$old"))
         }
+    }
+
+    // ===== Patch 3: Test evidence + atomic carry =====
+    // A staged Test learns the old website host and
+    // the website/API hosts actually called. That
+    // evidence must reach Clone/Set-main/Save-mirror
+    // ATOMICALLY with the profile save: the Miruro
+    // seam (1.22.54) was the panel saving its own
+    // stale copy — learnedBase/audit mappings the
+    // Test (or catalog learning) had just earned
+    // were missing or clobbered, so the saved Clone
+    // profile had no rewrite-from host and live
+    // browse kept calling the old domain (catalog
+    // 0) while Test had passed. Evidence is kept
+    // per identity in memory (never persisted into
+    // the saved profile by Test alone — mappings to
+    // an un-saved typed domain must not move live
+    // traffic), so closing/reopening the panel in
+    // the same process still carries it into Clone.
+
+    data class TestEvidence(
+        val mirror: String,
+        val learnedBase: String?,
+        val auditHosts: Set<String>,
+        val atMs: Long
+    )
+
+    private val testEvidence =
+        ConcurrentHashMap<String, TestEvidence>()
+
+    fun rememberTestEvidence(
+        sourceId: Long,
+        mirror: String,
+        learnedBase: String?,
+        auditHosts: Set<String>
+    ) {
+        testEvidence[keyForId(sourceId)] = TestEvidence(
+            mirror = mirror,
+            learnedBase = validatedSiteBase(learnedBase),
+            auditHosts = auditHosts,
+            atMs = System.currentTimeMillis()
+        )
+    }
+
+    /** Evidence for THIS typed address only; a Test
+     *  of a different address never carries over. */
+    fun testEvidenceFor(
+        sourceId: Long, mirror: String
+    ): TestEvidence? =
+        testEvidence[keyForId(sourceId)]
+            ?.takeIf { it.mirror == mirror }
+
+    /** Atomic carry merge for Clone/Set-main/Save-
+     *  mirror (pure): the profile about to be saved
+     *  is completed from the FRESH stored profile
+     *  (catalog/Test learning may have landed after
+     *  the panel snapshot) and the Test evidence
+     *  for this exact typed address, in one object
+     *  the caller persists with one saveProfile.
+     *  Learned base: next -> evidence -> stored,
+     *  never the typed new host itself. Host
+     *  mappings: stored + next + audit mappings
+     *  from evidence (evidence wins per host).
+     *  Declared base: next -> stored (sanitising
+     *  against effective hosts stays the caller's
+     *  applyProfile step). Pure. */
+    fun mergeCarriedProfile(
+        next: Profile,
+        stored: Profile,
+        evidence: TestEvidence?,
+        mirror: String
+    ): Profile {
+        val newHost = hostOf(mirror)
+            ?.removePrefix("www.")
+        fun usableLearned(base: String?): String? =
+            validatedSiteBase(base)?.takeIf {
+                hostOf(it)?.removePrefix("www.") !=
+                    newHost
+            }
+        val learned = usableLearned(next.learnedBase)
+            ?: usableLearned(evidence?.learnedBase)
+            ?: usableLearned(stored.learnedBase)
+        val auditMappings = if (evidence != null &&
+            evidence.mirror == mirror
+        ) {
+            auditHostMappings(
+                hostOf(
+                    learned ?: next.declaredBase
+                        ?: stored.declaredBase
+                ),
+                mirror, evidence.auditHosts
+            )
+        } else {
+            emptyMap()
+        }
+        return next.copy(
+            declaredBase = next.declaredBase
+                ?: stored.declaredBase,
+            learnedBase = learned,
+            hostMappings = stored.hostMappings +
+                next.hostMappings + auditMappings
+        )
+    }
+
+    /** Hosts-only profile line for a CallLedger
+     *  report: mode, old (rewrite-from), new/main,
+     *  mirrors, removed, mapped hosts. Never a
+     *  full URL. Pure given a profile. */
+    fun ledgerProfileLine(p: Profile?): String {
+        if (p == null) return "Domain: source default"
+        val parts = mutableListOf(
+            "Domain mode: ${p.mode.name.lowercase()}"
+        )
+        hostOf(p.rewriteFromBase)?.let {
+            parts += "old host $it"
+        } ?: run { parts += "old host not stated" }
+        hostOf(p.mainBase)?.let {
+            parts += "main host $it"
+        }
+        if (p.mirrors.isNotEmpty()) {
+            parts += "mirrors " + p.mirrors
+                .mapNotNull { hostOf(it) }
+                .joinToString(",")
+        }
+        if (p.removedHosts.isNotEmpty()) {
+            parts += "removed " +
+                p.removedHosts.sorted().joinToString(",")
+        }
+        if (p.hostMappings.isNotEmpty()) {
+            parts += "mapped " + p.hostMappings.entries
+                .sortedBy { it.key }
+                .joinToString(",") {
+                    "${it.key}->${it.value}"
+                }
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /** Profile a ledger entry is judged against:
+     *  the running Test profile, else the saved
+     *  live profile. No prefs read per call. */
+    fun profileForLedger(sourceId: Long): Profile? =
+        activeTestProfile(sourceId)
+            ?: liveProfileForId(sourceId)
+
+    /** Live profile line for [sourceId] (Test
+     *  profile while a Test runs, else saved). */
+    fun ledgerProfileLineFor(sourceId: Long): String =
+        ledgerProfileLine(
+            activeTestProfile(sourceId)
+                ?: liveProfileForId(sourceId)
+        )
+
+    /** Catalog-path honesty for staged Test (pure):
+     *  WHICH road answered — Popular or Search —
+     *  so a Search success never masks a broken
+     *  Popular tab (the live browse road). Counts
+     *  named; empty/failed Popular said plainly. */
+    fun catalogPathNote(
+        popularTried: Boolean,
+        popularCount: Int,
+        popularFailed: Boolean,
+        searchTried: Boolean,
+        searchCount: Int
+    ): String = when {
+        popularTried && popularCount > 0 ->
+            "Catalog road: Popular list answered " +
+                "($popularCount shows)."
+        searchTried && searchCount > 0 &&
+            popularTried && popularFailed ->
+            "Catalog road: Popular failed, Search " +
+                "\"demon\" answered ($searchCount " +
+                "shows) — the Popular tab may " +
+                "still fail."
+        searchTried && searchCount > 0 &&
+            popularTried ->
+            "Catalog road: Popular returned " +
+                "nothing, Search \"demon\" answered " +
+                "($searchCount shows) — the " +
+                "Popular tab may still be empty."
+        searchTried && searchCount > 0 ->
+            "Catalog road: Search \"demon\" " +
+                "answered ($searchCount shows); " +
+                "this source has no Popular road " +
+                "in Test."
+        popularTried && searchTried ->
+            "Catalog road: Popular and Search " +
+                "both returned nothing."
+        popularTried ->
+            "Catalog road: Popular returned " +
+                "nothing."
+        searchTried ->
+            "Catalog road: Search returned nothing."
+        else -> "Catalog road: not reached."
+    }
+
+    /** Bounded total staged-Test budget (Patch 3):
+     *  stages used to allow 15+45+45+60(+60)s.
+     *  Each stage now gets the smaller of its own
+     *  cap and what remains of the total; 0 means
+     *  the budget is used up and the stage is
+     *  skipped with an honest note, never silently
+     *  run past the bound. Pure. */
+    const val TEST_TOTAL_BUDGET_MS = 120_000L
+
+    fun testStageTimeoutMs(
+        stageCapMs: Long,
+        elapsedMs: Long,
+        totalBudgetMs: Long = TEST_TOTAL_BUDGET_MS
+    ): Long {
+        val remaining = totalBudgetMs - elapsedMs
+        if (remaining <= 0) return 0L
+        return minOf(stageCapMs, remaining)
     }
 
     /** Plain staged verdict. [serversError] naming a

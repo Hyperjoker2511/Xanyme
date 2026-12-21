@@ -119,7 +119,10 @@ object Diagnostics {
      *  the rest); bare token=/Bearer/Cookie/
      *  cf_clearance/API-key shapes scrubbed wherever
      *  they appear, not only inside URLs. Pure. */
-    fun scrubForCopy(text: String): String {
+    fun scrubForCopy(
+        text: String,
+        maxChars: Int = 2000
+    ): String {
         var out = text
         // URL -> scheme://host/… (userinfo, path,
         // query, fragment all dropped).
@@ -178,7 +181,7 @@ object Diagnostics {
             ),
             "cf_clearance …"
         )
-        return out.take(2000)
+        return out.take(maxChars)
     }
 
     fun copyableReport(

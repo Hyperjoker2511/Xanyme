@@ -22,8 +22,8 @@ import org.junit.Test
 
 /**
  * Seanime posters basic fix (1.22.54 patch 2):
- * Page(perPage: 5) aliases never 404 a chunk,
- * exact-match vs up to five candidates with
+ * Page(perPage: 10) aliases never 404 a chunk,
+ * exact-match vs up to ten candidates with
  * identical (Sub)/(Dub)-stripping normalisation,
  * never loose containment, cache only answered
  * aliases, observable art map, and a rate-gate
@@ -38,7 +38,7 @@ class SeanimePosterContractTest {
         for (i in 0 until 24) {
             assertTrue(
                 q.contains(
-                    "a$i: Page(page: 1, perPage: 5)"
+                    "a$i: Page(page: 1, perPage: 10)"
                 )
             )
             assertTrue(
@@ -109,7 +109,7 @@ class SeanimePosterContractTest {
     }
 
     @Test
-    fun exactMatchAmongFiveNeverContainment() {
+    fun exactMatchAmongTenNeverContainment() {
         val candidates = listOf(
             listOf("Demon Slayer") to
                 "https://cdn.example/s1.jpg",
@@ -140,7 +140,8 @@ class SeanimePosterContractTest {
                 candidates
             )
         )
-        // A sixth candidate is outside the contract.
+        // A sixth candidate is inside the widened
+        // contract (Patch 3); an eleventh is not.
         val six = (1..5).map {
             listOf("Other $it") to
                 "https://cdn.example/o$it.jpg"
@@ -148,8 +149,19 @@ class SeanimePosterContractTest {
             listOf("Wanted") to
                 "https://cdn.example/w.jpg"
         )
-        assertNull(
+        assertEquals(
+            "https://cdn.example/w.jpg",
             seanimePosterExactMatch("Wanted", six)
+        )
+        val eleven = (1..10).map {
+            listOf("Other $it") to
+                "https://cdn.example/o$it.jpg"
+        } + listOf(
+            listOf("Wanted") to
+                "https://cdn.example/w.jpg"
+        )
+        assertNull(
+            seanimePosterExactMatch("Wanted", eleven)
         )
         // Blank cover never wins over a later exact.
         assertEquals(
