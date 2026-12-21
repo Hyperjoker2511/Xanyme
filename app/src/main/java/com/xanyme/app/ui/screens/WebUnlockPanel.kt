@@ -934,6 +934,11 @@ private fun WebUnlockPanel(
                                 WebSettings
                                     .MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.allowContentAccess = true
+                            settings.loadsImagesAutomatically = true
+                            settings.blockNetworkImage = false
+                            settings.blockNetworkLoads = false
+                            settings.setSupportMultipleWindows(false)
+                            settings.javaScriptCanOpenWindowsAutomatically = false
                             // No file road out of the unlock
                             // page (security boundary): the
                             // site gets web access only.
@@ -947,9 +952,6 @@ private fun WebUnlockPanel(
                                     .allowUniversalAccessFromFileURLs =
                                     false
                             }
-                            settings
-                                .javaScriptCanOpenWindowsAutomatically =
-                                true
                             isFocusable = true
                             isFocusableInTouchMode = true
                             val cookies = CookieManager.getInstance()
@@ -992,6 +994,37 @@ private fun WebUnlockPanel(
                                         customView = null
                                     }
 
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: android.os.Message?
+                                    ): Boolean {
+                                        // Popups/ads never open
+                                        // a second window.
+                                        return false
+                                    }
+
+                                    override fun onJsAlert(
+                                        view: WebView?,
+                                        url: String?,
+                                        message: String?,
+                                        result: android.webkit.JsResult?
+                                    ): Boolean {
+                                        result?.confirm()
+                                        return true
+                                    }
+
+                                    override fun onJsConfirm(
+                                        view: WebView?,
+                                        url: String?,
+                                        message: String?,
+                                        result: android.webkit.JsResult?
+                                    ): Boolean {
+                                        result?.cancel()
+                                        return true
+                                    }
+
                                     // Protected-media
                                     // permission from the
                                     // site player only
@@ -1019,7 +1052,62 @@ private fun WebUnlockPanel(
                                         }
                                     }
                                 }
+                            setDownloadListener { _, _, _, _, _ ->
+                                // Downloads from an unlock
+                                // page are refused silently;
+                                // no external launch.
+                            }
                             webViewClient = object : WebViewClient() {
+                                // Observe-only capture for
+                                // learned sites: shapes
+                                // only, return null so the
+                                // page fetches once. Never
+                                // block, rewrite, or store
+                                // signed URLs/secrets.
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    req: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    runCatching {
+                                        val url = req?.url
+                                            ?.toString()
+                                            .orEmpty()
+                                        val segs = android.net.Uri
+                                            .parse(request.url)
+                                            .pathSegments
+                                            .orEmpty()
+                                        val showId = segs
+                                            .firstOrNull {
+                                                it.all { c ->
+                                                    c.isDigit()
+                                                }
+                                            }.orEmpty()
+                                        val slug = segs
+                                            .getOrNull(
+                                                segs.indexOf(
+                                                    showId
+                                                ) + 1
+                                            ).orEmpty()
+                                        val ep = segs
+                                            .lastOrNull {
+                                                it.all { c ->
+                                                    c.isDigit()
+                                                }
+                                            }.orEmpty()
+                                        com.xanyme.app.data
+                                            .LearnedCapture.record(
+                                                request.sourceId,
+                                                req?.method
+                                                    .orEmpty(),
+                                                url,
+                                                showId,
+                                                slug,
+                                                ep
+                                            )
+                                    }
+                                    return null
+                                }
+
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     req: WebResourceRequest?
