@@ -803,39 +803,32 @@ class NetworkHelper(context: Context) {
 
     // Domain-changer redirect guard: a request the
     // changer rewrote to a new https site carries
-    // this marker (stripped here, never sent).
-    // Every hop of THAT request is checked before
-    // it is sent: a redirect to a private/local
-    // address or down to http is refused.
-    // Unmarked traffic is untouched, so local
-    // proxy servers keep working.
+    // this tag (never sent; OkHttp carries tags
+    // across redirect hops, unlike a header this
+    // interceptor would strip). Every hop of THAT
+    // request is checked before it is sent: a
+    // redirect to a private/local address or down
+    // to http is refused. Untagged traffic is
+    // untouched, so local proxy servers keep
+    // working.
+    private class DomainRewriteTag
+
     private val domainRewriteGuard =
         Interceptor { chain ->
             val req = chain.request()
-            if (req.header(
-                    "X-Xanyme-Domain-Rewrite"
-                ) == null
-            ) {
-                chain.proceed(req)
-            } else {
-                if (com.xanyme.app.data.SourceDomain
-                        .rewrittenHopRefused(
-                            req.url.scheme, req.url.host
-                        )
-                ) {
-                    throw java.io.IOException(
-                        "New site sent this request " +
-                            "to an unsafe address"
+            if (req.tag(DomainRewriteTag::class.java)
+                != null &&
+                com.xanyme.app.data.SourceDomain
+                    .rewrittenHopRefused(
+                        req.url.scheme, req.url.host
                     )
-                }
-                chain.proceed(
-                    req.newBuilder()
-                        .removeHeader(
-                            "X-Xanyme-Domain-Rewrite"
-                        )
-                        .build()
+            ) {
+                throw java.io.IOException(
+                    "New site sent this request " +
+                        "to an unsafe address"
                 )
             }
+            chain.proceed(req)
         }
 
     private val userAgentInterceptor = Interceptor { chain ->
@@ -860,7 +853,10 @@ class NetworkHelper(context: Context) {
         } else {
             val rb = originalRequest.newBuilder()
                 .url(rewrittenUrl)
-                .header("X-Xanyme-Domain-Rewrite", "1")
+                .tag(
+                    DomainRewriteTag::class.java,
+                    DomainRewriteTag()
+                )
             // Row 333: no old cookies/Auth/Host cross
             // to a different domain.
             if (originalRequest.url.host !=
@@ -1275,9 +1271,9 @@ class NetworkHelper(context: Context) {
                 } else {
                     val rb = original.newBuilder()
                         .url(candidate)
-                        .header(
-                            "X-Xanyme-Domain-Rewrite",
-                            "1"
+                        .tag(
+                            DomainRewriteTag::class.java,
+                            DomainRewriteTag()
                         )
                     val newHost = candidate
                         .substringAfter("://")
