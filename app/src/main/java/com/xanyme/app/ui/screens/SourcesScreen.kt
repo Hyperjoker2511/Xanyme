@@ -2046,7 +2046,13 @@ private fun SourcesScreenBody(
     }
     com.xanyme.app.ui.components.rememberNeighbourFocusClaim(
         neighbourFocus,
-        installedShown.map { it.id }
+        // Identity keys, matching focusedKey and
+        // each row's claim gate (reviewer P1):
+        // bare ids never matched the identity
+        // focusedKey, so the claim fired on every
+        // list change and targeted a gate no row
+        // owns — TV uninstall focus was lost.
+        installedShown.map { installedIdentityKey(it) }
     )
 
     // Start-here guidance leads the screen whenever nothing is

@@ -4956,6 +4956,13 @@ fun SessionPlayerScreen(
         val exclusivePick = key != null && key != "auto"
         var lastFailure: SessionResolve? = null
         var alternativesTried = 0
+        // Source-only road is the viewer's loading
+        // Play too: the matcher fan-out defers for
+        // it exactly as on the AniList road
+        // (reviewer P1 — it competed here).
+        com.xanyme.app.data.ExtensionBridge
+            .beginManualResolve()
+        try {
         for ((candidateIndex, candidate) in
             candidates.withIndex()
         ) {
@@ -4972,9 +4979,26 @@ fun SessionPlayerScreen(
             ) {
                 break
             }
-            if (com.xanyme.app.data.ExtensionBridge
-                    .manualBreakerWaitSeconds(candidate) > 0
-            ) {
+            val breakerWait = com.xanyme.app.data
+                .ExtensionBridge
+                .manualBreakerWaitSeconds(candidate)
+            if (breakerWait > 0) {
+                // Never a silent null (reviewer P1):
+                // an exclusive pick on a breaker, or
+                // every candidate on one, says the
+                // plain wait instead of a generic fail.
+                if (lastFailure == null) {
+                    lastFailure = SessionResolve(
+                        emptyList(), "", 0L,
+                        emptyList(), null,
+                        failureReason =
+                            "${candidate.name} " +
+                                "rate-limited us — " +
+                                "wait about " +
+                                "$breakerWait seconds, " +
+                                "then try again"
+                    )
+                }
                 continue
             }
             if (alternative) alternativesTried++
@@ -4994,6 +5018,10 @@ fun SessionPlayerScreen(
             }
         }
         return lastFailure
+        } finally {
+            com.xanyme.app.data.ExtensionBridge
+                .endManualResolve()
+        }
     }
 
     fun commitSessionResolve(

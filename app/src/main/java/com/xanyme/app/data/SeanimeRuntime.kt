@@ -176,6 +176,15 @@ class SeanimeSession(
     val isClosed: Boolean
         get() = closed
 
+    /** A provider call is executing in this isolate
+     *  right now. A manual call must not queue on
+     *  this session's monitor behind a wedged
+     *  background call (reviewer P1): the source
+     *  gives it a fresh isolate instead. */
+    @Volatile
+    var inCall: Boolean = false
+        private set
+
     init {
         val qjs = QuickJs.create()
         quickJs = qjs
@@ -320,6 +329,7 @@ class SeanimeSession(
                     "in a moment"
             )
         }
+        inCall = true
         try {
             val arg = argJson ?: "undefined"
             val script =
@@ -388,6 +398,7 @@ class SeanimeSession(
             return envelope.get("value")
                 ?.takeUnless { it.isJsonNull }
         } finally {
+            inCall = false
             seanimeRunGate.release()
         }
     }

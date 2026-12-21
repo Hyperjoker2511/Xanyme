@@ -214,10 +214,22 @@ class SeanimeSource(
         null
 
     @Synchronized
-    private fun session(): SeanimeSession {
+    private fun session(
+        manual: Boolean = false
+    ): SeanimeSession {
         // A session that died (stack overflow poisoned
         // its isolate) is replaced, never reused.
-        session?.takeIf { !it.isClosed }?.let { return it }
+        // A MANUAL call never queues on a busy
+        // isolate's monitor behind background work
+        // (reviewer P1): it gets a fresh isolate and
+        // the busy one is abandoned (its call stays
+        // bounded by the run gate + fetch caps).
+        session?.takeIf {
+            !it.isClosed && !(manual && it.inCall)
+        }?.let { return it }
+        if (manual) {
+            session?.takeIf { it.inCall }?.abandon()
+        }
         session = null
         val stripped = SeanimeTsStrip.strip(payload)
         val created = SeanimeSession(
@@ -284,7 +296,7 @@ class SeanimeSource(
         try {
             val future = executor.submit<
                 com.google.gson.JsonElement?> {
-                val session = session()
+                val session = session(manual)
                 current.set(session)
                 session.call(
                     method, argJson, secondArgJson,
@@ -302,9 +314,17 @@ class SeanimeSource(
                 val wedged = current.get()
                 wedged?.abandon()
                 // Kill its in-flight fetch too; the next
-                // call builds a fresh isolate.
+                // call builds a fresh isolate. Only the
+                // governing candidate entry is cancelled
+                // (reviewer P1): cancelSource also killed
+                // a sibling manual Play/drain candidate
+                // for this same source.
                 eu.kanade.tachiyomi.network
-                    .RequestDeadline.cancelSource(id)
+                    .RequestDeadline.governing(id)
+                    ?.let { entry ->
+                        eu.kanade.tachiyomi.network
+                            .RequestDeadline.cancel(entry)
+                    }
                 synchronized(this) {
                     if (wedged != null &&
                         session === wedged

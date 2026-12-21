@@ -268,7 +268,18 @@ object RequestDeadline {
         val sourceId: Long,
         val deadlineAtMs: Long,
         val manual: Boolean
-    )
+    ) {
+        // Abandoned candidate: its HTTP is cancelled
+        // and it must NEVER govern a later request.
+        // The entry object outlives abandonment until
+        // the lingering child thread dies; without
+        // this flag its past deadline shrank every
+        // later same-source (and shared-client)
+        // request to 1ms — a manual retry after a
+        // slow source could never play (reviewer P0).
+        val cancelled =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+    }
 
     private val seq =
         java.util.concurrent.atomic.AtomicLong(0L)
@@ -297,11 +308,21 @@ object RequestDeadline {
         calls.remove(entry.token)
     }
 
+    /** Entries that may still govern a NEW request:
+     *  not cancelled and deadline not yet past. An
+     *  abandoned/expired candidate governs nothing. */
+    private fun liveEntries(): List<Entry> {
+        val now = System.currentTimeMillis()
+        return entries.values.filter {
+            !it.cancelled.get() && it.deadlineAtMs > now
+        }
+    }
+
     /** The governing entry for a source: the earliest
      *  deadline among its live candidates (nested
      *  bridge > walk > hoster, innermost wins). */
     fun governing(sourceId: Long): Entry? =
-        entries.values
+        liveEntries()
             .filter { it.sourceId == sourceId }
             .minByOrNull { it.deadlineAtMs }
 
@@ -312,30 +333,57 @@ object RequestDeadline {
      *  shape. Playback/download app-road calls carry
      *  a marker and are never attributed. */
     fun governingUnknownSource(): Entry? {
-        val sources = entries.values
-            .map { it.sourceId }.distinct()
+        val live = liveEntries()
+        val sources = live.map { it.sourceId }.distinct()
         return if (sources.size == 1) {
-            entries.values.minByOrNull { it.deadlineAtMs }
+            live.minByOrNull { it.deadlineAtMs }
         } else {
             null
         }
     }
 
+    /** Remaining budget of the earliest non-cancelled
+     *  candidate, negative when it already expired —
+     *  callers sizing a provider timeout must see the
+     *  expiry, not fall back to a long default. */
     fun remainingMs(sourceId: Long): Long? =
-        governing(sourceId)?.let {
-            it.deadlineAtMs - System.currentTimeMillis()
-        }
+        entries.values
+            .filter {
+                it.sourceId == sourceId &&
+                    !it.cancelled.get()
+            }
+            .minByOrNull { it.deadlineAtMs }
+            ?.let {
+                it.deadlineAtMs -
+                    System.currentTimeMillis()
+            }
 
     fun isManual(sourceId: Long): Boolean =
-        governing(sourceId)?.manual ?: false
+        entries.values
+            .filter {
+                it.sourceId == sourceId &&
+                    !it.cancelled.get()
+            }
+            .minByOrNull { it.deadlineAtMs }
+            ?.manual ?: false
 
     fun registerCall(entry: Entry?, call: okhttp3.Call) {
         if (entry == null) return
+        if (entry.cancelled.get()) {
+            // Started after abandonment: dies now,
+            // never runs past the candidate.
+            runCatching { call.cancel() }
+            return
+        }
         calls.computeIfAbsent(entry.token) {
             java.util.Collections.newSetFromMap(
                 java.util.concurrent.ConcurrentHashMap()
             )
         } += call
+        // Abandon raced the registration.
+        if (entry.cancelled.get()) {
+            runCatching { call.cancel() }
+        }
     }
 
     fun unregisterCall(entry: Entry?, call: okhttp3.Call) {
@@ -343,8 +391,10 @@ object RequestDeadline {
         calls[entry.token]?.remove(call)
     }
 
-    /** Cancel every HTTP call this candidate started. */
+    /** Cancel every HTTP call this candidate started
+     *  and stop it governing any later request. */
     fun cancel(entry: Entry) {
+        entry.cancelled.set(true)
         calls[entry.token]?.toList()?.forEach { call ->
             runCatching { call.cancel() }
         }
@@ -571,8 +621,26 @@ class NetworkHelper(context: Context) {
         // that shares this client.
         val appRoad = builder.build().header(
             "X-Xanyme-App-Road"
-        ) != null
-        if (appRoad) {
+        ) != null ||
+            // Known app-service hosts sharing this
+            // client (posters via Coil, skip times,
+            // AniZip, filler, update check) are never
+            // a candidate's extension HTTP: attributing
+            // them shrank/cancelled unrelated app
+            // traffic while a source resolved.
+            listOf(
+                "anilist.co", "myanimelist.net",
+                "github.com", "githubusercontent.com",
+                "aniskip.com", "ani.zip",
+                "animefillerlist.com"
+            ).any { suffix ->
+                request.url.host == suffix ||
+                    request.url.host.endsWith(".$suffix")
+            }
+        if (builder.build().header(
+                "X-Xanyme-App-Road"
+            ) != null
+        ) {
             builder.removeHeader("X-Xanyme-App-Road")
         }
         val deadlineEntry = if (appRoad) {

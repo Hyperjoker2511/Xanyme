@@ -990,6 +990,14 @@ object LoadedExtensions {
             }
             entries += Entry(s, pkg, identity, active)
         }
+        // A newly registered copy can be the saved
+        // choice yet disabled/repo-hidden, or the
+        // incumbent active copy can be hidden while
+        // this one is visible: reconcile now, not
+        // only at the next applyEnabledStates, or
+        // no copy is enabled in between (reviewer
+        // P1).
+        reconcileAfterRegistryChange()
         bumpRevision()
     }
 
@@ -1024,6 +1032,27 @@ object LoadedExtensions {
                 if (next != null) {
                     next.active = true
                     promoted[s.id] = next.identity
+                }
+            }
+        }
+        if (promoteTwin) {
+            // Promotion must land on a VISIBLE copy:
+            // promoting a disabled/repo-hidden twin
+            // left no enabled copy (reviewer P1).
+            // Update roads (promoteTwin=false) skip
+            // this so active never hands over mid-
+            // update.
+            val before = entries
+                .filter { it.active }
+                .associate { it.source.id to it.identity }
+            reconcileAfterRegistryChange()
+            for (entry in entries) {
+                if (entry.active &&
+                    before[entry.source.id] !=
+                    entry.identity
+                ) {
+                    promoted[entry.source.id] =
+                        entry.identity
                 }
             }
         }
@@ -1098,6 +1127,41 @@ object LoadedExtensions {
         }
         if (changes.isNotEmpty()) bumpRevision()
         return changes
+    }
+
+    /** Reconcile active twins after register/
+     *  unregister, using the last known DB rows to
+     *  judge the new copy's visibility too (its
+     *  identity was absent when the hidden sets
+     *  were computed). Settings park/restore and
+     *  breaker swap ride along when a context is
+     *  known. Caller holds the registry lock. */
+    private fun reconcileAfterRegistryChange() {
+        disabledIdentities.clear()
+        repoHiddenIdentities.clear()
+        for (entry in entries) {
+            if (hiddenBy(entry, disabledRows)) {
+                disabledIdentities += entry.identity
+            }
+            if (hiddenBy(entry, repoHiddenRows)) {
+                repoHiddenIdentities += entry.identity
+            }
+        }
+        val changes = reconcileActive()
+        val context = appContext ?: return
+        for ((id, oldIdentity, newIdentity) in changes) {
+            TwinSwitch.parkAndRestoreSettings(
+                context, id, oldIdentity, newIdentity
+            )
+            SourceRateGate.swapGate(
+                id, oldIdentity, newIdentity
+            )
+        }
+        if (changes.isNotEmpty()) {
+            SourceHealth.republish()
+            SourceTestStore.republish()
+            SourceDomain.refreshGlobalRewrites()
+        }
     }
 
     /** Recompute disabled/repo-hidden identity sets
