@@ -382,7 +382,10 @@ object SourceWebUnlock {
             exactTargetUrl = if (sessionDoor) null else exact,
             homeHost = "",
             sessionDoor = sessionDoor,
-            purpose = if (sessionDoor) {
+            // No exact failing page = no proven
+            // challenge: capture-learn, challenge
+            // upgrades in place. Exact = clearance.
+            purpose = if (sessionDoor || exact == null) {
                 UnlockPurpose.CAPTURE_LEARN
             } else {
                 UnlockPurpose.CLEARANCE
@@ -432,7 +435,11 @@ object SourceWebUnlock {
 
     /** The viewer solved the check (or tapped Done):
      *  record it so blocked screens retry, close overlay. */
-    fun complete(request: UnlockRequest, cookieCount: Int) {
+    fun complete(
+        request: UnlockRequest,
+        cookieCount: Int,
+        purposeOverride: UnlockPurpose? = null
+    ) {
         nonce++
         // Post-Unlock retry must FORCE_NETWORK (1.22.37):
         // a cached check page must never answer it.
@@ -456,7 +463,7 @@ object SourceWebUnlock {
             clearance = clearanceFor(request.url),
             host = request.host,
             videoServerHost = request.videoServerHost,
-            purpose = request.purpose
+            purpose = purposeOverride ?: request.purpose
         )
         if (_pending.value == request) _pending.value = null
         endSession()

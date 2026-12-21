@@ -135,6 +135,11 @@ fun AddSiteScreen(
     }
     val unlockDone by SourceWebUnlock.completed
         .collectAsState()
+    var handledUnlockNonce by remember {
+        mutableStateOf(
+            SourceWebUnlock.completed.value?.nonce
+        )
+    }
 
     fun learn() {
         if (busy) return
@@ -242,8 +247,12 @@ fun AddSiteScreen(
                 // statically (SPA) — open capture-learn
                 // once so the site itself teaches its
                 // catalog/servers while it plays.
-                if (learned.legs["catalog"] !=
-                    "PROVEN" &&
+                if ((learned.legs["catalog"] !=
+                    "PROVEN" ||
+                    (learned.legs["episodes"] ==
+                        "PROVEN" &&
+                        learned.legs["stream"] !=
+                        "PROVEN")) &&
                     learned.domain !in guidedAttempted
                 ) {
                     guidedAttempted =
@@ -255,10 +264,9 @@ fun AddSiteScreen(
                             learned.baseUrl
                         )
                     if (opened) {
-                        note = "Catalogue loads with " +
-                            "scripts — play an " +
-                            "episode once here so " +
-                            "Xanyme can learn it, " +
+                        note = "Play an episode " +
+                            "once here so Xanyme " +
+                            "can learn its servers, " +
                             "then tap Done."
                     }
                 }
@@ -283,6 +291,10 @@ fun AddSiteScreen(
     // when a verdict is waiting on it.
     LaunchedEffect(unlockDone?.nonce) {
         val done = unlockDone ?: return@LaunchedEffect
+        if (done.nonce == handledUnlockNonce) {
+            return@LaunchedEffect
+        }
+        handledUnlockNonce = done.nonce
         if (done.purpose ==
             SourceWebUnlock.UnlockPurpose.VIEW
         ) {
@@ -378,6 +390,7 @@ fun AddSiteScreen(
                             item.statusLabel
                     ) {
                         profile = item
+                        removeArmed = false
                         address = item.domain
                         stages = item.stageLines
                         note = item.verdict.ifBlank {
@@ -403,6 +416,7 @@ fun AddSiteScreen(
                     // the wrong site.
                     profile = null
                     justAdded = false
+                    removeArmed = false
                     showAdvanced = false
                 }
             },
@@ -573,16 +587,38 @@ fun AddSiteScreen(
                                 it.baseUrl
                             ) ?: it.baseUrl
                     } ?: normalizeSiteInput(address)?.second
-                    val opened = if (
-                        source != null && base != null
-                    ) {
-                        SourceWebUnlock.requestSite(
-                            source, base,
-                            SourceWebUnlock
-                                .UnlockPurpose.VIEW
-                        )
-                    } else {
-                        false
+                    val opened = when {
+                        source != null && base != null ->
+                            SourceWebUnlock.requestSite(
+                                source, base,
+                                SourceWebUnlock
+                                    .UnlockPurpose.VIEW
+                            )
+                        normalizeSiteInput(address)
+                            != null -> {
+                            val (domain, draftBase) =
+                                normalizeSiteInput(
+                                    address
+                                )!!
+                            SourceWebUnlock.requestSite(
+                                LearnedSource(
+                                    context,
+                                    LearnedProfile(
+                                        domain = domain,
+                                        displayName =
+                                            domain,
+                                        baseUrl =
+                                            draftBase,
+                                        catalogUrl =
+                                            draftBase
+                                    )
+                                ),
+                                draftBase,
+                                SourceWebUnlock
+                                    .UnlockPurpose.VIEW
+                            )
+                        }
+                        else -> false
                     }
                     note = if (opened) {
                         "Site opened in browser — this does not unlock playback"

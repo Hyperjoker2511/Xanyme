@@ -12,6 +12,11 @@ import com.xanyme.app.data.learnedExternalAllowed
 import com.xanyme.app.data.learnedShowKey
 import com.xanyme.app.data.learnedStatusLabel
 import com.xanyme.app.data.learnedSubtitleLabel
+import com.xanyme.app.data.fillCapturedTemplate
+import com.xanyme.app.data.learnedCatalogProven
+import com.xanyme.app.data.learnedSearchProven
+import com.xanyme.app.data.learnedStreamScore
+import com.xanyme.app.data.parseJsonCatalogText
 import com.xanyme.app.data.redactLearnedReport
 import com.xanyme.app.data.learnedPkg
 import com.xanyme.app.data.learnedSourceId
@@ -267,6 +272,179 @@ class AddSiteLearnerContractTest {
                 proven,
                 "https://v.example/hls.m3u8?token=a"
             )
+        )
+    }
+
+    @Test
+    fun navJsonCatalogRejectedAndLegsHonest() {
+        // Owner 1.22.57 Anistream: nav JSON became
+        // a 4-item catalog with search ticked.
+        val html = """
+            <script type="application/json">
+            {"menu":[
+              {"title":"Anistream","slug":"/"},
+              {"title":"Explore","slug":"/explore"},
+              {"title":"Browse Anime","slug":"/browse"},
+              {"title":"Schedule","slug":"/schedule"}
+            ]}
+            </script>
+        """.trimIndent()
+        val items = parseLearnedCatalog(
+            html, "https://anistream.one"
+        )
+        assertTrue(items.isEmpty())
+        assertFalse(learnedCatalogProven(items))
+        val real = parseJsonCatalogText(
+            """[{"title":"Black Clover Season 2",
+            "id":195604,"slug":"black-clover-season-2",
+            "poster":"https://cdn.example/p.jpg"},
+            {"title":"Blue Box Season 2","id":182205,
+            "slug":"blue-box-season-2"},
+            {"title":"Overgeared","id":170942,
+            "slug":"overgeared"}]""",
+            "https://anistream.one"
+        )
+        assertEquals(3, real.size)
+        assertTrue(learnedCatalogProven(real))
+        assertTrue(
+            learnedSearchProven(real, real.first())
+        )
+        assertFalse(
+            learnedSearchProven(
+                real.drop(1), real.first()
+            )
+        )
+    }
+
+    @Test
+    fun ownerPhotoTitlesClean() {
+        assertEquals(
+            "Black Clover Season 2",
+            cleanLearnedTitle(
+                "1 Black Clover Season 2 8.8 " +
+                    "out of 10 average"
+            )
+        )
+        assertEquals(
+            "The Apothecary Diaries",
+            cleanLearnedTitle(
+                "2 The Apothecary Diaries"
+            )
+        )
+        assertEquals(
+            "Dragon Ball Super: Beerus",
+            cleanLearnedTitle(
+                "10 Dragon Ball Super: Beerus 8.5"
+            )
+        )
+        assertEquals(
+            "Overgeared",
+            cleanLearnedTitle(
+                "4 Overgeared 8.0 out of 10 average"
+            )
+        )
+        assertEquals("86", cleanLearnedTitle("86"))
+        assertEquals(
+            "7 Seeds", cleanLearnedTitle("7 Seeds")
+        )
+        assertEquals(
+            "", cleanLearnedTitle("Schedule")
+        )
+        assertEquals(
+            "", cleanLearnedTitle("Explore")
+        )
+    }
+
+    @Test
+    fun streamRecognitionAndRecipeV2() {
+        assertTrue(
+            learnedStreamScore(
+                "https://v.example/hls/master.m3u8"
+            ) >= 90
+        )
+        assertEquals(
+            -1,
+            learnedStreamScore(
+                "https://v.example/hls/seg1.ts"
+            )
+        )
+        assertEquals(
+            LearnedCaptureKind.SEGMENT,
+            classifyCapturedRequest(
+                "GET", "https://v.example/seg1.ts"
+            )
+        )
+        assertEquals(
+            LearnedCaptureKind.MEDIA,
+            classifyCapturedRequest(
+                "GET",
+                "https://v.example/watch/manifest"
+            )
+        )
+        val template = capturedApiTemplate(
+            "https://anistream.one/api/servers" +
+                "?id=195604&ep=1&server=yuki" +
+                "&category=sub",
+            "195604", "black-clover-season-2", "1"
+        )
+        assertEquals(
+            "https://anistream.one/api/servers" +
+                "?id={id}&ep={ep}&server={server}" +
+                "&category=sub",
+            template
+        )
+        assertEquals(
+            "https://anistream.one/api/servers" +
+                "?id=195604&ep=2&server=ciro" +
+                "&category=sub",
+            fillCapturedTemplate(
+                template!!, "195604",
+                "black-clover-season-2", "2", "ciro"
+            )
+        )
+        // Stated JSON server list: names + Sub/Dub.
+        val servers = parseLearnedStreams(
+            """{"servers":[
+              {"name":"Yuki","type":"sub",
+               "url":"https://v.example/yuki/master.m3u8",
+               "subtitles":[{"url":
+                 "https://v.example/en.vtt",
+                 "label":"English"}]},
+              {"name":"Ciro","type":"dub",
+               "url":"https://v.example/ciro/master.m3u8"}
+            ]}""",
+            "https://anistream.one"
+        )
+        assertTrue(
+            servers.any {
+                it.serverName == "Yuki" &&
+                    it.subDub == "Sub" &&
+                    it.subtitles.isNotEmpty()
+            }
+        )
+        assertTrue(
+            servers.any {
+                it.serverName == "Ciro" &&
+                    it.subDub == "Dub"
+            }
+        )
+        // Subtitle objects never become servers,
+        // tracks stay per-server.
+        assertEquals(2, servers.size)
+        assertTrue(
+            servers.first {
+                it.serverName == "Ciro"
+            }.subtitles.isEmpty()
+        )
+        assertEquals(
+            "The Seven Deadly Sins",
+            cleanLearnedTitle(
+                "The Seven Deadly Sins"
+            )
+        )
+        assertEquals(
+            "7 Deadly Sins",
+            cleanLearnedTitle("7 Deadly Sins")
         )
     }
 

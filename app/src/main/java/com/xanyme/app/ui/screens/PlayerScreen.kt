@@ -5978,7 +5978,11 @@ internal fun PlayerCore(
         playsInternal: Boolean,
         sourceKey: String
     ) {
-        val learnedBlocked = com.xanyme.app.data
+        val sameNameCount = com.xanyme.app.data
+            .LoadedExtensions.all()
+            .count { it.name == sourceKey }
+        val learnedBlocked = sameNameCount == 1 &&
+            com.xanyme.app.data
             .LoadedExtensions.all()
             .filterIsInstance<
                 com.xanyme.app.data.LearnedSource

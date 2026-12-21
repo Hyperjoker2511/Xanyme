@@ -1345,7 +1345,12 @@ private fun SourceDomainSection(
             onOpenUnlock("Open site", text)
             if (mirror == null || src == null ||
                 !com.xanyme.app.data.SourceWebUnlock
-                    .requestSite(src, mirror)
+                    .requestSite(
+                        src, mirror,
+                        com.xanyme.app.data
+                            .SourceWebUnlock
+                            .UnlockPurpose.VIEW
+                    )
             ) {
                 SourceSettingsReturn.snapshot = null
                 note = "No new site address to open yet."

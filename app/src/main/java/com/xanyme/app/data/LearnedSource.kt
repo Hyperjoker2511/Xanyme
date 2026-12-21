@@ -450,12 +450,27 @@ class LearnedSource(
         }
 
     private suspend fun catalogPage(
-        url: String
+        url: String,
+        searchQuery: String? = null
     ): AnimesPage {
         val (status, html) = learnedFetch(this, url)
         learnedThrowIfBlocked(html, status, url)
         var items = parseLearnedCatalog(html, baseUrl)
-        if (learnedRealShowCount(items) < 3) {
+        if (searchQuery != null) {
+            // Search never returns the catalog:
+            // results must match the query words.
+            val words = searchQuery.lowercase()
+                .split(' ', '-', ':')
+                .filter { it.length >= 3 }
+            items = items.filter { item ->
+                words.any { w ->
+                    w in item.title.lowercase()
+                }
+            }
+        }
+        if (searchQuery == null &&
+            learnedRealShowCount(items) < 3
+        ) {
             // SPA catalog: re-derive through captured
             // GET API shapes, same nav/title gates.
             val captured = capturedCatalogItems(url)
@@ -470,7 +485,7 @@ class LearnedSource(
         return AnimesPage(animes, false)
     }
 
-    private suspend fun capturedCatalogItems(
+    internal suspend fun capturedCatalogItems(
         referer: String
     ): List<LearnedItem> {
         val templates = (
@@ -479,7 +494,19 @@ class LearnedSource(
             ).distinct().take(6)
         for (template in templates) {
             if ("{ep}" in template ||
-                "{server}" in template
+                "{server}" in template ||
+                "{id}" in template ||
+                "{slug}" in template
+            ) {
+                continue
+            }
+            val tHost = runCatching {
+                java.net.URI(template).host
+                    .orEmpty().lowercase()
+            }.getOrDefault("")
+            if (tHost != profile.domain &&
+                !tHost.endsWith("." + profile.domain) &&
+                tHost !in profile.embedHosts
             ) {
                 continue
             }
@@ -590,7 +617,8 @@ class LearnedSource(
         for (template in templates) {
             try {
                 val result = catalogPage(
-                    learnedSearchUrl(template, query)
+                    learnedSearchUrl(template, query),
+                    searchQuery = query
                 )
                 if (result.animes.isNotEmpty()) {
                     return result
@@ -670,6 +698,9 @@ class LearnedSource(
                 episodes = parseLearnedEpisodes(h2, baseUrl)
             }
         }
+        if (episodes.isEmpty()) {
+            episodes = capturedEpisodes(anime.url)
+        }
         return episodes.map { ep ->
             SEpisode.create().apply {
                 url = ep.url
@@ -677,6 +708,60 @@ class LearnedSource(
                 episode_number = ep.number
             }
         }
+    }
+
+    /** Episodes through captured GET API shapes
+     *  (SPA details shell states none). */
+    private suspend fun capturedEpisodes(
+        animeUrl: String
+    ): List<LearnedEpisode> {
+        val templates = (
+            profile.apiTemplates +
+                LearnedCapture.apiTemplatesFor(id)
+            ).distinct().take(6)
+        val segs = runCatching {
+            java.net.URI(animeUrl).path.orEmpty()
+        }.getOrDefault("")
+            .split('/').filter { it.isNotBlank() }
+        val showId = segs.firstOrNull {
+            it.all { c -> c.isDigit() }
+        }.orEmpty()
+        val slug = segs.getOrNull(
+            segs.indexOf(showId) + 1
+        ).orEmpty()
+        for (template in templates) {
+            if ("{server}" in template) continue
+            val url = fillCapturedTemplate(
+                template, showId, slug, "1"
+            )
+            if ("{" in url ||
+                learnedUrlLooksSigned(url)
+            ) {
+                continue
+            }
+            val got = try {
+                val (status, body) = learnedFetch(
+                    this, url, animeUrl
+                )
+                learnedThrowIfBlocked(body, status, url)
+                parseLearnedEpisodes(body, baseUrl)
+                    .ifEmpty {
+                        parseJsonEpisodes(body, animeUrl)
+                    }
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "cf-mitigated" in msg ||
+                    t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                emptyList()
+            }
+            if (got.isNotEmpty()) return got
+        }
+        return emptyList()
     }
 
     /** Servers: direct streams stated on the episode
@@ -688,7 +773,13 @@ class LearnedSource(
         val (status, html) = learnedFetch(this, episode.url)
         learnedThrowIfBlocked(html, status, episode.url)
         val stated = parseLearnedStreams(html, baseUrl)
-        val captured = capturedCandidates(episode.url)
+        // Fast road protected: captured re-derive
+        // only when static HTML stated nothing.
+        val captured = if (stated.isEmpty()) {
+            capturedCandidates(episode.url)
+        } else {
+            emptyList()
+        }
         // Merge, never replace: stated servers keep
         // their names, captured recipe adds the
         // SPA road static HTML cannot state.
@@ -792,8 +883,15 @@ class LearnedSource(
         val ep = segs.lastOrNull {
             it.all { c -> c.isDigit() }
         }.orEmpty()
+        val collected = LinkedHashMap<
+            String, LearnedStreamCandidate>()
         for (template in templates) {
-          for (server in servers) {
+          val serverLoop = if ("{server}" in template) {
+              servers
+          } else {
+              listOf("")
+          }
+          for (server in serverLoop) {
             val url = fillCapturedTemplate(
                 template, showId, slug, ep,
                 server.lowercase()
@@ -841,20 +939,23 @@ class LearnedSource(
                 }
                 emptyList()
             }
-            if (got.isNotEmpty()) {
-                return got.map { cand ->
-                    if (cand.serverName.isBlank() &&
-                        server.isNotBlank()
-                    ) {
-                        cand.copy(serverName = server)
-                    } else {
-                        cand
-                    }
+            for (cand in got) {
+                val named = if (
+                    cand.serverName.isBlank() &&
+                    server.isNotBlank()
+                ) {
+                    cand.copy(serverName = server)
+                } else {
+                    cand
                 }
+                collected.putIfAbsent(
+                    named.url, named
+                )
             }
+            if (collected.size >= 20) break
           }
         }
-        return emptyList()
+        return collected.values.toList()
     }
 
     override suspend fun getVideoList(
@@ -919,9 +1020,11 @@ class LearnedSource(
             runCatching {
                 val cm = android.webkit.CookieManager
                     .getInstance()
+                // Media-host cookies only: site
+                // session cookies never leak to a
+                // CDN/embed host.
                 val cookies = listOfNotNull(
-                    cm.getCookie(url),
-                    cm.getCookie(referer)
+                    cm.getCookie(url)
                 ).flatMap { it.split(';') }
                     .map { it.trim() }
                     .filter { it.contains('=') }
@@ -1072,6 +1175,21 @@ object SiteLearner {
         // Nav-only / SPA shell saves honest
         // not-proven and offers capture-learn;
         // it never ticks catalog (1.22.57).
+        if (learnedRealShowCount(items) < 3) {
+            // SPA relearn after capture: captured
+            // catalog API shapes count, same gates.
+            val capturedItems = try {
+                probe.capturedCatalogItems(baseUrl)
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                emptyList()
+            }
+            if (learnedRealShowCount(capturedItems) >
+                learnedRealShowCount(items)
+            ) {
+                items = capturedItems
+            }
+        }
         val realShows = learnedRealShowCount(items)
         leg(
             "catalog",

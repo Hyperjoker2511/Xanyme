@@ -339,9 +339,18 @@ private fun WebUnlockPanel(
     // mistaken for a fresh pass.
     val gate = remember {
         UnlockGate(
-            SourceWebUnlock.clearStaleClearance(
-                request.url, request.doorNonce
-            )
+            // View/capture never destroys existing
+            // clearance (reviewer P0): only a proven
+            // clearance door clears stale clearance.
+            if (request.purpose ==
+                SourceWebUnlock.UnlockPurpose.CLEARANCE
+            ) {
+                SourceWebUnlock.clearStaleClearance(
+                    request.url, request.doorNonce
+                )
+            } else {
+                emptyMap()
+            }
         )
     }
 
@@ -407,7 +416,9 @@ private fun WebUnlockPanel(
     fun completeNow() {
         val count = pendingResultCount ?: return
         pendingResultCount = null
-        SourceWebUnlock.complete(request, count)
+        SourceWebUnlock.complete(
+            request, count, purpose
+        )
     }
 
     LaunchedEffect(pendingResultCount) {
@@ -421,8 +432,11 @@ private fun WebUnlockPanel(
         if (finished) return
         finished = true
         webView?.url?.let { noteVisited(it) }
+        // Never import unverified clearance on a
+        // capture Done; existing clearance in the
+        // jar stays untouched.
         val count = SourceWebUnlock.captureCookies(
-            visitedUrls(), includeClearance = true
+            visitedUrls(), includeClearance = false
         )
         val clearance =
             SourceWebUnlock.clearanceFor(request.url)
@@ -532,6 +546,19 @@ private fun WebUnlockPanel(
             noteVisited(currentUrl)
             val elapsedMs = System.currentTimeMillis() - startedAt
             val elapsedSec = (elapsedMs / 1_000).toInt()
+            // Live purpose each tick: LaunchedEffect
+            // captured the initial booleans, so a
+            // challenge upgrade must be read from
+            // state here or the gate never runs.
+            val livePurpose = runCatching {
+                SourceWebUnlock.UnlockPurpose
+                    .valueOf(purposeName)
+            }.getOrDefault(request.purpose)
+            val captureMode = livePurpose ==
+                SourceWebUnlock.UnlockPurpose
+                    .CAPTURE_LEARN
+            val viewMode = livePurpose ==
+                SourceWebUnlock.UnlockPurpose.VIEW
             // Merge EVERY spelling's clearance, per cookie
             // name: a stale www copy must not mask a fresh
             // bare-host twin, and a stale subset must not
@@ -595,10 +622,25 @@ private fun WebUnlockPanel(
                                 .summaryFor(
                                     request.sourceId
                                 )
+                        val noPlayer =
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .evidenceFor(
+                                    request.sourceId
+                                ).any {
+                                    "video=0" in it &&
+                                        "iframe=0" in it
+                                }
                         status = if (viewMode) {
                             "Viewing the site — this " +
                                 "does not unlock " +
                                 "playback. $summary"
+                        } else if (noPlayer) {
+                            "No player found on this " +
+                                "page yet. Try the " +
+                                "Desktop button above, " +
+                                "or tap a server on " +
+                                "the site. $summary"
                         } else {
                             "Play an episode here " +
                                 "once so Xanyme can " +
