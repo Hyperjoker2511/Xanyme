@@ -198,17 +198,25 @@ fun parseLearnedCatalog(
         val url = absUrl(baseUrl, anchor.attr("href"))
             ?: continue
         if (!looksLikeAnimeLink(url)) continue
-        val img = anchor.selectFirst("img")
-            ?: (anchor.parent()?.takeIf { parent ->
-                // Card ancestor only when it holds
-                // exactly one detail link, else every
-                // item would borrow the first poster.
-                parent.select("a[href]").count {
-                    absUrl(baseUrl, it.attr("href"))
-                        ?.let { u -> looksLikeAnimeLink(u) }
-                        == true
-                } == 1
-            })?.selectFirst("img")
+        // Card ancestor poster only when the card
+        // holds exactly one detail link, else every
+        // item would borrow the first poster.
+        val cardImg = anchor.parent()?.let { parent ->
+            val detailLinks = parent.select("a[href]")
+                .count { link ->
+                    val linkUrl = absUrl(
+                        baseUrl, link.attr("href")
+                    )
+                    linkUrl != null &&
+                        looksLikeAnimeLink(linkUrl)
+                }
+            if (detailLinks == 1) {
+                parent.selectFirst("img")
+            } else {
+                null
+            }
+        }
+        val img = anchor.selectFirst("img") ?: cardImg
         val title = listOf(
             anchor.attr("title"),
             img?.attr("alt").orEmpty(),
