@@ -268,6 +268,13 @@ class LearnedSource(
     // template walks inside one leg check it too.
     @Volatile
     internal var learnDeadlineMs: Long = 0L
+    // Cold replay (1.22.65 P1): when true, every
+    // road reads ONLY the persisted recipe in
+    // [profile] — capture memory is invisible,
+    // exactly like after close/reopen. Capture
+    // proposes, cold replay proves.
+    @Volatile
+    internal var coldReplayOnly: Boolean = false
     internal fun pastLearnDeadline(): Boolean =
         learnDeadlineMs > 0L &&
             System.currentTimeMillis() >
@@ -420,14 +427,21 @@ class LearnedSource(
         // Capture evidence first: its lineage
         // wins the dedupe over the bare profile
         // copy of the same template.
-        val evidence =
+        val evidence = if (coldReplayOnly) {
+            fromProfile
+        } else {
             LearnedCapture.templateEvidenceFor(id) +
                 fromProfile
+        }
         val statedHosts = (
             profile.embedHosts +
-                LearnedCapture.embedHostsFor(id) +
-                LearnedCapture.shapesFor(id)
-                    .map { it.host } +
+                (if (coldReplayOnly) {
+                    emptyList()
+                } else {
+                    LearnedCapture.embedHostsFor(id) +
+                        LearnedCapture.shapesFor(id)
+                            .map { it.host }
+                }) +
                 profile.serverHosts.values
                     .flatMap { it.split(',') }
             ).map { it.trim().lowercase() }
@@ -441,8 +455,12 @@ class LearnedSource(
             statedHosts = statedHosts,
             selectedServer = profile.seedServer
                 .ifBlank {
-                    LearnedCapture
-                        .selectedServerFor(id)
+                    if (coldReplayOnly) {
+                        ""
+                    } else {
+                        LearnedCapture
+                            .selectedServerFor(id)
+                    }
                 }
         )
         LearnedCapture.recordSynthesisEvidence(
@@ -467,7 +485,11 @@ class LearnedSource(
     ): List<String> {
         val shapes = (
             profile.postShapes +
-                LearnedCapture.postShapesFor(id)
+                (if (coldReplayOnly) {
+                    emptyList()
+                } else {
+                    LearnedCapture.postShapesFor(id)
+                })
             ).distinct()
             .mapNotNull { LearnedPostShape.decode(it) }
             .filter { it.leg == leg && it.replayable }
@@ -1378,7 +1400,12 @@ class LearnedSource(
             // and repo/native roads stay untouched.
             val assistedNames = (
                 profile.serverNames +
-                    LearnedCapture.serverNamesFor(id)
+                    (if (coldReplayOnly) {
+                        emptyList()
+                    } else {
+                        LearnedCapture
+                            .serverNamesFor(id)
+                    })
                 ).distinct().take(8)
             if (profile.assistedStream ||
                 assistedNames.isNotEmpty()
@@ -1481,7 +1508,11 @@ class LearnedSource(
         )
         val servers = (
             profile.serverNames +
-                LearnedCapture.serverNamesFor(id)
+                (if (coldReplayOnly) {
+                    emptyList()
+                } else {
+                    LearnedCapture.serverNamesFor(id)
+                })
             ).distinct().take(8).ifEmpty { listOf("") }
         if (templates.isEmpty()) return emptyList()
         val (showId, slug, ep) =
@@ -1518,8 +1549,9 @@ class LearnedSource(
                     "." + templateHost
                 ) ||
                 templateHost in profile.embedHosts ||
-                templateHost in LearnedCapture
-                    .embedHostsFor(id)
+                (!coldReplayOnly &&
+                    templateHost in LearnedCapture
+                        .embedHostsFor(id))
             if (!hostOk ||
                 UnlockHostMarker
                     .isPrivateOrLoopbackHost(
@@ -2750,7 +2782,11 @@ object SiteLearner {
             catalogUrl = catalogUrl,
             searchTemplate = searchTemplate
                 .ifBlank { draft.searchTemplate },
-            archetype = kind.name,
+            archetype = learnedArchetype(
+                kind.name, homeHtml,
+                apiTemplates, postRoads,
+                draft.postShapes
+            ),
             legs = legs,
             verdict = verdict,
             lastTestedAt = System.currentTimeMillis(),
@@ -2798,10 +2834,251 @@ object SiteLearner {
             nextRoad = antiLoop.nextRoad,
             lastCaptureAt = seed.capturedAt
         )
+        // Cold replay gate (P1): discard warm
+        // capture memory and re-derive every
+        // warm-proven leg from the persisted
+        // recipe only, with a second binding
+        // (different title/episode where the
+        // site gave one). A leg ticks only on
+        // cold proof; assisted stream never
+        // ticks here — only a real assisted
+        // resolve + Media3 play ticks it.
+        stage(
+            "Checking again from the saved " +
+                "recipe…"
+        )
+        val cold = LearnedSource(
+            context.applicationContext, profile
+        )
+        cold.coldReplayOnly = true
+        cold.learnDeadlineMs =
+            System.currentTimeMillis() + 45_000L
+        activeProbe = cold
+        val coldLegs = profile.legs.toMutableMap()
+        fun coldProven(name: String) =
+            coldLegs[name] ==
+                LearnedLeg.PROVEN.name
+        fun coldFail(name: String) {
+            if (coldProven(name)) {
+                coldLegs[name] =
+                    LearnedLeg.NOT_PROVEN.name
+            }
+        }
+        // Second binding: a different show than
+        // the warm probe where available.
+        val secondItem = items.firstOrNull {
+            probeItem == null ||
+                learnedShowKey(it.url) !=
+                learnedShowKey(probeItem.url)
+        } ?: probeItem
+        if (coldProven("catalog") &&
+            profile.portalMode != "ANILIST"
+        ) {
+            val page = try {
+                cold.getPopularAnime(1)
+            } catch (t: Throwable) {
+                rethrowIfStop(t)
+                null
+            }
+            if (page == null ||
+                page.animes.size < 3
+            ) {
+                coldFail("catalog")
+            }
+        }
+        if (coldProven("search") &&
+            secondItem != null
+        ) {
+            val word = cleanLearnedTitle(
+                secondItem.title
+            ).split(' ', '-', ':')
+                .firstOrNull { it.length >= 4 }
+                .orEmpty()
+            val found = if (word.isBlank()) {
+                emptyList()
+            } else {
+                try {
+                    cold.getSearchAnime(
+                        1, word, AnimeFilterList()
+                    ).animes
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    emptyList()
+                }
+            }
+            val hit = found.any {
+                learnedShowKey(it.url) ==
+                    learnedShowKey(secondItem.url) ||
+                    cleanLearnedTitle(it.title)
+                        .equals(
+                            cleanLearnedTitle(
+                                secondItem.title
+                            ), true
+                        )
+            }
+            if (!hit) coldFail("search")
+        }
+        var coldEpisodes: List<SEpisode> =
+            emptyList()
+        if ((coldProven("details") ||
+                coldProven("episodes")) &&
+            secondItem != null
+        ) {
+            val anime = SAnime.create().apply {
+                url = secondItem.url
+                title = secondItem.title
+                thumbnail_url = secondItem.poster
+            }
+            if (coldProven("details")) {
+                val ok = try {
+                    val d = cold.getAnimeDetails(
+                        anime
+                    )
+                    !d.description.isNullOrBlank() ||
+                        d.title != secondItem.title ||
+                        (d.thumbnail_url != null &&
+                            d.thumbnail_url !=
+                            secondItem.poster)
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    false
+                }
+                if (!ok) coldFail("details")
+            }
+            if (coldProven("episodes")) {
+                coldEpisodes = try {
+                    cold.getEpisodeList(anime)
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    emptyList()
+                }
+                if (coldEpisodes.isEmpty()) {
+                    coldFail("episodes")
+                }
+            }
+        }
+        if (coldProven("servers") ||
+            (coldProven("stream") &&
+                !profile.assistedStream)
+        ) {
+            // Second episode binding where the
+            // list gave one; else the seed/first.
+            val episode = coldEpisodes
+                .getOrNull(1)
+                ?: coldEpisodes.firstOrNull()
+                ?: episodes.getOrNull(1)
+                ?: episodes.firstOrNull()
+                ?: seedEpisode
+            val coldHosters = if (episode == null) {
+                emptyList()
+            } else {
+                try {
+                    cold.getHosterList(episode)
+                } catch (t: Throwable) {
+                    rethrowIfStop(t)
+                    emptyList()
+                }
+            }
+            if (coldHosters.isEmpty()) {
+                coldFail("servers")
+                if (!profile.assistedStream) {
+                    coldFail("stream")
+                }
+            } else if (coldProven("stream") &&
+                !profile.assistedStream
+            ) {
+                // Fresh native probe only; assisted
+                // hosters are skipped, never ticked.
+                var freshOk = false
+                var stopped = false
+                for (hoster in coldHosters
+                    .filter {
+                        "#assisted=" !in it.hosterUrl
+                    }.take(4)) {
+                    if (stopped) break
+                    val videos = try {
+                        cold.getVideoList(hoster)
+                    } catch (t: Throwable) {
+                        rethrowIfStop(t)
+                        emptyList()
+                    }
+                    for (video in videos.take(2)) {
+                        when (probeStreamKind(
+                            cold, video
+                        )) {
+                            LearnedProbeKind.HLS,
+                            LearnedProbeKind.DASH,
+                            LearnedProbeKind
+                                .PROGRESSIVE -> {
+                                freshOk = true
+                                stopped = true
+                                break
+                            }
+                            LearnedProbeKind
+                                .RATE_LIMITED,
+                            LearnedProbeKind.DRM,
+                            LearnedProbeKind.LOGIN -> {
+                                stopped = true
+                                break
+                            }
+                            else -> Unit
+                        }
+                    }
+                }
+                if (!freshOk) coldFail("stream")
+            }
+        }
+        val coldChanged = coldLegs != profile.legs
+        val finalProfile = if (!coldChanged) {
+            profile.copy(stageLines = stages)
+        } else {
+            val tiers = learnedLegTiers(
+                coldLegs, profile.portalMode,
+                learnedPostLegNames(postRoads),
+                profile.assistedStream,
+                profile.nextRoad
+            )
+            val coldLabel = learnedStatusLabel(
+                coldLegs, profile.portalMode,
+                profile.assistedStream
+            )
+            val coldVerdict = when {
+                profile.assistedStream ||
+                    profile.portalMode ==
+                    "ANILIST" ->
+                    learnedTierVerdict(
+                        coldLegs, tiers,
+                        profile.portalMode,
+                        displayName
+                    )
+                coldLabel == "Working" ->
+                    "Working"
+                coldLabel.startsWith("Working") ->
+                    coldLabel
+                coldLegs["stream"] ==
+                    LearnedLeg.PROVEN.name ->
+                    "Added — can play, some " +
+                        "parts need repair"
+                else ->
+                    "Added — playing not ready " +
+                        "yet, saved recipe kept"
+            } + " · " +
+                learnedSubtitleLabel(coldLegs)
+            stage(coldVerdict)
+            profile.copy(
+                legs = coldLegs,
+                legTiers = tiers.mapValues {
+                    it.value.name
+                },
+                verdict = coldVerdict,
+                stageLines = stages
+            )
+        }
         return Result(
-            profile,
+            finalProfile,
             LearnedSource(
-                context.applicationContext, profile
+                context.applicationContext,
+                finalProfile
             )
         )
     }

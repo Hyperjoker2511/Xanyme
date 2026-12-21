@@ -2020,6 +2020,40 @@ fun parseLearnedStreams(
 /** Page classification for the learner + Unlock
  *  honesty: challenge only on evidence, 429 handled
  *  by status before this is ever called. Pure. */
+/** Named archetype road (1.22.65 P1): every
+ *  shape gets a named road or named block.
+ *  Pure; evidence strings only. */
+fun learnedArchetype(
+    pageKind: String,
+    homeHtml: String,
+    apiTemplates: List<String>,
+    postRoads: List<String>,
+    postShapes: List<String>
+): String {
+    val lower = homeHtml.lowercase()
+    val roads = (apiTemplates + postRoads)
+        .joinToString(" ").lowercase()
+    return when {
+        pageKind == "CHALLENGE" -> "CHALLENGE"
+        pageKind == "LOGIN" -> "LOGIN"
+        "wp-content" in lower ||
+            "wp-json" in lower ||
+            "wp-json" in roads -> "WORDPRESS"
+        "__next_data__" in lower ||
+            "__nuxt__" in lower ||
+            "window.__initial_state__" in lower ->
+            "INLINE_JSON"
+        "graphql" in roads -> "GRAPHQL"
+        postShapes.isNotEmpty() -> "POST_GUARDED"
+        postRoads.isNotEmpty() -> "POST_TERMINAL"
+        pageKind == "SPA_SHELL" &&
+            apiTemplates.isNotEmpty() -> "SPA_JSON"
+        pageKind == "SPA_SHELL" -> "SPA_SHELL"
+        apiTemplates.isNotEmpty() -> "API_HARVEST"
+        else -> "SSR_HTML"
+    }
+}
+
 enum class LearnedPageKind {
     SSR, SPA_SHELL, CHALLENGE, LOGIN, EMPTY
 }

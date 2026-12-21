@@ -19,6 +19,7 @@ import com.xanyme.app.data.learnedExternalAllowed
 import com.xanyme.app.data.learnedShowKey
 import com.xanyme.app.data.learnedStatusLabel
 import com.xanyme.app.data.mergeLearnedProfiles
+import com.xanyme.app.data.learnedArchetype
 import com.xanyme.app.data.learnedSubtitleLabel
 import com.xanyme.app.data.fillCapturedTemplate
 import com.xanyme.app.data.learnedCatalogProven
@@ -690,7 +691,58 @@ class AddSiteLearnerContractTest {
             merged.verdict.contains("saved source kept")
         )
         assertEquals(
-            "Plays with help", merged.statusLabel
+            "AniList portal · plays with help",
+            merged.statusLabel
+        )
+    }
+
+    @Test
+    fun archetypeRoadsNamed() {
+        assertEquals(
+            "WORDPRESS",
+            learnedArchetype(
+                "SSR", "<link wp-content>",
+                emptyList(), emptyList(),
+                emptyList()
+            )
+        )
+        assertEquals(
+            "INLINE_JSON",
+            learnedArchetype(
+                "SSR", "__NEXT_DATA__",
+                emptyList(), emptyList(),
+                emptyList()
+            )
+        )
+        assertEquals(
+            "GRAPHQL",
+            learnedArchetype(
+                "SPA_SHELL", "",
+                listOf("https://x/graphql"),
+                emptyList(), emptyList()
+            )
+        )
+        assertEquals(
+            "POST_TERMINAL",
+            learnedArchetype(
+                "SPA_SHELL", "", emptyList(),
+                listOf("catalog x/api"),
+                emptyList()
+            )
+        )
+        assertEquals(
+            "CHALLENGE",
+            learnedArchetype(
+                "CHALLENGE", "", emptyList(),
+                emptyList(), emptyList()
+            )
+        )
+        assertEquals(
+            "SSR_HTML",
+            learnedArchetype(
+                "SSR", "<html>", emptyList(),
+                emptyList(), emptyList()
+            )
         )
     }
 }
