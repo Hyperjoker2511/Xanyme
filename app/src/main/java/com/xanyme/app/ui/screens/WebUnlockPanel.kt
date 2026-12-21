@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -234,6 +235,10 @@ private fun WebUnlockPanel(
         mutableStateOf<Int?>(null)
     }
     var pageLoading by remember { mutableStateOf(true) }
+    // Capture live pills refresh tick (poll loop).
+    var captureTick by remember {
+        mutableIntStateOf(0)
+    }
     // Watch session saved in the page's own storage
     // (session door): probed by JS below, value never
     // leaves the page — only yes/no reaches Kotlin.
@@ -616,25 +621,38 @@ private fun WebUnlockPanel(
                     ) {
                         finishCapture()
                     } else if (elapsedSec % 3 == 0) {
+                        captureTick++
                         val summary =
                             com.xanyme.app.data
                                 .LearnedCapture
                                 .summaryFor(
                                     request.sourceId
                                 )
+                        // Latest probe only: early
+                        // no-player never sticks
+                        // while video plays.
+                        val capture = com.xanyme.app
+                            .data.LearnedCapture
                         val noPlayer =
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .evidenceFor(
-                                    request.sourceId
-                                ).any {
-                                    "video=0" in it &&
-                                        "iframe=0" in it
-                                }
+                            capture.latestProbeFor(
+                                request.sourceId
+                            ).isNotBlank() &&
+                                !capture
+                                    .latestProbeSawPlayer(
+                                        request.sourceId
+                                    )
                         status = if (viewMode) {
                             "Viewing the site — this " +
                                 "does not unlock " +
                                 "playback. $summary"
+                        } else if (capture
+                                .latestProbeSawPlayer(
+                                    request.sourceId
+                                )
+                        ) {
+                            "Player seen on this " +
+                                "page. $summary Tap " +
+                                "Done when it plays."
                         } else if (noPlayer) {
                             "No player found on this " +
                                 "page yet. Try the " +
@@ -672,6 +690,26 @@ private fun WebUnlockPanel(
                                     "('[id*=player i]," +
                                     "[class*=player i]')" +
                                     ".length;" +
+                                    "var big=0;" +
+                                    "document" +
+                                    ".querySelectorAll" +
+                                    "('iframe')" +
+                                    ".forEach(function(e){" +
+                                    "var r=e" +
+                                    ".getBoundingClientRect" +
+                                    "();if(r.width>=200&&" +
+                                    "r.height>=120)big++;});" +
+                                    "var labels=[];" +
+                                    "document" +
+                                    ".querySelectorAll" +
+                                    "('button,a,[role=button]')" +
+                                    ".forEach(function(e){" +
+                                    "var t=(e.textContent||'')" +
+                                    ".trim();if(t.length>=2&&" +
+                                    "t.length<=24&&" +
+                                    "labels.length<24&&" +
+                                    "labels.indexOf(t)<0)" +
+                                    "labels.push(t);});" +
                                     "var vid=document" +
                                     ".querySelector" +
                                     "('video');" +
@@ -680,6 +718,9 @@ private fun WebUnlockPanel(
                                     "+' iframe='+f" +
                                     "+' canvas='+c" +
                                     "+' playerEls='+p" +
+                                    "+' playerIframe='+big" +
+                                    "+' servers='" +
+                                    "+labels.join('|')" +
                                     "+' ready='+" +
                                     "document.readyState" +
                                     "+(vid?(' videoReady='" +
@@ -692,12 +733,23 @@ private fun WebUnlockPanel(
                                 val line = raw?.trim()
                                     ?.trim('"').orEmpty()
                                 if (line.isNotBlank()) {
-                                    com.xanyme.app.data
-                                        .LearnedCapture
-                                        .recordEvidence(
+                                    val capture =
+                                        com.xanyme.app
+                                            .data
+                                            .LearnedCapture
+                                    capture.recordProbe(
+                                        request.sourceId,
+                                        line
+                                    )
+                                    val labels = line
+                                        .substringAfter(
+                                            "servers=", ""
+                                        ).split('|')
+                                    capture
+                                        .recordServerLabels(
                                             request
                                                 .sourceId,
-                                            line
+                                            labels
                                         )
                                 }
                             }
@@ -1120,7 +1172,17 @@ private fun WebUnlockPanel(
                     .padding(start = 8.dp)
                     .height(40.dp)
                     .tvFocus(isTv, RoundedCornerShape(12.dp))
-            ) { Text("Close", maxLines = 1, softWrap = false) }
+            ) {
+                Text(
+                    if (captureMode) {
+                        "Cancel"
+                    } else {
+                        "Close"
+                    },
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
             Button(
                 onClick = { onDoneTapped() },
                 colors = ButtonDefaults.buttonColors(
@@ -1160,6 +1222,68 @@ private fun WebUnlockPanel(
             fontSize = 13.5.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
         )
+        if (captureMode) {
+            // Live capture pills: what was seen,
+            // plain words. captureTick refresh.
+            val tick = captureTick
+            val capture = com.xanyme.app.data
+                .LearnedCapture
+            val counts = capture.countersFor(
+                request.sourceId
+            )
+            val pills = listOf(
+                "Player" to capture
+                    .latestProbeSawPlayer(
+                        request.sourceId
+                    ),
+                "Servers" to capture
+                    .serverNamesFor(request.sourceId)
+                    .isNotEmpty(),
+                "API" to ((counts["kind:API_GET"]
+                    ?: 0) > 0),
+                "Stream" to (
+                    (counts["kind:MEDIA"] ?: 0) > 0 ||
+                        (counts["kind:SEGMENT"]
+                            ?: 0) > 0
+                    ),
+                "Subs" to ((counts["kind:SUBTITLE"]
+                    ?: 0) > 0)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = 16.dp,
+                        vertical = 4.dp
+                    )
+            ) {
+                pills.forEach { (label, seen) ->
+                    Text(
+                        (if (seen) "● " else "○ ") +
+                            label,
+                        color = if (seen) {
+                            MaterialTheme.colorScheme
+                                .primary
+                        } else {
+                            MaterialTheme.colorScheme
+                                .onSurfaceVariant
+                        },
+                        fontSize = 13.sp,
+                        fontWeight = if (seen) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.Normal
+                        },
+                        modifier = Modifier.padding(
+                            end = 14.dp
+                        )
+                    )
+                }
+                if (tick < 0) {
+                    Text("", fontSize = 1.sp)
+                }
+            }
+        }
         if (webViewFailed) {
             Text(
                 "This device can't show the site's page, so " +
@@ -1442,7 +1566,19 @@ private fun WebUnlockPanel(
                                                 url,
                                                 showId,
                                                 slug,
-                                                ep
+                                                ep,
+                                                headers = req
+                                                    ?.requestHeaders
+                                                    .orEmpty(),
+                                                origin = "MAIN",
+                                                phase = com
+                                                    .xanyme.app
+                                                    .data
+                                                    .learnedPhaseFromUrl(
+                                                        view?.url
+                                                            ?: request
+                                                                .url
+                                                    )
                                             )
                                     }
                                     return null
@@ -1525,6 +1661,25 @@ private fun WebUnlockPanel(
                                             errorResponse
                                                 ?.statusCode
                                     }
+                                    // Kanzen evidence:
+                                    // HTTP status + host
+                                    // only, no URL values.
+                                    runCatching {
+                                        com.xanyme.app.data
+                                            .LearnedCapture
+                                            .recordEvidence(
+                                                request
+                                                    .sourceId,
+                                                "http: " +
+                                                    (errorResponse
+                                                        ?.statusCode
+                                                        ?: 0) +
+                                                    " host=" +
+                                                    (req?.url
+                                                        ?.host
+                                                        ?: "")
+                                            )
+                                    }
                                 }
 
                                 override fun onPageFinished(
@@ -1574,12 +1729,36 @@ private fun WebUnlockPanel(
                                                                 .orEmpty(),
                                                             req?.url
                                                                 ?.toString()
-                                                                .orEmpty()
+                                                                .orEmpty(),
+                                                            headers = req
+                                                                ?.requestHeaders
+                                                                .orEmpty(),
+                                                            origin = "SW"
                                                         )
                                                 }
                                                 return null
                                             }
                                         }
+                                    )
+                            }
+                            // Kanzen evidence:
+                            // WebView package/version
+                            // + UA mode, counts only.
+                            runCatching {
+                                val pkg = android.webkit
+                                    .WebView
+                                    .getCurrentWebViewPackage()
+                                com.xanyme.app.data
+                                    .LearnedCapture
+                                    .recordEvidence(
+                                        request.sourceId,
+                                        "webview: " +
+                                            (pkg?.packageName
+                                                ?: "unknown") +
+                                            " " +
+                                            (pkg?.versionName
+                                                ?: "") +
+                                            " ua=mobile"
                                     )
                             }
                             SourceWebUnlock.seedWebViewCookies(request.url)

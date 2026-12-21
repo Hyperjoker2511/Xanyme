@@ -666,15 +666,24 @@ fun AddSiteScreen(
                         }
                         profile?.let {
                             appendLine(
-                                "Capture: " +
-                                    com.xanyme.app.data
-                                        .LearnedCapture
-                                        .summaryFor(
-                                            learnedSourceId(
-                                                it.domain
-                                            )
+                                com.xanyme.app.data
+                                    .LearnedCapture
+                                    .reportFor(
+                                        learnedSourceId(
+                                            it.domain
                                         )
+                                    )
                             )
+                            if (it.portalMode
+                                    .isNotBlank()
+                            ) {
+                                appendLine(
+                                    "Portal: " +
+                                        it.portalMode +
+                                        " (site catalogue " +
+                                        "not learned)"
+                                )
+                            }
                             appendLine(
                                 "Servers stated: " +
                                     it.serverNames
