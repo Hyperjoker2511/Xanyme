@@ -889,8 +889,9 @@ private fun collectJsonItems(
                 val slugPath = slug.substringBefore('?')
                     .trim('/').lowercase()
                 val navSlug = slugPath in NAV_WORDS ||
-                    slugPath.substringAfterLast('/')
-                        in NAV_WORDS
+                    NAV_WORDS.contains(
+                        slugPath.substringAfterLast('/')
+                    )
                 if (url != null && !navSlug &&
                     looksLikeAnimeLink(url)
                 ) {
