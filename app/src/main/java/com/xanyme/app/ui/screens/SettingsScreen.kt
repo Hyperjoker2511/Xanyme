@@ -1,5 +1,15 @@
 package com.xanyme.app.ui.screens
 
+// ===== File map (big file, Patch 5 sweep) =====
+// 1. SettingsScreen: phone section doors + rows,
+//    DNS/accent/edges/sign-in overlays.
+// 2. Account doors: AniListDoor / MalDoor /
+//    primary tracker, shared row components.
+// 3. TvSettingsHub: TV pages over the SAME stores
+//    as the phone rows (never a second setting).
+// Split candidate: TV hub into its own file.
+// Not split in Patch 5.
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -525,8 +535,24 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     dnsDialogMode = mode
                     dnsDialogOpen = true
                 } else {
-                    dnsMode = mode
-                    runCatching { eu.kanade.tachiyomi.network.NetworkHelper.get().setDnsMode(mode) }
+                    // Patch 5 sweep: a failed apply
+                    // left the row showing the new
+                    // mode anyway — revert + say so.
+                    val ok = runCatching {
+                        eu.kanade.tachiyomi.network
+                            .NetworkHelper.get()
+                            .setDnsMode(mode)
+                    }.isSuccess
+                    if (ok) {
+                        dnsMode = mode
+                    } else {
+                        settingsPlainToast(
+                            context,
+                            "That DNS change couldn't " +
+                                "be applied — nothing " +
+                                "was changed."
+                        )
+                    }
                 }
             },
             onAutoplayChange = {
@@ -572,6 +598,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 MalAuth.setPrimaryTracker(context, it)
             },
             onBackup = {
+                backupStatus = "Backing up…"
                 settingsScope.launch {
                     backupStatus = try {
                         withContext(Dispatchers.IO) {
@@ -587,6 +614,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             },
             onRestore = {
+                backupStatus = "Restoring…"
                 settingsScope.launch {
                     backupStatus = try {
                         when (
@@ -848,8 +876,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Clear"
             ) {
                 settingsScope.launch {
-                    withContext(Dispatchers.IO) { PlaybackCache.clear(context) }
-                    phoneCacheBytes = PlaybackCache.sizeBytes(context)
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            PlaybackCache.clear(context)
+                        }.isSuccess
+                    }
+                    phoneCacheBytes =
+                        PlaybackCache.sizeBytes(context)
+                    settingsPlainToast(
+                        context,
+                        if (ok) {
+                            "Playback cache cleared."
+                        } else {
+                            "The cache couldn't be " +
+                                "cleared — it cleans " +
+                                "itself automatically."
+                        }
+                    )
                 }
             }
         }
@@ -1033,10 +1076,20 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     dnsDialogMode = mode
                     dnsDialogOpen = true
                 } else {
-                    dnsMode = mode
-                    runCatching {
-                        eu.kanade.tachiyomi.network.NetworkHelper.get()
+                    val ok = runCatching {
+                        eu.kanade.tachiyomi.network
+                            .NetworkHelper.get()
                             .setDnsMode(mode)
+                    }.isSuccess
+                    if (ok) {
+                        dnsMode = mode
+                    } else {
+                        settingsPlainToast(
+                            context,
+                            "That DNS change couldn't " +
+                                "be applied — nothing " +
+                                "was changed."
+                        )
                     }
                 }
             }
@@ -1326,6 +1379,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv,
                 trailingButton = "Back up"
             ) {
+                backupStatus = "Backing up…"
                 settingsScope.launch {
                     backupStatus = try {
                         withContext(Dispatchers.IO) {
@@ -1349,6 +1403,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv,
                 trailingButton = "Restore"
             ) {
+                backupStatus = "Restoring…"
                 settingsScope.launch {
                     backupStatus = try {
                         when (
@@ -1397,6 +1452,10 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv,
                 trailingButton = "Check"
             ) {
+                if (phoneUpdateStatus == "Checking…") {
+                    return@SettingRow
+                }
+                phoneUpdateStatus = "Checking…"
                 settingsScope.launch {
                     // checkDetailed (audit D5): a failed check
                     // reads as failed here too, and retries for
@@ -1556,14 +1615,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     enabled = valid,
                     onClick = {
                         val chosen = normalized ?: return@Button
-                        dnsCustomUrl = chosen
-                        runCatching {
+                        val ok = runCatching {
                             val helper = eu.kanade.tachiyomi.network.NetworkHelper.get()
                             helper.setCustomDnsUrl(chosen)
                             helper.setDnsMode(dnsDialogMode)
+                        }.isSuccess
+                        if (ok) {
+                            dnsCustomUrl = chosen
+                            dnsMode = dnsDialogMode
+                            dnsDialogOpen = false
+                        } else {
+                            settingsPlainToast(
+                                context,
+                                "That DNS couldn't be " +
+                                    "saved — nothing " +
+                                    "was changed."
+                            )
                         }
-                        dnsMode = dnsDialogMode
-                        dnsDialogOpen = false
                     }
                 ) { Text("Use this DNS") }
             },
@@ -1810,11 +1878,33 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
  *  otherwise; no browser at all (some TV boxes) fails quietly
  *  instead of crashing Settings. */
 private fun openTelegramGroup(context: Context) {
-    runCatching {
+    // Patch 5 sweep: no browser/Telegram (some TV
+    // boxes) failed quietly — the tap looked dead.
+    val opened = runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/xreader_xanyme"))
         )
+    }.isSuccess
+    if (!opened) {
+        android.widget.Toast.makeText(
+            context,
+            "No app here can open the Telegram " +
+                "group — it is t.me/xreader_xanyme",
+            android.widget.Toast.LENGTH_LONG
+        ).show()
     }
+}
+
+/** Patch 5 sweep: plain toast for a Settings tap
+ *  whose work failed — never a silent no-op. */
+private fun settingsPlainToast(
+    context: Context,
+    message: String
+) {
+    android.widget.Toast.makeText(
+        context, message,
+        android.widget.Toast.LENGTH_LONG
+    ).show()
 }
 
 /**
@@ -3015,6 +3105,12 @@ private fun TvSettingsHub(
     // A failed check must READ as failed (1.17.11, audit D5),
     // never as "Up to date".
     var updateFailed by remember { mutableStateOf(false) }
+    // Patch 5 sweep: the Update row showed the old
+    // verdict while a check ran and accepted repeat
+    // taps silently.
+    var updateChecking by remember {
+        mutableStateOf(false)
+    }
     // Row 307 per-row: whole-map State unread at root;
     // each source row derives only its own status.
     val healthState = SourceHealth.statuses.collectAsState()
@@ -3663,10 +3759,34 @@ private fun TvSettingsHub(
                                         showChevron = false
                                     ) {
                                         hubScope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                PlaybackCache.clear(context)
-                                            }
-                                            cacheBytes = PlaybackCache.sizeBytes(context)
+                                            val ok =
+                                                withContext(
+                                                    Dispatchers.IO
+                                                ) {
+                                                    runCatching {
+                                                        PlaybackCache
+                                                            .clear(
+                                                                context
+                                                            )
+                                                    }.isSuccess
+                                                }
+                                            cacheBytes =
+                                                PlaybackCache
+                                                    .sizeBytes(
+                                                        context
+                                                    )
+                                            settingsPlainToast(
+                                                context,
+                                                if (ok) {
+                                                    "Playback " +
+                                                        "cache " +
+                                                        "cleared."
+                                                } else {
+                                                    "The cache " +
+                                                        "couldn't " +
+                                                        "be cleared."
+                                                }
+                                            )
                                         }
                                     }
                                     TvSettingDivider()
@@ -4221,6 +4341,8 @@ private fun TvSettingsHub(
                                         title = "Update",
                                         subtitle = "Xanyme checks GitHub for a newer version, at most once a day",
                                         value = when {
+                                            updateChecking ->
+                                                "Checking…"
                                             updateFailed -> "Couldn't check — try again"
                                             else -> updateAvailable?.let { version -> "$version available" }
                                                 ?: "Up to date"
@@ -4230,6 +4352,10 @@ private fun TvSettingsHub(
                                     if (state.isFocused) focusReporter?.invoke(pageGate)
                                 }
                                     ) {
+                                        if (updateChecking) {
+                                            return@TvSettingRow
+                                        }
+                                        updateChecking = true
                                         updateChecked = false
                                         hubScope.launch {
                                             // checkDetailed (1.17.11, audit D5): a
@@ -4245,6 +4371,7 @@ private fun TvSettingsHub(
                                                 (result as? UpdateNotice.CheckResult.Available)?.version
                                             updateFailed =
                                                 result is UpdateNotice.CheckResult.Failed
+                                            updateChecking = false
                                             updateChecked = true
                                         }
                                     }

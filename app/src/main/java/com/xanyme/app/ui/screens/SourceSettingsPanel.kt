@@ -105,6 +105,16 @@ fun SourceSettingsPanel(
 ) {
     val context = LocalContext.current
     var refresh by remember { mutableStateOf(0) }
+    // Patch 5 sweep: native preference writes were
+    // runCatching-swallowed — a refused write changed
+    // nothing on screen and said nothing. Failures and
+    // no-action rows say so here, at the tap point.
+    var prefNote by remember(sourceId) {
+        mutableStateOf<String?>(null)
+    }
+    var setupFailed by remember(sourceId) {
+        mutableStateOf(false)
+    }
     val prefs = remember(sourceId, refresh) {
         runCatching {
             val source = LoadedExtensions.all()
@@ -128,8 +138,14 @@ fun SourceSettingsPanel(
                 }
             }
             walk(screen)
+            setupFailed = false
             out.filter { it.isVisible }
-        }.getOrElse { emptyList() }
+        }.getOrElse {
+            // A crashing setup said "declares no
+            // settings" before — that was not true.
+            setupFailed = true
+            emptyList()
+        }
     }
     Column(
         modifier = Modifier
@@ -147,10 +163,28 @@ fun SourceSettingsPanel(
             declaredPrefs = prefs,
             onChanged = { refresh++ }
         )
+        prefNote?.let { note ->
+            Text(
+                note,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 13.5.sp,
+                modifier = Modifier.padding(
+                    top = 8.dp, bottom = 4.dp
+                )
+            )
+        }
         if (prefs.isEmpty()) {
             Text(
-                "This source declares no settings of its own. " +
-                    "Reset below clears any saved choices.",
+                if (setupFailed) {
+                    "This source's own settings couldn't " +
+                        "open. The site domain above " +
+                        "still works, and Reset below " +
+                        "clears any saved choices."
+                } else {
+                    "This source declares no settings " +
+                        "of its own. Reset below " +
+                        "clears any saved choices."
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 14.sp
             )
@@ -180,9 +214,18 @@ fun SourceSettingsPanel(
                         summary = pref.summary?.toString(),
                         isTv = isTv
                     ) {
-                        if (values.isNotEmpty()) {
+                        if (values.isEmpty()) {
+                            prefNote = "This setting has " +
+                                "no choices to pick from."
+                        } else {
                             val next = (currentIdx + 1) % values.size
-                            runCatching { pref.value = values[next] }
+                            val ok = runCatching {
+                                pref.value = values[next]
+                            }.isSuccess &&
+                                pref.value == values[next]
+                            prefNote = if (ok) null else
+                                "That choice couldn't be " +
+                                    "saved for this source."
                             refresh++
                         }
                     }
@@ -208,13 +251,19 @@ fun SourceSettingsPanel(
                                 .clip(RoundedCornerShape(12.dp))
                                 .tvFocus(isTv, RoundedCornerShape(12.dp))
                                 .clickable {
-                                    runCatching {
-                                        pref.values = if (v in chosen) {
-                                            chosen - v
-                                        } else {
-                                            chosen + v
-                                        }
+                                    val wanted = if (v in chosen) {
+                                        chosen - v
+                                    } else {
+                                        chosen + v
                                     }
+                                    val ok = runCatching {
+                                        pref.values = wanted
+                                    }.isSuccess &&
+                                        pref.values == wanted
+                                    prefNote = if (ok) null else
+                                        "That choice couldn't " +
+                                            "be saved for " +
+                                            "this source."
                                     refresh++
                                 }
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -254,7 +303,14 @@ fun SourceSettingsPanel(
                         Switch(
                             checked = pref.isChecked,
                             onCheckedChange = { on ->
-                                runCatching { pref.isChecked = on }
+                                val ok = runCatching {
+                                    pref.isChecked = on
+                                }.isSuccess &&
+                                    pref.isChecked == on
+                                prefNote = if (ok) null else
+                                    "That switch couldn't " +
+                                        "be saved for " +
+                                        "this source."
                                 refresh++
                             },
                             modifier = Modifier.tvFocus(
@@ -270,7 +326,14 @@ fun SourceSettingsPanel(
                         summary = pref.summary?.toString(),
                         isTv = isTv
                     ) {
-                        runCatching { pref.isChecked = !pref.isChecked }
+                        val wanted = !pref.isChecked
+                        val ok = runCatching {
+                            pref.isChecked = wanted
+                        }.isSuccess &&
+                            pref.isChecked == wanted
+                        prefNote = if (ok) null else
+                            "That choice couldn't be " +
+                                "saved for this source."
                         refresh++
                     }
                 }
@@ -331,9 +394,21 @@ fun SourceSettingsPanel(
                             summary = pref.summary?.toString(),
                             isTv = isTv
                         ) {
-                            runCatching {
+                            val listener =
                                 pref.onPreferenceClickListener
-                                    ?.onPreferenceClick(pref)
+                            if (listener == null) {
+                                prefNote = "This row is " +
+                                    "information only — " +
+                                    "the source gives it " +
+                                    "no action."
+                            } else {
+                                val ok = runCatching {
+                                    listener
+                                        .onPreferenceClick(pref)
+                                }.isSuccess
+                                prefNote = if (ok) null else
+                                    "That action couldn't " +
+                                        "run for this source."
                             }
                             refresh++
                         }

@@ -532,8 +532,23 @@ fun InstalledSourcesScreen(
                 }
                 OutlinedButton(shape = RoundedCornerShape(12.dp), 
                     onClick = {
-                        if (loaded.isEmpty() ||
-                            healthState.value.values.any {
+                        if (loaded.isEmpty()) {
+                            // Patch 5 sweep: tap with
+                            // nothing loaded was silent.
+                            android.widget.Toast
+                                .makeText(
+                                    context,
+                                    "No sources are " +
+                                        "loaded yet — " +
+                                        "install one " +
+                                        "from Manage " +
+                                        "sources.",
+                                    android.widget.Toast
+                                        .LENGTH_LONG
+                                ).show()
+                            return@OutlinedButton
+                        }
+                        if (healthState.value.values.any {
                                 it is SourceStatus.Testing
                             }
                         ) {

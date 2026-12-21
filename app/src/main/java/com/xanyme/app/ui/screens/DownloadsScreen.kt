@@ -89,6 +89,12 @@ fun DownloadsScreen(
 ) {
     val context = LocalContext.current
     val items by DownloadEngine.items.collectAsState()
+    // Patch 5 sweep: Play on a DONE row whose file is
+    // gone (localPath blank) returned silently — a dead
+    // button. The reason shows at the top of the list.
+    var playNote by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<String?>(null)
+    }
 
     // Play offline: hand the local player EVERY downloaded
     // episode of this show (so Next/Prev work offline too),
@@ -108,7 +114,13 @@ fun DownloadsScreen(
                     subtitlePaths = it.subtitlePaths
                 )
             }
-        if (episodes.isEmpty()) return
+        if (episodes.isEmpty()) {
+            playNote = "That downloaded file is gone " +
+                "from this device — delete this row " +
+                "and download the episode again."
+            return
+        }
+        playNote = null
         val startIndex = episodes.indexOfFirst { it.number == item.episodeNumber }
             .coerceAtLeast(0)
         val token = LocalPlaybackStore.put(
@@ -129,14 +141,26 @@ fun DownloadsScreen(
     val storageLine = "$doneCount episode${if (doneCount == 1) "" else "s"} downloaded · " +
         "${humanBytes(usedBytes)} used · ${humanBytes(freeBytes)} free on this ${if (isTv) "box" else "device"}"
 
-    if (isTv) {
-        DownloadsTv(items, storageLine, onPlay = { play(it) }, onBrowseHome = onBrowseHome)
-    } else {
-        DownloadsPhone(
-            items, storageLine,
-            onPlay = { play(it) },
-            onBrowseHome = onBrowseHome
-        )
+    Column(modifier = Modifier.fillMaxSize()) {
+        playNote?.let { note ->
+            Text(
+                note,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(
+                    horizontal = 20.dp, vertical = 8.dp
+                )
+            )
+        }
+        if (isTv) {
+            DownloadsTv(items, storageLine, onPlay = { play(it) }, onBrowseHome = onBrowseHome)
+        } else {
+            DownloadsPhone(
+                items, storageLine,
+                onPlay = { play(it) },
+                onBrowseHome = onBrowseHome
+            )
+        }
     }
 }
 

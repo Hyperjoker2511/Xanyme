@@ -94,7 +94,14 @@ fun HistoryScreen(
     onOpenDetails: (Int) -> Unit,
     // 1.17.10: the empty state's door (TV) — wired by
     // MainActivity to the Search tab.
-    onBrowse: () -> Unit = {}
+    onBrowse: () -> Unit = {},
+    // Patch 5 sweep: a source-only show (synthetic
+    // negative id, no AniList match) watched from its
+    // source page wrote a history row that could never
+    // open — phone row showed a play icon, TV row was
+    // focusable pass-through. It opens its source page
+    // now, exactly like Library's openEntry.
+    onOpenSourceShow: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val navClearance =
@@ -118,13 +125,53 @@ fun HistoryScreen(
     val progressByMedia = remember(progressRows) {
         progressRows.groupBy { it.mediaId }
     }
+    val historyScope =
+        androidx.compose.runtime.rememberCoroutineScope()
+    fun openEntry(entry: HistoryEntry) {
+        if (entry.mediaId > 0) {
+            onOpenDetails(entry.mediaId)
+            return
+        }
+        historyScope.launch {
+            val ref = db.sourceShow()
+                .refForTitle(entry.mediaId)
+            val source = ref?.let {
+                com.xanyme.app.data.LoadedExtensions
+                    .byId(it.sourceId)
+            }
+            if (ref != null && source != null) {
+                val token = com.xanyme.app.data
+                    .SourceShowStore.put(
+                        source,
+                        eu.kanade.tachiyomi.animesource
+                            .model.SAnime.create().apply {
+                                url = ref.animeUrl
+                                if (ref.animeTitle
+                                        .isNotBlank()
+                                ) {
+                                    title = ref.animeTitle
+                                }
+                            }
+                    )
+                onOpenSourceShow(token)
+            } else {
+                android.widget.Toast.makeText(
+                    context,
+                    "This entry can't be opened — " +
+                        "its source isn't installed " +
+                        "any more.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
 
     if (!isTv) {
         PhoneHistory(
             history = history,
             progressByMedia = progressByMedia,
             sidePad = sidePad,
-            onOpenDetails = onOpenDetails,
+            onOpenEntry = { openEntry(it) },
             onBrowse = onBrowse,
             onRemove = { e ->
                 kotlinx.coroutines.CoroutineScope(
@@ -279,11 +326,7 @@ fun HistoryScreen(
                         fallbackRowGate
                     else -> null
                 },
-                onClick = if (entry.mediaId > 0) {
-                    { onOpenDetails(entry.mediaId) }
-                } else {
-                    null
-                }
+                onClick = { openEntry(entry) }
             )
         }
         item { Spacer(modifier = Modifier.height(48.dp)) }
@@ -438,11 +481,12 @@ private fun HistoryRow(
     }
 }
 
-/** First row that can take focus (1.22.8): rows with
- *  mediaId <= 0 have no click and cannot hold the claim —
- *  the claimant is the first real row, or -1 when none. */
+/** First row that can take focus: every row opens now
+ *  (Patch 5 sweep — source-only rows open their source
+ *  page, unopenable ones say so), so the claimant is
+ *  simply the first row, or -1 when the list is empty. */
 internal fun historyClaimIndex(mediaIds: List<Int>): Int =
-    mediaIds.indexOfFirst { it > 0 }
+    if (mediaIds.isEmpty()) -1 else 0
 
 private fun historyClock(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -459,7 +503,7 @@ private fun PhoneHistory(
     history: List<HistoryEntry>,
     progressByMedia: Map<Int, List<com.xanyme.app.data.WatchProgress>>,
     sidePad: androidx.compose.ui.unit.Dp,
-    onOpenDetails: (Int) -> Unit,
+    onOpenEntry: (HistoryEntry) -> Unit,
     onBrowse: () -> Unit,
     onRemove: (HistoryEntry) -> Unit,
     onClearAll: () -> Unit
@@ -615,11 +659,7 @@ private fun PhoneHistory(
                     modifier = Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
                         .background(com.xanyme.app.ui.components.Pack.Card)
-                        .then(
-                            if (entry.mediaId > 0) Modifier.clickable {
-                                onOpenDetails(entry.mediaId)
-                            } else Modifier
-                        )
+                        .clickable { onOpenEntry(entry) }
                         .padding(ad.dp(10f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

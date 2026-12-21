@@ -1,5 +1,15 @@
 package com.xanyme.app.ui.screens
 
+// ===== File map (big file, Patch 5 sweep) =====
+// 1. DetailsScreen: hero/actions, tabs (Overview /
+//    Episodes / Sources / Related /
+//    Recommendations), status + tracking sheets,
+//    pairing, trailer.
+// 2. Rows below: episode row, range rail, download
+//    button, watched toggle, status sheet, actions.
+// Split candidate: episode rows + sheets into
+// their own files. Not split in Patch 5.
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -4658,7 +4668,11 @@ fun DetailsScreen(
             onDismiss = { closeStatusSheet() }
         )
     }
-    // TV Tracking sheet (1.15.0): this title's AniList state —
+    // Tracking sheet (1.15.0 TV; Patch 5 sweep: phone
+    // too — the status sheet offered "AniList tracking"
+    // on both faces but this sheet was TV-gated, so the
+    // phone tap closed the sheet and opened nothing):
+    // this title's AniList state —
     // status + progress as the sync engine carries them — and
     // the Sync now door into the existing engine (the same
     // AniListSync.syncNow Settings' Account section runs).
@@ -4666,7 +4680,7 @@ fun DetailsScreen(
     // engine deliberately carries no score field
     // (AniListAuthApi: score sync is out of scope), so nothing
     // here pretends otherwise.
-    if (isTv && trackingSheetOpen) {
+    if (trackingSheetOpen) {
         val syncContext = androidx.compose.ui.platform.LocalContext.current
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { trackingSheetOpen = false },
@@ -4693,7 +4707,7 @@ fun DetailsScreen(
                     )
                     libraryScore?.let { sc ->
                         Text(
-                            "Your score: $sc (kept on this TV — AniList score sync isn't part of the sync engine yet)",
+                            "Your score: $sc (kept on this device — AniList score sync isn't part of the sync engine yet)",
                             color = TextSecondary,
                             fontSize = 14.sp
                         )

@@ -1,5 +1,17 @@
 package com.xanyme.app.ui.screens
 
+// ===== File map (big file, Patch 5 sweep) =====
+// 1. Pure helpers: track/subtitle typing, link
+//    building (toLink/toLinks), skip landing.
+// 2. Entry doors: PlayerScreen / SessionPlayerScreen
+//    / LocalPlayerScreen -> PlayerCore (resolve,
+//    playback, external handoff, panels wiring).
+// 3. PlayerSettingsPanel: Source/Quality/Audio/
+//    Subtitles + every settings row; chrome pills
+//    (lock/fit/speed/prev/next/external) below it.
+// Split candidate: settings panel + chrome into
+// their own files. Not split in Patch 5.
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 import android.app.Activity
@@ -9883,6 +9895,13 @@ private fun PlayerCore(
                 "activity=${externalLaunchedActivity ?: "?"} " +
                 "type=${intent.type ?: "?"} " +
                 "resumeMs=$resumeMs" +
+                // Patch 5 sweep: droppedHeaders was
+                // stored and never read anywhere.
+                if (droppedHeaders) {
+                    " droppedHeaders=true"
+                } else {
+                    ""
+                } +
                 if (diagNote.isNotBlank()) {
                     " $diagNote"
                 } else {
@@ -14879,7 +14898,12 @@ private fun PlayerCore(
                     } else {
                         { fullScreen = !fullScreen }
                     },
-                    onDownloadEpisode = if (mediaId != null && mediaId > 0 && !localMode) {
+                    // Patch 5 sweep: a source-only show
+                    // keeps the row; its tap says plainly
+                    // to download from the show page
+                    // (downloadThisEpisode's own note)
+                    // instead of the row vanishing.
+                    onDownloadEpisode = if (!localMode) {
                         { downloadThisEpisode() }
                     } else {
                         null
@@ -15856,6 +15880,13 @@ private fun PlayerSettingsPanel(
     val hardServer = hardSubbed || currentSubType == "hard"
     // In the full list one section unfolds at a time; a quick
     // door starts with its section already open.
+    // Patch 5 sweep: a dropped-server row was a
+    // focusable row whose tap did literally nothing.
+    // Tapping one now says plainly, at the row, that
+    // it cannot play and where the working servers are.
+    var droppedTapName by remember {
+        mutableStateOf<String?>(null)
+    }
     var expanded by remember(initialExpanded) {
         mutableStateOf(
             when (initialExpanded) {
@@ -16074,12 +16105,26 @@ private fun PlayerSettingsPanel(
                                     PlayerSettingsRow(
                                         label = qualityDroppedServers[di],
                                         selected = false,
-                                        detail = "Error — this server " +
-                                            "didn't answer. The " +
-                                            "servers below still play.",
+                                        detail = if (
+                                            droppedTapName ==
+                                            qualityDroppedServers[di]
+                                        ) {
+                                            "This server can't " +
+                                                "play. Pick one " +
+                                                "of the servers " +
+                                                "below instead."
+                                        } else {
+                                            "Error — this server " +
+                                                "didn't answer. " +
+                                                "The servers " +
+                                                "below still play."
+                                        },
                                         isTv = isTv,
                                         claimFocus = false,
-                                        onClick = {},
+                                        onClick = {
+                                            droppedTapName =
+                                                qualityDroppedServers[di]
+                                        },
                                         focusKey = "q:dropped:$di",
                                         focusRestore = focusRestore,
                                         focusGate = gateFor("q:dropped:$di")

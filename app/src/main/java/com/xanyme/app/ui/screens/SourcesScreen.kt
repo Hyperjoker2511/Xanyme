@@ -5398,6 +5398,18 @@ fun InstalledSourceRow(
     onActionsOpenChange: (Boolean) -> Unit = {}
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    val rowContext =
+        androidx.compose.ui.platform.LocalContext.current
+    // Patch 5 sweep: guarded buttons (busy / not loaded
+    // / not the copy in use) were dimmed and their tap
+    // did nothing with no word why. The reason is said
+    // at the tap point now, both faces.
+    fun guardedNote(message: String) {
+        android.widget.Toast.makeText(
+            rowContext, message,
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
     val testing = health is SourceStatus.Testing
     val showActions = actionsOpen
     val setShowActions: (Boolean) -> Unit =
@@ -5641,7 +5653,13 @@ fun InstalledSourceRow(
     val actions: @Composable () -> Unit = {
         if (updateLine != null) {
             Button(
-                onClick = { if (!anyBusy) onUpdate() },
+                onClick = {
+                    if (!anyBusy) onUpdate()
+                    else guardedNote(
+                        "Wait — another update is " +
+                            "already running."
+                    )
+                },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary
                         .copy(alpha = if (anyBusy) 0.45f else 1f),
@@ -5699,8 +5717,20 @@ fun InstalledSourceRow(
         }
         OutlinedButton(
             onClick = {
-                if (loaded && isActiveCopy && !testing) {
-                    onTest()
+                when {
+                    loaded && isActiveCopy && !testing ->
+                        onTest()
+                    testing -> guardedNote(
+                        "Already checking this source…"
+                    )
+                    !isActiveCopy -> guardedNote(
+                        "Use this copy first, then " +
+                            "Test again."
+                    )
+                    else -> guardedNote(
+                        "This source isn't loaded — " +
+                            "reopen the app, then test."
+                    )
                 }
             },
             colors = ButtonDefaults.outlinedButtonColors(
@@ -5731,7 +5761,13 @@ fun InstalledSourceRow(
         // looking here.
         if (onUnlock != null) {
             OutlinedButton(
-                onClick = { if (loaded) onUnlock() },
+                onClick = {
+                    if (loaded) onUnlock()
+                    else guardedNote(
+                        "This source isn't loaded — " +
+                            "reopen the app, then unlock."
+                    )
+                },
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = if (loaded) {
                         MaterialTheme.colorScheme.onBackground
@@ -5788,7 +5824,12 @@ fun InstalledSourceRow(
             )
         )
         OutlinedButton(
-            onClick = { if (uninstallEnabled) onUninstall() },
+            onClick = {
+                if (uninstallEnabled) onUninstall()
+                else guardedNote(
+                    "Wait — this source is updating."
+                )
+            },
             colors = ButtonDefaults.outlinedButtonColors(
                 contentColor = if (uninstallEnabled) {
                     MaterialTheme.colorScheme.onBackground
@@ -6011,10 +6052,12 @@ fun InstalledSourceRow(
                     }
                     if (updateLine != null) {
                         actionRow(
-                            if (updating) {
-                                "Updating…"
-                            } else {
-                                "Update"
+                            when {
+                                updating -> "Updating…"
+                                anyBusy ->
+                                    "Update — wait for the " +
+                                        "running update"
+                                else -> "Update"
                             },
                             MaterialTheme.colorScheme.primary,
                             !anyBusy
@@ -6024,10 +6067,15 @@ fun InstalledSourceRow(
                         }
                     }
                     actionRow(
-                        if (testing) {
-                            "Testing…"
-                        } else {
-                            "Test again"
+                        when {
+                            testing -> "Testing…"
+                            !isActiveCopy ->
+                                "Test again — use this " +
+                                    "copy first"
+                            !loaded ->
+                                "Test again — reopen " +
+                                    "the app first"
+                            else -> "Test again"
                         },
                         MaterialTheme.colorScheme
                             .onBackground,
@@ -6038,7 +6086,12 @@ fun InstalledSourceRow(
                     }
                     if (onUnlock != null) {
                         actionRow(
-                            "Unlock site",
+                            if (loaded) {
+                                "Unlock site"
+                            } else {
+                                "Unlock site — reopen " +
+                                    "the app first"
+                            },
                             MaterialTheme.colorScheme
                                 .onBackground,
                             loaded
@@ -6147,7 +6200,12 @@ fun InstalledSourceRow(
                         )
                     }
                     actionRow(
-                        "Uninstall",
+                        if (uninstallEnabled) {
+                            "Uninstall"
+                        } else {
+                            "Uninstall — wait for " +
+                                "the update"
+                        },
                         MaterialTheme.colorScheme.error,
                         uninstallEnabled
                     ) {

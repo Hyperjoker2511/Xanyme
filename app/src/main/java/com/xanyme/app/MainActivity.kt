@@ -1376,6 +1376,12 @@ fun XanymeApp(db: AppDatabase) {
                                 popUpTo("home") { inclusive = false }
                                 launchSingleTop = true
                             }
+                        },
+                        // Patch 5 sweep: source-only
+                        // history rows open their source
+                        // page, like Library entries.
+                        onOpenSourceShow = { token ->
+                            openSourceDetails(token)
                         }
                     )
                     }

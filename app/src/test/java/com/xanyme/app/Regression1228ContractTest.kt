@@ -277,14 +277,16 @@ class Regression1228ContractTest {
         )
     }
 
-    // TV audit: History claimant is the first focusable
-    // row; mediaId<=0 rows cannot hold the claim.
+    // Patch 5 sweep: every History row opens now
+    // (source-only rows open their source page,
+    // unopenable ones say so plainly), so the TV
+    // claimant is simply the first row.
     @Test
-    fun historyClaimSkipsUnopenableRows() {
+    fun historyClaimIsFirstRow() {
         assertEquals(0, historyClaimIndex(listOf(5, 6)))
-        assertEquals(1, historyClaimIndex(listOf(0, 6)))
-        assertEquals(2, historyClaimIndex(listOf(-1, 0, 9)))
-        assertEquals(-1, historyClaimIndex(listOf(0, -3)))
+        assertEquals(0, historyClaimIndex(listOf(0, 6)))
+        assertEquals(0, historyClaimIndex(listOf(-1, 0, 9)))
+        assertEquals(0, historyClaimIndex(listOf(0, -3)))
         assertEquals(-1, historyClaimIndex(emptyList()))
     }
 
