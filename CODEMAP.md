@@ -82,3 +82,5 @@ can break at once. See `CONTRIBUTING.md`.
 
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
+
+Proof build 1.22.55 (code 109): page zoom/lag, automatic cache + diagnosis clean, CallLedger + Clone learned-base, Unlock true-pass replay. Proof only, no release.
