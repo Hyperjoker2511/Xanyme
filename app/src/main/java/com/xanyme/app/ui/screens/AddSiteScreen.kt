@@ -92,7 +92,12 @@ fun AddSiteScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var address by remember { mutableStateOf("") }
+    // Typed address survives back/Unlock/reopen;
+    // saved-site load never overwrites it with a
+    // stale site name (owner 1.22.64).
+    var address by rememberSaveable {
+        mutableStateOf("")
+    }
     var busy by remember { mutableStateOf(false) }
     var stages by remember {
         mutableStateOf<List<String>>(emptyList())
@@ -135,7 +140,9 @@ fun AddSiteScreen(
         if (profile == null && all.isNotEmpty()) {
             val first = all.first()
             profile = first
-            address = first.domain
+            if (address.isBlank()) {
+                address = first.domain
+            }
             stages = first.stageLines
             note = null
         }

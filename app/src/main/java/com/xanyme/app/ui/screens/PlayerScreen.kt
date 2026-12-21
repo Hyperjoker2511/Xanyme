@@ -1772,6 +1772,12 @@ internal fun PlayerCore(
     // the player walks to the next link the source returned. A
     // transient note over the picture says what it did.
     var mergeFallbackUsed by remember { mutableStateOf(false) }
+    // Heard-audio retry (1.22.64 AnimeX): merged
+    // audio that already played is not false —
+    // one same-link retry before any fallback.
+    var mergeHeardRetryUsed by remember {
+        mutableStateOf(false)
+    }
     var playerNote by remember { mutableStateOf<String?>(null) }
     // Second-domain Unlock door for THIS episode: set
     // when a stream failure's marker named a video-server
@@ -7119,6 +7125,19 @@ internal fun PlayerCore(
                     // ONCE as the plain video — a bad dub file (dead
                     // host, unusable URL) must never kill the whole
                     // episode (the 1.1.6 breakage).
+                    audioPick >= 0 && !mergeHeardRetryUsed && failedLink != null && exoPlayer.currentPosition > positionMs + 3_000L && !containerUnsupported -> {
+                        // Audio was heard and playback
+                        // advanced: warning/fallback
+                        // would be false. Retry the
+                        // same merged link once here.
+                        mergeHeardRetryUsed = true
+                        prepare(
+                            failedLink,
+                            exoPlayer.currentPosition
+                                .coerceAtLeast(0L),
+                            true
+                        )
+                    }
                     audioPick >= 0 && !mergeFallbackUsed && !containerUnsupported && error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED -> {
                         mergeFallbackUsed = true
                         val nextAudio = failedLink?.audioUrls?.indices
