@@ -271,11 +271,17 @@ class LearnedSource(
                     }.getOrDefault("")
                 )
         }
-        val evidence = fromProfile +
-            LearnedCapture.templateEvidenceFor(id)
+        // Capture evidence first: its lineage
+        // wins the dedupe over the bare profile
+        // copy of the same template.
+        val evidence =
+            LearnedCapture.templateEvidenceFor(id) +
+                fromProfile
         val statedHosts = (
             profile.embedHosts +
                 LearnedCapture.embedHostsFor(id) +
+                LearnedCapture.shapesFor(id)
+                    .map { it.host } +
                 profile.serverHosts.values
                     .flatMap { it.split(',') }
             ).map { it.trim().lowercase() }
@@ -1230,6 +1236,12 @@ object SiteLearner {
                 LearnedCapture.embedHostsFor(captureId) +
                     seed.mediaHosts +
                     seed.subtitleHosts +
+                    // API/POST hosts the site itself
+                    // stated, so the recipe still
+                    // re-derives after restart when
+                    // capture memory is gone.
+                    LearnedCapture.shapesFor(captureId)
+                        .map { it.host } +
                     savedProfile?.embedHosts.orEmpty()
                 ).distinct(),
             serverNames = (
