@@ -732,12 +732,15 @@ class NetworkHelper(context: Context) {
                     // candidates bounded by the saved
                     // profile, signed URLs stay single-
                     // candidate upstream.
-                    val profile = runCatching {
+                    val testProfile = runCatching {
                         domain.activeTestProfile(sourceId)
-                            ?: domain.profileFor(
+                    }.getOrNull()
+                    val profile = testProfile
+                        ?: runCatching {
+                            domain.profileFor(
                                 appContext, sourceId
                             )
-                    }.getOrNull()
+                        }.getOrNull()
                     val oldHost = profile?.let {
                         domain.hostOf(it.declaredBase)
                     }
@@ -752,9 +755,21 @@ class NetworkHelper(context: Context) {
                     if (index < candidates.lastIndex &&
                         original.method in setOf(
                             "GET", "HEAD"
-                        ) && (resp.code in setOf(
+                        ) && ((resp.code in setOf(
                             403, 502, 503, 504
-                        ) || redirectToOld)
+                        ) && testProfile == null) ||
+                            // Reviewer P1: during a
+                            // staged Test the typed
+                            // domain must answer for
+                            // itself — a saved mirror
+                            // quietly carrying a 403
+                            // typed domain would let
+                            // Test say Works for a
+                            // domain that failed.
+                            // Redirect-to-old still
+                            // falls through, and the
+                            // verdict flags it.
+                            redirectToOld)
                     ) {
                         runCatching {
                             var hop: okhttp3.Response? =
