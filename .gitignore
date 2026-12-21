@@ -4,6 +4,7 @@ build/
 app/build/
 local.properties
 *.keystore
+*.jks
 release/
 # Built-in private extensions ship encrypted (.apk.enc) only —
 # a plain APK in this folder must never be committed/pushed.

@@ -101,4 +101,29 @@ the episodes themselves come from sources you add and install
 yourself. Each installed source can be enabled or disabled whenever
 you like.
 
-<!-- 1.22.36 proof -->
+
+## Support and community
+
+💬 Telegram group: https://t.me/xreader_xanyme — updates, help and
+suggestions for Xanyme and Xreader.
+
+🐛 Found a bug, or a source that stopped working? Open a
+[GitHub issue](https://github.com/Hyperjoker2511/Xanyme/issues) with
+the app version, the source name and where it came from, the anime and
+episode, and what happened. A short screen recording helps a lot.
+
+## For developers: fork and contribute
+
+Xanyme is open source (MIT) and built to be easy to fork:
+
+- [`CODEMAP.md`](CODEMAP.md) — one page: where playback, the resolver,
+  sources, Details and Settings live.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — requirements, building from
+  source, project structure, how to add a feature or a source,
+  testing/proof expectations and pull-request rules.
+
+Quick start: JDK 17 + Android SDK 36, then `./gradlew assembleDebug`.
+One warning before you upgrade libraries: Xanyme hosts Aniyomi-style
+extensions, so Kotlin/coroutines/OkHttp/jsoup/Media3 versions are
+pinned to the extension contract — see `CONTRIBUTING.md` before
+bumping them, or every source can break at once.

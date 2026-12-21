@@ -705,7 +705,7 @@ fun installedTwinsOf(
 /**
  * Plain provenance label under a source name (row
  * 350): Seanime / Installed from storage / Sources
- * pack / Built-in / the repo's own name. Exact
+ * pack / the repo's own name. Exact
  * host+owner matching, never a URL substring, so a
  * custom repo mentioning a known name cannot borrow
  * its label. Pure; the Manage row label delegates
@@ -726,9 +726,12 @@ fun sourceProvenanceLabel(
         origin == SourceOrigin.PACK ||
             url == SourcePackImport.REPO_PACK ->
             "Sources pack"
+        // Zero built-ins ship since 1.22.46: a preserved
+        // copy came from the owner's sources pack/file,
+        // so say that, never "Built-in" (1.22.54 proof).
         origin == SourceOrigin.BUILTIN ||
             origin == SourceOrigin.PRESERVED ||
-            url == REPO_BUILTIN -> "Built-in"
+            url == REPO_BUILTIN -> "Sources pack"
         else -> repoProvenanceName(url)
     }
 }
@@ -747,7 +750,7 @@ fun repoProvenanceName(repoUrl: String): String {
         .split('/').filter { it.isNotBlank() }
     val owner = pathParts.getOrNull(0)?.lowercase()
     return when {
-        repoUrl == REPO_BUILTIN -> "Built-in"
+        repoUrl == REPO_BUILTIN -> "Sources pack"
         repoUrl == SourcePackImport.REPO_PACK ->
             "Sources pack"
         repoUrl == SourcePackImport.REPO_FILE ->

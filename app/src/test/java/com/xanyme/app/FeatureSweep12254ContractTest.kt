@@ -26,7 +26,7 @@ class FeatureSweep12254ContractTest {
         )
         for (root in roots) {
             val f = File(root, path)
-            if (f.exists()) return f.readText()
+            if (f.exists()) return f.readText() + splitGroupText(f)
         }
         // Walk up from the working directory.
         var dir: File? = File(".").absoluteFile
@@ -35,7 +35,7 @@ class FeatureSweep12254ContractTest {
                 dir,
                 "app/src/main/java/$path"
             )
-            if (f.exists()) return f.readText()
+            if (f.exists()) return f.readText() + splitGroupText(f)
             dir = dir.parentFile
         }
         error("source not found: $path")
@@ -151,4 +151,29 @@ class FeatureSweep12254ContractTest {
             installed.contains("No sources are")
         )
     }
+    // 1.22.55 code-cleaning splits: a contract that read the
+    // old big file now reads its split group together.
+    private fun splitGroupText(file: File): String {
+        val siblings = when (file.name) {
+            "PlayerScreen.kt" -> listOf(
+                "PlayerLogic.kt", "PlayerPanels.kt"
+            )
+            "SourcesScreen.kt" -> listOf(
+                "SourcesHelpers.kt", "SourcesRows.kt"
+            )
+            "SettingsScreen.kt" -> listOf(
+                "SettingsComponents.kt", "SettingsTv.kt"
+            )
+            "ExtensionLoader.kt" -> listOf(
+                "LoadedExtensions.kt", "TwinSwitch.kt",
+                "SourceRateGate.kt", "ExtensionBridge.kt"
+            )
+            else -> emptyList()
+        }
+        return siblings.joinToString("\n") { name ->
+            File(file.parentFile, name)
+                .takeIf { it.isFile }?.readText().orEmpty()
+        }
+    }
+
 }

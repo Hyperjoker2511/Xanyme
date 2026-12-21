@@ -1,5 +1,10 @@
 package com.xanyme.app.ui.screens
 
+// DetailsScreen.kt — owns: Anime Details: poster left/title+story right, five tabs, episodes, pairing, tracking.
+// Must never break: README-exact layout, poster full-size scrolls away, tabs open only on tap/OK, Watching opens My List.
+// Design-protected file: split only in a named, proved step.
+// See CODEMAP.md at the repo root.
+
 // ===== File map (big file, Patch 5 sweep) =====
 // 1. DetailsScreen: hero/actions, tabs (Overview /
 //    Episodes / Sources / Related /

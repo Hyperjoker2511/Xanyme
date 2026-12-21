@@ -1,5 +1,10 @@
 package com.xanyme.app.ui.screens
 
+// HomeScreen.kt — owns: Home hero, rows, browse/search entry, Continue Watching.
+// Must never break: labelled doors, hero Play/My List/More Info, no clutter, TV focus order.
+// Design-protected file: split only in a named, proved step.
+// See CODEMAP.md at the repo root.
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing

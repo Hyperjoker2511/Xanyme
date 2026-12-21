@@ -1,0 +1,4309 @@
+package com.xanyme.app.ui.screens
+
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.util.Log
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.xanyme.app.data.AniListApi
+import com.xanyme.app.data.AnimeSourcePick
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.ExternalPlayer
+import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.HistoryEntry
+import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LibraryStore
+import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.LocalPlaybackStore
+import com.xanyme.app.data.LocalProxyServers
+import com.xanyme.app.data.PlaybackCache
+import com.xanyme.app.data.PlaybackSettings
+import com.xanyme.app.data.PlaybackStore
+import com.xanyme.app.data.VideoLink
+import com.xanyme.app.data.WatchProgress
+import com.xanyme.app.data.fullReason
+import com.xanyme.app.data.plainUserReason
+import com.xanyme.app.data.userReason
+import com.xanyme.app.isTv
+import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
+import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.TvPlayerChrome
+import com.xanyme.app.ui.tv.TvSwap
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.su
+import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.focusGate
+import com.xanyme.app.ui.components.trackFocusGate
+import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.components.tvInitialFocus
+import com.xanyme.app.ui.components.tvClaimFocusUntilDelivered
+import com.xanyme.app.ui.components.tvInitialFocusIf
+import eu.kanade.tachiyomi.animesource.model.Video
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import coil.size.Precision
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+// ============================================================
+// Player logic, resolver glue, prefs and track typing
+// Owns: pure helpers, VideoResolver, PlayerPrefs, subtitle/audio typing, Quality row building
+// Must never break: direct fast playback, Quality completeness, subtitle/audio language truth, external handoff data
+// Split out of the original big file in the 1.22.55 code-cleaning
+// update. Behaviour-preserving move only — same package, same
+// names, no logic change. See CODEMAP.md at the repo root.
+// ============================================================
+
+/** A loader failure that names the stage it died at (plan Step 5:
+ *  player errors name the stage and the real reason, never a bare
+ *  "can't play"). [reason] is the plain-words line the viewer sees
+ *  (1.1.9: never a raw exception name); [detail] carries the full
+ *  technical text, which goes to Diagnostics, not the TV. */
+class StageException(
+    val stage: String,
+    val reason: String,
+    val detail: String = reason
+) : Exception("$stage: $reason")
+
+sealed interface ResolveOutcome {
+    data class Success(
+        val videos: List<VideoLink>,
+        val sourceName: String,
+        val sourceId: Long = 0L,
+        // Hosters that failed while others answered (1.22.9,
+        // row 84) — named in the Quality panel + Diagnostics,
+        // never silently dropped.
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+        // The episode's source URL: identity for matching
+        // late hoster arrivals to THIS episode's Quality.
+        val episodeUrl: String = ""
+    ) : ResolveOutcome
+
+    data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
+}
+
+/**
+ * One entry in the in-player source switcher (1.17.0, spec §4):
+ * [key] is "auto" or a source id string (the same shape the
+ * per-anime pick store carries); [note] is the plain line under
+ * the name ("Has this anime · N episodes", Auto's rule);
+ * [available] false renders the entry dimmed and untappable.
+ */
+data class PlayerSourceOption(
+    val key: String,
+    val name: String,
+    val note: String?,
+    val available: Boolean
+)
+
+/** The result of an in-player source switch (1.17.0, spec §4):
+ *  Success hands the core the new link set + the source's name;
+ *  Failure carries ONE plain-words reason for the on-screen note
+ *  and leaves the current playback completely untouched. */
+sealed interface SourceSwitchOutcome {
+    data class Success(
+        val videos: List<VideoLink>,
+        val sourceName: String,
+        val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+        // The source that ACTUALLY served (exclusive manual
+        // picks make this the picked source; Auto names its
+        // winner instead of mislabelling the pick).
+        val sourceId: Long = 0L,
+        val episodeUrl: String = "",
+        // Side effects (persist pick, active key, nav carry)
+        // run ONLY when PlayerCore applies this result as
+        // the current generation — a superseded loader must
+        // never persist its pick over the viewer's newer one.
+        val commit: (() -> Unit)? = null
+    ) : SourceSwitchOutcome
+    data class Failure(val plainReason: String) : SourceSwitchOutcome
+}
+
+/** One session-road resolve on another source: links plus
+ *  the navigation request to carry if PlayerCore applies it. */
+internal data class SessionResolve(
+    val videos: List<VideoLink>,
+    val sourceName: String,
+    val sourceId: Long,
+    val dropped: List<ExtensionBridge.DroppedHoster>,
+    val request: com.xanyme.app.data.PlaybackRequest?,
+    val episodeUrl: String = "",
+    // Plain failure reason when a catalog leg (search /
+    // episodes / videos) failed (reviewer P1): carried
+    // through instead of collapsing to null, so a 429
+    // stop line — and the Unlock door beside it — is
+    // what the viewer reads, never a generic line.
+    // Non-null only with empty [videos].
+    val failureReason: String? = null
+)
+
+/** What a player loader hands the core (1.22.9): the ranked
+ *  link list, any hosters that dropped while resolving it
+ *  (row 84), and the serving source's name/id for notes and
+ *  the Diagnostics link-list record. Local downloads pass
+ *  just their one file link. */
+data class LoadedLinks(
+    val videos: List<VideoLink>,
+    val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
+    val sourceName: String? = null,
+    val sourceId: Long = 0L,
+    val episodeUrl: String = "",
+    // Caller side effects, applied by PlayerCore only when
+    // this load is still the current generation.
+    val commit: (() -> Unit)? = null
+)
+
+private const val DEFAULT_UA =
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
+
+/**
+ * Stall watchdog threshold (1.17.3): how long playback may
+ * make NO progress while it should be playing before the
+ * watchdog walks the failover ladder. Long enough to ride
+ * out a slow source's bad patch (the slow-source grace),
+ * short enough that a dead stream doesn't sit frozen.
+ */
+internal const val STALL_THRESHOLD_MS = 20_000L
+
+/** Cue-heal watch window (1.22.15, row 128; reviewer P1-2):
+ *  45 s of accumulated PLAYING (episode) time with a
+ *  selected text track and zero cues before the
+ *  twin/next-language swap. 10 s false-healed silent
+ *  openings/OPs and quiet resume scenes — a healthy track
+ *  was swapped away before its first line. 45 s of actual
+ *  playback, restarted by any seek, is the evidence bar;
+ *  a truly dead track still heals inside the first scene
+ *  or so, and the cap/tried set bound the cost. */
+internal const val CUE_HEAL_WINDOW_MS = 45_000L
+
+/** Position jump (reviewer P1-2) that restarts the cue-heal
+ *  watch: the ticker runs every 500 ms, so honest playback
+ *  (even 2x hold-boost, speed changes mid-tick) moves the
+ *  position within ~1 s of the expected advance; a seek
+ *  (±10 s skip, slider, resume jump) lands far outside it.
+ *  A sub-2.5 s nudge does not restart — the silent stretch
+ *  it crosses is too small to change the evidence. */
+internal const val CUE_HEAL_SEEK_JUMP_MS = 2_500L
+
+/** No-subtitle note settle window (1.22.16): a text
+ *  rendition can land in a later Tracks update than the
+ *  video/audio groups (the 1.22.13 dub case), so "this
+ *  server carries no subtitles" is only said after the
+ *  stream has actually PLAYED this long with zero text
+ *  tracks reported. Buffering/paused time does not count;
+ *  a track arriving inside the window cancels the note. */
+internal const val NO_SUB_NOTE_SETTLE_MS = 5_000L
+
+/** Early honest subtitle note: a selected track with zero
+ *  cues this long into actual playback (and past the opening
+ *  window) earns a "haven't appeared yet — checking" note
+ *  once, instead of silence until the 45 s heal. The heal
+ *  bar itself is unchanged; this only speaks sooner. */
+internal const val SUBTITLE_CHECKING_NOTE_MS = 15_000L
+
+
+/**
+ * True when one separate-audio track's own lang words name a
+ * dub (1.22.8, row 77): an explicit dub marker ("English
+ * Dub", "Dubbed", plain "Dub"), or a recognised language that
+ * is not the original/Japanese audio ("English", "en",
+ * "Hindi", "hi-IN", "Spanish"…). Japanese/original/default
+ * audio is NOT dub evidence — a soft-sub stream's own audio
+ * track must never relabel it Dub. Generic words ("Audio",
+ * "Default", "Unknown", "Main") name no language and count
+ * for nothing: only real language names/codes (the Locale
+ * tables) qualify, never [canonicalLanguageName]'s
+ * any-long-word fallback.
+ */
+internal fun audioTrackIsDub(lang: String): Boolean {
+    val s = lang.lowercase().trim()
+    if (s.isEmpty()) return false
+    if (Regex("""\bdub(bed|bing)?\b""").containsMatchIn(s)) return true
+    // Original-audio words outrank a stray language word
+    // ("Japanese (Original)", "Original audio").
+    if (Regex("""\b(original|japanese|jpn|ja)\b""").containsMatchIn(s)) {
+        return false
+    }
+    // A bare code ("en", "hi-IN", "spa") reads by its primary
+    // subtag only — 2-letter codes like it/as/or/he are also
+    // English words and must never match inside a phrase.
+    val primary = s.substringBefore('-').substringBefore('_')
+    if (primary in DUB_LANGUAGE_CODES &&
+        s.matches(Regex("""[a-z]{2,3}([-_][a-z0-9]+)*"""))
+    ) {
+        return true
+    }
+    val tokens = s.split(Regex("""[^a-z]+""")).filter { it.isNotEmpty() }
+    return tokens.any { it in DUB_LANGUAGE_NAMES }
+}
+
+/**
+ * Which separate/embedded audio track a Dub-labelled server
+ * must actually play (fresh-review fix, label = playback):
+ * the first track whose own words name a dub
+ * ([audioTrackIsDub] — non-Japanese language or an explicit
+ * dub marker), preferring [preferredLangs] in order (the
+ * viewer's manual pick this session, then per-show memory,
+ * then the preferred-language setting) when one of them
+ * names a dub track that is really there. -1 when the
+ * server carries no dub track at all (its picture may
+ * already be dubbed; nothing to switch).
+ */
+internal fun dubAudioPickIndex(
+    trackLangs: List<String>,
+    preferredLangs: List<String>
+): Int {
+    val dubIndices = trackLangs.indices.filter {
+        audioTrackIsDub(trackLangs[it])
+    }
+    if (dubIndices.isEmpty()) return -1
+    for (preferred in preferredLangs) {
+        if (preferred.isBlank() || preferred == "orig") continue
+        val hit = dubIndices.firstOrNull {
+            languageMatches(preferred, trackLangs[it])
+        }
+        if (hit != null) return hit
+    }
+    return dubIndices.first()
+}
+
+/**
+ * Which embedded track is the original audio (the Soft/Hard
+ * switch-back target): the first Japanese/original track,
+ * or -1 when none is named (the stream default then stands
+ * — never guess a language a track didn't declare).
+ */
+internal fun originalAudioPickIndex(trackLangs: List<String>): Int =
+    trackLangs.indexOfFirst {
+        Regex("""\b(original|japanese|jpn|ja)\b""")
+            .containsMatchIn(it.lowercase())
+    }
+
+/** No-silent-variant invariant (1.22.35, Aniyomi/Anikku
+ * behaviour): when separate audio tracks exist, one is
+ * ALWAYS selected — preferred language, then intent
+ * (dub/original), then first real track. Generic labels
+ * count as real audio. -1 only when no separate track. */
+internal fun separateAudioPickIndex(
+    trackLangs: List<String>,
+    preferredLangs: List<String>,
+    intent: String?
+): Int {
+    if (trackLangs.isEmpty()) return -1
+    for (preferred in preferredLangs) {
+        if (preferred.isBlank()) continue
+        if (preferred == "orig") {
+            // Original means original (reviewer P1):
+            // no original separate track = the
+            // embedded/original audio (-1), never a
+            // fall-through to a preferred-language
+            // dub file or the first dub track.
+            return originalAudioPickIndex(trackLangs)
+        }
+        val hit = trackLangs.indices.firstOrNull {
+            languageMatches(preferred, trackLangs[it])
+        }
+        if (hit != null) return hit
+    }
+    return when (intent) {
+        "dub" -> dubAudioPickIndex(trackLangs, preferredLangs)
+            .takeIf { it >= 0 } ?: 0
+        "original" -> originalAudioPickIndex(trackLangs)
+            .takeIf { it >= 0 }
+            ?: trackLangs.indices.firstOrNull { !audioTrackIsDub(it.let(trackLangs::get)) }
+            ?: 0
+        else -> originalAudioPickIndex(trackLangs)
+            .takeIf { it >= 0 } ?: 0
+    }
+}
+
+/** Honest separate-audio menu label. */
+internal fun separateAudioLabel(raw: String): String {
+    val name = displayLanguageName(raw)
+    return when {
+        Regex("""\b(original|japanese|jpn|ja)\b""").containsMatchIn(raw.lowercase()) ->
+            if (name.contains("Original", true)) name else "$name (Original)"
+        audioTrackIsDub(raw) -> "$name Dub"
+        name.isBlank() -> "Audio track"
+        else -> name
+    }
+}
+
+/** Server-type audio intent for a link becoming current:
+ *  "dub" / "original" / null (type unknown — no intent,
+ *  the previous audio choice rides as before). */
+internal fun serverAudioIntentFor(subType: String): String? =
+    when (subType) {
+        "dub" -> "dub"
+        "soft", "hard" -> "original"
+        else -> null
+    }
+
+/** Language names a dub audio track may carry (lowercase,
+ *  Locale English display names, Japanese excluded). */
+internal val DUB_LANGUAGE_NAMES: Set<String> by lazy {
+    java.util.Locale.getISOLanguages()
+        .mapNotNull { code ->
+            java.util.Locale.forLanguageTag(code)
+                .getDisplayLanguage(java.util.Locale.ENGLISH)
+                .lowercase().takeIf { it.isNotBlank() && it != "japanese" }
+        }
+        .toSet() + setOf(
+            // Names sources write that Locale spells otherwise
+            // or that are not ISO display names.
+            "mandarin", "cantonese", "filipino", "tagalog",
+            "brazilian", "latino", "castilian"
+        )
+}
+
+/** Language codes a dub audio track may carry (ISO 639-1/2,
+ *  Japanese ja/jpn excluded). Only a bare code value matches,
+ *  read by its primary subtag ("en-US" -> en). */
+internal val DUB_LANGUAGE_CODES: Set<String> = setOf(
+    "en", "eng", "hi", "hin", "te", "tel", "ta", "tam",
+    "ml", "mal", "kn", "kan", "bn", "ben", "mr", "mar",
+    "pa", "pan", "ur", "urd", "gu", "guj", "or", "ori",
+    "as", "asm", "es", "spa", "pt", "por", "fr", "fra",
+    "de", "deu", "it", "ita", "ru", "rus", "ar", "ara",
+    "id", "ind", "th", "tha", "vi", "vie", "ko", "kor",
+    "zh", "zho", "chi", "tl", "fil", "tr", "tur", "pl",
+    "pol", "nl", "nld", "sv", "swe", "da", "dan", "no",
+    "nor", "fi", "fin", "cs", "ces", "hu", "hun", "ro",
+    "ron", "uk", "ukr", "el", "ell", "he", "heb", "fa",
+    "fas", "ms", "msa", "my", "mya", "km", "khm", "si",
+    "sin", "ne", "nep", "ps", "pus", "sw", "swa"
+)
+
+/**
+ * Sub-type from the source's own server title (1.22.7, rows
+ * 69-71): the extension API has no hard-sub flag, so the words
+ * the site itself shows (SUB / DUB / H-SUB servers) are parsed
+ * here, once. Hard wins over sub ("H-SUB" contains "SUB").
+ * 1.22.8 (row 77): a dub carried as separate audioTracks with
+ * no dub word in the title fell through to the subtitle-files
+ * fallback and was labelled Soft sub. Dub evidence from the
+ * audio tracks' own lang words ([audioTrackIsDub]) wins over
+ * that fallback. 1.22.9 fresh review: it also wins over a
+ * GENERIC sub word in the title ("SUB HD-2" beside an English
+ * dub audio file is the dub server, not Soft) — but never
+ * over an EXPLICIT marker: "soft sub" stays Soft (its dub
+ * audio file is an Audio-menu option there), H-SUB stays
+ * Hard, DUB stays Dub. No marker + Japanese/original audio +
+ * subtitle files = soft; no marker and no files = "" (the
+ * source didn't say — never guessed).
+ */
+internal fun parseSubType(
+    title: String,
+    hasSubtitleFiles: Boolean,
+    audioTrackLangs: List<String> = emptyList(),
+    // 1.22.11 (row 98): more of the source's OWN evidence.
+    // The hoster name rides inside [title] when the source
+    // names its servers there (the extension API carries no
+    // separate hoster field on a Video); the stream URL's
+    // own path tokens ("/dub/", "hsub", "soft-sub"…) and
+    // the subtitle tracks' lang words are read too. Every
+    // leg is a word the source itself wrote — a type is
+    // still never invented from silence.
+    urlEvidence: String = "",
+    subtitleTrackLangs: List<String> = emptyList()
+): String {
+    val s = title.lowercase()
+    val hardTitle = Regex(
+        """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|burn(ed|t)[- ]?in)\b"""
+    ).containsMatchIn(s)
+    val dubTitle = Regex("""\bdub(bed|bing)?\b""").containsMatchIn(s)
+    // Explicit soft only ("soft sub" / "softsubbed" /
+    // "multi-sub"): the generic sub word below must not
+    // outrank dub audio.
+    val softTitle = Regex(
+        """\b(soft|multi)\s?-?sub(bed|s)?\b"""
+    ).containsMatchIn(s)
+    // A server naming BOTH an explicit sub kind and Dub is
+    // a dual server, not one type — say nothing here; the
+    // row keeps the source's own words (videoLinkLabel).
+    if (dubTitle && (hardTitle || softTitle)) return ""
+    if (hardTitle) return "hard"
+    if (dubTitle) return "dub"
+    if (softTitle) return "soft"
+    if (audioTrackLangs.any { audioTrackIsDub(it) }) return "dub"
+    if (Regex("""\bsub(titles?|bed|s)?\b""").containsMatchIn(s)) {
+        // Kwik-shape honesty (reviewer P1): a
+        // generic "Sub" with NO subtitle files/tracks
+        // proves nothing about soft vs burned-in —
+        // type not stated until embedded tracks
+        // prove it at play time. The row still reads
+        // "Sub" (qualityGroupLabel), never "Soft sub".
+        val kwikShape = "kwik" in s ||
+            "kwik" in urlEvidence.lowercase() ||
+            "animepahe" in s ||
+            "animepahe" in urlEvidence.lowercase()
+        if (kwikShape && !hasSubtitleFiles &&
+            subtitleTrackLangs.isEmpty()
+        ) {
+            return ""
+        }
+        return "soft"
+    }
+    // URL path tokens: whole tokens only (split on every
+    // non-letter), so a hoster CDN name that merely
+    // CONTAINS "dub"/"sub" as letters never counts.
+    val tokens = urlEvidence.lowercase()
+        .split(Regex("""[^a-z]+""")).filter { it.isNotEmpty() }
+    val pairs = tokens.zipWithNext()
+        .map { (a, b) -> "$a $b" }.toSet()
+    val urlHard = tokens.any {
+        it in setOf("hsub", "hardsub", "hardsubbed")
+    } || "hard sub" in pairs || "h sub" in pairs
+    val urlDub = tokens.any { it in setOf("dub", "dubbed") }
+    val urlSoft = tokens.any {
+        it in setOf("softsub", "multisub", "sub", "subs", "subbed")
+    } || "soft sub" in pairs || "multi sub" in pairs
+    val urlKinds = listOf(urlHard, urlDub, urlSoft).count { it }
+    if (urlKinds == 1) {
+        return when {
+            urlHard -> "hard"
+            urlDub -> "dub"
+            else -> "soft"
+        }
+    }
+    // Subtitle files (or named subtitle tracks) are soft
+    // subs by construction — selectable text, not burned.
+    if (hasSubtitleFiles || subtitleTrackLangs.isNotEmpty()) {
+        return "soft"
+    }
+    return ""
+}
+
+/**
+ * The type a quality row may honestly show (1.22.11,
+ * row 98): the link's parsed type first, then the link's
+ * own separate files, then — for the CURRENT link only,
+ * the caller passes these only there — the embedded
+ * tracks the stream itself reported at play time
+ * (selectable text tracks = soft subs exist; dub-language
+ * audio with NO original/Japanese track beside it = the
+ * picture's own audio is the dub), then a type remembered
+ * for this source+server from an earlier play where the
+ * embedded evidence proved it. Still nothing = "" and the
+ * row says "Type not stated" plainly.
+ */
+internal fun effectiveSubType(
+    link: VideoLink,
+    embeddedTextTracks: Boolean = false,
+    embeddedAudioLangs: List<String> = emptyList(),
+    remembered: String = ""
+): String = when {
+    link.subType.isNotEmpty() -> link.subType
+    // Borrowed subtitle files (1.22.41) are another
+    // server's — they never prove THIS server is Soft.
+    link.subtitleUrls.isNotEmpty() &&
+        link.borrowedSubtitlesFrom.isBlank() -> "soft"
+    link.audioUrls.any { audioTrackIsDub(it.first) } -> "dub"
+    embeddedTextTracks -> "soft"
+    embeddedAudioLangs.any { audioTrackIsDub(it) } &&
+        originalAudioPickIndex(embeddedAudioLangs) < 0 -> "dub"
+    remembered in setOf("hard", "soft", "dub") -> remembered
+    else -> ""
+}
+
+/** Remembered quality types (1.22.11): one
+ *  "source\tserver\ttype" line per server, capped by the
+ *  caller. Only types the embedded tracks PROVED at play
+ *  time are ever written — never a guess, never a manual
+ *  pick (picking a server proves nothing about its type). */
+internal fun qualityTypeMemoryKey(
+    sourceName: String?,
+    quality: String,
+    url: String = ""
+): String {
+    fun clean(v: String) = v.replace(Regex("""[\t\r\n]+"""), " ")
+        .trim().lowercase()
+    // The stream host rides in the key (1.22.11 fresh
+    // review): two servers of one source can share the
+    // exact title ("1080p", "HD-1") while one is hard-sub
+    // and the other soft — source+title alone let a type
+    // proved on one label the other. Host is the stable
+    // server identity the link itself carries.
+    val host = url.substringAfter("://", url)
+        .substringBefore('/').substringBefore('?')
+        .substringBefore('#').substringAfterLast('@')
+        .substringBefore(':')
+    return clean(sourceName ?: "") + "\t" + clean(quality) +
+        "\t" + clean(host)
+}
+
+internal fun parseQualityTypeMemory(
+    raw: String?
+): Map<String, String> =
+    raw.orEmpty().lines().mapNotNull { line ->
+        val parts = line.split("\t")
+        // Key parts + type last; the pre-host two-part keys
+        // still parse (they simply never match a host-scoped
+        // lookup and age out of the capped memory).
+        if (parts.size >= 3 &&
+            parts.last() in setOf("hard", "soft", "dub")
+        ) {
+            parts.dropLast(1).joinToString("\t") to parts.last()
+        } else {
+            null
+        }
+    }.toMap()
+
+internal fun encodeQualityTypeMemory(
+    memory: Map<String, String>
+): String = memory.entries.toList().takeLast(200)
+    .joinToString("\n") { (key, type) -> "$key\t$type" }
+
+/**
+ * Per-show playback intent: the viewer's OWN manual Quality
+ * choice for one show (type + server + resolution, with the
+ * audio and subtitle mode/language that went with it). It is
+ * written ONLY by a manual Quality pick (later manual audio /
+ * subtitle picks update their own fields of an existing
+ * intent); automatic failover, prefetch and the starting
+ * server never write it, so a dead Dub server falling back to
+ * Hard for one episode cannot erase "Dub for this show".
+ * A show with no intent rides the global preferred type
+ * (hard-sub by default) exactly as before.
+ */
+internal data class PlaybackIntent(
+    val sourceName: String = "",
+    val type: String = "",
+    val server: String = "",
+    val resolution: Int? = null,
+    val audioLang: String = "",
+    // "auto" | "off" | "track" | "hard" (built into video).
+    val subtitleMode: String = "auto",
+    val subtitleLang: String = ""
+)
+
+internal fun intentClean(v: String): String =
+    v.replace(Regex("""[\t\r\n]+"""), " ").trim()
+
+internal fun encodePlaybackIntent(intent: PlaybackIntent): String =
+    listOf(
+        intentClean(intent.sourceName),
+        intentClean(intent.type),
+        intentClean(intent.server),
+        intent.resolution?.toString() ?: "",
+        intentClean(intent.audioLang),
+        intentClean(intent.subtitleMode),
+        intentClean(intent.subtitleLang)
+    ).joinToString("\t")
+
+internal fun parsePlaybackIntent(raw: String?): PlaybackIntent? {
+    val parts = raw?.split("\t") ?: return null
+    if (parts.size < 7) return null
+    val type = parts[1].trim().lowercase()
+    val mode = parts[5].trim().lowercase()
+    return PlaybackIntent(
+        sourceName = parts[0].trim(),
+        type = if (type in setOf("hard", "soft", "dub")) type else "",
+        server = parts[2].trim(),
+        resolution = parts[3].trim().toIntOrNull()
+            ?.takeIf { it in 100..4320 },
+        audioLang = parts[4].trim(),
+        subtitleMode = if (mode in setOf("auto", "off", "track", "hard")) {
+            mode
+        } else {
+            "auto"
+        },
+        subtitleLang = parts[6].trim()
+    )
+}
+
+/**
+ * Identity one show's intent is stored under. AniList plays
+ * key by media id; source-only plays (no AniList identity)
+ * key by the caller's stable source+show identity, so the
+ * same show from the same source keeps its choice across
+ * episodes while a different source/show never inherits it.
+ */
+internal fun playbackIntentIdentity(
+    mediaId: Int?,
+    explicitIdentity: String?,
+    title: String
+): String = when {
+    // An explicit caller identity wins: a source-only play
+    // that later gains a pairing id must not switch keys
+    // mid-session and lose its stored choice.
+    !explicitIdentity.isNullOrBlank() -> explicitIdentity.trim()
+    mediaId != null -> "anilist:$mediaId"
+    else -> "title:" + title.trim().lowercase()
+}
+
+/** SharedPreferences key for one show's intent (hashed, so a
+ *  source show URL never becomes a giant preference key). */
+internal fun playbackIntentPrefsKey(identity: String): String {
+    val digest = java.security.MessageDigest
+        .getInstance("SHA-256")
+        .digest(identity.toByteArray(Charsets.UTF_8))
+    return "player_playback_intent_" +
+        digest.joinToString("") { "%02x".format(it) }.take(40)
+}
+
+/**
+ * Subtitle proof memory: whether a server's stated subtitle
+ * language actually PRODUCED CUES ("proven") or was checked
+ * and gave none / served a dead file ("dead"), per
+ * source+server+type+language. Quality wording and ranking
+ * read it, so "source-stated" is never dressed up as working
+ * and a server that already failed is not picked first again
+ * while a same-type alternate exists. Dead entries expire
+ * sooner (sources fix files); proven entries last longer.
+ */
+internal fun subtitleProofKey(
+    sourceName: String?,
+    link: VideoLink,
+    type: String,
+    language: String
+): String {
+    fun clean(v: String) = intentClean(v).lowercase()
+    val server = videoLinkServerName(link, type)
+        .ifBlank { link.quality }
+    val lang = canonicalLanguageName(language)
+        ?: cleanSubtitleLabel(language)
+    return listOf(
+        clean(sourceName ?: ""), clean(server),
+        clean(type), clean(lang)
+    ).joinToString("\t")
+}
+
+internal fun parseSubtitleProofMemory(
+    raw: String?,
+    nowMs: Long
+): Map<String, String> =
+    raw.orEmpty().lines().mapNotNull { line ->
+        val parts = line.split("\t")
+        if (parts.size < 2) return@mapNotNull null
+        val value = parts.last()
+        val state = value.substringBefore(':')
+        val atMs = value.substringAfter(':', "").toLongOrNull()
+            ?: return@mapNotNull null
+        val maxAgeMs = when (state) {
+            "proven" -> 90L * 24 * 60 * 60 * 1000
+            "dead" -> 14L * 24 * 60 * 60 * 1000
+            else -> return@mapNotNull null
+        }
+        if (nowMs - atMs > maxAgeMs) {
+            null
+        } else {
+            parts.dropLast(1).joinToString("\t") to value
+        }
+    }.toMap()
+
+internal fun encodeSubtitleProofMemory(
+    memory: Map<String, String>
+): String = memory.entries.toList().takeLast(200)
+    .joinToString("\n") { (key, value) -> "$key\t$value" }
+
+/** "proven" / "dead" / null for one link's subtitle language
+ *  (the wanted language first, then any language it states). */
+internal fun subtitleProofStateForLink(
+    proof: Map<String, String>,
+    sourceName: String?,
+    link: VideoLink,
+    type: String,
+    wantedLang: String
+): String? {
+    // No wanted language (subtitles Off): proof about a
+    // language nobody asked for must not rank servers.
+    if (proof.isEmpty() || wantedLang.isBlank()) return null
+    fun stateFor(lang: String): String? {
+        if (lang.isBlank()) return null
+        return proof[
+            subtitleProofKey(sourceName, link, type, lang)
+        ]?.substringBefore(':')
+    }
+    stateFor(wantedLang)?.let { return it }
+    val states = link.subtitleUrls.mapNotNull { stateFor(it.first) }
+    return when {
+        "proven" in states -> "proven"
+        "dead" in states -> "dead"
+        else -> null
+    }
+}
+
+/**
+ * Rank one episode's links for playback: the show's manual
+ * intent when it has one (nearest match first — type, then
+ * subtitle language, server, resolution, audio, with proven
+ * subtitles ahead of dead ones), else the global preferred
+ * type (hard by default) with resolution descending inside
+ * each type. Effective types are read, not only the parsed
+ * word: a Dub carried as separate audio or a Soft carried as
+ * subtitle files must honour the preference too. Stable:
+ * equal links keep the source's own order. This ordering is
+ * the starting server AND the failover ladder.
+ */
+internal fun rankLinkIndices(
+    links: List<VideoLink>,
+    intent: PlaybackIntent?,
+    preferredSubType: String,
+    sourceName: String? = null,
+    types: List<String>? = null,
+    subtitleProof: Map<String, String> = emptyMap(),
+    preferredSubtitleLang: String = "English",
+    preferredAudioLang: String = ""
+): List<Int> {
+    fun typeOf(idx: Int): String {
+        val stated = types?.getOrNull(idx)
+            ?: effectiveSubType(links[idx])
+        // A generic "Sub" server (Kwik shape,
+        // type unproven) still ranks with the sub
+        // side for the Hard/Soft/Dub default — the
+        // LABEL stays "Sub · type not stated", the
+        // ordering honours the viewer's default
+        // instead of sinking it below Dub.
+        return if (stated.isEmpty() &&
+            genericSubLabel(links[idx]) != null
+        ) {
+            "soft"
+        } else {
+            stated
+        }
+    }
+    fun score(idx: Int): Int {
+        val link = links[idx]
+        val type = typeOf(idx)
+        val res = videoLinkResolution(link)
+        if (intent == null) {
+            // Global default: preferred type, then preferred
+            // subtitle/audio language, then resolution.
+            // Unstated ("Auto") resolution sits mid-ladder:
+            // behind a stated 1080p, ahead of a stated 360p.
+            var global = subTypeRank(type, preferredSubType) *
+                100_000 - (res ?: 720)
+            if (preferredSubtitleLang.isNotBlank()) {
+                global += when {
+                    linkStatesLanguage(
+                        link, type, preferredSubtitleLang,
+                        forAudio = false
+                    ) -> 0
+                    type == "hard" -> 4_000
+                    link.subtitleUrls.isEmpty() -> 7_000
+                    else -> 10_000
+                }
+            }
+            if (preferredAudioLang.isNotBlank()) {
+                global += when {
+                    linkStatesLanguage(
+                        link, type, preferredAudioLang,
+                        forAudio = true
+                    ) -> 0
+                    link.audioUrls.isEmpty() -> 800
+                    else -> 2_000
+                }
+            }
+            when (subtitleProofStateForLink(
+                subtitleProof, sourceName, link, type,
+                preferredSubtitleLang
+            )) {
+                "proven" -> global -= 5_000
+                "dead" -> global += 6_000
+            }
+            return global
+        }
+        var total = subTypeRank(
+            type, intent.type.ifBlank { preferredSubType }
+        ) * 100_000
+        // Subtitle language (Off asks for nothing, hard subs
+        // are built in — neither is penalised for a missing
+        // stated file; an unstated embedded rendition may
+        // still carry it, so unstated beats stated-other).
+        if (intent.subtitleMode != "off" &&
+            intent.subtitleLang.isNotBlank()
+        ) {
+            // Hard intent carries its language now (a Hindi
+            // hard-sub pick): title-stated language ranks
+            // inside hard; an unstated hard server may still
+            // be it, a stated-other one is not. Off asks for
+            // nothing and is never penalised (protect Off).
+            total += when {
+                linkStatesLanguage(
+                    link, type, intent.subtitleLang,
+                    forAudio = false
+                ) -> 0
+                intent.subtitleMode == "hard" &&
+                    type == "hard" &&
+                    titleLanguageOf(link) == null -> 2_000
+                intent.subtitleMode == "hard" -> 6_000
+                type == "hard" -> 4_000
+                link.subtitleUrls.isEmpty() -> 7_000
+                else -> 10_000
+            }
+        }
+        // Server identity, then the serving source.
+        if (intent.server.isNotBlank()) {
+            val server = videoLinkServerName(link, type)
+            total += when {
+                server.equals(intent.server, ignoreCase = true) -> 0
+                server.contains(intent.server, ignoreCase = true) ||
+                    (server.isNotBlank() &&
+                        intent.server.contains(
+                            server, ignoreCase = true
+                        )) -> 1_000
+                else -> 3_000
+            }
+        }
+        if (intent.sourceName.isNotBlank() &&
+            !sourceName.isNullOrBlank() &&
+            !intent.sourceName.equals(sourceName, ignoreCase = true)
+        ) {
+            total += 1_500
+        }
+        // Resolution: exact first, higher nearer than lower,
+        // unstated ("Auto") behind a stated near match.
+        val wantedRes = intent.resolution
+        total += when {
+            wantedRes == null -> -(res ?: 720) / 10
+            // Unstated may be adaptive at the wanted height:
+            // near, behind exact, ahead of a stated lower row.
+            res == null -> 100
+            res == wantedRes -> 0
+            res > wantedRes ->
+                minOf(2_000, (res - wantedRes) / 2)
+            else -> minOf(4_000, wantedRes - res)
+        }
+        // Audio language: a stated match first; no stated
+        // audio can still be the embedded/original track.
+        if (intent.audioLang.isNotBlank() &&
+            intent.audioLang != "orig"
+        ) {
+            total += when {
+                linkStatesLanguage(
+                    link, type, intent.audioLang,
+                    forAudio = true
+                ) -> 0
+                // A Dub row whose title states another
+                // language is a stated mismatch, not an
+                // unstated maybe.
+                type == "dub" &&
+                    titleLanguageOf(link) != null -> 2_500
+                link.audioUrls.isEmpty() -> 800
+                else -> 2_000
+            }
+        } else if (intent.audioLang == "orig" &&
+            link.audioUrls.isNotEmpty()
+        ) {
+            total += 400
+        }
+        // Proven subtitles ahead, dead ones behind — inside
+        // the same type, never enough to change the type.
+        val proofLang = if (intent.subtitleMode == "off") {
+            ""
+        } else {
+            intent.subtitleLang.ifBlank { preferredSubtitleLang }
+        }
+        when (subtitleProofStateForLink(
+            subtitleProof, sourceName, link, type, proofLang
+        )) {
+            "proven" -> total -= 5_000
+            "dead" -> total += 6_000
+        }
+        return total
+    }
+    return links.indices.sortedWith(
+        compareBy<Int> { score(it) }.thenBy { it }
+    )
+}
+
+/** Next failover link: the nearest untried link to the
+ *  show's intent (or the global order with no intent),
+ *  never a wrap-order accident. Null = all tried. */
+internal fun nextFailoverLinkIndex(
+    links: List<VideoLink>,
+    tried: Set<Int>,
+    intent: PlaybackIntent?,
+    preferredSubType: String,
+    sourceName: String? = null,
+    types: List<String>? = null,
+    subtitleProof: Map<String, String> = emptyMap(),
+    preferredSubtitleLang: String = "English",
+    preferredAudioLang: String = ""
+): Int? = rankLinkIndices(
+    links, intent, preferredSubType, sourceName, types,
+    subtitleProof, preferredSubtitleLang, preferredAudioLang
+).firstOrNull { it !in tried }
+
+/** Plain name of an intent for notes: "Dub · Reanime · 1080p". */
+internal fun playbackIntentLabel(intent: PlaybackIntent): String {
+    val parts = mutableListOf<String>()
+    if (intent.type.isNotEmpty()) parts += subTypeLabel(intent.type)
+    if (intent.server.isNotBlank()) parts += intent.server
+    intent.resolution?.let { parts += "${it}p" }
+    return parts.joinToString(" · ").ifBlank { "your choice" }
+}
+
+/**
+ * Note when the nearest link is NOT the show's exact manual
+ * choice, or null when it is (or no intent exists). Unstated
+ * subtitle/audio languages do not count as divergence — an
+ * embedded track may still carry them; only a stated
+ * mismatch, or a different type/server/resolution, is named.
+ * The intent itself is kept either way.
+ */
+internal fun playbackIntentDivergenceNote(
+    intent: PlaybackIntent?,
+    chosen: VideoLink,
+    chosenType: String = effectiveSubType(chosen)
+): String? {
+    intent ?: return null
+    val server = videoLinkServerName(chosen, chosenType)
+    val typeDiff = intent.type.isNotEmpty() &&
+        intent.type != chosenType
+    val serverDiff = intent.server.isNotBlank() &&
+        !server.equals(intent.server, ignoreCase = true)
+    val resDiff = intent.resolution != null &&
+        videoLinkResolution(chosen) != intent.resolution
+    val subDiff = intent.subtitleMode != "off" &&
+        intent.subtitleLang.isNotBlank() &&
+        !linkStatesLanguage(
+            chosen, chosenType, intent.subtitleLang,
+            forAudio = false
+        ) &&
+        (chosen.subtitleUrls.isNotEmpty() ||
+            titleLanguageOf(chosen) != null)
+    val audioDiff = intent.audioLang.isNotBlank() &&
+        intent.audioLang != "orig" &&
+        !linkStatesLanguage(
+            chosen, chosenType, intent.audioLang,
+            forAudio = true
+        ) &&
+        (chosen.audioUrls.isNotEmpty() ||
+            (chosenType == "dub" &&
+                titleLanguageOf(chosen) != null))
+    if (!typeDiff && !serverDiff && !resDiff &&
+        !subDiff && !audioDiff
+    ) {
+        return null
+    }
+    return "Your ${playbackIntentLabel(intent)} choice " +
+        "isn't on this episode — playing nearest: " +
+        "${videoLinkLabel(chosen, chosenType)}. " +
+        "Your choice is kept for the next episodes."
+}
+
+/**
+ * Skip Intro/Outro pill visibility (1.22.8, row 78): the
+ * pill is part of the player controls. [chromeWanted] is the
+ * one controls-visibility truth (controlsVisible + lock +
+ * PiP + loading + error + resume terms), so tap-off and the
+ * auto-hide hide pill and controls together on both faces,
+ * and tap-on inside the interval brings both back.
+ * Auto-skip keeps its own rule (no pill ever, segment
+ * skipped) and an open overlay (settings/episodes/sources/
+ * next card) still outranks the pill.
+ */
+/** Which 50-block of the episodes panel holds [current]
+ *  (1.22.8): the panel opens on the playing episode's
+ *  block, never block 0 with the claimant uncomposed.
+ *  Current absent (special/decimal numbering): the nearest
+ *  block at-or-before it, else the first. Empty list: 0. */
+internal fun episodeRangeFor(
+    episodeNumbers: List<Int>,
+    current: Int
+): Int {
+    if (episodeNumbers.isEmpty()) return 0
+    val chunks = episodeNumbers.chunked(50)
+    val exact = chunks.indexOfFirst { current in it }
+    if (exact >= 0) return exact
+    val before = chunks.indexOfLast { chunk ->
+        chunk.any { it < current }
+    }
+    return if (before >= 0) before else 0
+}
+
+internal fun skipPillVisible(
+    chromeWanted: Boolean,
+    hasActiveSkip: Boolean,
+    autoSkip: Boolean,
+    overlayOpen: Boolean,
+    // 1.22.10 owner rule: Skip Intro/Outro appears on the
+    // fullscreen picture by itself for 10 seconds when the
+    // segment starts (even with controls off), then
+    // disappears; after that window it lives in the
+    // controls — tap/OK shows controls + Skip together,
+    // tap off hides both. [baseBlocked] = lock/PiP/loading/
+    // error/resume, which outrank even the auto window.
+    inAutoWindow: Boolean = false,
+    baseBlocked: Boolean = false
+): Boolean = hasActiveSkip && !autoSkip && !overlayOpen &&
+    !baseBlocked && (chromeWanted || inAutoWindow)
+
+/**
+ * The Skip landing seek (pill both faces + auto-skip): EXACT
+ * seek parameters set explicitly for this one seek, so the
+ * landing is the requested millisecond (SkipTimes.landingMs)
+ * and never a sync sample snapped back inside the song —
+ * and never dependent on the player's ambient parameters.
+ * (In the pinned Media3 1.7.1 SeekParameters.DEFAULT already
+ * equals EXACT, verified in the AAR, so today this is a
+ * guarantee rather than a behaviour change; it keeps the
+ * landing exact if the default or a future sync-seek setting
+ * ever changes.) Scoped to the skip: DEFAULT is restored
+ * immediately after the seek is issued — the seek carries
+ * the parameters in effect when it was queued.
+ * SeekParameters is Media3's UnstableApi (present in the
+ * pinned 1.7.1); the opt-in is contained to this helper.
+ */
+@OptIn(UnstableApi::class)
+internal fun ExoPlayer.seekToSkipLanding(endMs: Long) {
+    setSeekParameters(SeekParameters.EXACT)
+    try {
+        seekTo(endMs)
+    } finally {
+        setSeekParameters(SeekParameters.DEFAULT)
+    }
+}
+
+/** Plain group name for a sub-type. "" = the source
+ *  didn't say, and the row/header says exactly that
+ *  (1.22.11, row 98 — "Other servers" hid the missing
+ *  type instead of naming it). */
+internal fun subTypeLabel(subType: String): String = when (subType) {
+    "hard" -> "Hard sub"
+    "dub" -> "Dub"
+    "soft" -> "Soft sub"
+    else -> "Type not stated"
+}
+
+/** The source's own generic "Sub" word, type unproven
+ *  (Kwik shape): the label says Sub and
+ *  plainly that the kind is not stated — the same
+ *  words in the group header, the row label and
+ *  Diagnostics (Quality consistent, reviewer P1). */
+internal fun genericSubLabel(link: VideoLink): String? =
+    if (Regex(
+            """\bsub(titles?|bed|s)?\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality) &&
+        !Regex(
+            """\b(h-?sub|hard\s?-?sub|soft\s?-?sub|multi\s?-?sub)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality)
+    ) {
+        "Sub · type not stated"
+    } else {
+        null
+    }
+
+/**
+ * The settings panel's no-subtitle note (1.22.16): the
+ * panel used to say "hard subs" for EVERY empty subtitle
+ * list, dub included — the owner could not tell whether
+ * the source carried none or the app had failed. Only a
+ * hard server (parsed [hardSubbed], or an effective type
+ * the embedded tracks proved hard on an earlier play)
+ * may claim built-in subtitles; every other server says
+ * plainly that it carries none the app can show and
+ * names the doors that do (Soft sub / Hard sub in
+ * Quality). "Playable" is deliberate: the panel sees the
+ * supported options only, so an unsupported track in the
+ * stream must not be reported as absent. [subType] is the
+ * EFFECTIVE type (the one type truth panel/note/Diagnostics
+ * share); "local" is the downloaded-file token the caller
+ * passes — a file has no Quality servers to try. Subtitle
+ * files stated but producing no playable track are a load
+ * failure, never "carries none" — on a downloaded file
+ * exactly as on a stream.
+ */
+internal fun noSubtitlePanelNote(
+    hardSubbed: Boolean,
+    subType: String,
+    hasSubtitleFiles: Boolean = false
+): String = when {
+    hardSubbed || subType == "hard" ->
+        "Subtitles are built into the video (hard subs) — " +
+            "there is no soft subtitle choice on this server."
+    hasSubtitleFiles && subType == "local" ->
+        "Subtitle files are with this file, but none " +
+            "loaded as a playable track — nothing for " +
+            "the app to show."
+    hasSubtitleFiles ->
+        "Subtitle files were given, but none loaded as " +
+            "a playable track — nothing for the app to " +
+            "show. Try a Soft sub or Hard sub server " +
+            "in Quality."
+    subType == "local" ->
+        "This file carries no subtitles — " +
+            "nothing for the app to show."
+    subType == "dub" ->
+        "No subtitles on this Dub server. " +
+            "Change server in Quality for subtitles."
+    subType == "soft" ->
+        "No subtitles on this server. " +
+            "Change server in Quality for subtitles."
+    else ->
+        "No subtitles on this server. " +
+            "Change server in Quality for subtitles."
+}
+
+/**
+ * The once-per-link player note when the playing stream
+ * reports ZERO text tracks (1.22.16) — the viewer is
+ * told on the picture, without opening any panel,
+ * whether the source or the load is at fault. A server
+ * that stated subtitle files but produced no text track
+ * is a load failure, never "source carries none".
+ */
+internal fun noSubtitlePlayerNote(
+    subType: String,
+    localMode: Boolean,
+    hasSubtitleFiles: Boolean
+): String = when {
+    // Files given but not loaded outranks the local/stream
+    // split: a downloaded file whose subtitle files failed
+    // to load must not be reported as carrying none.
+    hasSubtitleFiles && localMode ->
+        "Subtitle files didn't load in this file."
+    hasSubtitleFiles ->
+        "Subtitles didn't load in this stream — " +
+            "try Soft sub or Hard sub in Quality."
+    localMode -> "This file carries no subtitles."
+    subType == "dub" ->
+        "This Dub server has no subtitles — " +
+            "try Soft sub or Hard sub in Quality."
+    subType == "soft" ->
+        "No subtitles in this stream — try another " +
+            "Soft sub or Hard sub in Quality."
+    else ->
+        "This server has no subtitles — " +
+            "try Soft sub or Hard sub in Quality."
+}
+
+/**
+ * Plain Diagnostics verdict for one text-track record
+ * (1.22.16): source-carries-none vs files-given-but-not-
+ * loaded vs present-but-unsupported vs present-but-none-
+ * selected vs selected (cues not yet proven — the cue
+ * heal's own record carries the selected-but-no-cues
+ * verdict after its 45 s window). Off and hard are the
+ * viewer's/server's design, never a fault.
+ */
+internal fun textTrackVerdict(
+    hardSubbed: Boolean,
+    subPref: String,
+    trackCount: Int,
+    supportedCount: Int,
+    selectedName: String?,
+    subType: String,
+    hasSubtitleFiles: Boolean
+): String = when {
+    hardSubbed ->
+        "Verdict: hard subs built into the video " +
+            "(text disabled) — text tracks ($trackCount)"
+    subPref == "off" ->
+        "Verdict: subtitles off by viewer — " +
+            "text tracks ($trackCount)" +
+            when {
+                trackCount == 0 && hasSubtitleFiles ->
+                    " · subtitle files given but no " +
+                        "text track loaded"
+                trackCount == 0 ->
+                    " · this server also carries none"
+                else -> ""
+            }
+    trackCount == 0 && hasSubtitleFiles ->
+        "Verdict: subtitle files given but no text " +
+            "track loaded (load side, not source-none) — " +
+            "text tracks (0)"
+    trackCount == 0 ->
+        "Verdict: source carries no subtitles on " +
+            when (subType) {
+                "dub" -> "this Dub server"
+                "soft" -> "this Soft sub server"
+                else -> "this server"
+            } + " — text tracks (0)"
+    supportedCount == 0 ->
+        "Verdict: subtitle tracks present but none " +
+            "playable (unsupported) — text tracks ($trackCount)"
+    selectedName != null ->
+        "Verdict: subtitle track selected " +
+            "($selectedName), cues not yet proven — " +
+            "text tracks ($trackCount)"
+    else ->
+        "Verdict: subtitle tracks present but none " +
+            "selected (selection side) — " +
+            "text tracks ($trackCount)"
+}
+
+/** Resolution a link states, in its field or its title. */
+internal fun videoLinkResolution(link: VideoLink): Int? =
+    link.resolution
+        ?: Regex("""\d{3,4}\s?x\s?(\d{3,4})\b""")
+            .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
+        ?: Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
+            .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
+
+/**
+ * Server name alone (1.22.15, row 126): the source title with
+ * the type/resolution words stripped when the type is known.
+ * Unknown type keeps the source's own words — a dual
+ * "SUB/DUB" server must not be flattened (1.22.11, row 98).
+ * "" when the title named only a type/resolution.
+ */
+internal fun videoLinkServerName(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    var server = link.quality
+        .replace(
+            if (effectiveType.isNotEmpty()) {
+                Regex(
+                    """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|multi\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
+                    RegexOption.IGNORE_CASE
+                )
+            } else {
+                Regex("""(?!x)x""")
+            }, " "
+        )
+        .replace(Regex("""\b\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("""\b\d{3,4}\s?x\s?\d{3,4}\b"""), " ")
+        .replace(
+            Regex(
+                """\b\d+(\.\d+)?\s?(kbps|mbps|kbit|mbit)\b""",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+        .replace(Regex("""[\[\](){}|/\\:;,_]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (server.equals("auto", ignoreCase = true)) server = ""
+    // The title's language belongs to the Quality group
+    // header ("Dub · Hindi"), not the server name — strip
+    // it when a real server name remains ("VidStream Hindi"
+    // → "VidStream"; a server named only "Hindi" keeps it).
+    val titleLang = titleLanguageOf(link)
+    if (titleLang != null) {
+        val stripped = server.replace(
+            Regex("\\b" + titleLang + "\\b", RegexOption.IGNORE_CASE), " "
+        ).replace(Regex("\\s+"), " ").trim()
+        if (stripped.isNotBlank()) server = stripped
+    }
+    return server.trim(' ', '-', '·', '|')
+}
+
+/**
+ * One Quality ROW (1.22.15, row 126): server + resolution
+ * only. The type is stated ONCE, in its section header
+ * (Hard sub / Soft sub / Dub / Type not stated) — repeating
+ * it on every row under that header is what made the list
+ * read mixed. [videoLinkLabel] keeps the type for notes,
+ * Diagnostics and the Quality summary, where no header
+ * stands above it.
+ */
+internal fun videoLinkRowLabel(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val server = videoLinkServerName(link, effectiveType)
+        .ifBlank { "Server" }
+    val res = videoLinkResolution(link)
+    // Plain Aniyomi row (1.22.42): server + resolution
+    // only. Audio/subtitle languages ride the detail
+    // line; a "Multi-audio ·" prefix only truncated
+    // the server name the viewer is choosing by.
+    return if (res != null) "$server · ${res}p" else server
+}
+
+/**
+ * One server row's plain label with its type (1.22.7):
+ * "Soft sub · HD-2 · 1080p". Used where the row stands
+ * alone (notes, Diagnostics, summary) — never inside the
+ * Quality sections, whose header already names the type.
+ */
+internal fun videoLinkLabel(
+    link: VideoLink,
+    // The row's effective type (effectiveSubType): the
+    // embedded/remembered evidence may name a type the
+    // link itself never carried.
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val parts = mutableListOf<String>()
+    // Every standalone label names its type — or plainly
+    // that the source didn't state one (1.22.11, row 98).
+    parts += if (effectiveType.isEmpty()) {
+        genericSubLabel(link) ?: subTypeLabel(effectiveType)
+    } else {
+        subTypeLabel(effectiveType)
+    }
+    titleLanguageOf(link)?.let { parts += it }
+    val server = videoLinkServerName(link, effectiveType)
+    if (server.isNotEmpty()) parts += server
+    videoLinkResolution(link)?.let { parts += "${it}p" }
+    return parts.joinToString(" · ")
+        .ifBlank { link.quality.ifBlank { "Auto" } }
+}
+
+/**
+ * Quality section header (1.22.41 reviewer fix): the
+ * AUDIO language first when it is actually known —
+ * an explicit "<lang> audio" title phrase (KickAssAnime
+ * "Japanese Soft sub · Japanese audio"), a single
+ * stated audio language, a Dub title language, or a
+ * bare language-code server name (AniDB jpn/eng).
+ * A Soft/Hard title language alone is the SUBTITLE
+ * language ("English Soft sub" = Japanese audio,
+ * English text) and is named as such, never grouped
+ * as if English were heard. Subtitle languages ride
+ * the row detail either way.
+ */
+internal fun qualityGroupLabel(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val titleLang = titleLanguageOf(link)
+    val explicitAudio = TITLE_LANGUAGES.firstOrNull { lang ->
+        Regex(
+            "\\b" + lang + "\\s+audio\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality)
+    }
+    val statedAudio = link.audioUrls
+        .mapNotNull { canonicalLanguageName(it.first) }
+        .distinct()
+    val bareCodeServer = titleLang != null &&
+        link.quality.lowercase()
+            .split(Regex("[^a-z]+"))
+            .any {
+                it in setOf(
+                    "jpn", "eng", "chi", "zho", "kor",
+                    "hin", "tam", "tel", "spa", "por",
+                    "fra", "deu", "ita", "rus", "ara",
+                    "ind", "tha", "vie"
+                )
+            }
+    val audioLang = explicitAudio
+        ?: statedAudio.singleOrNull()
+        // Multi-audio groups under its original/first
+        // language (1.22.42): "Japanese · Soft sub" with
+        // every audio language on the row detail, never
+        // a "Multi-audio" bucket the viewer cannot read
+        // as a language choice.
+        ?: statedAudio.firstOrNull {
+            it.equals("Japanese", ignoreCase = true)
+        }
+        ?: statedAudio.firstOrNull()
+        ?: titleLang?.takeIf {
+            effectiveType == "dub" || bareCodeServer
+        }
+    val typeWords = if (effectiveType.isEmpty()) {
+        genericSubLabel(link) ?: subTypeLabel(effectiveType)
+    } else {
+        subTypeLabel(effectiveType)
+    }
+    return when {
+        audioLang != null -> "$audioLang · $typeWords"
+        titleLang != null &&
+            (effectiveType == "soft" ||
+                effectiveType == "hard") ->
+            "${subTypeLabel(effectiveType)} · " +
+                "$titleLang subtitles"
+        else -> typeWords
+    }
+}
+
+/**
+ * Quality rows after collapsing exact duplicates (1.22.15,
+ * row 126; reviewer P1-3): same server + same type + same
+ * resolution + same stated subtitle-language set + same
+ * stated audio-language set + same URL host is ONE choice
+ * in the list, however many URLs the source returned for
+ * it. Server/type/resolution alone hid real choices: two
+ * unnamed 1080p soft-sub links on different hosts, or one
+ * carrying Hindi subs and one not, collapsed into a single
+ * row and the other link was unreachable by hand. A blank
+ * (unnamed) server now stays blank in the key instead of
+ * reading "server", so unnamed links collapse ONLY when
+ * host and language sets truly match too. The failover
+ * ladder still holds every link — only the list collapses.
+ * When the playing link is one of a duplicate set it is
+ * the representative, so the current row is always the
+ * claimed/selected one and switching back lands on the
+ * same row. Order is each set's first appearance.
+ */
+internal fun qualityRowIndices(
+    links: List<VideoLink>,
+    types: List<String>,
+    currentIndex: Int
+): List<Int> {
+    // Stated languages as a normalised SET: order and
+    // duplicate same-language files do not make a new
+    // choice; a different language on offer does.
+    fun langSet(pairs: List<Pair<String, String>>): String =
+        pairs.map { (raw, _) ->
+            (canonicalLanguageName(cleanSubtitleLabel(raw))
+                ?: cleanSubtitleLabel(raw)).lowercase()
+        }.filter { it.isNotBlank() }
+            .toSortedSet().joinToString(",")
+    // Host only (no path/query): mirror URLs of one server
+    // on one host are duplicates; another host is another
+    // link even when the source named neither. Parsed by
+    // hand so this stays a pure, JVM-testable function.
+    fun hostOf(url: String): String =
+        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)""")
+            .find(url.trim())?.groupValues?.get(1)
+            ?.substringAfterLast('@')
+            ?.substringBefore(':')
+            ?.lowercase() ?: ""
+    val groups = linkedMapOf<String, MutableList<Int>>()
+    links.forEachIndexed { idx, link ->
+        val type = types.getOrNull(idx)
+            ?: effectiveSubType(link)
+        val server = videoLinkServerName(link, type).lowercase()
+        val res = videoLinkResolution(link)?.toString() ?: "auto"
+        val key = listOf(
+            type, server, res,
+            // Title-stated language (reviewer P1): "Hindi
+            // Dub · VidStream" and "English Dub · VidStream"
+            // strip to the same server name — without this
+            // they collapsed into one Quality row and one
+            // language was unreachable by hand.
+            titleLanguageOf(link)?.lowercase() ?: "",
+            langSet(link.subtitleUrls),
+            langSet(link.audioUrls),
+            hostOf(link.url)
+        ).joinToString("|")
+        groups.getOrPut(key) { mutableListOf() } += idx
+    }
+    return groups.values.map { dupes ->
+        if (currentIndex in dupes) currentIndex else dupes.first()
+    }
+}
+
+/**
+ * Honest server detail (1.22.15, rows 126/128): subtitle
+ * and audio languages the source actually stated for this
+ * server, or plainly "not stated by source" — never
+ * "shown after play" as the only information, which
+ * promised dub subtitles the server may not carry. For
+ * the CURRENT link the caller may pass the languages its
+ * own embedded tracks reported at play time; those are
+ * observed fact for that row only.
+ */
+internal fun videoLinkDetail(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link),
+    embeddedSubtitleLangs: List<String> = emptyList(),
+    embeddedAudioLangs: List<String> = emptyList(),
+    // "proven" / "dead" proof memory. Only "dead" is
+    // said, in plain words; a working or unchecked
+    // language is just named (1.22.42 — no
+    // "source-stated, not checked yet" jargon, no
+    // counts: the group header already counts rows).
+    subtitleProofState: String? = null,
+    // "No subtitles" is claimed only when KNOWN
+    // (reviewer P1): the AniDB shape — a hard-sub
+    // sibling and no soft donor to borrow from.
+    // Otherwise the detail says not stated; an
+    // embedded track may still carry subtitles.
+    knownNoSubtitles: Boolean = false
+): String {
+    fun langs(raws: List<String>): List<String> = raws
+        .mapNotNull { raw ->
+            canonicalLanguageName(cleanSubtitleLabel(raw))
+                ?: cleanSubtitleLabel(raw).takeIf {
+                    it.isNotBlank() &&
+                        it.lowercase() !in setOf(
+                            "und", "unknown", "default", "cc"
+                        )
+                }
+        }
+        .distinctBy { it.lowercase() }
+    val titleLang = titleLanguageOf(link)
+    // Borrowed files never ride a hard-sub picture.
+    val statedSubFiles = if (
+        effectiveType == "hard" &&
+        link.borrowedSubtitlesFrom.isNotBlank()
+    ) {
+        emptyList()
+    } else {
+        link.subtitleUrls
+    }
+    val subLangs = langs(
+        statedSubFiles.map { it.first } + embeddedSubtitleLangs +
+            if (effectiveType == "soft" || effectiveType == "hard") {
+                listOfNotNull(titleLang)
+            } else {
+                emptyList()
+            }
+    )
+    val audioLangs = langs(
+        link.audioUrls.map { it.first } + embeddedAudioLangs +
+            if (effectiveType == "dub") {
+                listOfNotNull(titleLang)
+            } else {
+                emptyList()
+            }
+    )
+    // AniDB shape (1.22.42): a dub whose only sibling
+    // is hard sub has no soft donor to borrow from —
+    // say exactly that, before the tap.
+    if (effectiveType == "dub" && subLangs.isEmpty()) {
+        val dubLang = audioLangs.firstOrNull()
+        val claim = if (knownNoSubtitles) {
+            "no subtitles from source"
+        } else {
+            "subtitles not stated by source"
+        }
+        return if (dubLang != null) {
+            "$dubLang dub · $claim"
+        } else {
+            "Dub · $claim"
+        }
+    }
+    val parts = mutableListOf<String>()
+    if (audioLangs.isNotEmpty()) {
+        parts += "Audio: " + audioLangs.joinToString(", ")
+    }
+    when {
+        effectiveType == "hard" ->
+            parts += "Subtitles: built into video" +
+                if (subLangs.isNotEmpty()) {
+                    " (${subLangs.joinToString(", ")})"
+                } else {
+                    ""
+                }
+        subLangs.isNotEmpty() &&
+            link.borrowedSubtitlesFrom.isNotBlank() ->
+            parts += "Subtitles: " +
+                subLangs.joinToString(", ") +
+                " (from another server)"
+        subLangs.isNotEmpty() ->
+            parts += "Subtitles: " +
+                subLangs.joinToString(", ") +
+                if (subtitleProofState == "dead") {
+                    " — didn't load last time"
+                } else {
+                    ""
+                }
+        else -> parts += if (knownNoSubtitles) {
+            "Subtitles: none from source"
+        } else {
+            "Subtitles: not stated by source"
+        }
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * Clean a subtitle track's words (1.22.7): "English soft sub"
+ * -> "English". Canonical language name when one is named;
+ * otherwise the label with sub-type words stripped.
+ */
+internal fun cleanSubtitleLabel(raw: String): String {
+    // Strip type words FIRST, then canonicalise: "Spanish subs"
+    // canonicalised whole read back as itself and never merged
+    // with the embedded "Spanish" twin (doubt review).
+    val cleaned = raw
+        .replace(
+            Regex(
+                """\b(soft\s?-?sub|hard\s?-?sub|subtitles?|subs?|dub(bed)?)\b""",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+        .replace(Regex("""\s+"""), " ")
+        .trim(' ', '-', '·', '|')
+    canonicalLanguageName(cleaned)?.let { return it }
+    return cleaned.ifBlank { raw.trim() }
+}
+
+internal fun Video.toLink(baseUrl: String?): VideoLink? {
+    // ALL headers the source sent ride along to playback, not just
+    // UA/Referer — some hosters refuse to stream without the rest.
+    val headers = mutableMapOf<String, String>()
+    this.headers?.forEach { (name, value) -> headers[name] = value }
+    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+        headers["User-Agent"] = DEFAULT_UA
+    }
+    // Every URL is normalized by the one shared sanitizer
+    // (eu.kanade.tachiyomi.network.normalizeUrlForHttp, 1.1.7):
+    // absolute URLs pass through byte-identical, scheme-less
+    // shapes are repaired, and a video whose own URL can't be
+    // made usable is skipped by the caller (per-item tolerance) —
+    // one malformed link never kills the whole list.
+    val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(videoUrl, baseUrl) ?: return null
+    // 1.22.8 (row 77): the audio tracks' own lang words ride
+    // into the parse, so a dub carried as separate audio is
+    // grouped/labelled Dub, never Soft sub by fallback.
+    val subType = parseSubType(
+        videoTitle,
+        subtitleTracks.isNotEmpty(),
+        audioTracks.map { it.lang },
+        urlEvidence = url,
+        subtitleTrackLangs = subtitleTracks.map { it.lang }
+    )
+    return VideoLink(
+        url = url,
+        quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
+        headers = headers,
+        // Hard subs are burned into the picture: separate soft
+        // files on that server would double-subtitle it (and
+        // made the hard server look like a soft one). Dropped.
+        subtitleUrls = if (subType == "hard") {
+            emptyList()
+        } else {
+            subtitleTracks.mapNotNull { t ->
+                eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+                    ?.let { t.lang to it }
+            }.distinctBy { (lang, u) ->
+                (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+            }
+        },
+        // The source's separate audio files (usually the dub) ride
+        // along too — up to 1.1.5 they were dropped here, so a source
+        // could offer a dub the viewer could never hear.
+        audioUrls = audioTracks.mapNotNull { t ->
+            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+                ?.let { t.lang to it }
+        }.distinctBy { (lang, u) ->
+            (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+        },
+        hardSubbed = subType == "hard",
+        subType = subType,
+        resolution = resolution
+    )
+}
+
+/** Map a source's videos to playable links, skipping any single
+ *  malformed item instead of failing the whole list (1.1.7). */
+/** Server rank for the viewer's preferred sub-type (1.22.9,
+ *  owner: hard-subs by DEFAULT, Soft/Dub as options). The
+ *  preferred type leads, then the other NAMED types, and an
+ *  unnamed server ("") last — fresh review: unknown never
+ *  beats a named Soft/Dub/Hard server under any preference
+ *  (it used to tie or outrank the non-preferred named types,
+ *  so an unlabelled server could start ahead of a known
+ *  Soft/Dub one). Resolution order is kept inside each rank
+ *  (stable sort) and the failover ladder walks this order.
+ *  A server picked by hand in the player always wins — this
+ *  only orders the starting list. */
+internal fun subTypeRank(subType: String, preferred: String): Int =
+    when (preferred) {
+        "soft" -> when (subType) {
+            "soft" -> 0
+            "hard" -> 1
+            "dub" -> 2
+            else -> 3
+        }
+        "dub" -> when (subType) {
+            "dub" -> 0
+            "soft" -> 1
+            "hard" -> 2
+            else -> 3
+        }
+        else -> when (subType) { // "hard", the default
+            "hard" -> 0
+            "soft" -> 1
+            "dub" -> 2
+            else -> 3
+        }
+    }
+
+/** Next failover link (1.22.9 fresh review): the first
+ *  UNTRIED link after [current], wrapping to the earlier
+ *  untried links before giving up on this source. A manual
+ *  pick mid-list used to strand every earlier unplayed
+ *  server — the ladder walked to the end and jumped source.
+ *  Null = every link has been tried; only then does the
+ *  next source get its turn. */
+internal fun nextUntriedLinkIndex(
+    current: Int,
+    count: Int,
+    tried: Set<Int>
+): Int? {
+    if (count <= 0) return null
+    for (i in current + 1 until count) {
+        if (i !in tried) return i
+    }
+    for (i in 0 until minOf(current, count)) {
+        if (i !in tried) return i
+    }
+    return null
+}
+
+/**
+ * Universal subtitle borrowing (1.22.41, owner rule:
+ * dub must offer the same subtitle languages as sub,
+ * all sources). A server whose own subtitle files are
+ * empty — AniDB's English dub server is the proved
+ * shape, its Japanese server carries every language —
+ * borrows the files of a sibling server of the SAME
+ * episode, preferring a Soft sub / Japanese-audio
+ * donor, then the donor with the most languages.
+ * Hard-sub servers never borrow (burned-in text plus a
+ * file would double-subtitle), a server with its own
+ * files never borrows, and borrowed files are labelled
+ * ([VideoLink.borrowedSubtitlesFrom]) in Quality, the
+ * Subtitles panel and Diagnostics. The files ride the
+ * normal roads from here: internal subtitle tracks,
+ * the remembered language choice, and the external
+ * handoff (downloaded chosen file + VLC renditions).
+ * Pure, contract-tested.
+ */
+internal fun borrowSiblingSubtitles(
+    links: List<VideoLink>
+): List<VideoLink> {
+    // Soft donors only (1.22.42): a hard-sub sibling
+    // has no subtitle files to lend (AniDB Japanese
+    // hard / English dub), and a dub donor's files
+    // are not the sub server's set. Unknown type
+    // WITH files is soft by construction.
+    val donors = links.filter {
+        it.subtitleUrls.isNotEmpty() &&
+            it.borrowedSubtitlesFrom.isBlank() &&
+            !it.hardSubbed && it.subType != "hard" &&
+            effectiveSubType(it) != "dub"
+    }
+    if (donors.isEmpty()) return links
+    fun languageCount(link: VideoLink): Int =
+        link.subtitleUrls.map { sub ->
+            (canonicalLanguageName(sub.first)
+                ?: sub.first).lowercase()
+        }.distinct().size
+    // Donor choice (reviewer fix): a Soft donor first,
+    // then the MOST subtitle languages (the owner rule
+    // is the same languages as sub — a 1-language
+    // Japanese-audio donor must not beat an 8-language
+    // Soft donor), Japanese audio only as tie-break.
+    fun donorTypeRank(link: VideoLink): Int =
+        when (effectiveSubType(link)) {
+            "soft" -> 0
+            "" -> 1
+            else -> 2
+        }
+    fun donorJapanese(link: VideoLink): Boolean =
+        titleLanguageOf(link) == "Japanese" ||
+            link.audioUrls.any {
+                languageMatches("Japanese", it.first)
+            }
+    val donor = donors.sortedWith(
+        compareBy<VideoLink> { donorTypeRank(it) }
+            .thenByDescending { languageCount(it) }
+            .thenBy { if (donorJapanese(it)) 0 else 1 }
+    ).first()
+    val donorName = videoLinkLabel(donor).ifBlank {
+        "the sub server"
+    }
+    return links.map { link ->
+        // Recipients (reviewer fix): ONLY a server with
+        // Dub evidence borrows. A Soft/unknown server
+        // with no files usually carries its subtitles
+        // embedded in the stream — borrowing files on
+        // top doubles them. A remembered-hard server
+        // (type unknown here) likewise never borrows;
+        // prepare/external also strip borrowed files
+        // when the remembered type proves hard.
+        val dubEvidence = link.subType == "dub" ||
+            link.audioUrls.any { audioTrackIsDub(it.first) } ||
+            Regex(
+                """\b(dub|dubbed)\b""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(link.quality)
+        if (link.subtitleUrls.isNotEmpty() ||
+            link.hardSubbed || link.subType == "hard" ||
+            !dubEvidence ||
+            link.url == donor.url
+        ) {
+            link
+        } else {
+            link.copy(
+                subtitleUrls = donor.subtitleUrls,
+                borrowedSubtitlesFrom = donorName,
+                // Donor headers ride with the files: the
+                // subtitle host may refuse the recipient
+                // server's Referer/Origin.
+                borrowedSubtitleHeaders = donor.headers
+            )
+        }
+    }
+}
+
+internal fun List<Video>.toLinks(
+    baseUrl: String?,
+    preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
+): List<VideoLink> {
+    // Validated declared base (Patch 4): a
+    // placeholder baseUrl must never resolve
+    // relative video/subtitle URLs onto a CDN.
+    val siteBase = com.xanyme.app.data.SourceDomain
+        .validatedSiteBase(baseUrl)
+    val rawLinks = mapNotNull { v ->
+        runCatching { v.toLink(siteBase) }.getOrNull()
+    }
+    // Sibling inheritance (1.22.36): quality variants of one
+    // server often carry tracks on only one row; variants on
+    // the same host+server share audio/subtitle sets so Audio
+    // never shows Default-only when a sibling knows languages.
+    val links = rawLinks.map { link ->
+        val host = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)")
+            .find(link.url)?.groupValues?.get(1)?.lowercase() ?: ""
+        val siblings = rawLinks.filter { other ->
+            val otherHost = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)")
+                .find(other.url)?.groupValues?.get(1)?.lowercase() ?: ""
+            otherHost == host && host.isNotEmpty() &&
+                videoLinkServerName(link).isNotBlank() &&
+                other.subType == link.subType &&
+                videoLinkServerName(other).equals(
+                    videoLinkServerName(link), ignoreCase = true
+                )
+        }
+        link.copy(
+            audioUrls = if (link.audioUrls.isEmpty()) {
+                siblings.flatMap { it.audioUrls }
+                    .distinctBy { it.first.lowercase() + "|" + it.second }
+            } else link.audioUrls,
+            subtitleUrls = if (link.subtitleUrls.isEmpty() && !link.hardSubbed) {
+                siblings.flatMap { it.subtitleUrls }
+                    .distinctBy { it.first.lowercase() + "|" + it.second }
+            } else link.subtitleUrls,
+            siblingVariants = siblings
+                .filter { it.url != link.url }
+                .map {
+                    (it.resolution?.let { r -> "${r}p" }
+                        ?: it.quality) to it.url
+                }
+                .distinctBy { it.second }
+        )
+    }
+    // Dub/empty-subtitle servers borrow a sibling's
+    // subtitle files (1.22.41, universal — see
+    // borrowSiblingSubtitles). After sibling-variant
+    // inheritance, so a same-server variant's own files
+    // always win over a borrowed set.
+    val withBorrowed = borrowSiblingSubtitles(links)
+    // Global order for a show with no manual intent: the
+    // preferred type first by EFFECTIVE type (a Dub carried
+    // as separate audio / Soft as subtitle files counts —
+    // the raw parsed word alone ignored the preference for
+    // those), resolution descending inside each type. The
+    // player re-ranks by the show's intent when it has one.
+    return rankLinkIndices(withBorrowed, null, preferredSubType)
+        .map { withBorrowed[it] }
+}
+
+/** Plain name for one link in a note: its EFFECTIVE type
+ *  when one is known ("Soft sub" — parsed, or proved by
+ *  the link's own files/audio), else its full row label.
+ *  The caller may pass a fuller effective type (embedded /
+ *  remembered evidence for the playing link). */
+internal fun linkNoteName(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String =
+    if (effectiveType.isNotEmpty()) {
+        subTypeLabel(effectiveType)
+    } else {
+        videoLinkLabel(link, effectiveType)
+    }
+
+/** Failover note naming the TYPES (1.22.9, row 84):
+ *  "Soft sub wouldn't play — trying Hard sub". Same type on
+ *  both sides says "another … server" so the switch is
+ *  still visible. [stall] swaps the verb for the watchdog. */
+internal fun failoverNote(
+    from: VideoLink,
+    to: VideoLink,
+    stall: Boolean = false,
+    fromType: String = effectiveSubType(from),
+    toType: String = effectiveSubType(to)
+): String {
+    val verb = if (stall) "stopped loading" else "wouldn't play"
+    // Server + language named on both sides ("Dub · Hindi ·
+    // VidStream wouldn't play — trying Dub · English · …"):
+    // type alone hid WHICH dub died and which replaced it.
+    val toPart = if (fromType.isNotEmpty() &&
+        fromType == toType &&
+        titleLanguageOf(from) == titleLanguageOf(to)
+    ) {
+        "another ${videoLinkLabel(to, toType)} server"
+    } else {
+        videoLinkLabel(to, toType)
+    }
+    return "${videoLinkLabel(from, fromType)} $verb — trying $toPart"
+}
+
+/** Simple playing note (owner, 1.22.27): "Playing VidStream
+ *  1080p" — the only server words that may toast. Which
+ *  servers didn't answer lives ONLY inside the Quality
+ *  panel (qualityDroppedNote), never as a toast over the
+ *  picture or over the select-player dialog. Null when
+ *  neither a server name nor a resolution is known. */
+internal fun playingNote(
+    playing: VideoLink,
+    playingType: String = effectiveSubType(playing)
+): String? {
+    val server = videoLinkServerName(playing, playingType).trim()
+    val res = videoLinkResolution(playing)
+    val parts = listOfNotNull(
+        server.takeIf { it.isNotBlank() },
+        res?.let { "${it}p" }
+    )
+    return if (parts.isEmpty()) {
+        null
+    } else {
+        "Playing " + parts.joinToString(" ")
+    }
+}
+
+/** Speed chip ladder (1.22.9): the settings panel's own
+ *  choices, tap cycles to the next and wraps. */
+internal val SPEED_CHOICES =
+    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+
+internal fun nextSpeedChoice(current: Float): Float =
+    SPEED_CHOICES.firstOrNull { it > current + 0.001f }
+        ?: SPEED_CHOICES.first()
+
+internal fun speedChipLabel(speed: Float): String =
+    if (speed == 1f) "1×" else "${speed}×"
+
+/** Screen-fit cycle label (resizePref 0/1/2, same words as
+ *  the settings panel's Screen fit row). */
+internal fun fitChipLabel(resizePref: Int): String =
+    listOf("Fit", "Fill", "Stretch").getOrElse(resizePref) { "Fit" }
+
+/**
+ * The source switcher's INSTANT option list: Auto + every
+ * enabled source, available immediately. The matcher pass
+ * then updates each row's note/availability as it answers —
+ * the Source door must never wait for awaitAll over every
+ * source's title match before it can even open (a slow
+ * source hid the door for the whole loading screen).
+ */
+internal fun instantSourceOptions(): List<PlayerSourceOption> =
+    listOf(
+        PlayerSourceOption(
+            key = "auto",
+            name = "Auto",
+            note = "Uses the first source that has this anime",
+            available = true
+        )
+    ) + LoadedExtensions.enabled().map { source ->
+        PlayerSourceOption(
+            key = source.id.toString(),
+            name = source.name,
+            note = "Checking if it has this anime…",
+            available = true
+        )
+    }
+
+/** The viewer's preferred hoster language for server
+ *  ordering: the audio language on the Dub side, the
+ *  subtitle language on the Sub side, falling back to
+ *  the other when the side's own is unset. "" = no
+ *  preference; source order then stands. */
+internal fun preferredHosterLanguage(
+    context: android.content.Context,
+    preferredType: String?
+): String {
+    @Suppress("DEPRECATION")
+    val prefs = android.preference.PreferenceManager
+        .getDefaultSharedPreferences(context)
+    val audio = prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "")
+        .orEmpty()
+    val sub = prefs.getString(PlayerPrefs.KEY_SUB_LANG, "")
+        .orEmpty()
+    return if (preferredType?.lowercase() == "dub") {
+        audio.ifBlank { sub }
+    } else {
+        sub.ifBlank { audio }
+    }
+}
+
+/**
+ * Staged resolver for the AniList road. Tries the preferred source
+ * first, then the rest; per source the title match goes through
+ * [com.xanyme.app.data.TitleMatcher] (stored pairing first, then
+ * AniList's full name set), then episodes -> videos, keeping each
+ * failure as one plain line, so when nothing works the error view
+ * can name the furthest stage reached and why. Every source
+ * failure is also recorded in Diagnostics with its full text.
+ *
+ * [exclude] skips sources entirely — the playback failover passes
+ * the sources it has already tried, so "try the next source" never
+ * re-tries a dead one.
+ */
+object VideoResolver {
+
+    /** Last-working / health order for failover
+     *  candidates (pure rank in StreamWalkPolicy). */
+    fun healthOrderedPublic(
+        sources: List<eu.kanade.tachiyomi.animesource
+            .AnimeCatalogueSource>
+    ): List<eu.kanade.tachiyomi.animesource
+        .AnimeCatalogueSource> {
+        val order = com.xanyme.app.data.StreamWalkPolicy
+            .failoverOrder(
+                picked = sources.map { false },
+                lastSuccessAtMs = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .lastStreamSuccessAtMs(it.id)
+                },
+                healthRank = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .failoverHealthRank(it.id)
+                }
+            )
+        return order.map { sources[it] }
+    }
+
+    suspend fun resolveDetailed(
+        mediaId: Int,
+        episode: Int,
+        preferredSourceId: String?,
+        db: AppDatabase? = null,
+        exclude: Set<Long> = emptySet(),
+        // Manual = the viewer's Play/switch tap (videos go
+        // straight through). Prefetch and downloads pass
+        // false: background, yields to manual, never eats
+        // the source's limit. The title matcher is always
+        // background either way.
+        manual: Boolean = true,
+        // Preferred server sub-type (1.22.9): the viewer's
+        // Settings choice orders the link list, both faces;
+        // hard-sub first is the default.
+        preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE,
+        // Preferred hoster language (audio on Dub side,
+        // subtitle on Sub side): orders the serial walk
+        // inside the preferred side. "" = source order.
+        preferredLanguage: String = "",
+        // Exclusive = a manual Source pick: ONLY that source
+        // may serve. The old road fell through to other
+        // sources and then persisted/labelled the pick as if
+        // the picked source had played.
+        exclusive: Boolean = false,
+        // Unlock-door road (reviewer P1): only the
+        // player's play/switch/failover roads pass true;
+        // downloads and prefetch through this same
+        // resolver record no door.
+        recordDoor: Boolean = false
+    ): ResolveOutcome = withContext(Dispatchers.IO) {
+        if (manual) {
+            com.xanyme.app.data.ExtensionBridge
+                .beginManualResolve()
+        }
+        try {
+        val media = AniListApi.mediaById(mediaId)
+            ?: return@withContext ResolveOutcome.Failure(
+                "Finding the show",
+                "Couldn't load this anime's details. Check the connection and try again."
+            )
+        val all = LoadedExtensions.enabled().filter { it.id !in exclude }
+        if (all.isEmpty()) {
+            return@withContext ResolveOutcome.Failure(
+                "Finding the show",
+                if (exclude.isEmpty()) {
+                    if (LoadedExtensions.all().isEmpty()) {
+                        "No source is installed yet. Install one from the Sources tab, then try again."
+                    } else {
+                        "Every installed source is switched off. Turn one on from the Sources tab, then try again."
+                    }
+                } else {
+                    "No other source is installed to try."
+                }
+            )
+        }
+        val ordered = if (preferredSourceId != null) {
+            // Exclusive name match (reviewer P2): a numeric
+            // pick matches by ID only — a different source
+            // merely NAMED like the id must never serve an
+            // exclusive pick; a legacy name pick matches by
+            // name only when exactly one source carries it
+            // (two same-named sources: guessing serves the
+            // wrong one silently).
+            val preferred = if (
+                preferredSourceId.toLongOrNull() != null
+            ) {
+                all.filter { it.id.toString() == preferredSourceId }
+            } else {
+                val byName = all.filter {
+                    it.name.equals(preferredSourceId, ignoreCase = true)
+                }
+                if (exclusive && byName.size != 1) {
+                    return@withContext ResolveOutcome.Failure(
+                        "Finding the show",
+                        if (byName.isEmpty()) {
+                            "That source is not available right now."
+                        } else {
+                            "More than one source has that name — pick it again from the Source list."
+                        }
+                    )
+                }
+                byName
+            }
+            if (exclusive) {
+                if (preferred.isEmpty()) {
+                    return@withContext ResolveOutcome.Failure(
+                        "Finding the show",
+                        "That source is not available right now."
+                    )
+                }
+                preferred
+            } else {
+                // Picked first, then last-working /
+                // health order (1.22.54) — never
+                // package alphabet, Seanime not last
+                // by construction.
+                val rest = all.filter { it !in preferred }
+                preferred + healthOrderedPublic(rest)
+            }
+        } else {
+            healthOrderedPublic(all)
+        }
+        val stageRank = mapOf("Finding the show" to 0, "Loading episodes" to 1, "Loading videos" to 2)
+        var furthestStage = "Finding the show"
+        val failures = mutableListOf<String>()
+        val failureDetails = mutableListOf<String>()
+        // Total resolve deadline across sources
+        // (1.22.45): title match + videos per source no
+        // longer stack without a cap.
+        val resolveStartedAt = System.currentTimeMillis()
+        val resolveTotalMs = if (manual) {
+            com.xanyme.app.data.StreamWalkPolicy
+                .RESOLVE_TOTAL_MANUAL_MS
+        } else {
+            com.xanyme.app.data.StreamWalkPolicy
+                .RESOLVE_TOTAL_BACKGROUND_MS
+        }
+        fun resolveRemainingMs(): Long = resolveTotalMs -
+            (System.currentTimeMillis() - resolveStartedAt)
+        val policy = com.xanyme.app.data.StreamWalkPolicy
+        var alternativesTried = 0
+        val attemptTimings = mutableListOf<String>()
+        for ((sourceIndex, source) in ordered.withIndex()) {
+            if (resolveRemainingMs() < 3_000L) {
+                failures += "Stopped after " +
+                    "${resolveTotalMs / 1000} seconds — " +
+                    "the remaining sources were not tried"
+                break
+            }
+            // Bounded failover (1.22.54): the picked/
+            // first source gets the full manual budget;
+            // every alternative (later source, or any
+            // source on the next-source road) gets a
+            // short probe share, max count capped, and
+            // its 429s are background-origin so they
+            // never block a later direct manual Play.
+            val alternative = !exclusive &&
+                (sourceIndex > 0 || exclude.isNotEmpty())
+            if (alternative &&
+                alternativesTried >=
+                policy.FAILOVER_MAX_ALTERNATIVES
+            ) {
+                failures += "Stopped after " +
+                    "${policy.FAILOVER_MAX_ALTERNATIVES} " +
+                    "alternative sources — pick a source " +
+                    "yourself to try another"
+                break
+            }
+            // Breaker-open sources skip instantly, no
+            // title-match burn, no alt slot spent.
+            val breakerWait = if (manual) {
+                com.xanyme.app.data.ExtensionBridge
+                    .manualBreakerWaitSeconds(source)
+            } else {
+                com.xanyme.app.data.ExtensionBridge
+                    .breakerWaitSeconds(source)
+            }
+            if (breakerWait > 0) {
+                failures += "${source.name} — " +
+                    "rate-limited, waiting about " +
+                    "$breakerWait seconds (skipped)"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, "breaker", 0L,
+                    "skipped, ${breakerWait}s wait"
+                )
+                continue
+            }
+            if (alternative) alternativesTried++
+            val attemptStartedAt =
+                System.currentTimeMillis()
+            var stage = "Finding the show"
+            ExtensionBridge.setResolveStage(
+                "Finding the show on ${source.name}…", manual
+            )
+            try {
+                // Round 1: each source attempt is hard-bounded —
+                // a hanging source fails over to the next instead
+                // of holding playback (and every later source)
+                // behind it forever.
+                // Budgets fit inside each other:
+                // title match 20s; videos attempt 64s manual
+                // (bridge bound 63s, walk total 60s inside
+                // it) / 28s background (bridge 27s inside
+                // it). A 429
+                // no longer waits in-line — the host breaker
+                // fails fast with a plain wait message and
+                // the resolver moves to the next source.
+                // Nested remaining (1.22.46 P1-C):
+                // match and videos are SEQUENTIAL legs
+                // of one total deadline — each leg's
+                // budget is recomputed from the time
+                // left AT ITS START, never both taken
+                // from the same pre-match remaining
+                // (20s match + 36s videos could stack
+                // past the total).
+                val matchTimeout = com.xanyme.app.data
+                    .StreamWalkPolicy.nestedLegMs(
+                        if (alternative) {
+                            if (manual) {
+                                policy.FAILOVER_ALT_MATCH_MS
+                            } else {
+                                policy
+                                    .FAILOVER_ALT_MATCH_BACKGROUND_MS
+                            }
+                        } else {
+                            policy.TITLE_MATCH_MS
+                        },
+                        resolveTotalMs,
+                        System.currentTimeMillis() -
+                            resolveStartedAt
+                    ).coerceAtLeast(1_000L)
+                val match = when (val out = withTimeoutOrNull(matchTimeout) {
+                    com.xanyme.app.data.TitleMatcher.match(
+                        source, media, db,
+                        manual = manual && !alternative
+                    )
+                } ?: throw java.util.concurrent.TimeoutException()) {
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
+                    is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
+                        throw StageException(stage, "Couldn't find it on ${source.name}")
+                    is com.xanyme.app.data.TitleMatcher.Outcome.Errored ->
+                        throw out.error
+                }
+                stage = "Loading episodes"
+                ExtensionBridge.setResolveStage(
+                    "Loading episodes from ${source.name}…",
+                    manual
+                )
+                val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
+                    ?: match.episodes.getOrNull(episode - 1)
+                    ?: throw StageException(stage, "Episode $episode is not in this source's list")
+                stage = "Loading videos"
+                ExtensionBridge.setResolveStage(
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .stageFetchingServers(source.name),
+                    manual
+                )
+                val altProbeMs = if (manual) {
+                    policy.FAILOVER_ALT_PROBE_MS
+                } else {
+                    policy.FAILOVER_ALT_PROBE_BACKGROUND_MS
+                }
+                val attemptTimeout = com.xanyme.app.data
+                    .StreamWalkPolicy.nestedLegMs(
+                        if (alternative) {
+                            altProbeMs + 3_000L
+                        } else if (manual) {
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .PLAYER_VIDEO_ATTEMPT_MS
+                        } else {
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS
+                        },
+                        resolveTotalMs,
+                        System.currentTimeMillis() -
+                            resolveStartedAt
+                    )
+                if (attemptTimeout < 1_000L) {
+                    throw java.util.concurrent
+                        .TimeoutException(
+                            "resolve deadline reached"
+                        )
+                }
+                val videos = withTimeoutOrNull(attemptTimeout) {
+                    ExtensionBridge.videos(
+                        source, ep, manual,
+                        preferredType = preferredSubType,
+                        preferredLanguage =
+                            preferredLanguage.ifBlank { null },
+                        recordDoor = recordDoor,
+                        doorMediaId = mediaId,
+                        // Pre-extraction type gate on
+                        // the auto-failover road (hoster
+                        // names); manual exclusive pick
+                        // bypasses (1.22.46).
+                        autoTypeGate = !exclusive &&
+                            (sourceIndex > 0 ||
+                                exclude.isNotEmpty()),
+                        // Alternative probe road: short
+                        // walk, background lane/strikes.
+                        probeBudgetMs = if (alternative) {
+                            altProbeMs
+                        } else {
+                            null
+                        }
+                    )
+                } ?: throw java.util.concurrent.TimeoutException()
+                if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
+                // Type-constrained auto failover
+                // (1.22.45): after a first source failed
+                // (or on the next-source road), a source
+                // offering ONLY the other Sub/Dub side is
+                // skipped, never played silently. A
+                // manual exclusive pick bypasses this —
+                // the viewer's hand pick always works.
+                if (!exclusive &&
+                    (sourceIndex > 0 || exclude.isNotEmpty()) &&
+                    !com.xanyme.app.data.StreamWalkPolicy
+                        .failoverTypeAllowed(
+                            preferredSubType,
+                            videos.map {
+                                com.xanyme.app.data
+                                    .StreamWalkPolicy
+                                    .statedType(it.videoTitle)
+                            }
+                        )
+                ) {
+                    LocalProxyServers.releaseForVideos(videos)
+                    val side = if (
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .sideOf(preferredSubType) == "dub"
+                    ) "Sub" else "Dub"
+                    throw StageException(
+                        stage,
+                        "${source.name} only has the $side " +
+                            "side for this episode — not " +
+                            "auto-played; pick that source " +
+                            "yourself to watch it"
+                    )
+                }
+                // Dropped hosters (1.22.9, row 84): a hoster
+                // that failed while others answered is named
+                // in Diagnostics here and rides the Success so
+                // the Quality panel can name it too — the silent
+                // drop is how TV ended up on hard-sub with no
+                // explanation.
+                val dropped = ExtensionBridge.takeDropped(source, ep)
+                if (dropped.isNotEmpty() && db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(),
+                        "Loading videos",
+                        "Server didn't answer: " + dropped.joinToString {
+                            it.hosterName.ifBlank { "(unnamed server)" }
+                        },
+                        dropped.joinToString("\n\n") {
+                            "${it.hosterName}\n${it.detail}"
+                        }
+                    )
+                }
+                // Malformed individual links are skipped, not
+                // fatal; the list is ranked by the viewer's
+                // preferred sub-type (hard first by default).
+                val links = videos.toLinks(
+                    (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
+                    preferredSubType
+                )
+                if (links.isEmpty()) {
+                    // These links never reach a session, so a
+                    // local-proxy lease started for them ends
+                    // here rather than leaking per failed source.
+                    LocalProxyServers.releaseForVideos(videos)
+                    throw StageException(stage, "No usable video links came back")
+                }
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt,
+                    "ok ${links.size} links"
+                )
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name,
+                        source.id.toString(),
+                        "Resolve timing",
+                        "Played from ${source.name}",
+                        (attemptTimings +
+                            com.xanyme.app.data
+                                .ExtensionBridge
+                                .drainAttemptTimingNotes())
+                            .joinToString("\n")
+                    )
+                }
+                return@withContext ResolveOutcome.Success(
+                    links, source.name, source.id, dropped,
+                    episodeUrl = ep.url
+                )
+            } catch (e: StageException) {
+                // No generation guard here: VideoResolver is
+                // a plain resolver with no screen state — the
+                // generation token lives in PlayerCore, and
+                // its Stage 2 catch is where a superseded
+                // load is dropped.
+                if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
+                failures += "${source.name} — ${e.stage}: ${e.reason}"
+                failureDetails += "${source.name} — ${e.stage}: ${e.detail}"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, e.stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt, e.reason
+                )
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(), e.stage, e.reason, e.detail
+                    )
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if ((stageRank[stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = stage
+                failures += "${source.name} — $stage: ${t.plainUserReason()}"
+                failureDetails += "${source.name} — $stage: ${t.fullReason()}"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt,
+                    t.plainUserReason()
+                )
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name, source.id.toString(), stage, t
+                    )
+                }
+            }
+        }
+        ExtensionBridge.clearResolveStage(manual)
+        if (db != null && attemptTimings.isNotEmpty()) {
+            com.xanyme.app.data.Diagnostics.record(
+                db, "Resolver", "",
+                "Resolve timing",
+                "No source played",
+                (attemptTimings +
+                    com.xanyme.app.data.ExtensionBridge
+                        .drainAttemptTimingNotes())
+                    .joinToString("\n")
+            )
+        }
+        ResolveOutcome.Failure(
+            stage = furthestStage,
+            reason = failures.joinToString("  •  ").take(300),
+            detail = failureDetails.joinToString("\n")
+        )
+        } finally {
+            if (manual) {
+                com.xanyme.app.data.ExtensionBridge
+                    .endManualResolve()
+            }
+        }
+    }
+}
+
+/**
+ * Subtitle format from the URL's own extension (path or
+ * query), as a whole token — ".srt" inside a host name or a
+ * longer word is not an extension. No extension stated:
+ * WebVTT is the starting guess only; the content sniff
+ * ([sniffSubtitleMime]) corrects it from the file itself,
+ * because extension-less subtitle URLs are commonly SRT/ASS
+ * and a wrong parser gives a selected track with no cues.
+ */
+internal fun subtitleMime(url: String): String {
+    // Path/query only: ".srt" inside the host name
+    // (subs.srt.example.com/en) is not an extension.
+    val pathAndQuery = if (url.contains("://")) {
+        url.substringAfter("://").substringAfter('/', "")
+    } else {
+        url
+    }
+    val ext = Regex(
+        """\.(vtt|srt|ass|ssa|ttml|dfxp|xml)(?=$|[^a-z0-9])""",
+        RegexOption.IGNORE_CASE
+    ).find(pathAndQuery)?.groupValues?.get(1)?.lowercase()
+    return when (ext) {
+        "srt" -> MimeTypes.APPLICATION_SUBRIP
+        "ass", "ssa" -> MimeTypes.TEXT_SSA
+        "ttml", "dfxp", "xml" -> MimeTypes.APPLICATION_TTML
+        else -> MimeTypes.TEXT_VTT
+    }
+}
+
+/**
+ * Subtitle format from the file's own first bytes (and, as a
+ * backstop, its Content-Type) — content wins over both the
+ * URL extension and a lying header. Null = nothing
+ * recognisable in the head that was read; the caller must
+ * not invent a format from that.
+ */
+/** Head of one subtitle file (first 8 KB), with the
+ *  link's headers carried exactly as playback carries
+ *  them. Local files read from disk. Null on any fetch
+ *  failure — that proves nothing about the file. */
+internal fun fetchSubtitleHead(
+    subUrl: String,
+    headers: Map<String, String>
+): Triple<String, Int, String?>? {
+    if (subUrl.startsWith("file:", ignoreCase = true)) {
+        val path = Uri.parse(subUrl).path ?: return null
+        val file = java.io.File(path)
+        if (!file.isFile) return Triple("", 404, null)
+        val bytes = file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var read = 0
+            while (read < buffer.size) {
+                val n = input.read(
+                    buffer, read, buffer.size - read
+                )
+                if (n <= 0) break
+                read += n
+            }
+            buffer.copyOf(read)
+        }
+        return Triple(
+            String(bytes, Charsets.UTF_8), 200, null
+        )
+    }
+    if (!subUrl.startsWith("http://", ignoreCase = true) &&
+        !subUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val client = eu.kanade.tachiyomi.network.NetworkHelper
+        .get().client.newBuilder()
+        .connectTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .readTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .build()
+    fun request(withRange: Boolean): Triple<String, Int, String?> {
+        val builder = okhttp3.Request.Builder().url(subUrl)
+        headers.forEach { (name, value) ->
+            if (!name.equals("Host", ignoreCase = true) &&
+                !name.equals(
+                    "Content-Length", ignoreCase = true
+                ) &&
+                !name.equals("Connection", ignoreCase = true)
+            ) {
+                runCatching { builder.header(name, value) }
+            }
+        }
+        builder.header(
+            "Accept",
+            "text/vtt, application/x-subrip, text/plain, */*"
+        )
+        if (withRange) {
+            builder.header("Range", "bytes=0-8191")
+        }
+        return client.newCall(builder.build()).execute()
+            .use { response ->
+                val body = response.body
+                val head = if (body == null) {
+                    ""
+                } else {
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(8192)
+                        var read = 0
+                        while (read < buffer.size) {
+                            val n = input.read(
+                                buffer, read,
+                                buffer.size - read
+                            )
+                            if (n <= 0) break
+                            read += n
+                        }
+                        String(
+                            buffer.copyOf(read),
+                            Charsets.UTF_8
+                        )
+                    }
+                }
+                Triple(
+                    head, response.code,
+                    response.header("Content-Type")
+                )
+            }
+    }
+    val first = request(withRange = true)
+    // A server that refuses ranges still gets one plain
+    // chance before any verdict is read from it.
+    return if (first.second == 416) {
+        request(withRange = false)
+    } else {
+        first
+    }
+}
+
+internal fun sniffSubtitleMime(
+    contentHead: String,
+    contentType: String? = null
+): String? {
+    val head = contentHead.trimStart(
+        '\uFEFF', ' ', '\t', '\r', '\n'
+    )
+    val lower = head.lowercase()
+    when {
+        lower.startsWith("webvtt") -> return MimeTypes.TEXT_VTT
+        lower.contains("[script info]") ||
+            (lower.contains("[events]") &&
+                lower.contains("dialogue:")) ->
+            return MimeTypes.TEXT_SSA
+        lower.startsWith("<?xml") || lower.startsWith("<tt") ||
+            lower.contains("<tt ") ||
+            lower.contains("ttml") && lower.contains("<") ->
+            return MimeTypes.APPLICATION_TTML
+        // SRT timing uses a comma before the milliseconds.
+        Regex("""\d{1,2}:\d{2}:\d{2},\d{3}\s*-->""")
+            .containsMatchIn(head) ->
+            return MimeTypes.APPLICATION_SUBRIP
+        // Header-less WebVTT timing (dot milliseconds).
+        Regex("""(\d{1,2}:)?\d{2}:\d{2}\.\d{3}\s*-->""")
+            .containsMatchIn(head) ->
+            return MimeTypes.TEXT_VTT
+    }
+    val type = contentType?.lowercase().orEmpty()
+    return when {
+        "text/vtt" in type -> MimeTypes.TEXT_VTT
+        "subrip" in type || "x-srt" in type ->
+            MimeTypes.APPLICATION_SUBRIP
+        "x-ssa" in type || "x-ass" in type -> MimeTypes.TEXT_SSA
+        "ttml" in type -> MimeTypes.APPLICATION_TTML
+        else -> null
+    }
+}
+
+/**
+ * True when a stated subtitle file's answer is plainly not
+ * subtitles: an HTTP error, an HTML/JSON error page, or an
+ * empty body. Unknown binary/obfuscated content is NOT
+ * called dead here — the cue heal still gets its say.
+ */
+internal fun subtitleContentLooksDead(
+    contentHead: String,
+    httpCode: Int
+): Boolean {
+    if (httpCode >= 400) return true
+    val head = contentHead.trimStart(
+        '\uFEFF', ' ', '\t', '\r', '\n'
+    ).lowercase()
+    if (head.isEmpty()) return true
+    return head.startsWith("<!doctype html") ||
+        head.startsWith("<html") ||
+        head.startsWith("{\"") ||
+        head.startsWith("[{\"")
+}
+
+/** Alternate parsers to try, in order, when the current one
+ *  produced no cues and the content could not be sniffed. */
+internal fun subtitleParserFallbacks(currentMime: String): List<String> =
+    listOf(
+        MimeTypes.TEXT_VTT,
+        MimeTypes.APPLICATION_SUBRIP,
+        MimeTypes.TEXT_SSA,
+        MimeTypes.APPLICATION_TTML
+    ).filter { it != currentMime }
+
+/** Plain format name for notes/diagnostics. */
+internal fun subtitleFormatName(mime: String): String = when (mime) {
+    MimeTypes.APPLICATION_SUBRIP -> "SRT"
+    MimeTypes.TEXT_SSA -> "ASS"
+    MimeTypes.APPLICATION_TTML -> "TTML"
+    else -> "WebVTT"
+}
+
+/**
+ * The MediaItem for one video link (1.1.9) — the convicted fix.
+ * The item carries an explicit MIME type whenever the URL declares
+ * the format (path or query: the real 123Anime master playlist
+ * lives at an extension-less path with `?t.m3u8` in the query and
+ * a lying image/jpeg content type, which is exactly what routed
+ * 1.1.8's playback to the progressive extractors and killed it
+ * with UnrecognizedInputFormatException). Subtitle configurations
+ * ride along exactly as before.
+ *
+ * Internal (not private) so the contract test can build items
+ * through the very code prepare() runs and assert the typing +
+ * the media-source routing it produces.
+ */
+internal fun buildVideoMediaItem(
+    link: VideoLink,
+    override: com.xanyme.app.data.StreamTyping.MimeOverride =
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO,
+    // Sniffed/corrected subtitle formats by subtitle index:
+    // the file's own content outranks its URL extension.
+    subtitleMimeOverrides: Map<Int, String> = emptyMap(),
+    // The viewer's subtitle language ("" = English
+    // first; "off" = none): exactly that one file is
+    // flagged DEFAULT so the selector itself starts
+    // on it (1.22.42 soft-sub auto-select — the
+    // override in applySubtitlePref then confirms
+    // the same track; flagging every file, or none,
+    // left the pick to tie-breaking/manual).
+    preferredSubLang: String = ""
+): MediaItem {
+    // One external file per language (1.22.7): same-language
+    // twins were half the duplicate-English rows; the embedded
+    // twin is dropped in dedupeSubtitleOptions.
+    // Keep same-language alternates (1.22.14): UI/Auto
+    // dedupe to one row, but a dead first file must not
+    // delete the working twin before playback.
+    val externalSubs = link.subtitleUrls
+    val subtitles = externalSubs.mapIndexed { idx, (lang, url) ->
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+            .setId("external:$idx")
+            .setMimeType(subtitleMimeOverrides[idx] ?: subtitleMime(url))
+            .setLanguage(subtitleLanguageCode(lang) ?: lang)
+            // The language in WORDS rides as the track's label
+            // (1.3.0, C5): the source's own key ("hi", "Hindi")
+            // is what it named — the player's track list shows
+            // the name, never a bare code. Nothing is invented:
+            // an unrecognised key displays as itself.
+            .setLabel(cleanSubtitleLabel(lang))
+            .setSelectionFlags(
+                if (!preferredSubLang.equals("off", true) &&
+                    languageMatches(
+                        preferredSubLang.ifBlank { "English" },
+                        lang
+                    ) &&
+                    externalSubs.indexOfFirst {
+                        languageMatches(
+                            preferredSubLang.ifBlank { "English" },
+                            it.first
+                        )
+                    } == idx
+                ) {
+                    C.SELECTION_FLAG_DEFAULT
+                } else {
+                    0
+                }
+            )
+            .build()
+    }
+    val builder = MediaItem.Builder()
+        .setUri(link.url)
+        .setSubtitleConfigurations(subtitles)
+    com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)?.let { builder.setMimeType(it) }
+    return builder.build()
+}
+
+/** The MediaItem for a separate audio file, typed the same way. */
+internal fun buildAudioMediaItem(
+    url: String,
+    override: com.xanyme.app.data.StreamTyping.MimeOverride =
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+): MediaItem {
+    val builder = MediaItem.Builder().setUri(url)
+    com.xanyme.app.data.StreamTyping.mimeFor(url, override)?.let { builder.setMimeType(it) }
+    return builder.build()
+}
+
+/**
+ * Player preferences (1.1.6): subtitle appearance, resize mode,
+ * speed and the subtitle choice persist in the default
+ * SharedPreferences — the same store the DNS mode lives in — so the
+ * viewer's choices survive across episodes and app restarts. The
+ * size/position mappings are the contract the render harness checks:
+ * the DEFAULT subtitle position ("Raised") must keep captions clear
+ * of a TV's overscan crop, which is what left them half buried at
+ * the player's old built-in bottom padding.
+ */
+internal object PlayerPrefs {
+    const val KEY_SUB_SIZE = "player_sub_size" // 0 Small, 1 Medium, 2 Large
+    const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
+    const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
+    const val KEY_SPEED = "player_speed" // float
+    // Auto-skip openings/endings (Round 1, Settings switch):
+    // default FALSE — the manual Skip pill is the shipped
+    // behaviour; on, a matched OP/ED segment is skipped the
+    // moment playback enters it.
+    const val KEY_AUTO_SKIP = "auto_skip_enabled" // legacy combined; seeds OP/ED defaults
+    const val KEY_AUTO_SKIP_OP = "auto_skip_op_enabled"
+    const val KEY_AUTO_SKIP_ED = "auto_skip_ed_enabled"
+    // The viewer's volume level (1.17.11, audit D10): written
+    // by every volume change, read at player build and at the
+    // control's first composition - the level used to reset
+    // to 100% on every episode change.
+    const val KEY_VOLUME = "player_volume" // float
+    const val KEY_AUTOPLAY_NEXT = "player_autoplay_next" // Boolean; absent = true (autoplay on)
+    // Skip amount (1.17.1, Defect 5 corrected): how far the
+    // player's seek controls jump, chosen by the viewer in
+    // the video settings — 10 s is the default. This
+    // REPLACES the 1.15.0 MegaSkip (a hard-coded "+85s" pill
+    // the owner rejected: the amount was baked in, matched
+    // nothing he chose, and the pill never left the screen).
+    // The seek buttons read this value; no control anywhere
+    // carries a baked-in seconds number of its own.
+    const val KEY_SKIP_AMOUNT_SEC = "player_skip_amount_sec"
+    const val SKIP_AMOUNT_DEFAULT_SEC = 10
+    val SKIP_AMOUNT_CHOICES = (5..90 step 5).toList()
+    fun skipAmountSec(prefs: android.content.SharedPreferences): Int {
+        val stored = prefs.getInt(KEY_SKIP_AMOUNT_SEC, SKIP_AMOUNT_DEFAULT_SEC)
+        return if (stored in SKIP_AMOUNT_CHOICES) stored else SKIP_AMOUNT_DEFAULT_SEC
+    }
+    const val KEY_SUB_PREF = "player_sub_pref" // "auto" | "off" | "track:<key>"
+    // Preferred track languages (1.3.0, C5): the canonical
+    // language NAME ("Hindi"), or "" for no preference. Applied
+    // when an episode starts, under the per-show memory (the
+    // show keys below) — a per-show track/off choice always
+    // wins; under Auto the subtitle preference picks the
+    // language (1.22.13, even when the show memory is "auto").
+    const val KEY_SUB_LANG = "player_sub_lang"
+    const val KEY_AUDIO_LANG = "player_audio_lang"
+    // 1.22.6 player-settings rebuild (Option A): every new row
+    // below has a real consumer in PlayerCore; audio delay has
+    // no ExoPlayer consumer and is deferred named, no row.
+    const val KEY_SUB_DELAY_MS = "player_sub_delay_ms" // 0/500/1000/2000, cues shown later
+    const val KEY_VOLUME_BOOST_MB = "player_volume_boost_mb" // LoudnessEnhancer gain
+    const val KEY_BRIGHTNESS = "player_brightness" // -1 system, else 25/50/75/100
+    const val KEY_DECODER_SOFTWARE = "player_decoder_software" // Boolean
+    const val KEY_BACKGROUND_PLAY = "player_background_play" // Boolean, absent = true (shipped behaviour)
+    // Player choice (external player): "internal" (default) |
+    // "external" | "ask" — Settings writes it, PlayerCore
+    // reads it when an episode opens. The values and the
+    // intent building live in ExternalPlayer (data package).
+    const val KEY_PLAYER_CHOICE = ExternalPlayer.KEY_MODE
+    val SUB_DELAY_CHOICES = listOf(0, 500, 1000, 2000)
+    val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
+
+    /** Caption text height as a fraction of the video view height
+     *  (SubtitleView's own default is 0.0533 — our Medium). */
+    // 1.22.2 owner correction: subtitle SIZE is okay —
+    // ladder unchanged; only the bottom cut is fixed
+    // (position ladder + embedded styles below).
+    fun subtitleTextSizeFraction(size: Int): Float = when (size) {
+        0 -> 0.042f
+        2 -> 0.068f
+        else -> 0.0533f
+    }
+
+    /**
+     * ONE bottom-offset budget (1.22.15, row 127). The old
+     * ladder (Low 0.14 / Raised 0.22 / High 0.30) PLUS a
+     * separate chrome lift (+104dp TV / +84dp phone) stacked
+     * to ~41% of screen height with controls up — subtitles
+     * in the middle of the video. Now the TOTAL distance
+     * from the bottom edge is the budget, controls up or
+     * down: Low 10%→12%, Raised (default) 12%→14%,
+     * High 14%→15%. The chrome value REPLACES the base
+     * (capped at 15%), never adds to it. Every value sits
+     * above a TV overscan crop (safe inset 32/540 ≈ 6%), so
+     * a two-line cue's bottom line stays inside the frame.
+     * The stored preference is the position INDEX — an
+     * existing pick keeps its name at the new height.
+     */
+    fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
+        0 -> 0.10f
+        2 -> 0.14f
+        else -> 0.12f
+    }
+
+    /** Total bottom offset while the controls are up. */
+    fun subtitleChromeBottomFraction(position: Int): Float = when (position) {
+        0 -> 0.12f
+        2 -> 0.15f
+        else -> 0.14f
+    }
+
+    /** The one budget the SubtitleView padding reads. */
+    fun subtitleBottomBudgetFraction(
+        position: Int,
+        chromeUp: Boolean
+    ): Float = if (chromeUp) {
+        maxOf(
+            subtitleBottomPaddingFraction(position),
+            subtitleChromeBottomFraction(position)
+        ).coerceAtMost(0.15f)
+    } else {
+        subtitleBottomPaddingFraction(position)
+    }
+
+    /** Phone bottom chrome height the cue must clear while
+     *  it is up (reviewer P2): 6dp pad + 28dp seek + 40dp
+     *  icon row + 6dp pad = 80dp, plus a 12dp gap — the
+     *  same 92dp the player note already parks at. */
+    const val PHONE_CHROME_CLEAR_DP = 92f
+
+    /** Sensible cap for the phone floor below: cues clear
+     *  the bar, they never climb to the middle (row 127). */
+    const val PHONE_CHROME_BUDGET_CAP = 0.30f
+
+    /**
+     * Budget with the phone chrome floor (reviewer P2).
+     * A pure fraction cannot clear a fixed-height bar on a
+     * short landscape phone: 14% of a 360dp-tall screen is
+     * ~50dp, under the 80dp bottom bar, so cues sat ON the
+     * seek/doors. Chrome-up on phone therefore takes
+     * max(fraction, 92dp as a fraction of the view height),
+     * capped at 30% — view heights from ~307dp up clear the
+     * bar fully (360dp -> ~25.6%, 411dp -> ~22.4%); below
+     * that the cap wins over clearance by design, so cues
+     * stay in the bottom area. TV is untouched and stays
+     * <=15% exactly as row 127 pinned it, and chrome-down
+     * keeps the plain position fraction on both faces.
+     * [viewHeightDp] <= 0 (unknown yet) falls back to the
+     * plain fraction rather than guessing a height.
+     */
+    fun subtitleBottomBudgetFraction(
+        position: Int,
+        chromeUp: Boolean,
+        viewHeightDp: Float,
+        isTv: Boolean
+    ): Float {
+        val budget = subtitleBottomBudgetFraction(position, chromeUp)
+        if (!chromeUp || isTv || viewHeightDp <= 0f) return budget
+        val floor = PHONE_CHROME_CLEAR_DP / viewHeightDp
+        return maxOf(budget, floor)
+            .coerceAtMost(PHONE_CHROME_BUDGET_CAP)
+    }
+
+    fun resizeMode(mode: Int): Int = when (mode) {
+        1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
+}
+
+/** 1.22.6: which panel sections compose. Null = the gear's full
+ *  Option A list; a quick door ("audio"/"subs"/"quality") shows
+ *  ONLY its section — no two doors land on the same screen. */
+internal fun playerPanelSections(quick: String?): List<String> = when (quick) {
+    "audio" -> listOf("audio")
+    "subs" -> listOf("subs", "sublook")
+    "quality" -> listOf("quality")
+    else -> listOf(
+        "episode", "sublook", "audiolook", "playback", "skipnext", "more"
+    )
+}
+
+internal fun subtitleTimingLabel(delayMs: Int): String = when {
+    delayMs <= 0 -> "On time"
+    delayMs % 1000 == 0 -> "${delayMs / 1000}s later"
+    else -> "${delayMs / 1000.0}s later"
+}
+
+internal fun volumeBoostLabel(boostMb: Int): String =
+    if (boostMb <= 0) "Off" else "+${boostMb / 100} dB"
+
+/**
+ * What the remote's Back key does in the player (1.2.0, hygiene
+ * item 1). Before 1.2.0 the player had NO Back handler at all:
+ * Back over the open settings panel popped the whole player
+ * destination. The discipline is a pure function so the contract
+ * is testable off-device: the topmost overlay eats Back first —
+ * the settings panel, then the next-episode card — and only with
+ * nothing open does Back leave the player.
+ */
+internal enum class PlayerBackAction {
+    CLOSE_PANEL, DISMISS_NEXT_CARD, HIDE_CONTROLS, EXIT
+}
+
+internal object PlayerBackDiscipline {
+    fun onBack(settingsOpen: Boolean, nextCardVisible: Boolean): PlayerBackAction = when {
+        settingsOpen -> PlayerBackAction.CLOSE_PANEL
+        nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
+        else -> PlayerBackAction.EXIT
+    }
+
+    /** Full ladder (1.22.12, rows 106-107): panel first,
+     *  then the card, then visible controls hide, and only
+     *  with nothing up does Back exit. Never exit from
+     *  under a layer. */
+    fun onBack(
+        panelOpen: Boolean,
+        nextCardVisible: Boolean,
+        controlsVisible: Boolean
+    ): PlayerBackAction = when {
+        panelOpen -> PlayerBackAction.CLOSE_PANEL
+        nextCardVisible -> PlayerBackAction.DISMISS_NEXT_CARD
+        controlsVisible -> PlayerBackAction.HIDE_CONTROLS
+        else -> PlayerBackAction.EXIT
+    }
+}
+
+/**
+ * Picture-in-picture mode bus (1.22.5 doubt-review):
+ * MainActivity.onPictureInPictureModeChanged publishes
+ * here; the player collects it to close panels and hide
+ * chrome inside PiP, and to bring controls back on exit.
+ */
+object PipState {
+    val inPip = kotlinx.coroutines.flow.MutableStateFlow(false)
+}
+
+// Material 3 motion tokens (1.5.0 player): the published M3
+// easing curves — Emphasized for the play/pause morph,
+// Emphasized Decelerate for elements entering, Emphasized
+// Accelerate for elements leaving. Durations ride with the
+// call sites (300 ms in / 200 ms out for chrome, 150 ms for
+// icon morphs — M3 Medium-2 / Short-3).
+internal val M3Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+internal val M3EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+internal val M3EmphasizedAccelerate = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+
+/**
+ * Next-episode derivation, AniList road (pure, contract-tested
+ * — 1.5.0): a next episode exists when the current one is
+ * below the show's total; an unknown total never hides it.
+ * Extracted because the wiring had NO test pin before 1.5.0 —
+ * the audit found Next present in the dex but unsurfaced, and
+ * nothing would have caught a derivation break either.
+ */
+internal fun hasNextEpisode(
+    episode: Int,
+    totalEpisodes: Int?,
+    airedEpisodes: Int? = null
+): Boolean =
+    // 1.22.13: an aired count past this episode proves a next
+    // one exists even when the AniList total is stale/short
+    // (split-cour totals) — the total arriving async used to
+    // make Next vanish mid-play. Unknown total still shows it.
+    (airedEpisodes != null && episode < airedEpisodes) ||
+        episode < (totalEpisodes ?: Int.MAX_VALUE)
+
+/**
+ * True when a playback error is one the tree's ladder attributes
+ * to DECODING (1.15.0, spec C-B7): the decoder-init / decoder-query
+ * / decoding-failed error codes, or a cause chain that names a
+ * decoder failure. Container, network and DRM failures are NOT
+ * decoder failures — they keep their existing ladder rungs.
+ */
+internal fun isDecoderPlaybackError(error: PlaybackException): Boolean =
+    error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+        error.errorCodeName.contains("DECODER") ||
+        error.errorCodeName.contains("DECODING")
+
+/**
+ * Next-episode link prefetch holder (1.15.0, spec C-B8): ONE entry,
+ * in memory only. The playing episode's core resolves the NEXT
+ * episode's links on the playback scope and parks them here; the
+ * next episode's core checks the holder (by its key) BEFORE it
+ * calls its loader, so the next-episode control and autoplay start
+ * from the prefetched links when they exist. Keys are
+ * route-shaped: (source id, next-episode url) on the extension
+ * route, (source id, episode number) on the AniList route — a
+ * different anime or source produces a different key, so a stale
+ * entry can never be consumed by the wrong episode; it is simply
+ * overwritten by the next prefetch or dropped by [clear].
+ */
+internal object NextLinkHolder {
+    private var key: String? = null
+    // The WHOLE LoadedLinks rides the holder (1.22.9 fresh
+    // review), not just the link list: the dropped hosters
+    // (for the Quality panel) and the serving source's
+    // name/id (for the Diagnostics link-list record) used to
+    // be thrown away at prefetch, so a prefetched episode
+    // played with no dropped-server list and a record
+    // credited to whatever source the caller last named.
+    private var loaded: LoadedLinks? = null
+
+    @Synchronized
+    fun put(k: String, v: LoadedLinks) {
+        // An overwritten prefetch will never play: its
+        // local-proxy lease (if any) ends here instead of
+        // leaking a server per abandoned prefetch. The entry
+        // being replaced cannot be the playing one — playing
+        // takes it out of the holder first.
+        loaded?.takeIf { it !== v }
+            ?.let { LocalProxyServers.releaseForLinks(it.videos) }
+        key = k
+        loaded = v
+    }
+
+    @Synchronized
+    fun peek(k: String): LoadedLinks? =
+        loaded?.takeIf { key == k && it.videos.isNotEmpty() }
+
+    @Synchronized
+    fun take(k: String): LoadedLinks? {
+        val v = peek(k) ?: return null
+        key = null
+        loaded = null
+        return v
+    }
+
+    @Synchronized
+    fun clear() {
+        loaded?.let { LocalProxyServers.releaseForLinks(it.videos) }
+        key = null
+        loaded = null
+    }
+}
+
+/**
+ * Next-episode derivation, source road (pure, contract-tested
+ * — 1.5.0; REWORKED 1.22.13): the episode with the smallest
+ * number GREATER than [current], wherever it sits in the
+ * source's list. The old index+1 rule assumed ascending order;
+ * sources that list newest-first (common) made Next point at
+ * the PREVIOUS episode and vanish entirely on episode 1 (the
+ * list's last entry) — intermittent by source, back after
+ * exit/replay through a differently-ordered list. A 7.5
+ * special after 7 is still next (smallest greater number);
+ * duplicate numbers (sub/dub rows) never count as next.
+ * Null when nothing greater exists.
+ */
+internal fun nextEpisodeInList(
+    episodes: List<eu.kanade.tachiyomi.animesource.model.SEpisode>,
+    current: Int
+): eu.kanade.tachiyomi.animesource.model.SEpisode? =
+    episodes
+        .filter { it.episode_number > current.toFloat() }
+        .minByOrNull { it.episode_number }
+
+/** Previous-episode twin of [nextEpisodeInList] (1.22.13):
+ *  the largest number SMALLER than [current], list order
+ *  irrelevant — the old index-1 rule broke the same way on
+ *  newest-first lists. */
+internal fun prevEpisodeInList(
+    episodes: List<eu.kanade.tachiyomi.animesource.model.SEpisode>,
+    current: Int
+): eu.kanade.tachiyomi.animesource.model.SEpisode? =
+    episodes
+        .filter { it.episode_number < current.toFloat() }
+        .maxByOrNull { it.episode_number }
+
+/**
+ * Focus bookkeeping for the settings panel (1.2.0, hygiene
+ * item 1). A selection that re-prepares the stream (audio, a
+ * quality) resets the player's track list; the panel's option
+ * rows leave composition for a beat, and the focused row takes
+ * the panel's focus with it — the owner's "after selecting
+ * anything in settings, focus is gone". Every row click records
+ * its key here BEFORE the selection applies; when the row
+ * recomposes it sees its key pending and claims focus back. If
+ * the row never returns (its option vanished with the rebuild),
+ * the panel falls back to the Audio summary row — the panel's
+ * home — instead of focus dying. Pure state, no composition, so
+ * the contract tests drive it directly.
+ */
+internal class PanelFocusRestore {
+    var pendingKey by mutableStateOf<String?>(null)
+        private set
+
+    fun onRowSelected(key: String) {
+        pendingKey = key
+    }
+
+    fun onRowFocused(key: String) {
+        if (pendingKey == key) pendingKey = null
+    }
+
+    fun fallbackHome() {
+        pendingKey = HOME_KEY
+    }
+
+    companion object {
+        const val HOME_KEY = "sum:source"
+    }
+}
+
+/** A display name for a language value, which sources send as a
+ *  code ("en"), a name ("English") or a tag ("en-US"). */
+internal fun displayLanguageName(lang: String): String {
+    val trimmed = lang.trim()
+    if (trimmed.isEmpty() || trimmed.equals("und", ignoreCase = true)) return "Unknown"
+    val name = runCatching {
+        java.util.Locale.forLanguageTag(trimmed).getDisplayLanguage(java.util.Locale.ENGLISH)
+    }.getOrNull()
+    return if (!name.isNullOrBlank() && !name.equals(trimmed, ignoreCase = true)) name else trimmed
+}
+
+/** Languages a server title may name outright ("Hindi Dub",
+ *  "English Sub"). Token-matched, so a server called
+ *  "Hindian" never reads as Hindi. */
+internal val TITLE_LANGUAGES = listOf(
+    "Hindi", "English", "Telugu", "Tamil", "Malayalam",
+    "Kannada", "Bengali", "Marathi", "Punjabi", "Urdu",
+    "Gujarati", "Japanese", "Korean", "Chinese", "Spanish",
+    "Portuguese", "French", "German", "Italian", "Russian",
+    "Arabic", "Indonesian", "Thai", "Vietnamese", "Filipino",
+    "Turkish", "Polish", "Dutch", "Swedish", "Danish",
+    "Norwegian", "Finnish", "Czech", "Hungarian", "Romanian",
+    "Ukrainian", "Greek", "Hebrew", "Persian", "Malay",
+    "Burmese", "Khmer", "Sinhala", "Nepali", "Pashto", "Swahili"
+)
+
+/**
+ * The language a server TITLE itself states ("Hindi Dub ·
+ * VidStream" → Hindi), or null when it names none. This is
+ * the missing leg Quality grouping/intent/ranking never
+ * read: Hindi Dub and English Dub collapsed into one "Dub"
+ * section, and a manual Hindi pick recorded no language, so
+ * the next episode could start on the English dub server.
+ */
+internal fun titleLanguageOf(link: VideoLink): String? {
+    // By POSITION (reviewer P1): the first language the
+    // title names wins — list order (Hindi first) used to
+    // read "English Hindi Dub" as Hindi.
+    val tokens = link.quality.lowercase()
+        .split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+    // Language CODES as server names too (1.22.41:
+    // AniDB's jpn / eng / chi / kor servers named no
+    // language the Quality groups could read, so every
+    // row grouped as unstated). Token-matched, so a
+    // server merely containing the letters never counts.
+    val codes = mapOf(
+        "jpn" to "Japanese", "ja" to "Japanese",
+        "eng" to "English", "en" to "English",
+        "chi" to "Chinese", "zho" to "Chinese",
+        "kor" to "Korean", "ko" to "Korean",
+        "hin" to "Hindi", "hi" to "Hindi",
+        "tam" to "Tamil", "tel" to "Telugu",
+        "spa" to "Spanish", "por" to "Portuguese",
+        "fra" to "French", "deu" to "German",
+        "ita" to "Italian", "rus" to "Russian",
+        "ara" to "Arabic", "ind" to "Indonesian",
+        "tha" to "Thai", "vie" to "Vietnamese"
+    )
+    return tokens.firstNotNullOfOrNull { token ->
+        TITLE_LANGUAGES.firstOrNull { it.lowercase() == token }
+            ?: codes[token]
+    }
+}
+
+/** Does this link state [lang] — in its subtitle/audio
+ *  files, or in its title for the matching type (Dub title
+ *  language is audio; Hard/Soft title language is subs)? */
+internal fun linkStatesLanguage(
+    link: VideoLink,
+    type: String,
+    lang: String,
+    forAudio: Boolean
+): Boolean {
+    if (lang.isBlank()) return false
+    val files = if (forAudio) link.audioUrls else link.subtitleUrls
+    if (files.any { languageMatches(lang, it.first) }) return true
+    val titleLang = titleLanguageOf(link) ?: return false
+    if (!titleLang.equals(lang, ignoreCase = true)) return false
+    return if (forAudio) {
+        type == "dub" || type.isEmpty()
+    } else {
+        type == "hard" || type == "soft" || type.isEmpty()
+    }
+}
+
+/**
+ * The canonical English name of a language a SOURCE named —
+ * by code ("hi", "hin", "en-US"), by name ("Hindi") or inside a
+ * longer label ("Hindi Dub") — or null when the value names
+ * nothing recognisable (1.3.0, C5). The owner's languages are
+ * first-class in the alias table: Hindi, Telugu and Tamil sit
+ * beside English. This only ever READS what the source itself
+ * declared; a value that names no language yields null, and no
+ * language is ever invented for a track that didn't declare one.
+ */
+internal fun canonicalLanguageName(raw: String?): String? {
+    val t = raw?.trim()?.lowercase().orEmpty()
+    if (t.isEmpty() || t == "und") return null
+    if (t in setOf("cc", "closed captions", "closed caption", "default")) {
+        return null
+    }
+    val base = t.substringBefore('(').trim()
+    val tokens = base.split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+    // First named language by position, not table order.
+    for (token in tokens) {
+        when (token) {
+            "english" -> return "English"
+            "hindi" -> return "Hindi"
+            "telugu" -> return "Telugu"
+            "tamil" -> return "Tamil"
+            "japanese" -> return "Japanese"
+            else -> {
+                TITLE_LANGUAGES.firstOrNull {
+                    it.lowercase() == token
+                }?.let { return it }
+            }
+        }
+    }
+    val primary = base.substringBefore('-').substringBefore('_').substringBefore(' ')
+    when (primary) {
+        "hi", "hin", "hindi" -> return "Hindi"
+        "te", "tel", "telugu" -> return "Telugu"
+        "ta", "tam", "tamil" -> return "Tamil"
+        "en", "eng", "english" -> return "English"
+        "ja", "jpn", "japanese" -> return "Japanese"
+    }
+    // A full name the source wrote out ("spanish", "portuguese"):
+    // keep it as the name it is (from the normalised form, so the
+    // capitalisation is canonical too).
+    if (base.length > 3 && base.all { it.isLetter() || it == ' ' }) {
+        return base.replaceFirstChar { it.uppercase() }
+    }
+    // A BCP-47 primary subtag Locale knows ("fr", "deu" is not
+    // BCP-47 — forLanguageTag handles the 2-letter forms).
+    val viaLocale = runCatching {
+        java.util.Locale.forLanguageTag(primary).getDisplayLanguage(java.util.Locale.ENGLISH)
+    }.getOrNull()
+    if (!viaLocale.isNullOrBlank() && !viaLocale.equals(primary, ignoreCase = true)) {
+        return viaLocale.replaceFirstChar { it.uppercase() }
+    }
+    return null
+}
+
+/**
+ * True when [candidateRaw] — a track language, a track label, or
+ * a separate-audio key — names the [preferred] language. Matches
+ * on the canonical name, and on the raw words as a backstop (a
+ * label like "Hindi Dub" names Hindi even before
+ * canonicalisation). Best-effort by design: a non-match falls
+ * back to today's behaviour, never to a guess.
+ */
+internal fun languageMatches(preferred: String, candidateRaw: String?): Boolean {
+    if (preferred.isBlank() || candidateRaw.isNullOrBlank()) return false
+    val cand = canonicalLanguageName(candidateRaw)
+    if (cand != null && cand.equals(preferred, ignoreCase = true)) return true
+    return candidateRaw.contains(preferred, ignoreCase = true)
+}
+
+internal fun trackKey(format: Format): String =
+    // 1.22.14: language intent, never a fragile id — the
+    // same English choice must land on the dub server's
+    // English track too. Old language|id keys migrate by
+    // reading the part before '|' as the language.
+    canonicalLanguageName(format.language)
+        ?: canonicalLanguageName(format.label)
+        ?: cleanSubtitleLabel(format.label ?: format.language ?: "Subtitles")
+
+internal fun audioTrackLabel(format: Format): String {
+    val base = format.label?.takeIf { it.isNotBlank() }
+        ?: format.language?.let { displayLanguageName(it) }
+        ?: "One audio track (language not stated)"
+    val details = mutableListOf<String>()
+    when (format.channelCount) {
+        6 -> details += "5.1"
+        8 -> details += "7.1"
+        2 -> details += "Stereo"
+        1 -> details += "Mono"
+    }
+    format.sampleMimeType?.substringAfter('/')?.uppercase()?.let { details += it }
+    return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
+}
+
+/**
+ * The full technical label of one audio format (1.1.8): codec
+ * (mime + codec string), channel layout, sample rate and bitrate
+ * — everything the stream itself declares. Shown in the settings
+ * sheet as the "Playing now" line so a sound failure can be
+ * reported with the file's real audio format attached.
+ */
+internal fun audioFormatDetail(format: Format): String {
+    val parts = mutableListOf<String>()
+    val codec = format.codecs?.takeIf { it.isNotBlank() }
+        ?: format.sampleMimeType?.substringAfter('/')?.uppercase()
+    codec?.let { parts += it }
+    format.sampleMimeType?.let { parts += it }
+    when (format.channelCount) {
+        6 -> parts += "5.1"
+        8 -> parts += "7.1"
+        2 -> parts += "Stereo"
+        1 -> parts += "Mono"
+        else -> if (format.channelCount > 0) parts += "${format.channelCount} ch"
+    }
+    if (format.sampleRate > 0) parts += "${format.sampleRate / 1000.0} kHz"
+    if (format.averageBitrate > 0) parts += "${format.averageBitrate / 1000} kbps"
+    format.language?.takeIf { it.isNotBlank() }?.let { parts += displayLanguageName(it) }
+    return parts.joinToString(" • ").ifBlank { "Unknown format" }
+}
+
+internal fun subtitleTrackLabel(format: Format): String {
+    // Plain language words only (1.22.7): "English soft sub"
+    // and bare codes both read "English".
+    val base = format.language?.let { canonicalLanguageName(it) }
+        ?: format.label?.takeIf { it.isNotBlank() }
+            ?.let { cleanSubtitleLabel(it) }
+        ?: format.language?.let { displayLanguageName(it) }
+        ?: "Subtitles"
+    val details = mutableListOf<String>()
+    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) details += "Forced"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) details += "SDH"
+    return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
+}
+
+/**
+ * One selectable row in the player's track sheet. [group] +
+ * [trackIndex] address a real track inside the playing stream;
+ * [externalAudioIndex] >= 0 addresses one of the source's separate
+ * audio files instead, and -1 is the synthetic "the video's own
+ * audio" entry shown when separate files exist. Nothing is listed
+ * that the stream or the source does not actually carry.
+ */
+internal data class TrackOption(
+    val label: String,
+    val selected: Boolean,
+    val group: Tracks.Group? = null,
+    val trackIndex: Int = -1,
+    val format: Format? = null,
+    val externalAudioIndex: Int = -2,
+    // Stable unique identity for list/focus keys — never the
+    // label (same-label distinct tracks are real choices).
+    val key: String = label
+)
+
+/**
+ * One HLS master variant of the PLAYING stream, for the
+ * Quality panel's Resolution rows (owner, 2026-12-18:
+ * AnimeTadka/ToonPlay showed no quality selection while
+ * WatchAnimeWorld showed 720/480 — WAW's extension returns
+ * one Video per resolution, Tadka/ToonPlay return ONE
+ * Video whose master playlist carries the variants inside,
+ * and the host never surfaced them).
+ *
+ * The variants come from Media3's own track list for the
+ * stream already playing — zero extra network, no master
+ * fetch for servers not playing (serial/lazy extraction
+ * and the no-background-hammering rule stand). Picking a
+ * row pins that variant with a TrackSelectionOverride;
+ * Auto clears the override and adaptive selection picks
+ * the best for the connection (the default).
+ */
+internal data class VideoVariantOption(
+    val label: String,
+    val detail: String,
+    /** Format height, 0 when the master stated none. */
+    val height: Int,
+    val bitrate: Int,
+    val group: Tracks.Group?,
+    val trackIndex: Int,
+    /** The viewer's manual pick (not Auto). */
+    val selected: Boolean,
+    /** The variant actually playing right now. */
+    val playingNow: Boolean,
+    val key: String
+)
+
+/** "1080p", or the bitrate when the master hid the size. */
+internal fun variantLabel(height: Int, bitrate: Int): String =
+    when {
+        height > 0 -> "${height}p"
+        bitrate > 0 -> "%.1f Mbps".format(bitrate / 1_000_000.0)
+        else -> "Quality"
+    }
+
+/**
+ * The height a remembered manual pick lands on in a new
+ * stream: exact, else the highest below it (a data-saving
+ * 480 pick never jumps UP to 1080), else the lowest there
+ * is. Null when nothing is known. Pure, contract-tested.
+ */
+internal fun nearestVariantHeight(
+    heights: List<Int>,
+    wanted: Int
+): Int? {
+    val known = heights.filter { it > 0 }.distinct().sorted()
+    if (known.isEmpty() || wanted <= 0) return null
+    return known.lastOrNull { it <= wanted } ?: known.first()
+}
+
+/**
+ * Variant rows for [tracks]: supported video tracks,
+ * deduped by height (highest bitrate wins; the playing
+ * track wins a tie), best first. A single-variant master
+ * (or a direct file) yields one row — the panel then says
+ * plainly Auto / only quality instead of inventing rows.
+ */
+internal fun videoVariantOptions(
+    tracks: Tracks?,
+    manualHeight: Int
+): List<VideoVariantOption> {
+    val facts = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+        ?.flatMap { g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { i ->
+                    Triple(g, i, g.getTrackFormat(i))
+                }
+        } ?: return emptyList()
+    val byHeight = facts.groupBy { (_, _, format) ->
+        if (format.height > 0) {
+            "h:${format.height}"
+        } else {
+            "b:${format.bitrate}"
+        }
+    }.values.map { dupes ->
+        dupes.sortedWith(
+            compareByDescending<Triple<Tracks.Group, Int, Format>> {
+                it.third.bitrate
+            }.thenByDescending { (g, i, _) ->
+                g.isTrackSelected(i)
+            }
+        ).first()
+    }
+    val manualLanded = nearestVariantHeight(
+        byHeight.map { it.third.height }, manualHeight
+    )
+    return byHeight.map { (g, i, format) ->
+        val height = format.height.coerceAtLeast(0)
+        val bitrate = format.bitrate.coerceAtLeast(0)
+        val playingNow = g.isTrackSelected(i)
+        val parts = mutableListOf<String>()
+        if (bitrate > 0) {
+            parts += "%.2f Mbps".format(bitrate / 1_000_000.0)
+        }
+        if (playingNow) parts += "Playing now"
+        VideoVariantOption(
+            // Aniyomi-clear (1.22.41): "1080p (1920×1080)"
+            // with the bitrate on the detail line.
+            label = variantLabel(height, bitrate) +
+                if (format.width > 0 && height > 0) {
+                    " (${format.width}×$height)"
+                } else {
+                    ""
+                },
+            detail = parts.joinToString(" · "),
+            height = height,
+            bitrate = bitrate,
+            group = g,
+            trackIndex = i,
+            selected = manualHeight > 0 &&
+                height == manualLanded,
+            playingNow = playingNow,
+            key = "qv:$height:$bitrate"
+        )
+    }.sortedWith(
+        compareByDescending<VideoVariantOption> { it.height }
+            .thenByDescending { it.bitrate }
+    )
+}
+
+/** One audio row per language (1.22.41, Aniyomi-clear,
+ *  same rule subtitles already had): same-language
+ *  twins are one choice — the selected one wins, else
+ *  the first. A track naming no language keeps its
+ *  exact identity and is never deleted. At most one
+ *  row stays selected. */
+internal fun dedupeTrackOptions(options: List<TrackOption>): List<TrackOption> {
+    val deduped = options.groupBy { option ->
+        val f = option.format
+        val lang = canonicalLanguageName(f?.language)
+            ?: canonicalLanguageName(f?.label)
+        if (lang != null) {
+            "lang:" + lang.lowercase()
+        } else {
+            val id = f?.id?.takeIf { it.isNotBlank() }
+            if (f != null && id != null) {
+                listOf(
+                    id, f.language, f.label, f.codecs,
+                    f.sampleMimeType, f.channelCount,
+                    f.bitrate, f.selectionFlags, f.roleFlags
+                ).joinToString("|")
+            } else {
+                "unique:" + option.key
+            }
+        }
+    }.values.map { dupes ->
+        val best = dupes.firstOrNull { it.selected }
+            ?: dupes.first()
+        if (dupes.any { it.selected }) {
+            best.copy(selected = true)
+        } else {
+            best
+        }
+    }
+    var seenSelected = false
+    val singleSelected = deduped.map { option ->
+        if (option.selected && seenSelected) {
+            option.copy(selected = false)
+        } else {
+            if (option.selected) seenSelected = true
+            option
+        }
+    }
+    val labelCounts = singleSelected.groupingBy { it.label }.eachCount()
+    val labelSeen = mutableMapOf<String, Int>()
+    return singleSelected.map { option ->
+        if ((labelCounts[option.label] ?: 0) > 1) {
+            val n = (labelSeen[option.label] ?: 0) + 1
+            labelSeen[option.label] = n
+            if (n > 1) option.copy(label = "${option.label} ($n)") else option
+        } else {
+            option
+        }
+    }
+}
+
+
+/**
+ * One subtitle row per language (1.22.7, row 71): external
+ * file + embedded rendition of the same language are ONE
+ * choice — the twin is dropped (selected wins, then the
+ * non-forced track, then the first). Labels are already
+ * cleaned by subtitleTrackLabel. Audio keeps the exact-
+ * identity rule (dedupeTrackOptions); subtitles do not —
+ * same-language subtitle twins are never distinct choices
+ * a viewer can tell apart.
+ */
+internal fun dedupeSubtitleOptions(options: List<TrackOption>): List<TrackOption> {
+    fun rank(o: TrackOption): Int {
+        val f = o.format ?: return 0
+        val external = f.id?.startsWith("external:") == true
+        val forced = f.selectionFlags and C.SELECTION_FLAG_FORCED != 0
+        val sdh = f.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+        return when {
+            forced -> 4
+            sdh && external -> 3
+            sdh -> 2
+            external -> 1
+            else -> 0
+        }
+    }
+    val byLanguage = options.groupBy { option ->
+        val f = option.format
+        val lang = canonicalLanguageName(f?.language)
+            ?: canonicalLanguageName(f?.label)
+        lang?.lowercase() ?: ("unknown:" + option.key)
+    }
+    val kept = byLanguage.values.map { twins ->
+        val best = twins.sortedWith(
+            compareBy<TrackOption> { rank(it) }
+                .thenBy { if (it.selected) 0 else 1 }
+        ).first()
+        // Selected flag transfers from a dropped twin so
+        // the row/summary never say none selected while
+        // that language is playing.
+        if (twins.any { it.selected }) {
+            best.copy(selected = true)
+        } else {
+            best
+        }
+    }
+    var seenSelected = false
+    return kept.map { option ->
+        if (option.selected && seenSelected) {
+            option.copy(selected = false)
+        } else {
+            if (option.selected) seenSelected = true
+            option
+        }
+    }
+}
+
+/** One text track as the Auto pick sees it (1.22.13). */
+internal data class SubtitleCandidate(
+    val language: String?,
+    val label: String?,
+    val selectionFlags: Int,
+    val roleFlags: Int,
+    val supported: Boolean
+)
+
+/**
+ * Which subtitle Auto actually selects (1.22.13, dub subs
+ * not showing). Auto used to only clear overrides and trust
+ * the track selector: a soft server's external file is
+ * flagged DEFAULT (buildVideoMediaItem) so it showed, but a
+ * dub server's subtitles usually ride as an embedded
+ * rendition with no default flag and no preferred-text
+ * language is ever set on the selector — so it selected
+ * NOTHING and the dub played subtitle-less while the CC
+ * menu listed the track. Auto now pins a real track, the
+ * "Auto (first soft sub)" the summary always promised:
+ * the preferred language first (a full track before an SDH
+ * one), then the stream's own DEFAULT, then the first full
+ * track; forced (signs-only) tracks are the last resort,
+ * never ahead of a full track in any language. Unsupported
+ * tracks never win. -1 = no usable text track at all.
+ */
+internal fun subtitleAutoPickIndex(
+    candidates: List<SubtitleCandidate>,
+    preferredLang: String
+): Int {
+    val usable = candidates.indices.filter { candidates[it].supported }
+    if (usable.isEmpty()) return -1
+    fun forced(i: Int) =
+        candidates[i].selectionFlags and C.SELECTION_FLAG_FORCED != 0
+    fun sdh(i: Int) =
+        candidates[i].roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+    fun isDefault(i: Int) =
+        candidates[i].selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
+    fun pref(i: Int) = preferredLang.isNotBlank() &&
+        (languageMatches(preferredLang, candidates[i].language) ||
+            languageMatches(preferredLang, candidates[i].label))
+    val tiers: List<(Int) -> Boolean> = listOf(
+        { pref(it) && !forced(it) && !sdh(it) },
+        { pref(it) && !forced(it) },
+        { isDefault(it) && !forced(it) && !sdh(it) },
+        { !forced(it) && !sdh(it) },
+        { isDefault(it) && !forced(it) },
+        { !forced(it) },
+        { pref(it) },
+        { isDefault(it) },
+        { true }
+    )
+    for (tier in tiers) {
+        usable.firstOrNull(tier)?.let { return it }
+    }
+    return -1
+}
+
+/**
+ * The place an external handoff must resume from
+ * (1.22.42, changed-server root cause): after a
+ * Quality/audio/subtitle change the new stream is
+ * still buffering toward the carried place and its
+ * live head reads 0–4 s, while [carriedMs] (recorded
+ * by prepare() itself) holds the truth. A live head
+ * ahead of the carried place (seek landed, playing)
+ * stands; a deliberate seek back clears the carried
+ * place in onPositionDiscontinuity, so it can never
+ * undo the viewer's own seek. Pure, contract-tested.
+ */
+internal fun externalResumeMs(
+    liveMs: Long,
+    carriedMs: Long,
+    pendingMs: Long,
+    tickerMs: Long,
+    startAtMs: Long
+): Long = when {
+    pendingMs > liveMs + 2_000L -> pendingMs
+    carriedMs > liveMs + 2_000L -> carriedMs
+    liveMs > 0L -> liveMs
+    else -> maxOf(pendingMs, carriedMs, tickerMs, startAtMs)
+}
+
+/** BCP-47 code for a preferred subtitle language
+ *  name, for the track selector's preferred-text
+ *  language (soft-sub auto-select, 1.22.42). */
+internal fun subtitleLanguageCode(name: String): String? =
+    when (canonicalLanguageName(name)) {
+        "English" -> "en"
+        "Hindi" -> "hi"
+        "Japanese" -> "ja"
+        "Tamil" -> "ta"
+        "Telugu" -> "te"
+        "Malayalam" -> "ml"
+        "Kannada" -> "kn"
+        "Bengali" -> "bn"
+        "Korean" -> "ko"
+        "Chinese" -> "zh"
+        "Spanish" -> "es"
+        "Portuguese" -> "pt"
+        "French" -> "fr"
+        "German" -> "de"
+        "Italian" -> "it"
+        "Russian" -> "ru"
+        "Arabic" -> "ar"
+        "Indonesian" -> "id"
+        "Thai" -> "th"
+        "Vietnamese" -> "vi"
+        else -> name.trim().lowercase()
+            .takeIf { it.matches(Regex("[a-z]{2,3}")) }
+    }
+
+/** One text track of the playing stream, addressed for an
+ *  override and named for Diagnostics (1.22.15, row 128). */
+internal data class PlayerTextTrack(
+    val group: Tracks.Group,
+    val index: Int,
+    val format: Format,
+    val key: String,
+    val selected: Boolean,
+    val supported: Boolean
+) {
+    val external: Boolean
+        get() = format.id?.startsWith("external:") == true
+    val languageName: String?
+        get() = canonicalLanguageName(format.language)
+            ?: canonicalLanguageName(format.label)
+}
+
+/** Every text track the stream reports, supported or not —
+ *  Diagnostics records all of them; selection uses the
+ *  supported ones. Key = group/track address + identity,
+ *  stable for one prepared item. */
+internal fun playerTextTracks(current: Tracks?): List<PlayerTextTrack> =
+    current?.groups.orEmpty()
+        .withIndex()
+        .filter { it.value.type == C.TRACK_TYPE_TEXT }
+        .flatMap { (gi, group) ->
+            (0 until group.length).map { i ->
+                val fmt = group.getTrackFormat(i)
+                PlayerTextTrack(
+                    group = group,
+                    index = i,
+                    format = fmt,
+                    key = "$gi:$i:${fmt.id}|${fmt.language}|${fmt.label}",
+                    selected = group.isTrackSelected(i),
+                    supported = group.isTrackSupported(i)
+                )
+            }
+        }
+
+/** One text track as the cue-heal pick sees it (row 128). */
+internal data class CueHealCandidate(
+    val key: String,
+    val languageName: String?,
+    val external: Boolean,
+    val forced: Boolean,
+    val sdh: Boolean,
+    val supported: Boolean
+)
+
+/**
+ * Next track when the selected one produced ZERO cues
+ * while playing (1.22.15, row 128): its same-language twin
+ * first (embedded before external, full before SDH), then
+ * the preferred language, then English, then any other
+ * full track; forced (signs-only) last. Tried tracks and
+ * the current one never repeat, so the heal cannot cycle
+ * back onto a dead track. Null = nothing left to try.
+ */
+internal fun cueHealNextKey(
+    candidates: List<CueHealCandidate>,
+    currentKey: String,
+    currentLanguage: String?,
+    triedKeys: Set<String>,
+    preferredLang: String
+): String? {
+    fun tier(c: CueHealCandidate): Int = when {
+        currentLanguage != null &&
+            c.languageName.equals(currentLanguage, ignoreCase = true) -> 0
+        preferredLang.isNotBlank() &&
+            c.languageName.equals(preferredLang, ignoreCase = true) -> 1
+        c.languageName.equals("English", ignoreCase = true) -> 2
+        else -> 3
+    }
+    return candidates.withIndex()
+        .filter { (_, c) ->
+            c.supported && c.key != currentKey &&
+                c.key !in triedKeys
+        }
+        .sortedWith(
+            compareBy<IndexedValue<CueHealCandidate>> { tier(it.value) }
+                .thenBy { it.value.forced }
+                .thenBy { it.value.sdh }
+                .thenBy { it.value.external }
+                .thenBy { it.index }
+        )
+        .firstOrNull()?.value?.key
+}
+
+/** Input off for an EXITING layer: taps/keys/focus-entry are
+ *  consumed while it fades, so a half-gone Next/skip/chrome
+ *  can never be pressed (transition duplicates). */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.inputDisabled(disabled: Boolean): Modifier =
+    if (!disabled) {
+        this
+    } else {
+        this
+            .focusProperties { enter = { FocusRequester.Cancel } }
+            // Back is EXEMPT (1.22.12, row 106): an exiting
+            // layer must never swallow the press that closes
+            // the next layer / hides controls / exits.
+            .onPreviewKeyEvent { it.key != Key.Back }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+/** Panel focus containment: D-pad focus cannot leave the
+ *  open panel's rows for the chrome/video behind it. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.focusTrap(): Modifier =
+    this.focusGroup().focusProperties {
+        exit = { FocusRequester.Cancel }
+    }
+
+/**
+ * Panel containment, exit-aware (1.22.11, row 97): while a
+ * panel is OPEN it traps focus as before; the moment it
+ * starts EXITING (the settings panel lingers ~240 ms for
+ * its slide-out) the trap comes OFF and the whole subtree
+ * goes non-focusable — canFocus=false on the group, focus
+ * entry cancelled, keys/taps consumed — so the seek bar's
+ * return claim can land IMMEDIATELY instead of being
+ * refused by the dying panel (the owner's "panel closed
+ * by itself, can't select, control returns some time
+ * later"). Episodes/sources panels unmount in the same
+ * frame they close, so they never have an exiting state;
+ * the verified claim below covers their close frame.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+internal fun Modifier.panelContainment(exiting: Boolean): Modifier =
+    if (!exiting) {
+        this.focusTrap()
+    } else {
+        this
+            .focusGroup()
+            .focusProperties {
+                canFocus = false
+                enter = { FocusRequester.Cancel }
+            }
+            // Back exempt here too (1.22.12, row 106): the
+            // 240 ms exit linger ate Back presses.
+            .onPreviewKeyEvent { it.key != Key.Back }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes
+                            .forEach { it.consume() }
+                    }
+                }
+            }
+    }
+
+/**
+ * Verified focus claim (1.22.11, row 97): claim, OBSERVE
+ * the landing, retry bounded — the claimNewPlacement
+ * shape, extended across a panel's exit linger. The old
+ * single claim() fired while the exiting panel still
+ * trapped focus, was refused silently, and nothing ever
+ * reclaimed: arrows went to a disposed node until the
+ * controls auto-hid. [stillWanted] is re-read before
+ * every round, so a viewer who has already navigated
+ * somewhere deliberate (pill row, Skip) is never yanked
+ * back; a key lost inside the dying panel does NOT stop
+ * the retry — the next arrow must work.
+ */
+internal suspend fun claimFocusVerified(
+    gate: FocusGate,
+    stillWanted: () -> Boolean
+): Boolean {
+    if (gate.isFocused) return true
+    repeat(6) {
+        if (!stillWanted()) return gate.isFocused
+        if (gate.claimNewPlacement(
+                gate.attachGeneration,
+                timeoutMs = 400L
+            )
+        ) {
+            return true
+        }
+        kotlinx.coroutines.delay(120L)
+    }
+    return gate.isFocused
+}
+
+/** Panel activity observer (1.22.8): reports pointer
+ *  activity inside an open panel WITHOUT consuming it
+ *  (Initial pass), so touch browsing restarts the 15 s
+ *  auto-close exactly as remote keys do via the root
+ *  preview. Fresh-review fix: a long drag/scroll or a
+ *  hovering pointer (air-mouse) is activity too — the
+ *  down-only observer let the panel auto-close mid-drag.
+ *  Move/scroll reports are throttled to one per 2 s so a
+ *  drag cannot recompose the player per pointer event;
+ *  the 15 s window only needs the restart, not the stream. */
+internal fun Modifier.panelActivityObserver(
+    onActivity: () -> Unit
+): Modifier = this.pointerInput(onActivity) {
+    awaitPointerEventScope {
+        var lastMoveReportMs = 0L
+        while (true) {
+            val event = awaitPointerEvent(
+                androidx.compose.ui.input.pointer.PointerEventPass.Initial
+            )
+            val down = event.changes.any {
+                it.pressed && !it.previousPressed
+            }
+            if (down) {
+                lastMoveReportMs =
+                    event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                onActivity()
+            } else if (
+                event.type ==
+                androidx.compose.ui.input.pointer.PointerEventType.Move ||
+                event.type ==
+                androidx.compose.ui.input.pointer.PointerEventType.Scroll
+            ) {
+                // Drag (pressed move), hover move and wheel
+                // scroll all count; position must actually
+                // change for a move, so a resting pointer's
+                // duplicate events never keep the panel open.
+                val moved = event.changes.any {
+                    it.position != it.previousPosition
+                }
+                val nowMs =
+                    event.changes.firstOrNull()?.uptimeMillis ?: 0L
+                if ((moved ||
+                        event.type ==
+                        androidx.compose.ui.input.pointer
+                            .PointerEventType.Scroll) &&
+                    nowMs - lastMoveReportMs >= 2_000L
+                ) {
+                    lastMoveReportMs = nowMs
+                    onActivity()
+                }
+            }
+        }
+    }
+}
+
+/** AniList road: resolve by AniList id + episode number. */
+/** Which player core currently owns fullscreen state
+ *  (1.18.2): next-episode navigation composes the new
+ *  core before disposing the old; only the owner may
+ *  restore orientation/bars on dispose, or episode 2+
+ *  un-fullscreens itself. */
+internal object PlayerFullscreenOwner {
+    @Volatile var token: Any? = null
+}
+
+/** True while a player core owns the activity orientation
+ *  (MainActivity's portrait return must not fight it). */
+internal fun playerOwnsOrientation(): Boolean =
+    PlayerFullscreenOwner.token != null
+
+/**
+ * The phone player's orientation truth, pure so the contract
+ * test can pin it: TV is never touched (null = leave the
+ * activity exactly as it is); fullscreen is sensor landscape
+ * (both landscape sides, the sensor picks the right one);
+ * anything else — exit-fullscreen, leaving the player, back
+ * from another player — is natural PORTRAIT.
+ *
+ * Portrait, deliberately NOT the old UNSPECIFIED restore:
+ * unspecified hands the choice back to the sensor and the
+ * system rotation lock, so with auto-rotate off (or the
+ * phone still held sideways / lying flat, no sensor event)
+ * the activity simply stayed landscape — Details and Home
+ * stranded sideways after the player or an external-player
+ * return, with no in-app way back. A portrait request
+ * rotates home regardless of the lock and the grip; the
+ * fullscreen button re-enters landscape every time. Natural
+ * portrait only (not sensor/user portrait): no upside-down
+ * return, and a locked user-rotation cannot veto it.
+ */
+internal fun playerOrientation(
+    isTv: Boolean,
+    fullScreen: Boolean
+): Int? = when {
+    isTv -> null
+    fullScreen ->
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+}
+
+
+/**
+ * Source-door matcher notes (1.22.54 Patch 1): NEVER
+ * an all-source fan-out during loading. Deferred
+ * until no manual resolve is active (playback stable
+ * / loading done), capped at 3 concurrent, 20s each,
+ * and stops starting new matches the moment a play/
+ * switch resolve begins. Details->Player answers ride
+ * TitleMatcher's cache, so the common road is instant
+ * cache hits after the deferral.
+ */
+internal suspend fun refineSourceOptionsDeferred(
+    media: com.xanyme.app.data.Media,
+    db: AppDatabase,
+    apply: (PlayerSourceOption) -> Unit
+) {
+    // Wait out loading (bounded: a wedged resolve must
+    // not queue matcher work forever behind it).
+    var waitedMs = 0L
+    while (com.xanyme.app.data.ExtensionBridge
+            .isManualResolveActive() &&
+        waitedMs < 90_000L
+    ) {
+        kotlinx.coroutines.delay(1_000L)
+        waitedMs += 1_000L
+    }
+    if (com.xanyme.app.data.ExtensionBridge
+            .isManualResolveActive()
+    ) {
+        return
+    }
+    val gate = kotlinx.coroutines.sync.Semaphore(
+        com.xanyme.app.data.StreamWalkPolicy
+            .MATCHER_FANOUT_CONCURRENCY
+    )
+    coroutineScope {
+        LoadedExtensions.enabled().map { source ->
+            async {
+                gate.acquire()
+                try {
+                    // Play/switch started: cancel the
+                    // remaining fan-out plainly.
+                    if (com.xanyme.app.data
+                            .ExtensionBridge
+                            .isManualResolveActive()
+                    ) {
+                        return@async
+                    }
+                    val out = withTimeoutOrNull(
+                        com.xanyme.app.data
+                            .StreamWalkPolicy
+                            .MATCHER_FANOUT_TIMEOUT_MS
+                    ) {
+                        com.xanyme.app.data.TitleMatcher
+                            .match(source, media, db)
+                    }
+                    apply(
+                        when (out) {
+                            is com.xanyme.app.data
+                                .TitleMatcher.Outcome.Found ->
+                                PlayerSourceOption(
+                                    key = source.id
+                                        .toString(),
+                                    name = source.name,
+                                    note = "Has this anime · " +
+                                        "${out.episodes.size} episodes",
+                                    available = true
+                                )
+                            is com.xanyme.app.data
+                                .TitleMatcher.Outcome
+                                .NotFound ->
+                                PlayerSourceOption(
+                                    key = source.id
+                                        .toString(),
+                                    name = source.name,
+                                    note = "Doesn't list this anime",
+                                    available = false
+                                )
+                            else -> PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Couldn't check — tap to try",
+                                available = true
+                            )
+                        }
+                    )
+                } finally {
+                    gate.release()
+                }
+            }
+        }.awaitAll()
+    }
+}

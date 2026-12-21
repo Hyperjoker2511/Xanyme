@@ -187,7 +187,7 @@ class AccentSettingsContractTest {
         var dir: File? = File(System.getProperty("user.dir")).absoluteFile
         while (dir != null) {
             for (candidate in listOf(File(dir, relative), File(dir, "app/$relative"))) {
-                if (candidate.isFile) return candidate.readText()
+                if (candidate.isFile) return candidate.readText() + splitGroupText(candidate)
             }
             dir = dir.parentFile
         }
@@ -366,4 +366,29 @@ class AccentSettingsContractTest {
         assertTrue(main.contains("AccentStore.init"))
         assertTrue(main.contains("AccentStore.current.color"))
     }
+    // 1.22.55 code-cleaning splits: a contract that read the
+    // old big file now reads its split group together.
+    private fun splitGroupText(file: File): String {
+        val siblings = when (file.name) {
+            "PlayerScreen.kt" -> listOf(
+                "PlayerLogic.kt", "PlayerPanels.kt"
+            )
+            "SourcesScreen.kt" -> listOf(
+                "SourcesHelpers.kt", "SourcesRows.kt"
+            )
+            "SettingsScreen.kt" -> listOf(
+                "SettingsComponents.kt", "SettingsTv.kt"
+            )
+            "ExtensionLoader.kt" -> listOf(
+                "LoadedExtensions.kt", "TwinSwitch.kt",
+                "SourceRateGate.kt", "ExtensionBridge.kt"
+            )
+            else -> emptyList()
+        }
+        return siblings.joinToString("\n") { name ->
+            File(file.parentFile, name)
+                .takeIf { it.isFile }?.readText().orEmpty()
+        }
+    }
+
 }

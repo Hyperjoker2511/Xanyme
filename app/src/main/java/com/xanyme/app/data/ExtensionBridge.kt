@@ -1,0 +1,3101 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import dalvik.system.DexClassLoader
+import dalvik.system.DexFile
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.util.system.ChildFirstPathClassLoader
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import java.io.File
+import java.lang.reflect.Modifier
+
+// ============================================================
+// Extension bridge
+// Owns: the one choke point every source call passes through, dispatcher and deadline road
+// Must never break: catalog/episodes/servers for every extension shape, abandoned calls never poison siblings
+// Split out of the original big file in the 1.22.55 code-cleaning
+// update. Behaviour-preserving move only — same package, same
+// names, no logic change. See CODEMAP.md at the repo root.
+// ============================================================
+
+object ExtensionBridge {
+
+    /**
+     * Stage message while a stream resolves (1.22.44):
+     * what it is waiting on — fetching servers, resolving
+     * a named server, verifying security, rate-limited
+     * wait — so Loading never sits silent. One line,
+     * latest wins; the player shows it only while its
+     * own loading state is up, so a stale line after a
+     * finished resolve is never displayed.
+     */
+    private val _resolveStage = MutableStateFlow<String?>(null)
+    val resolveStage: StateFlow<String?> =
+        _resolveStage.asStateFlow()
+
+    // Stage ownership (1.22.45 P2): a background resolve
+    // (prefetch/self-test) never overwrites the manual
+    // stage the viewer is watching, and the stage is
+    // cleared when its resolve ends instead of lingering
+    // into the next loading screen.
+    private var stageOwnerManual = true
+
+    @Synchronized
+    fun setResolveStage(stage: String?, manual: Boolean = true) {
+        if (stage == null) {
+            if (manual || !stageOwnerManual) {
+                _resolveStage.value = null
+            }
+            return
+        }
+        if (!manual && stageOwnerManual &&
+            _resolveStage.value != null
+        ) {
+            return
+        }
+        stageOwnerManual = manual
+        _resolveStage.value = stage
+    }
+
+    @Synchronized
+    fun clearResolveStage(manual: Boolean = true) {
+        if (manual || !stageOwnerManual) {
+            _resolveStage.value = null
+            stageOwnerManual = true
+        }
+    }
+
+    // Abandoned blocking calls (1.22.45 P1-1): a source
+    // on a blocking execute()/latch cannot be
+    // interrupted by coroutine cancellation, and a
+    // coroutineScope/withTimeout JOIN would hold the
+    // walk return hostage until it finishes (source
+    // callTimeout ~45s). The call therefore runs as a
+    // detached supervisor child: on budget expiry the
+    // walk returns at once with a plain bounded error,
+    // the child is cancelled (cooperative sources stop)
+    // and generation-invalidated (a late answer is
+    // discarded, never parked/played). Residual, honest:
+    // the blocking thread itself may linger until its
+    // own socket timeout — capped per source below so
+    // lingering threads cannot pile up unbounded.
+    // 1.22.46: admission counts in-flight +
+    // abandoned-lingering in ONE atomic decision
+    // (AbandonCap) — concurrent starts can no
+    // longer all pass a check-then-abandon count
+    // and linger past the cap together.
+    private val abandonCaps =
+        ConcurrentHashMap<Long, StreamWalkPolicy.AbandonCap>()
+
+    // Manual resolve activity (1.22.54): the Source-
+    // door matcher fan-out defers while this is > 0,
+    // so background matching never competes with the
+    // viewer's loading Play/switch.
+    private val manualResolveActiveCount =
+        java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun isManualResolveActive(): Boolean =
+        manualResolveActiveCount.get() > 0
+
+    /** Hold manual-resolve activity across a whole
+     *  multi-source resolve (probe alternatives ride
+     *  the background lane but are still the viewer's
+     *  loading Play — matcher fan-out stays deferred). */
+    fun beginManualResolve() {
+        manualResolveActiveCount.incrementAndGet()
+    }
+
+    fun endManualResolve() {
+        manualResolveActiveCount.decrementAndGet()
+    }
+
+    /** Breaker wait that blocks a manual attempt
+     *  (background-origin first try reads 0). */
+    fun manualBreakerWaitSeconds(
+        source: AnimeCatalogueSource
+    ): Long = SourceRateGate
+        .manualBreakerRemainingSeconds(source)
+
+    fun breakerWaitSeconds(
+        source: AnimeCatalogueSource
+    ): Long = SourceRateGate
+        .breakerRemainingSeconds(source)
+
+    // Per-attempt timing notes for Diagnostics
+    // (source/stage/ms/outcome), drained by the
+    // resolver into its record. Bounded, no URLs.
+    private val attemptTimingNotes =
+        java.util.Collections.synchronizedList(
+            mutableListOf<String>()
+        )
+
+    fun noteAttemptTiming(
+        sourceName: String, stage: String,
+        elapsedMs: Long, outcome: String
+    ) {
+        synchronized(attemptTimingNotes) {
+            attemptTimingNotes += StreamWalkPolicy
+                .attemptTimingLine(
+                    sourceName, stage, elapsedMs, outcome
+                )
+            while (attemptTimingNotes.size > 48) {
+                attemptTimingNotes.removeAt(0)
+            }
+        }
+    }
+
+    fun drainAttemptTimingNotes(): List<String> =
+        synchronized(attemptTimingNotes) {
+            val out = attemptTimingNotes.toList()
+            attemptTimingNotes.clear()
+            out
+        }
+
+    // Resolve epochs (1.22.46 P1-E): keyed by
+    // source+episode; a newer resolve or an
+    // abandonment supersedes the old epoch and its
+    // late side-effects are rejected at each site.
+    private val resolveEpochs =
+        StreamWalkPolicy.KeyedEpochs()
+
+    private fun epochLive(key: String, epoch: Long): Boolean =
+        resolveEpochs.accept(key, epoch)
+
+    private suspend fun <T> abandonable(
+        sourceId: Long,
+        budgetMs: Long,
+        what: String,
+        onAbandon: () -> Unit = {},
+        // Manual road tolerates more lingering calls
+        // (3/6) than background (2/4).
+        manual: Boolean = false,
+        block: suspend () -> T
+    ): T {
+        val cap = abandonCaps.computeIfAbsent(sourceId) {
+            StreamWalkPolicy.AbandonCap()
+        }
+        if (!cap.tryReserve(manual)) {
+            throw AbandonCapRefusalException(what)
+        }
+        // One deadline road (1.22.54): register the
+        // candidate deadline so every host client shape
+        // shrinks to it and abandonment cancels the
+        // actual HTTP calls this candidate started.
+        val deadlineEntry = eu.kanade.tachiyomi.network
+            .RequestDeadline.begin(
+                sourceId, budgetMs, manual
+            )
+        if (manual) {
+            manualResolveActiveCount.incrementAndGet()
+        }
+        val guard = StreamWalkPolicy.GenerationGuard()
+        val generation = guard.begin()
+        val abandoned =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val child = CoroutineScope(
+            SupervisorJob() + Dispatchers.IO
+        ).async { block() }
+        child.invokeOnCompletion {
+            cap.onComplete(abandoned.get(), manual)
+            eu.kanade.tachiyomi.network.RequestDeadline
+                .end(deadlineEntry)
+            if (manual) {
+                manualResolveActiveCount.decrementAndGet()
+            }
+        }
+        fun abandon() {
+            if (child.isCompleted) return
+            if (!abandoned.compareAndSet(false, true)) {
+                return
+            }
+            guard.invalidate()
+            // Kill this candidate's HTTP now: timeout ->
+            // next server immediately, abandoned calls
+            // never poison siblings.
+            eu.kanade.tachiyomi.network.RequestDeadline
+                .cancel(deadlineEntry)
+            // Supersede the resolve epoch BEFORE the
+            // child can finish late: its pending
+            // store / health / breaker side-effects
+            // then fail their epoch checks.
+            onAbandon()
+            cap.onAbandon(manual)
+            child.cancel()
+        }
+        try {
+            val result = withTimeoutOrNull(
+                budgetMs.coerceAtLeast(1L)
+            ) { child.await() }
+            if (result == null && !child.isCompleted) {
+                abandon()
+                throw java.util.concurrent.TimeoutException(
+                    "$what timed out (cancellation sent; " +
+                        "a blocking call inside the source " +
+                        "may still be running, its result " +
+                        "will be discarded)"
+                )
+            }
+            if (!guard.accept(generation)) {
+                throw java.util.concurrent.TimeoutException(
+                    "$what timed out (late result discarded)"
+                )
+            }
+            @Suppress("UNCHECKED_CAST")
+            return result as T
+        } catch (e: CancellationException) {
+            if (!child.isCompleted) abandon()
+            throw e
+        }
+    }
+
+    /**
+     * Stage bound (row 184, source endless loading): every
+     * bridge call — the one choke point search/browse/
+     * details/episodes/videos all pass — is hard-bounded,
+     * so a source that hangs in its own code (own client,
+     * parse loop, sequential calls) fails with a plain
+     * timeout instead of spinning forever. Manual gets
+     * longer (a real 429 wait may ride inside); the
+     * source client's callTimeout kills the actual HTTP
+     * call underneath. Timeout surfaces as
+     * TimeoutException -> "The site took too long to
+     * answer" (PlainWords).
+     */
+    private suspend fun <T> bounded(
+        manual: Boolean,
+        manualMs: Long = 60_000L,
+        backgroundMs: Long = 45_000L,
+        sourceId: Long = 0L,
+        onAbandon: () -> Unit = {},
+        block: suspend () -> T
+    ): T = abandonable(
+        sourceId,
+        if (manual) manualMs else backgroundMs,
+        "source stage",
+        onAbandon,
+        manual = manual
+    ) { block() }
+
+    /** Patch 4: learn the real website host from
+     *  catalog result URLs (placeholder-baseUrl
+     *  sources state no site). Identity-keyed in
+     *  SourceDomain; poster URLs never passed. */
+    private fun learnWebsite(
+        source: AnimeCatalogueSource,
+        animes: List<SAnime>
+    ) {
+        if (animes.isEmpty()) return
+        runCatching {
+            SourceDomain.learnWebsiteFromCatalog(
+                source.id, animes.map { it.url }
+            )
+        }
+    }
+
+    /** Search a loaded source by title. Returns the matching shows. */
+    suspend fun search(
+        source: AnimeCatalogueSource,
+        query: String,
+        manual: Boolean = false
+    ): List<SAnime> =
+        bounded(manual, sourceId = source.id) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) {
+                    val page: AnimesPage = source.getSearchAnime(1, query, AnimeFilterList(emptyList()))
+                    learnWebsite(source, page.animes)
+                    page.animes
+                }
+            }
+        }
+
+    /** First page of a source's Popular catalogue. Used by the
+     *  self-test's fairness fallback (an empty probe search is not
+     *  proof a source is broken) — see SourceSelfTest. */
+    suspend fun popular(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false
+    ): List<SAnime> =
+        bounded(manual, sourceId = source.id) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) {
+                    source.getPopularAnime(1).animes
+                        .also { learnWebsite(source, it) }
+                }
+            }
+        }
+
+    /** First page of a source's Latest catalogue (same fallback). */
+    suspend fun latest(
+        source: AnimeCatalogueSource,
+        manual: Boolean = false
+    ): List<SAnime> =
+        bounded(manual, sourceId = source.id) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) {
+                    source.getLatestUpdates(1).animes
+                        .also { learnWebsite(source, it) }
+                }
+            }
+        }
+
+    /**
+     * One browse page (Popular / Latest / in-source search)
+     * for the source's own catalogue screen (1.22.2). That
+     * screen used to call the extension directly from a
+     * LaunchedEffect — the MAIN thread — so a source doing
+     * synchronous network died with
+     * NetworkOnMainThreadException ("app tried to load this
+     * the wrong way") and also bypassed the rate gate.
+     * Aniyomi always calls catalogue methods off-main; now
+     * browse does too, manual: straight to the extension
+     * like Aniyomi, never queued or cooldown-blocked.
+     */
+    suspend fun browsePage(
+        source: AnimeCatalogueSource,
+        page: Int,
+        query: String?,
+        latest: Boolean
+    ): AnimesPage =
+        bounded(manual = true, sourceId = source.id) {
+            SourceRateGate.run(source, manual = true) {
+                withContext(Dispatchers.IO) {
+                    when {
+                        !query.isNullOrBlank() ->
+                            source.getSearchAnime(page, query, source.getFilterList())
+                        latest -> source.getLatestUpdates(page)
+                        else -> source.getPopularAnime(page)
+                    }.also { learnWebsite(source, it.animes) }
+                }
+            }
+        }
+
+    /** Episodes for a show the caller already holds as an [SAnime].
+     *  [manual] when the viewer opened the show; background
+     *  (matcher, self-test, downloads) leaves it false and yields. */
+    suspend fun episodes(
+        source: AnimeCatalogueSource,
+        anime: SAnime,
+        manual: Boolean = false
+    ): List<SEpisode> =
+        bounded(manual, sourceId = source.id) {
+            SourceRateGate.run(source, manual) {
+                withContext(Dispatchers.IO) {
+                    // Season-aware dedupe at the one choke
+                    // point (AnimeNest listed the same
+                    // episode more than once; only the
+                    // AniList-anchored Details list deduped,
+                    // so the source's own episode page and
+                    // the player's next-episode walk still
+                    // saw the duplicates). Identity is
+                    // season + number + stated language/type
+                    // variant — see dedupeEpisodes.
+                    dedupeEpisodes(source.getEpisodeList(anime))
+                }
+            }
+        }
+
+    /** Episodes for a show (by its source URL). */
+    suspend fun episodes(source: AnimeCatalogueSource, animeUrl: String): List<SEpisode> {
+        val anime = SAnime.create().apply { url = animeUrl }
+        return episodes(source, anime)
+    }
+
+    /** Full details for a show, from the source itself.
+     *  [manual] when the viewer opened the show. */
+    suspend fun details(
+        source: AnimeCatalogueSource,
+        anime: SAnime,
+        manual: Boolean = false
+    ): SAnime =
+        bounded(manual, sourceId = source.id) {
+        SourceRateGate.run(source, manual) {
+        withContext(Dispatchers.IO) {
+            val detailed = source.getAnimeDetails(anime)
+            // Same guard as the host's getAnimeDetails, at the
+            // bridge choke point: a source that OVERRIDES
+            // getAnimeDetails (bypassing the host default) can
+            // still hand back a url-less result, and the caller's
+            // next step (episodes) would build from an empty url.
+            if (detailed.url.isBlank()) detailed.url = anime.url
+            detailed
+        }
+        }
+        }
+
+    /**
+     * One hoster whose video fetch failed while others answered
+     * (1.22.9, row 84): before this, a partial failure was
+     * silently dropped — if the soft-sub hoster timed out on
+     * the TV, hard-sub simply became the first link and nothing
+     * anywhere said why. [hosterName] is the source's own name
+     * for that server (often carries SUB / DUB / H-SUB, which
+     * the player parses to name the type); [detail] is the
+     * full failure text for Diagnostics.
+     */
+    data class DroppedHoster(
+        val hosterName: String,
+        val detail: String
+    )
+
+    // Dropped hosters from the most recent videos() call per
+    // source+episode, consumed once by the caller that asked
+    // (the player's resolver / session loader) so it can name
+    // them in the on-screen note + Diagnostics. Keyed, not a
+    // single slot: a next-episode prefetch resolving beside a
+    // manual play must not steal or overwrite its record.
+    private val droppedByKey =
+        ConcurrentHashMap<String, List<DroppedHoster>>()
+
+    private fun droppedKey(
+        source: AnimeCatalogueSource,
+        episode: SEpisode
+    ): String = "${source.id}|${episode.url}"
+
+    /** Take (and clear) the dropped-hosters record the last
+     *  [videos] call for this source+episode left behind. */
+    fun takeDropped(
+        source: AnimeCatalogueSource,
+        episode: SEpisode
+    ): List<DroppedHoster> =
+        droppedByKey.remove(droppedKey(source, episode)).orEmpty()
+
+    /**
+     * Every hoster failed: ONE error naming ALL of them with
+     * each one's plain reason (the old road threw only the
+     * first failure, so a Hindi-Dub hoster dying behind a
+     * hard-sub timeout was invisible). Causes ride as
+     * suppressed for Diagnostics' full chain.
+     */
+    class AllHostersFailedException(
+        message: String,
+        causes: List<Throwable>
+    ) : Exception(message, causes.firstOrNull()) {
+        init {
+            causes.drop(1).forEach { addSuppressed(it) }
+        }
+    }
+
+    // Background drain for Quality-on-open: pending hosters
+    // extract serially here (never in parallel, never
+    // upfront) and park their videos in [lateByKey]; the
+    // next resolve of the same episode (retry, switch back)
+    // merges them instead of refetching, and [lateArrivals]
+    // lets the playing screen merge them into Quality LIVE,
+    // so a lazy-only Dub is reachable by hand the moment
+    // Quality opens.
+    private val fillScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Parked answers live 5 minutes (reviewer P1): a signed
+     *  URL parked indefinitely is a dead link waiting to be
+     *  merged as if fresh. */
+    private const val LATE_TTL_MS = 5 * 60_000L
+
+    private class Parked(
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val atMs: Long
+    )
+
+    private val lateByKey = ConcurrentHashMap<String, Parked>()
+
+    /** Dedupe keys of videos a resolve already RETURNED, per
+     *  source+episode (reviewer P1): a pending hoster drained
+     *  for Quality must not park a copy of what the viewer
+     *  already has. Same 5-minute life. */
+    private val returnedByKey =
+        ConcurrentHashMap<String, Pair<Set<String>, Long>>()
+
+    /** One hoster's late answer, for the playing screen's
+     *  live Quality merge. [seq] is monotone so a collector
+     *  can tell a replayed arrival from a new one. */
+    data class LateArrival(
+        val seq: Long,
+        val sourceId: Long,
+        val sourceName: String,
+        val episodeUrl: String,
+        val hosterName: String,
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster> = emptyList(),
+        val atMs: Long
+    )
+
+    private val lateSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _lateArrivals = MutableSharedFlow<LateArrival>(
+        replay = 16, extraBufferCapacity = 16
+    )
+    val lateArrivals: SharedFlow<LateArrival> =
+        _lateArrivals.asSharedFlow()
+
+    /** Bridge dedupe identity (reviewer P1): URL + title is
+     *  not enough — the same stream carrying Hindi subs and
+     *  the same stream carrying none (or a different dub
+     *  audio file) are different choices, so the subtitle/
+     *  audio track signature rides in the key. */
+    internal fun videoDedupeKey(video: Video): String {
+        fun tracks(list: List<eu.kanade.tachiyomi.animesource.model.Track>) =
+            list.map { "${it.lang.lowercase()}=${it.url}" }
+                .sorted().joinToString(",")
+        return video.videoUrl + "|" + video.videoTitle +
+            "|sub:" + tracks(video.subtitleTracks) +
+            "|aud:" + tracks(video.audioTracks)
+    }
+
+    private fun pruneLate(now: Long = System.currentTimeMillis()) {
+        lateByKey.entries.removeIf { now - it.value.atMs > LATE_TTL_MS }
+        returnedByKey.entries.removeIf { now - it.value.second > LATE_TTL_MS }
+        if (lateByKey.size > 32) {
+            // Oldest out first, never a wholesale clear that
+            // drops the answer just parked for this episode.
+            lateByKey.entries.sortedBy { it.value.atMs }
+                .take(lateByKey.size - 32)
+                .forEach { lateByKey.remove(it.key) }
+        }
+    }
+
+    private fun parkLate(
+        key: String,
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        outcome: HosterOutcome
+    ) {
+        val now = System.currentTimeMillis()
+        pruneLate(now)
+        val returned = returnedByKey[key]
+            ?.takeIf { now - it.second <= LATE_TTL_MS }?.first
+            .orEmpty()
+        // Local-proxy placeholder URLs are rewritten BEFORE
+        // parking/publishing, exactly as the resolve road
+        // does — a late link merged live must play, not
+        // carry a placeholder into the player.
+        val fresh = outcome.videos
+            .filter { videoDedupeKey(it) !in returned }
+            .let { candidates ->
+                if (candidates.isEmpty()) candidates else
+                    LocalProxyServers.startAndRewrite(
+                        createServer = {
+                            (source as? AnimeHttpSource)
+                                ?.createHttpServer()
+                        },
+                        videos = candidates
+                    )
+            }
+            .filter { videoDedupeKey(it) !in returned }
+        if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
+            lateByKey.merge(
+                key, Parked(fresh, outcome.dropped, now)
+            ) { old, add ->
+                Parked(
+                    (old.videos + add.videos)
+                        .distinctBy { videoDedupeKey(it) },
+                    (old.dropped + add.dropped).distinctBy {
+                        it.hosterName + "|" + it.detail
+                    },
+                    add.atMs
+                )
+            }
+        }
+        if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
+            _lateArrivals.tryEmit(
+                LateArrival(
+                    seq = lateSeq.incrementAndGet(),
+                    sourceId = source.id,
+                    sourceName = source.name,
+                    episodeUrl = episode.url,
+                    hosterName = outcome.hosterName,
+                    videos = fresh,
+                    dropped = outcome.dropped,
+                    atMs = now
+                )
+            )
+        }
+    }
+
+    /**
+     * Hosters a serial resolve did NOT extract yet (lazy
+     * on-demand extraction): playback starts on the first
+     * server that answers, and the rest wait here — unfetched,
+     * so no parallel extraction hammers the source (the
+     * AnimeX-proven serial shape) and no signed link ages
+     * while it waits. They are extracted one by one, in
+     * order, only when the viewer opens Quality
+     * ([fetchRemaining]) or the self-test walks past a dead
+     * server ([fetchNextPending]); each answer parks +
+     * publishes through [parkLate], so Quality merges it
+     * live and the failover ladder gains it. 30-minute life:
+     * nothing here is a fetched link yet, only the source's
+     * own server list for this episode.
+     */
+    private class PendingHosters(
+        val source: AnimeCatalogueSource,
+        val episode: SEpisode,
+        hosters: List<Hoster>,
+        val atMs: Long,
+        val primaryType: String = ""
+    ) {
+        private val queue =
+            StreamWalkPolicy.PendingQueue(hosters)
+        val draining = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile var drainJob: kotlinx.coroutines.Job? = null
+        // Quality opened while the behind-playback auto
+        // drain was still in its start delay: expedite.
+        @Volatile var drainExpedite: Boolean = false
+        @Volatile var drainManualOpen: Boolean = false
+
+        fun pop(): Hoster? = queue.pop()
+
+        fun remove(hoster: Hoster): Boolean =
+            queue.remove(hoster)
+
+        /** Take one named pending server for a hand
+         *  pick (first match; duplicate names stay
+         *  pending one by one). */
+        fun removeByName(name: String): Hoster? {
+            val hoster = queue.snapshot().firstOrNull {
+                it.hosterName.equals(name, ignoreCase = true)
+            } ?: return null
+            return if (queue.remove(hoster)) hoster else null
+        }
+
+        /** Cancel-before-outcome restore (1.22.46):
+         *  the in-flight server goes back pending,
+         *  never lost; extracted/dropped servers are
+         *  consumed and never restored. */
+        fun restoreFront(hoster: Hoster) =
+            queue.restoreFront(hoster)
+
+        fun snapshot(): List<Hoster> = queue.snapshot()
+
+        fun isEmpty(): Boolean = queue.isEmpty()
+    }
+
+    private val pendingByKey =
+        ConcurrentHashMap<String, PendingHosters>()
+
+    private const val PENDING_TTL_MS = 30 * 60_000L
+
+    /** Per-server budget when Quality asks for the rest:
+     *  generous (a proven-slow server answers ~35 s) but
+     *  serial, so one dead server delays only the rows
+     *  behind it, never playback. */
+    private const val REMAINING_HOSTER_BUDGET_MS =
+        StreamWalkPolicy.REMAINING_HOSTER_MS
+
+    private fun storePending(
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        remaining: List<Hoster>,
+        primaryType: String = ""
+    ) {
+        val key = droppedKey(source, episode)
+        if (remaining.isEmpty()) {
+            pendingByKey.remove(key)
+            return
+        }
+        if (pendingByKey.size > 32) {
+            pendingByKey.entries
+                .sortedBy { it.value.atMs }
+                .take(pendingByKey.size - 32)
+                .forEach { pendingByKey.remove(it.key, it.value) }
+        }
+        pendingByKey[key] = PendingHosters(
+            source, episode,
+            interleaveByKind(remaining),
+            System.currentTimeMillis(),
+            primaryType
+        )
+    }
+
+    private fun livePending(key: String): PendingHosters? {
+        val pending = pendingByKey[key] ?: return null
+        if (System.currentTimeMillis() - pending.atMs >
+            PENDING_TTL_MS
+        ) {
+            pendingByKey.remove(key, pending)
+            return null
+        }
+        return pending
+    }
+
+    /** One hoster, failures as an outcome (never thrown):
+     *  the serial walk and the Quality drain both continue
+     *  past a dead server instead of dying with it. Caller
+     *  cancellation still propagates. */
+    private suspend fun fetchHosterGuarded(
+        source: AnimeCatalogueSource,
+        hoster: Hoster,
+        budgetMs: Long,
+        expandAuto: Boolean = false,
+        manual: Boolean = false,
+        abandonManual: Boolean = manual
+    ): HosterOutcome = try {
+        fetchHoster(
+            source, hoster, budgetMs, expandAuto, manual,
+            abandonManual
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        HosterOutcome(
+            hoster.hosterName, emptyList(),
+            listOf(
+                DroppedHoster(hoster.hosterName, t.stackTraceToString())
+            ),
+            listOf(t)
+        )
+    }
+
+    /**
+     * The viewer opened Quality: extract the servers the
+     * serial resolve left pending, ONE at a time, merging
+     * each answer live through [lateArrivals] (and parking
+     * it for a re-resolve). No-op when nothing is pending
+     * or a drain is already running — reopening Quality
+     * never restarts extraction.
+     */
+    fun fetchRemaining(
+        sourceId: Long, episodeUrl: String,
+        preferredType: String? = null,
+        // Show identity for a door this drain records
+        // (reviewer P1): the player adopts only its
+        // own show's door.
+        mediaId: Int? = null,
+        // Quality-open drain (viewer's hand): not
+        // blocked by a background-origin breaker.
+        manualOpen: Boolean = false,
+        // Behind-playback auto drain starts after a
+        // short delay so first playback is stable;
+        // opening Quality expedites it.
+        autoDelayMs: Long = 0L
+    ) {
+        val key = "$sourceId|$episodeUrl"
+        val pending = livePending(key) ?: return
+        if (manualOpen) {
+            pending.drainExpedite = true
+            pending.drainManualOpen = true
+        }
+        if (!pending.draining.compareAndSet(false, true)) return
+        pending.drainJob = fillScope.launch {
+            try {
+                if (autoDelayMs > 0 && !manualOpen) {
+                    var waited = 0L
+                    while (waited < autoDelayMs &&
+                        !pending.drainExpedite
+                    ) {
+                        delay(500L)
+                        waited += 500L
+                    }
+                }
+                // Lane isolation: the automatic drain
+                // rides the BACKGROUND lane — any open
+                // breaker stops it instantly, strikes
+                // are background origin, and it never
+                // consumes the first manual try. The
+                // Quality-open drain is the viewer's
+                // hand: a background-origin breaker does
+                // not block it (manual-strike still
+                // does). Pending rows stay tappable.
+                val breakerBlocks = if (
+                    pending.drainManualOpen
+                ) {
+                    SourceRateGate
+                        .manualBreakerRemainingSeconds(
+                            pending.source
+                        ) > 0
+                } else {
+                    SourceRateGate.breakerRemainingSeconds(
+                        pending.source
+                    ) > 0
+                }
+                if (breakerBlocks) {
+                    return@launch
+                }
+                // Drain bounds: 60s total, at most 8
+                // hosters, 18s each; stops when Quality
+                // closes (cancelDrain — a hand pick in
+                // flight is NOT the drain and is not
+                // stopped by it). Only challenge/429
+                // siblings are RETAINED pending; every
+                // other failure's siblings drain and get
+                // their try. Same-side servers first;
+                // other-side rows still arrive for a hand
+                // pick, after same-side — no auto road
+                // plays them.
+                var roundStartedAt =
+                    System.currentTimeMillis()
+                var drainRound = 1
+                // Epoch at drain start (1.22.46): a
+                // newer resolve for this episode
+                // supersedes this drain — its late
+                // park/breaker side-effects are then
+                // rejected and the drain stops.
+                val epoch = resolveEpochs.current(key)
+                fun live(): Boolean =
+                    epoch == 0L || epochLive(key, epoch)
+                val wantSide = StreamWalkPolicy.sideOf(
+                    preferredType ?: pending.primaryType
+                )
+                val retainedDomains = mutableSetOf<String>()
+                var extracted = 0
+                while (true) {
+                    if (!live()) break
+                    val elapsed =
+                        System.currentTimeMillis() -
+                            roundStartedAt
+                    val ordered = pending.snapshot()
+                        .withIndex()
+                        .sortedWith(
+                            compareBy<IndexedValue<Hoster>> {
+                                val side = StreamWalkPolicy
+                                    .sideOf(statedTypeOf(it.value))
+                                if (wantSide.isBlank() ||
+                                    side.isBlank() ||
+                                    side == wantSide
+                                ) 0 else 1
+                            }.thenBy { it.index }
+                        ).map { it.value }
+                    val next = ordered.firstOrNull { hoster ->
+                        StreamWalkPolicy.drainDecision(
+                            domainKeyOf(pending.source, hoster),
+                            retainedDomains, elapsed, extracted
+                        ) == StreamWalkPolicy.DrainDecision.TRY
+                    }
+                    if (next == null) {
+                        // The 8-hoster / 60s cap CONTINUES
+                        // into another bounded round, it
+                        // never hides the rest (1.22.54):
+                        // Gotaku's several servers all
+                        // arrive behind playback. Retained
+                        // challenge/429 siblings and an
+                        // empty queue still stop plainly.
+                        val capHit = extracted >=
+                            StreamWalkPolicy.DRAIN_MAX_HOSTERS ||
+                            elapsed >=
+                            StreamWalkPolicy.DRAIN_TOTAL_MS
+                        if (capHit && ordered.isNotEmpty() &&
+                            drainRound <
+                            StreamWalkPolicy.DRAIN_MAX_ROUNDS &&
+                            ordered.any { hoster ->
+                                domainKeyOf(
+                                    pending.source, hoster
+                                ) !in retainedDomains
+                            }
+                        ) {
+                            drainRound++
+                            extracted = 0
+                            roundStartedAt =
+                                System.currentTimeMillis()
+                            continue
+                        }
+                        break
+                    }
+                    if (!pending.remove(next)) continue
+                    val budget = minOf(
+                        REMAINING_HOSTER_BUDGET_MS,
+                        StreamWalkPolicy.DRAIN_TOTAL_MS - elapsed
+                    ).coerceAtLeast(1_000L)
+                    // Restore-on-cancel (1.22.46 P1-D):
+                    // the in-flight server was removed
+                    // above; if the drain is cancelled
+                    // (Quality closed) or the gate
+                    // throws before an outcome exists,
+                    // it goes BACK pending — the old
+                    // shape lost it for good. An
+                    // outcome (extracted or dropped
+                    // for cause) consumes it.
+                    val drainAttemptStartedAt =
+                        System.currentTimeMillis()
+                    val outcome = try {
+                        SourceRateGate.run(
+                            pending.source, manual = false,
+                            road = SourceRateGate.Road.STREAM,
+                            clearOnSuccess = false,
+                            sideEffectGuard = { live() },
+                            breakerManualTry =
+                                pending.drainManualOpen
+                        ) {
+                            fetchHosterGuarded(
+                                pending.source, next, budget,
+                                expandAuto = true,
+                                manual = true,
+                                abandonManual = false
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        pending.restoreFront(next)
+                        throw e
+                    } catch (t: Throwable) {
+                        // Gate refusal (breaker) before an
+                        // outcome: restore and stop the
+                        // drain plainly — pending rows stay
+                        // tappable for a hand pick.
+                        pending.restoreFront(next)
+                        break
+                    }
+                    extracted++
+                    noteAttemptTiming(
+                        pending.source.name,
+                        "Quality drain ${next.hosterName}",
+                        System.currentTimeMillis() -
+                            drainAttemptStartedAt,
+                        if (outcome.videos.isNotEmpty()) {
+                            "ok ${outcome.videos.size} videos"
+                        } else {
+                            "no videos"
+                        }
+                    )
+                    if (outcome.videos.isNotEmpty()) {
+                        // Success beside a 429 video never
+                        // strikes and never retains siblings.
+                        SourceRateGate.noteStreamSuccess(
+                            pending.source
+                        ) { live() }
+                    } else {
+                        if (drainRetainsOf(outcome.errors)) {
+                            retainedDomains +=
+                                domainKeyOf(pending.source, next)
+                        }
+                        SourceRateGate.notePossibleRateLimit(
+                            pending.source, outcome.errors,
+                            manualOrigin = false
+                        ) { live() }
+                    }
+                    // Quality-drain door: a pending server
+                    // (the Dub side a viewer came to pick)
+                    // failing on a second domain's check
+                    // records the same Unlock video server
+                    // door as the play road; it surfaces
+                    // when the panel closes, beside the
+                    // still-playing picture. 429 = no door:
+                    // judged over the WHOLE outcome before
+                    // any door is recorded — one error's
+                    // marker must not earn a door while a
+                    // sibling error is the rate limit that
+                    // says stop (reviewer P1).
+                    val drainDoor = unlockDoorCandidate(
+                        next, outcome.errors,
+                        outcome.dropped.map { it.detail }
+                    )
+                    if (live() && drainDoor != null) {
+                        val facts = doorFactsOf(next)
+                        SourceWebUnlock.noteVideoServerDoor(
+                            pending.source,
+                            pending.episode.episode_number
+                                .toInt(),
+                            evidence = null,
+                            rateLimited = false,
+                            mediaId = mediaId,
+                            episodeUrl = pending.episode.url,
+                            hosterType = facts.first,
+                            hosterLanguage = facts.second,
+                            resolution = facts.third,
+                            targetUrl = drainDoor.second,
+                            hostOverride = drainDoor.first
+                        )
+                    }
+                    if (live()) {
+                        parkLate(
+                            key, pending.source,
+                            pending.episode, outcome
+                        )
+                    }
+                    if (outcome.videos.isEmpty() &&
+                        SourceRateGate.breakerRemainingSeconds(
+                            pending.source
+                        ) > 0
+                    ) {
+                        break
+                    }
+                }
+            } finally {
+                pending.draining.set(false)
+                pending.drainJob = null
+                if (pending.isEmpty()) {
+                    pendingByKey.remove(key, pending)
+                }
+            }
+        }
+    }
+
+    /** Quality panel closed: stop the DRAIN between
+     *  servers (an in-flight drain extraction is
+     *  cancelled/abandoned, its late answer discarded,
+     *  the server restored pending). A manual pending
+     *  pick ([fetchPendingManual]) is not the drain:
+     *  closing the panel does not stop it. Pending
+     *  servers stay pending for the next open. */
+    fun cancelDrain(sourceId: Long, episodeUrl: String) {
+        livePending("$sourceId|$episodeUrl")
+            ?.drainJob?.cancel()
+    }
+
+    /** Names of the servers still pending for this
+     *  episode (skipped/untried by the walk, retained
+     *  behind the Quality drain) — the Quality panel
+     *  shows them as tappable rows. Order is pending
+     *  order; duplicates collapse to one row (picking
+     *  it takes the first, the next same-named row
+     *  reappears on refresh). */
+    fun pendingServerNames(
+        sourceId: Long, episodeUrl: String
+    ): List<String> =
+        livePending("$sourceId|$episodeUrl")
+            ?.snapshot()
+            ?.map { it.hosterName.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.distinctBy { it.lowercase() }
+            .orEmpty()
+
+    /**
+     * The viewer's hand pick of ONE pending/skipped
+     * server from Quality: a real manual extraction of
+     * exactly that server, 18s budget, bypassing the
+     * walk's domain gate and the Sub/Dub non-crossing
+     * gate entirely (the hand pick always works). The
+     * drain yields to it (cancelled first, its
+     * in-flight server restored pending — extraction
+     * stays serial, never parallel against one source);
+     * closing the panel stops the drain, never this
+     * pick. A manual-strike breaker still refuses
+     * plainly; a background-only strike does not block
+     * this first manual try. Returns the server's
+     * videos (empty when it failed — the failure parks
+     * as a dropped row through [lateArrivals]), or null
+     * when the named server is no longer pending.
+     */
+    suspend fun fetchPendingManual(
+        sourceId: Long,
+        episodeUrl: String,
+        hosterName: String,
+        mediaId: Int? = null
+    ): List<Video>? {
+        val key = "$sourceId|$episodeUrl"
+        val pending = livePending(key) ?: return null
+        // Drain yields: serial extraction, hand pick
+        // first. The drain's in-flight server is
+        // restored pending by its cancel path.
+        pending.drainJob?.let { job ->
+            job.cancel()
+            withTimeoutOrNull(5_000L) { job.join() }
+        }
+        val epoch = resolveEpochs.current(key)
+        fun live(): Boolean =
+            epoch == 0L || epochLive(key, epoch)
+        var taken: Hoster? = null
+        val outcome = try {
+            SourceRateGate.run(
+                pending.source, manual = true,
+                road = SourceRateGate.Road.STREAM,
+                clearOnSuccess = false,
+                sideEffectGuard = { live() }
+            ) {
+                val hoster = pending.removeByName(hosterName)
+                    ?: return@run null
+                taken = hoster
+                withContext(Dispatchers.IO) {
+                    fetchHosterGuarded(
+                        pending.source, hoster,
+                        StreamWalkPolicy.MANUAL_PENDING_MS,
+                        manual = true
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            // Breaker refusal / cancellation before an
+            // outcome: the server goes back pending,
+            // never lost.
+            taken?.let { pending.restoreFront(it) }
+            throw t
+        } ?: return null
+        if (outcome.videos.isEmpty()) {
+            SourceRateGate.notePossibleRateLimit(
+                pending.source, outcome.errors,
+                manualOrigin = true
+            ) { live() }
+            // Challenge evidence on a hand pick records
+            // the same Unlock-video-server door shape as
+            // the drain: marker road first, else
+            // host-synthesised from this server's exact
+            // embed/file URL. 429 = no door.
+            val pickDoor = unlockDoorCandidate(
+                taken!!, outcome.errors,
+                outcome.dropped.map { it.detail }
+            )
+            if (live() && pickDoor != null) {
+                val facts = doorFactsOf(taken!!)
+                SourceWebUnlock.noteVideoServerDoor(
+                    pending.source,
+                    pending.episode.episode_number.toInt(),
+                    evidence = null,
+                    rateLimited = false,
+                    mediaId = mediaId,
+                    episodeUrl = pending.episode.url,
+                    hosterType = facts.first,
+                    hosterLanguage = facts.second,
+                    resolution = facts.third,
+                    targetUrl = pickDoor.second,
+                    hostOverride = pickDoor.first
+                )
+            }
+        } else {
+            // Success beside a 429 video never strikes.
+            SourceRateGate.noteStreamSuccess(
+                pending.source
+            ) { live() }
+        }
+        val rewritten = if (outcome.videos.isEmpty()) {
+            outcome.videos
+        } else {
+            LocalProxyServers.startAndRewrite(
+                createServer = {
+                    (pending.source as? AnimeHttpSource)
+                        ?.createHttpServer()
+                },
+                videos = outcome.videos
+            )
+        }
+        if (live()) {
+            parkLate(
+                key, pending.source, pending.episode,
+                HosterOutcome(
+                    outcome.hosterName, rewritten,
+                    outcome.dropped, outcome.errors
+                )
+            )
+        }
+        if (pending.isEmpty()) {
+            pendingByKey.remove(key, pending)
+        }
+        return rewritten
+    }
+
+    /**
+     * Extract exactly the NEXT pending server, serially —
+     * the self-test's walk past a dead link (one server,
+     * one language at a time, short budget, stop at the
+     * first playable stream). Returns that server's videos
+     * (empty when it failed — the caller may ask for the
+     * next), or null when no pending server remains. The
+     * answer also parks/publishes like a Quality drain, so
+     * a coincidentally playing episode gains it too.
+     */
+    suspend fun fetchNextPending(
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        budgetMs: Long = 12_000L,
+        manual: Boolean = false
+    ): List<Video>? {
+        val key = droppedKey(source, episode)
+        val pending = livePending(key) ?: return null
+        // The self-test road respects the stream breaker
+        // BEFORE popping a server (background lane: the
+        // full cooldown binds, the manual first try is
+        // never consumed here), and notes a real 429 it
+        // meets as a background-origin strike.
+        SourceRateGate.breakerRemainingSeconds(source)
+            .takeIf { it > 0 }
+            ?.let {
+                throw SourceRateLimitedException(
+                    it, statedBySite = false
+                )
+            }
+        val epoch = resolveEpochs.current(key)
+        fun live(): Boolean =
+            epoch == 0L || epochLive(key, epoch)
+        // Restore-on-cancel (1.22.46 P1-D): pop is
+        // not consumption until an outcome exists.
+        var taken: Hoster? = null
+        val outcome = try {
+            // Self-test road: background lane always —
+            // never consumes the manual first try.
+            SourceRateGate.run(
+                source, manual = false,
+                road = SourceRateGate.Road.STREAM,
+                clearOnSuccess = false,
+                sideEffectGuard = { live() }
+            ) {
+                val hoster = pending.pop()
+                    ?: return@run null
+                taken = hoster
+                withContext(Dispatchers.IO) {
+                    fetchHosterGuarded(
+                        source, hoster, budgetMs,
+                        manual = false
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            taken?.let { pending.restoreFront(it) }
+            throw t
+        } ?: run {
+            pendingByKey.remove(key, pending)
+            return null
+        }
+        if (outcome.videos.isEmpty()) {
+            // Self-test road: background-origin strike,
+            // never blocks the first manual Play.
+            SourceRateGate.notePossibleRateLimit(
+                source, outcome.errors,
+                manualOrigin = false
+            ) { live() }
+        } else {
+            // Success beside a 429 video never strikes.
+            SourceRateGate.noteStreamSuccess(source) { live() }
+        }
+        val rewritten = if (outcome.videos.isEmpty()) {
+            outcome.videos
+        } else {
+            LocalProxyServers.startAndRewrite(
+                createServer = {
+                    (source as? AnimeHttpSource)?.createHttpServer()
+                },
+                videos = outcome.videos
+            )
+        }
+        if (live()) {
+            parkLate(
+                key, source, episode,
+                HosterOutcome(
+                    outcome.hosterName, rewritten,
+                    outcome.dropped, outcome.errors
+                )
+            )
+        }
+        if (pending.isEmpty()) pendingByKey.remove(key, pending)
+        return rewritten
+    }
+
+    /**
+     * Resolve an episode to playable videos — SERIAL, lazy
+     * on-demand server extraction. Servers are tried ONE at
+     * a time, preferred/first first (a carried preferred
+     * video, then the viewer's preferred type/language,
+     * non-lazy ahead of lazy, source order otherwise); the
+     * first server that answers playable videos ends the
+     * resolve and playback starts. The servers behind it
+     * are NOT extracted upfront or in parallel — they wait
+     * pending ([PendingHosters]) until the viewer opens
+     * Quality ([fetchRemaining] merges them live) or the
+     * self-test walks to the next one ([fetchNextPending]).
+     * A failed server is named in [takeDropped] and the
+     * walk moves to the next; only when every tried server
+     * failed (or the deadline cut the walk) does this throw
+     * [AllHostersFailedException] naming each tried server
+     * and its plain reason. This is the AnimeX-proven shape:
+     * one extraction at a time never hammers a source into
+     * rate-limiting or a challenge page.
+     */
+    suspend fun videos(
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        manual: Boolean = true,
+        // Extended budget without manual gate treatment:
+        // the self-test (background, yields) still owes a
+        // proven-slow hoster its full floor before judging.
+        extendedBudget: Boolean = manual,
+        // What the viewer prefers, when the caller knows
+        // (Settings sub-type / intent language): that
+        // server is tried first in the serial walk.
+        preferredType: String? = null,
+        preferredLanguage: String? = null,
+        // Self-test probe: a short total budget for the
+        // first walk; untried servers stay pending for
+        // fetchNextPending's one-at-a-time continuation.
+        probeBudgetMs: Long? = null,
+        // Auto-failover type gate (1.22.46): when true
+        // and every hoster states the other Sub/Dub
+        // side, extraction is skipped BEFORE any
+        // server is tried (hoster-name evidence, not
+        // only extracted video titles). Manual
+        // exclusive picks pass false — hand pick
+        // always works.
+        autoTypeGate: Boolean = false,
+        // Unlock-door road (reviewer P1): ONLY the
+        // player's own play/switch roads record a
+        // video-server door. Downloads (manual=true
+        // for the rate gate) and the source self-test
+        // pass false — their failure must never surface
+        // as a door in whatever episode is playing.
+        recordDoor: Boolean = false,
+        // Show identity carried into the door so the
+        // player adopts only its own show's door.
+        doorMediaId: Int? = null
+    ): List<Video> {
+        // Resolve epoch (1.22.46 P1-E): this resolve
+        // supersedes any earlier one for the same
+        // source+episode; abandonment supersedes
+        // this one. Late side-effects check it.
+        val epochKey = droppedKey(source, episode)
+        val epoch = resolveEpochs.begin(epochKey)
+        fun live(): Boolean = epochLive(epochKey, epoch)
+        // Manual by default (the viewer's Play tap goes
+        // straight through); prefetch, the self-test and
+        // downloads pass manual = false and yield.
+        // Lane isolation: the self-test probe road rides
+        // the background lane even when viewer-tapped —
+        // it never consumes the first manual try and
+        // never starves manual foreground headroom.
+        return bounded(
+            manual && probeBudgetMs == null,
+            // Budgets fit: manual walk total 60s <
+            // bridge 63s < player attempt 64s; background
+            // walk 24s < bridge 27s < player 28s; the
+            // self-test probe keeps its own short budget
+            // plus merge room on either road.
+            manualMs = probeBudgetMs?.plus(3_000L)
+                ?: StreamWalkPolicy.BRIDGE_MANUAL_MS,
+            backgroundMs = probeBudgetMs?.plus(3_000L)
+                ?: StreamWalkPolicy.BRIDGE_BACKGROUND_MS,
+            sourceId = source.id,
+            onAbandon = { resolveEpochs.invalidate(epochKey) }
+        ) {
+        try {
+        // Stage words only when this road is actually
+        // blocked: a background strike does not block
+        // the first manual Play, so no rate-limited
+        // line is shown for it.
+        (if (manual && probeBudgetMs == null) {
+            SourceRateGate.manualBreakerRemainingSeconds(source)
+        } else {
+            SourceRateGate.breakerRemainingSeconds(source)
+        }).takeIf { it > 0 }
+            ?.let {
+                setResolveStage(
+                    StreamWalkPolicy.stageRateLimited(it),
+                    manual
+                )
+            }
+        SourceRateGate.run(
+            source, manual && probeBudgetMs == null,
+            road = SourceRateGate.Road.STREAM,
+            // Breaker clear is explicit below, only
+            // on a playable answer from a live epoch
+            // (an empty result must not clear it, and
+            // a superseded child must not either).
+            clearOnSuccess = false,
+            sideEffectGuard = { live() }
+        ) {
+            val result = withContext(Dispatchers.IO) {
+                videosOnIo(
+                    source, episode, manual, extendedBudget,
+                    preferredType, preferredLanguage,
+                    probeBudgetMs, epochKey, epoch,
+                    autoTypeGate
+                )
+            }
+            val key = epochKey
+            // Merge anything an earlier Quality drain parked —
+            // only inside its 5-minute life.
+            pruneLate()
+            val parked = lateByKey.remove(key)
+                ?.takeIf {
+                    System.currentTimeMillis() - it.atMs <= LATE_TTL_MS
+                }
+            val late = parked?.videos.orEmpty()
+            val lateDropped = parked?.dropped.orEmpty()
+            val allVideos = (result.videos + late)
+                .distinctBy { videoDedupeKey(it) }
+                // Source order is the truth (1.22.34 fast
+                // restore): only the source's own preferred
+                // flag leads; resolution must not reorder
+                // what the source handed out. Preferred
+                // type/language is a tie-break among these
+                // EXTRACTED videos in the player, never a
+                // reason to extract a later server first.
+                .sortedWith(
+                    compareByDescending<Video> { it.preferred }
+                )
+            val allDropped = (result.dropped + lateDropped)
+                .distinctBy { it.hosterName + "|" + it.detail }
+            // Second-domain Unlock door: a stream failure
+            // whose evidence carries a valid marker host
+            // (and is not a 429) records a non-blocking
+            // "Unlock video server" door for the player.
+            // This is the one choke point every player
+            // play/switch road resolves through, so the
+            // door survives the domain short-circuit and
+            // the failover to the next source that follow
+            // — neither is changed by recording it. A
+            // dropped server beside a playing one counts
+            // too. Player roads only ([recordDoor]:
+            // downloads/self-test/prefetch never surface
+            // a door), epoch-guarded like every other
+            // side effect here. The 429 judgement is
+            // computed ONCE over the whole failure and
+            // gates BOTH roads in: the dropped-server
+            // fallback must not record the door the
+            // rate-limited failure just refused
+            // (reviewer P1).
+            if (recordDoor && live() && !result.typeSkip) {
+                val episodeNumber =
+                    episode.episode_number.toInt()
+                val failure = result.failure
+                val failureEvidence = failure?.let {
+                    UnlockHostMarker.evidenceOf(it)
+                }
+                val rateLimited = failure != null &&
+                    SourceRateGate.isRateLimited(failure)
+                val evidence = UnlockHostMarker.doorEvidence(
+                    failureEvidence = failureEvidence,
+                    droppedDetails =
+                        allDropped.map { it.detail },
+                    rateLimited = rateLimited
+                )
+                if (evidence != null) {
+                    // A dropped server beside a playing
+                    // one (incl. a parked drain answer)
+                    // names its own side in its hoster
+                    // name; that stated side wins over
+                    // the resolve's facts, so a Dub drain
+                    // door is never rewritten as the Sub
+                    // default.
+                    val dropped = if (
+                        evidence == failureEvidence
+                    ) {
+                        null
+                    } else {
+                        allDropped.firstOrNull {
+                            it.detail == evidence
+                        }
+                    }
+                    val droppedType = dropped?.let {
+                        StreamWalkPolicy.statedType(
+                            it.hosterName
+                        )
+                    }.orEmpty()
+                    SourceWebUnlock.noteVideoServerDoor(
+                        source, episodeNumber, evidence,
+                        rateLimited = false,
+                        mediaId = doorMediaId,
+                        episodeUrl = episode.url,
+                        hosterType = droppedType.ifBlank {
+                            result.doorHosterType
+                        },
+                        hosterLanguage = dropped?.let {
+                            languageOfText(it.hosterName)
+                        } ?: result.doorHosterLanguage,
+                        resolution = dropped?.let {
+                            Regex(
+                                """(\d{3,4})\s*p\b""",
+                                RegexOption.IGNORE_CASE
+                            ).find(it.hosterName)
+                                ?.groupValues?.get(1)
+                                ?.toIntOrNull()
+                        } ?: result.doorResolution,
+                        // Exact failing page when the walk
+                        // validated one onto this door's
+                        // host (re-validated in the note;
+                        // an off-host target is dropped).
+                        targetUrl = result.doorTargetUrl
+                    )
+                } else if (!rateLimited &&
+                    result.doorHost != null
+                ) {
+                    // Host-synthesised door: no marker
+                    // was emitted, but a tried hoster
+                    // failed on challenge evidence and
+                    // its exact embed/file URL names the
+                    // video-server page where the check
+                    // stands. 429 earns nothing (judged
+                    // in the candidate and above).
+                    SourceWebUnlock.noteVideoServerDoor(
+                        source, episodeNumber,
+                        evidence = null,
+                        rateLimited = false,
+                        mediaId = doorMediaId,
+                        episodeUrl = episode.url,
+                        hosterType = result.doorHosterType,
+                        hosterLanguage =
+                            result.doorHosterLanguage,
+                        resolution = result.doorResolution,
+                        targetUrl = result.doorTargetUrl,
+                        hostOverride = result.doorHost
+                    )
+                } else if (!rateLimited &&
+                    UnlockHostMarker.isSessionGateEvidence(
+                        listOfNotNull(failureEvidence)
+                            .plus(allDropped.map { it.detail })
+                            .joinToString("\n")
+                    )
+                ) {
+                    // Watch-session door (1.22.53 Patch
+                    // 2, automatic recovery): the
+                    // extension says its servers need a
+                    // session earned in a WebView on the
+                    // site (AniChan shape). That failure
+                    // earned no door before — the viewer
+                    // hunted Source Settings by hand.
+                    // Now the exact door stands in the
+                    // player: episode page on the
+                    // EFFECTIVE domain (main/mirror/
+                    // clone), session earned there,
+                    // same episode retried after. 429
+                    // earns nothing (judged above and in
+                    // the classifier); recording opens
+                    // nothing by itself, so no loop.
+                    val declared = runCatching {
+                        (source as? AnimeHttpSource)
+                            ?.getHomeUrl()
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: runCatching {
+                            (source as? AnimeHttpSource)
+                                ?.baseUrl
+                        }.getOrNull()
+                    val effective = SourceDomain
+                        .effectiveBase(source.id, declared)
+                    val sessionTarget = UnlockHostMarker
+                        .sessionDoorTarget(
+                            effective, episode.url
+                        )
+                    if (sessionTarget != null) {
+                        SourceWebUnlock.noteVideoServerDoor(
+                            source, episodeNumber,
+                            evidence = null,
+                            rateLimited = false,
+                            mediaId = doorMediaId,
+                            episodeUrl = episode.url,
+                            hosterType = result.doorHosterType,
+                            hosterLanguage =
+                                result.doorHosterLanguage,
+                            resolution = result.doorResolution,
+                            targetUrl = sessionTarget.second,
+                            hostOverride = sessionTarget.first,
+                            sessionDoor = true
+                        )
+                    }
+                }
+            }
+            // Record BEFORE any throw, so the all-failed path's
+            // caller can still name every hoster that died.
+            // Epoch-guarded (1.22.46): a superseded
+            // child's dropped/returned/health writes
+            // never overwrite the newer resolve's.
+            if (!live()) {
+                // fall through to throw/return below
+                // with no side-effects applied
+            } else if (allDropped.isNotEmpty()) {
+                // Cap: callers that never consume (downloads,
+                // self-test) must not grow this without bound.
+                if (droppedByKey.size > 32) droppedByKey.clear()
+                droppedByKey[key] = allDropped
+            } else {
+                droppedByKey.remove(key)
+            }
+            if (allVideos.isEmpty()) {
+                // Stream health separate from catalog
+                // (1.22.44): extraction failing marks the
+                // stream road, never the catalog verdict.
+                // A type-gate skip is not a stream
+                // failure, and a superseded epoch marks
+                // nothing (1.22.46).
+                if (live() && !result.typeSkip) {
+                    SourceHealth.markStreamFailing(
+                        source.id,
+                        result.failure?.let { plainReason(it) }
+                            ?: "no playable videos"
+                    )
+                }
+                result.failure?.let { throw it }
+                throw IllegalStateException(
+                    "This source gave no playable videos for this episode"
+                )
+            }
+            // Local proxy (HttpServer contract): a source that
+            // emitted PLACEHOLDER_URL video/subtitle/audio URLs
+            // gets its createHttpServer() started here — the one
+            // choke point every road (player, prefetch,
+            // downloads, self-test) resolves through — and the
+            // placeholder rewritten to the live server URL.
+            // No placeholder (every direct-URL source) or no
+            // server offered: the list passes through unchanged.
+            // The lease lives until the caller releases it by
+            // URL (player dispose / source switch / prefetch
+            // overwrite; downloads keep theirs — see
+            // LocalProxyServers).
+            val rewritten = LocalProxyServers.startAndRewrite(
+                createServer = {
+                    (source as? AnimeHttpSource)?.createHttpServer()
+                },
+                videos = allVideos
+            )
+            // What this resolve handed out: a hoster landing
+            // a breath later must not park/publish a copy of
+            // it as if it were new (reviewer P1).
+            if (live()) {
+                returnedByKey[key] =
+                    rewritten.map { videoDedupeKey(it) }
+                        .toSet() to
+                        System.currentTimeMillis()
+                // Playable answer from the live epoch
+                // clears the stream breaker (explicit,
+                // epoch-guarded).
+                SourceRateGate.noteStreamSuccess(source) {
+                    live()
+                }
+                SourceHealth.markStreamReady(source.id)
+                // Pending servers drain automatically
+                // behind playback (1.22.54), serial and
+                // bounded, same-side first — Quality is
+                // complete without waiting in the panel.
+                // Other episodes' auto drains stop: one
+                // drain road at a time.
+                if (recordDoor) {
+                    for ((otherKey, other) in pendingByKey) {
+                        if (otherKey != key) {
+                            other.drainJob?.cancel()
+                        }
+                    }
+                    fetchRemaining(
+                    source.id, episode.url,
+                    preferredType = preferredType,
+                    mediaId = doorMediaId,
+                        autoDelayMs = StreamWalkPolicy
+                            .DRAIN_AUTO_DELAY_MS
+                    )
+                }
+            }
+            rewritten
+        }
+        } finally {
+            // Stage cleared at resolve end (owner only).
+            clearResolveStage(manual)
+        }
+        }
+    }
+
+    private class VideosResult(
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val failure: Throwable?,
+        // Auto type-gate skip: not a stream failure.
+        val typeSkip: Boolean = false,
+        // The marker-carrying hoster's stated type /
+        // language / resolution (reviewer P1): carried
+        // into the Unlock door so the post-unlock retry
+        // asks for the same side/quality that failed,
+        // never the viewer's Sub default for a Dub door.
+        val doorHosterType: String = "",
+        val doorHosterLanguage: String = "",
+        val doorResolution: Int? = null,
+        // Unlock door candidate from the walk itself:
+        // marker host, or host-synthesised from the
+        // failed hoster's exact embed/file URL on
+        // challenge evidence, plus that exact target
+        // page when one validated. Null = no door.
+        val doorHost: String? = null,
+        val doorTargetUrl: String? = null
+    )
+
+    private class HosterOutcome(
+        val hosterName: String,
+        val videos: List<Video>,
+        val dropped: List<DroppedHoster>,
+        val errors: List<Throwable>
+    )
+
+    /** Crude type read of a server/video name — ordering
+     *  only; the player's own parse stays the display
+     *  truth. */
+    private fun typeOfText(text: String): String =
+        StreamWalkPolicy.statedType(text)
+
+    // Hoster-name type wins; mixed carried titles
+    // read unstated (1.22.46, policy statedTypeOf).
+    private fun statedTypeOf(hoster: Hoster): String =
+        StreamWalkPolicy.statedTypeOf(
+            hoster.hosterName,
+            hoster.videoList.orEmpty().map { it.videoTitle }
+        )
+
+    /** Stated type / language / resolution of one
+     *  hoster, from its name and carried titles — the
+     *  facts an Unlock door remembers for its retry.
+     *  Unstated stays unstated; nothing is invented. */
+    private fun doorFactsOf(
+        hoster: Hoster
+    ): Triple<String, String, Int?> {
+        val titles = hoster.videoList.orEmpty()
+            .map { it.videoTitle }
+        val hay = hoster.hosterName + " " +
+            titles.joinToString(" ")
+        val resolution = Regex(
+            """(\d{3,4})\s*p\b""", RegexOption.IGNORE_CASE
+        ).find(hay)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it in 144..4320 }
+        return Triple(
+            statedTypeOf(hoster),
+            languageOfText(hay).orEmpty(),
+            resolution
+        )
+    }
+
+    /** Unlock-video-server door candidate for one failed
+     *  hoster: (host, exact target page or null), or null
+     *  for no door. Marker road first — a source-emitted
+     *  marker names the host, and the hoster's own URL
+     *  rides as the exact target when it sits on that
+     *  host. Otherwise the door is host-synthesised from
+     *  the failed hoster's embed/file URL, on CHALLENGE
+     *  evidence only (never a 429, a timeout, or a plain
+     *  refusal — [UnlockHostMarker.synthesisedDoor]
+     *  judges). A 429 anywhere in this hoster's outcome
+     *  earns nothing through either road. */
+    private fun unlockDoorCandidate(
+        hoster: Hoster,
+        errors: List<Throwable>,
+        droppedDetails: List<String> = emptyList()
+    ): Pair<String, String?>? {
+        if (errors.any { SourceRateGate.isRateLimited(it) }) {
+            return null
+        }
+        val evidence = (errors.map {
+            UnlockHostMarker.evidenceOf(it)
+        } + droppedDetails).joinToString("\n")
+        val marker = UnlockHostMarker.doorHost(evidence)
+        if (marker != null) {
+            return marker to
+                UnlockHostMarker.unlockTargetForDoor(
+                    marker, hoster.hosterUrl
+                )
+        }
+        val synth = UnlockHostMarker.synthesisedDoor(
+            hoster.hosterUrl, evidence
+        ) ?: return null
+        return synth.host to synth.targetUrl
+    }
+
+    private fun domainKeyOf(
+        source: AnimeCatalogueSource,
+        hoster: Hoster
+    ): String = StreamWalkPolicy.domainKey(
+        source.id, hoster.hosterName, hoster.hosterUrl,
+        hoster.videoList.orEmpty().map { it.videoUrl },
+        hoster.videoList.orEmpty().map { it.videoTitle },
+        // Generic/unnamed hosters never collapse: their
+        // own URL separates them, and instance identity
+        // separates blank/placeholder-URL rows. The same
+        // hoster object rides walk -> pending -> drain,
+        // so its key is stable for the episode.
+        uniqueId = hoster.hosterUrl.trim()
+            .takeIf {
+                it.isNotBlank() &&
+                    it != Hoster.NO_HOSTER_LIST
+            }
+            ?: "instance:" +
+                System.identityHashCode(hoster)
+    )
+
+    private fun errorTriples(
+        errors: List<Throwable>
+    ): List<Triple<String, String, Int?>> =
+        errors.map { t ->
+            Triple(
+                t::class.simpleName.orEmpty(),
+                (t.message.orEmpty() + " " +
+                    (t.cause?.message.orEmpty())),
+                SourceRateGate.httpCode(t)
+            )
+        }
+
+    private fun failureKindOf(
+        errors: List<Throwable>
+    ): StreamWalkPolicy.FailureKind =
+        StreamWalkPolicy.classifyOutcome(errorTriples(errors))
+
+    /** Drain retention: challenge/429 siblings only. */
+    private fun drainRetainsOf(
+        errors: List<Throwable>
+    ): Boolean =
+        StreamWalkPolicy.drainRetains(errorTriples(errors))
+
+    private val KNOWN_LANGUAGES = listOf(
+        "hindi", "english", "telugu", "tamil", "malayalam",
+        "kannada", "bengali", "marathi", "punjabi", "urdu",
+        "gujarati", "japanese", "korean", "chinese", "spanish",
+        "portuguese", "french", "german", "arabic"
+    )
+
+    private fun languageOfText(text: String): String? {
+        val tokens = text.lowercase().split(Regex("[^a-z]+")).toSet()
+        return KNOWN_LANGUAGES.firstOrNull { it in tokens }
+    }
+
+    /**
+     * Serial order: preferred/first first. A server
+     * carrying a preferred video leads; then the viewer's
+     * preferred type, then preferred language; non-lazy
+     * ahead of lazy (the source's own "expensive" flag);
+     * source order breaks every tie, so a source with no
+     * stated preference (AnimeX's good flow) is walked in
+     * exactly its own order.
+     */
+    private fun orderHosters(
+        hosters: List<Hoster>,
+        preferredType: String?,
+        preferredLanguage: String?
+    ): List<Hoster> {
+        // Extraction walks the SOURCE's own order, first
+        // server first — the stable shape. Two narrow,
+        // viewer-stated exceptions, each applied only
+        // when it actually separates the list:
+        //  - preferred type: when at least two hosters
+        //    state DIFFERENT types, the viewer's
+        //    preferred side leads (source order kept
+        //    inside each type);
+        //  - preferred language: when some hoster states
+        //    the viewer's preferred language and some
+        //    does not, the stated-language rows lead
+        //    inside their type rank — the walk's budget
+        //    is spent on the language the viewer asked
+        //    for, not on whichever language the source
+        //    listed first.
+        // With neither separation, exact source order.
+        val pref = preferredType?.lowercase()
+            ?.takeIf { it in setOf("hard", "soft", "dub") }
+        val types = hosters.map { statedTypeOf(it) }
+        val typeSeparates = pref != null &&
+            types.filter { it.isNotEmpty() }
+                .distinct().size >= 2
+        val langRanks = hosters.map {
+            StreamWalkPolicy.languageRank(
+                it.hosterName,
+                it.videoList.orEmpty().map { v -> v.videoTitle },
+                preferredLanguage
+            )
+        }
+        val languageSeparates =
+            StreamWalkPolicy.canonicalLanguage(
+                preferredLanguage
+            ).isNotBlank() &&
+                langRanks.any { it == 0 } &&
+                langRanks.any { it != 0 }
+        if (!typeSeparates && !languageSeparates) {
+            return hosters
+        }
+        return hosters.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<Hoster>> {
+                    if (typeSeparates) {
+                        StreamWalkPolicy.typeRank(
+                            types[it.index], pref
+                        )
+                    } else {
+                        0
+                    }
+                }.thenBy {
+                    if (languageSeparates) {
+                        langRanks[it.index]
+                    } else {
+                        0
+                    }
+                }.thenBy { it.index }
+            )
+            .map { it.value }
+    }
+
+    /**
+     * Pending order: round-robin by kind (stated language,
+     * else type), so the Quality drain and the self-test
+     * reach a DIFFERENT language/type early instead of
+     * walking five Hindi servers before the first English
+     * one. The first pending server stays first.
+     */
+    private fun interleaveByKind(hosters: List<Hoster>): List<Hoster> {
+        if (hosters.size < 3) return hosters
+        val groups = linkedMapOf<String, ArrayDeque<Hoster>>()
+        for (hoster in hosters) {
+            val hay = hoster.hosterName + " " +
+                hoster.videoList.orEmpty()
+                    .joinToString(" ") { it.videoTitle }
+            val kind = languageOfText(hay)
+                ?: statedTypeOf(hoster).ifBlank { "other" }
+            groups.getOrPut(kind) { ArrayDeque() } += hoster
+        }
+        if (groups.size < 2) return hosters
+        val out = mutableListOf<Hoster>()
+        var progressed = true
+        while (progressed) {
+            progressed = false
+            for (queue in groups.values) {
+                if (queue.isNotEmpty()) {
+                    out += queue.removeFirst()
+                    progressed = true
+                }
+            }
+        }
+        return out
+    }
+
+    private suspend fun videosOnIo(
+        source: AnimeCatalogueSource,
+        episode: SEpisode,
+        manual: Boolean,
+        extendedBudget: Boolean = manual,
+        preferredType: String? = null,
+        preferredLanguage: String? = null,
+        probeBudgetMs: Long? = null,
+        epochKey: String = "",
+        epoch: Long = 0L,
+        autoTypeGate: Boolean = false
+    ): VideosResult {
+        fun live(): Boolean =
+            epoch == 0L || epochLive(epochKey, epoch)
+        val startedAt = System.currentTimeMillis()
+        // Serial deadline: the walk stops at the first
+        // success, so the deadline only bounds a run of
+        // dead/slow servers. Manual Play gets the
+        // restored room — list 12s + first 18s + later
+        // 15s + later 15s inside a 60s total (48s
+        // extraction walk, at least three full tries).
+        // Background (prefetch) and the self-test probe
+        // keep their short budgets unchanged.
+        val deadlineMs = probeBudgetMs
+            ?: if (manual) {
+                StreamWalkPolicy.WALK_EXTENDED_MS
+            } else {
+                StreamWalkPolicy.WALK_BACKGROUND_MS
+            }
+        fun remainingMs(): Long =
+            deadlineMs - (System.currentTimeMillis() - startedAt)
+        setResolveStage(
+            StreamWalkPolicy.stageFetchingServers(source.name),
+            manual
+        )
+        val hosterListStartedAt =
+            System.currentTimeMillis()
+        val hosters = try {
+            abandonable(
+                source.id,
+                minOf(
+                    StreamWalkPolicy.hosterListMs(
+                        manual && probeBudgetMs == null
+                    ),
+                    remainingMs()
+                ).coerceAtLeast(1_000L),
+                "server list",
+                manual = manual && probeBudgetMs == null
+            ) {
+                source.getHosterList(episode)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            // No fresh server list: a previous resolve's
+            // pending set must not drain as if current.
+            // Epoch-guarded (1.22.46): a superseded
+            // child removes/notes nothing.
+            if (live()) {
+                pendingByKey.remove(
+                    droppedKey(source, episode)
+                )
+            }
+            SourceRateGate.notePossibleRateLimit(
+                source, listOf(t),
+                // Self-test probe strikes are background
+                // origin even on a viewer-tapped check:
+                // they never block the first manual Play.
+                manualOrigin = manual &&
+                    probeBudgetMs == null
+            ) { live() }
+            // Catalog-leg failure: no hoster was reached,
+            // so the door remembers the type this resolve
+            // was asked for — the retry asks for that
+            // same side, not a default (reviewer P1).
+            return VideosResult(
+                emptyList(), emptyList(), t,
+                doorHosterType = preferredType.orEmpty()
+            )
+        }
+        noteAttemptTiming(
+            source.name, "server list",
+            System.currentTimeMillis() -
+                hosterListStartedAt,
+            "${hosters.size} servers"
+        )
+        if (hosters.isEmpty()) {
+            if (live()) {
+                pendingByKey.remove(
+                    droppedKey(source, episode)
+                )
+            }
+            return VideosResult(
+                emptyList(), emptyList(),
+                IllegalStateException(
+                    "This source gave no servers for this episode"
+                )
+            )
+        }
+        val ordered = orderHosters(
+            hosters, preferredType, preferredLanguage
+        )
+        // Pre-extraction failover type gate (1.22.46
+        // P1-C): type known from HOSTER NAMES (not
+        // only extracted video titles) — an auto
+        // failover source stating only the other
+        // Sub/Dub side is skipped before any server
+        // is tried, plainly named, servers left
+        // pending for a manual pick. Manual
+        // exclusive picks never set autoTypeGate.
+        if (autoTypeGate &&
+            !StreamWalkPolicy.failoverTypeAllowed(
+                preferredType,
+                ordered.map { statedTypeOf(it) }
+            )
+        ) {
+            if (live()) {
+                storePending(
+                    source, episode, ordered,
+                    StreamWalkPolicy.primaryTypeOf(
+                        preferredType,
+                        ordered.firstOrNull()
+                            ?.let { statedTypeOf(it) }
+                            .orEmpty()
+                    )
+                )
+            }
+            val side = if (
+                StreamWalkPolicy.sideOf(
+                    preferredType.orEmpty()
+                ) == "dub"
+            ) "Sub" else "Dub"
+            return VideosResult(
+                emptyList(), emptyList(),
+                IllegalStateException(
+                    "${source.name} only has the $side " +
+                        "side for this episode — not " +
+                        "auto-played; pick that source " +
+                        "yourself to watch it"
+                ),
+                typeSkip = true
+            )
+        }
+
+        /** Per-server budget in the serial walk, scaled
+         *  by what the deadline still holds. Manual:
+         *  first 18s, later 15s (three full tries inside
+         *  the 48s extraction walk). Background/probe:
+         *  first 12.5s, later 11s, unchanged. One
+         *  candidate at a time, serially — no fan-out. */
+        fun budgetFor(index: Int, hoster: Hoster): Long {
+            val foreground = manual && probeBudgetMs == null
+            val cap = if (index == 0) {
+                StreamWalkPolicy.firstCandidateMs(foreground)
+            } else {
+                StreamWalkPolicy.laterCandidateMs(foreground)
+            }
+            return minOf(cap, remainingMs()).coerceAtLeast(1_000L)
+        }
+
+        val outcomes = mutableListOf<HosterOutcome>()
+        // Domain short-circuit + Sub/Dub non-crossing:
+        // only a PROVEN domain failure (timeout/connect/
+        // 403/419/429/5xx/challenge, all-proven outcome)
+        // skips the rest of its root|family|language|side
+        // group; a plain extraction error is an item
+        // failure and the sibling server gets its try —
+        // the pre-regression shape every source worked
+        // under. The auto walk never crosses Sub/Dub
+        // silently (manual Quality pick bypasses both
+        // gates). Primary side comes from the viewer's
+        // preference, not the first hoster's ordering.
+        // Skipped hosters stay pending for Quality/manual
+        // pick; they are named in the failure line below.
+        val gate = StreamWalkPolicy.WalkGate(
+            StreamWalkPolicy.primaryTypeOf(
+                preferredType,
+                ordered.firstOrNull()?.let { statedTypeOf(it) }
+                    .orEmpty()
+            )
+        )
+        val skipped = mutableListOf<Pair<Hoster, String>>()
+        var untried: List<Hoster> = ordered
+        var triedCount = 0
+        val triedHosters = mutableListOf<Hoster>()
+        for ((index, hoster) in ordered.withIndex()) {
+            if (remainingMs() <= 1_000L) break
+            val key = domainKeyOf(source, hoster)
+            when (gate.decide(key, statedTypeOf(hoster))) {
+                StreamWalkPolicy.Decision.SKIP_DOMAIN -> {
+                    skipped += hoster to
+                        "skipped — its server domain already failed"
+                    continue
+                }
+                StreamWalkPolicy.Decision.SKIP_OTHER_TYPE -> {
+                    skipped += hoster to
+                        "not auto-tried — different Sub/Dub side, " +
+                        "pick it in Quality"
+                    continue
+                }
+                StreamWalkPolicy.Decision.TRY -> Unit
+            }
+            setResolveStage(
+                StreamWalkPolicy.stageResolving(hoster.hosterName),
+                manual
+            )
+            val attemptStartedAt =
+                System.currentTimeMillis()
+            val outcome = fetchHosterGuarded(
+                source, hoster, budgetFor(triedCount, hoster),
+                // Probe road: short share + background
+                // abandon lane, even when viewer-tapped.
+                manual = manual && probeBudgetMs == null
+            )
+            triedCount++
+            triedHosters += hoster
+            outcomes += outcome
+            noteAttemptTiming(
+                source.name,
+                "server ${hoster.hosterName}",
+                System.currentTimeMillis() -
+                    attemptStartedAt,
+                if (outcome.videos.isNotEmpty()) {
+                    "ok ${outcome.videos.size} videos"
+                } else {
+                    outcome.errors.firstOrNull()
+                        ?.let { plainReason(it) }
+                        ?: "no videos"
+                }
+            )
+            if (outcome.videos.isNotEmpty()) {
+                untried = ordered.drop(index + 1) +
+                    skipped.map { it.first }
+                break
+            }
+            gate.recordFailure(key, failureKindOf(outcome.errors))
+            // A real 429 with no playable success beside
+            // it strikes the breaker with this road's
+            // origin (manual strike blocks manual Play;
+            // background strike does not block the first
+            // manual Play).
+            SourceRateGate.notePossibleRateLimit(
+                source, outcome.errors,
+                manualOrigin = manual &&
+                    probeBudgetMs == null
+            ) { live() }
+            untried = ordered.drop(index + 1)
+        }
+        if (outcomes.none { it.videos.isNotEmpty() }) {
+            // Everything not extracted (domain-skipped,
+            // other-type, deadline-cut) stays pending.
+            untried = ordered.filter { h ->
+                triedHosters.none { it === h }
+            }
+        }
+        // Whatever was not extracted waits pending — after
+        // a success for Quality-on-open, after a deadline
+        // cut for the self-test's next-server walk. Never
+        // extracted upfront, never silently dropped.
+        // Epoch-guarded (1.22.46 P1-E): an abandoned
+        // child's late pending store must never
+        // overwrite a newer resolve's pending set.
+        if (live()) {
+            storePending(
+                source, episode, untried, gate.primaryType
+            )
+        }
+
+        val videos = outcomes.flatMap { it.videos }
+        val dropped = outcomes.flatMap { it.dropped }
+        val errors = outcomes.flatMap { it.errors }
+        val failure = if (videos.isEmpty()) {
+            val named = outcomes.joinToString("; ") { outcome ->
+                val why = outcome.errors.firstOrNull()
+                    ?.let { plainReason(it) }
+                    ?: "no playable videos"
+                "${outcome.hosterName.ifBlank { "(unnamed server)" }}: $why"
+            }
+            val skippedWords = skipped.joinToString("; ") {
+                "${it.first.hosterName.ifBlank { "(unnamed server)" }}: ${it.second}"
+            }
+            val deadlineCut = untried.filter { h ->
+                skipped.none { it.first === h }
+            }
+            val unasked = listOf(
+                skippedWords,
+                if (deadlineCut.isEmpty()) {
+                    ""
+                } else {
+                    "${deadlineCut.size} more server" +
+                        (if (deadlineCut.size == 1) "" else "s") +
+                        " not tried in time"
+                }
+            ).filter { it.isNotBlank() }.joinToString("; ")
+            val all = listOf(named, unasked)
+                .filter { it.isNotBlank() }.joinToString("; ")
+            if (errors.isEmpty() && all.isBlank()) {
+                IllegalStateException(
+                    "This source gave no playable videos for this episode"
+                )
+            } else {
+                AllHostersFailedException(
+                    "No server answered — $all",
+                    errors.ifEmpty {
+                        listOf(
+                            java.util.concurrent.TimeoutException(
+                                "servers timed out"
+                            )
+                        )
+                    }
+                )
+            }
+        } else {
+            null
+        }
+        // Door candidate + facts: the first tried hoster
+        // earning a door (marker road, or host-synthesised
+        // from its exact embed/file URL on challenge
+        // evidence) names the host, the exact target page,
+        // and the side / language / quality the retry must
+        // ask for. A 429 outcome earns nothing.
+        val doorCandidate = triedHosters.zip(outcomes)
+            .firstNotNullOfOrNull { (hoster, outcome) ->
+                unlockDoorCandidate(
+                    hoster, outcome.errors,
+                    outcome.dropped.map { it.detail }
+                )?.let { candidate ->
+                    Triple(hoster, candidate.first, candidate.second)
+                }
+            }
+        val doorFacts = doorCandidate?.let {
+            doorFactsOf(it.first)
+        }
+        return VideosResult(
+            videos, dropped, failure,
+            doorHosterType = doorFacts?.first
+                ?.ifBlank { preferredType.orEmpty() }
+                ?: preferredType.orEmpty(),
+            doorHosterLanguage = doorFacts?.second.orEmpty(),
+            doorResolution = doorFacts?.third,
+            doorHost = doorCandidate?.second,
+            doorTargetUrl = doorCandidate?.third
+        )
+    }
+
+    /** One hoster: fetch (or use carried) videos, resolve each
+     *  under a share of the hoster budget, drop what fails. */
+    private suspend fun fetchHoster(
+        source: AnimeCatalogueSource,
+        hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
+        budgetMs: Long,
+        // Auto-rendition expansion fetches the master again;
+        // it must NEVER sit on the play path (1.22.34).
+        // Only the Quality drain (fetchRemaining) asks.
+        expandAuto: Boolean = false,
+        // Manual road: 8s resolve share. Background/
+        // self-test keep the short 5s share.
+        manual: Boolean = false,
+        // AbandonCap lane: foreground manual work gets
+        // its own headroom; the Quality drain (manual
+        // panel, automatic extraction) rides the
+        // background lane so it can never starve a
+        // hand pick.
+        abandonManual: Boolean = manual
+    ): HosterOutcome {
+        val startedAt = System.currentTimeMillis()
+        fun remainingMs(): Long =
+            budgetMs - (System.currentTimeMillis() - startedAt)
+        val carried = hoster.videoList?.takeIf { it.isNotEmpty() }
+        val vids = carried ?: try {
+            if (hoster.hosterName ==
+                eu.kanade.tachiyomi.animesource.model.Hoster.NO_HOSTER_LIST
+            ) {
+                throw IllegalStateException(
+                    "This source gave no servers for this episode"
+                )
+            }
+            // Cancellable extraction (1.22.44): the fetch
+            // runs as a child job; the budget timeout
+            // cancels it, and cancellation propagates into
+            // the source (a source on suspending/cancellable
+            // calls actually
+            // stops its socket/WebView). Honesty: a source
+            // still on a blocking execute() cannot be
+            // interrupted by coroutine cancellation; that
+            // thread may run on, its late result is
+            // discarded, and the domain short-circuit stops
+            // the walk stacking more work on that road.
+            // Detached supervisor child (abandonable):
+            // budget expiry returns at once even when
+            // the source blocks; late answers are
+            // generation-discarded. Extraction leaves
+            // the post-processing reserve inside the
+            // same candidate budget.
+            // Reserve only when post-processing will
+            // run: drain auto-expansion always; a lazy
+            // walk extraction gets the whole candidate
+            // leg and post-processing uses what remains
+            // under its shared deadline, skipping when
+            // spent.
+            abandonable(
+                source.id,
+                StreamWalkPolicy.extractionLegMs(
+                    remainingMs(), expandAuto
+                ),
+                "server ${hoster.hosterName}",
+                manual = abandonManual
+            ) {
+                source.getVideoList(hoster)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(hoster.hosterName, t.stackTraceToString())
+                ),
+                listOf(t)
+            )
+        }
+        if (vids.isEmpty()) {
+            val err = IllegalStateException(
+                "Server ${hoster.hosterName} gave no videos"
+            )
+            return HosterOutcome(
+                hoster.hosterName, emptyList(),
+                listOf(
+                    DroppedHoster(hoster.hosterName, err.stackTraceToString())
+                ),
+                listOf(err)
+            )
+        }
+        val out = mutableListOf<Video>()
+        val resolveFailures = mutableListOf<String>()
+        val errors = mutableListOf<Throwable>()
+        for (v in vids) {
+            kotlinx.coroutines.currentCoroutineContext()
+                .let {
+                    if (!it.isActive) {
+                        throw CancellationException(
+                            "extraction cancelled"
+                        )
+                    }
+                }
+            if (source !is AnimeHttpSource) {
+                if (!StreamWalkPolicy
+                        .isBlankPlaceholderUrl(v.videoUrl)
+                ) {
+                    out += v
+                }
+                continue
+            }
+            // Resolve share: what is left of this hoster's
+            // budget, at most 8s per video on the manual
+            // road (5s background/self-test). A resolve
+            // that cannot answer in its share keeps the
+            // original link below instead of dying. The
+            // share leaves the post-processing reserve.
+            val share = minOf(
+                StreamWalkPolicy.resolveShareMs(manual),
+                remainingMs() -
+                    StreamWalkPolicy.POST_PROCESS_RESERVE_MS
+            ).coerceAtLeast(0L)
+            var resolveError: Throwable? = null
+            val resolved: Video? = try {
+                if (share <= 0L) {
+                    throw java.util.concurrent.TimeoutException(
+                        "resolving ${v.videoTitle} ran out of its time share"
+                    )
+                }
+                abandonable(
+                    source.id, share,
+                    "resolving ${v.videoTitle}",
+                    manual = abandonManual
+                ) { source.resolveVideo(v) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                resolveError = t
+                null
+            }
+            // A usable original address (a local-proxy
+            // placeholder URL counts — the rewrite makes
+            // it playable; blank/about:blank/null does
+            // not) is kept when resolve fails, and that
+            // resolve error is then EXCLUDED from the
+            // outcome: a kept link beside a resolve 429/
+            // timeout must not poison the group, strike
+            // the breaker, or name the hoster dropped.
+            val originalUsable = !StreamWalkPolicy
+                .isBlankPlaceholderUrl(v.videoUrl)
+            val resolvedUsable = resolved != null &&
+                !StreamWalkPolicy
+                    .isBlankPlaceholderUrl(resolved.videoUrl)
+            when {
+                !resolvedUsable && originalUsable -> out += v
+                resolved == null && resolveError == null -> {
+                    // resolveVideo answered null: the source
+                    // itself says this video is not playable.
+                    val err = IllegalStateException(
+                        "Server ${hoster.hosterName} could not resolve ${v.videoTitle}"
+                    )
+                    errors += err
+                    resolveFailures +=
+                        "${v.videoTitle.ifBlank { "(untitled video)" }}: resolveVideo returned nothing"
+                }
+                resolved != null && !resolvedUsable -> {
+                    val err = IllegalStateException(
+                        "Server ${hoster.hosterName} resolved ${v.videoTitle} to no address"
+                    )
+                    errors += err
+                    resolveFailures +=
+                        "${v.videoTitle.ifBlank { "(untitled video)" }}: resolved to a blank address"
+                }
+                resolved != null -> out += resolved
+                else -> {
+                    // Resolve threw and no usable original
+                    // link exists: the error is the outcome.
+                    val t = resolveError!!
+                    errors += t
+                    resolveFailures +=
+                        "${v.videoTitle.ifBlank { "(untitled video)" }}: ${t.stackTraceToString()}"
+                }
+            }
+        }
+        val dropped = if (resolveFailures.isEmpty()) {
+            emptyList()
+        } else {
+            listOf(
+                DroppedHoster(
+                    hoster.hosterName,
+                    resolveFailures.joinToString("\n\n")
+                )
+            )
+        }
+        // Post-processing inside the candidate budget:
+        // one shared deadline, skipped when spent.
+        val postDeadline = startedAt + budgetMs
+        return HosterOutcome(
+            hoster.hosterName,
+            stripVerifiedInStreamAudio(
+                recoverMissingTracks(
+                    if (expandAuto) {
+                        expandAutoRenditions(
+                            hoster.hosterName, out, postDeadline
+                        )
+                    } else {
+                        out
+                    },
+                    postDeadline
+                ),
+                postDeadline
+            ),
+            dropped, errors
+        )
+    }
+
+    // Universal track recovery (1.22.37): app-level and
+    // shape-based for every source/title (TrackRecovery).
+    // A video missing an audio or subtitle leg (embedded-
+    // only included; hard-sub rows only ever gain audio)
+    // gets its master candidates tried serially, bounded
+    // (<=4 candidates, <=3 needy server groups per hoster,
+    // one shared time budget), and only a VERIFIED master
+    // (stream URI resolves to the handed variant) donates
+    // its renditions. Positive results cache; an empty /
+    // unverified result is NEVER cached, so a later retry
+    // (unlock, next episode, another server) can succeed.
+    // Siblings on the same host inherit the missing leg.
+    // Any failure returns videos as-is: recovery never
+    // blocks or breaks playback.
+    private val masterTrackCache =
+        ConcurrentHashMap<String, TrackRecovery.Recovered>()
+
+    /** Negative recovery cache (10 min): an embedded-only
+     *  source must not pay the recovery tax every episode
+     *  (protected fast playback). */
+    private val recoveryNegativeCache =
+        ConcurrentHashMap<String, Long>()
+
+    /** Recovery result words per link shape, drained into
+     *  Diagnostics by the player's link-list record. No
+     *  signed URLs or secrets: host + redacted path shape. */
+    val trackRecoveryNotes =
+        java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    fun drainTrackRecoveryNotes(): List<String> =
+        synchronized(trackRecoveryNotes) {
+            val out = trackRecoveryNotes.toList()
+            trackRecoveryNotes.clear()
+            out
+        }
+
+    private fun fetchPlaylistText(
+        url: okhttp3.HttpUrl,
+        video: Video,
+        timeoutMs: Long
+    ): String? = try {
+        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+            .client.newBuilder()
+            .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder().url(url).apply {
+            var hasUa = false
+            video.headers?.forEach { (n, v) ->
+                header(n, v)
+                if (n.equals("User-Agent", true)) hasUa = true
+            }
+            if (!hasUa) header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36")
+        }.build()
+        client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) return@use null
+            val stream = res.body?.byteStream() ?: return@use null
+            val buf = ByteArray(262_144); var read = 0
+            while (read < buf.size) {
+                val n = stream.read(buf, read, buf.size - read)
+                if (n < 0) break; read += n
+            }
+            String(buf, 0, read, Charsets.UTF_8).takeIf { it.isNotBlank() }
+        }
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** Verified in-stream audio cache: handed master
+     *  host+path -> (checked-at, rendition host+paths).
+     *  Only a successful fetch is cached (10 min); a
+     *  failed check keeps the separate track and may
+     *  retry next load. */
+    private val inStreamAudioCache =
+        ConcurrentHashMap<String, Pair<Long, Set<String>>>()
+
+    /**
+     * Drop separate-audio entries that are VERIFIED
+     * EXT-X-MEDIA renditions of the handed-over master
+     * itself (AniHub/KickAssAnime master-only shape):
+     * they already play in-stream and the player's
+     * embedded-track selection owns them, so prepare()
+     * must never merge master + own rendition. The
+     * check is a bounded fetch of the handed URL
+     * (<=3 distinct masters per hoster, one shared
+     * 3.5 s budget, cached) and an exact rendition
+     * host+path match — never a directory guess
+     * (reviewer P0, 1.22.40: same-directory killed a
+     * genuine separate dub; another directory bypassed
+     * it). Unverified (fetch failed, variant handed
+     * over, rendition not listed) keeps the track:
+     * separate dub merges exactly as before.
+     */
+    private fun stripVerifiedInStreamAudio(
+        videos: List<Video>,
+        deadlineMs: Long = Long.MAX_VALUE
+    ): List<Video> {
+        fun playlistish(url: String): Boolean {
+            val path = url.trim().toHttpUrlOrNull()
+                ?.encodedPath?.lowercase() ?: return false
+            return path.endsWith(".m3u8") ||
+                !path.substringAfterLast('/').contains('.')
+        }
+        val candidates = videos.filter { v ->
+            v.videoUrl.startsWith("http", true) &&
+                v.audioTracks.any { playlistish(it.url) }
+        }
+        if (candidates.isEmpty()) return videos
+        val groups = candidates.groupBy { v ->
+            TrackRecovery.hostPath(v.videoUrl) ?: v.videoUrl
+        }.values.take(3)
+        val deadline = minOf(
+            System.currentTimeMillis() + 3_500L, deadlineMs
+        )
+        var result = videos
+        for (group in groups) {
+            try {
+                val probe = group.first()
+                val key = TrackRecovery.hostPath(probe.videoUrl)
+                    ?: continue
+                val cached = inStreamAudioCache[key]
+                val hostPaths = if (cached != null &&
+                    System.currentTimeMillis() - cached.first <
+                    600_000L
+                ) {
+                    cached.second
+                } else {
+                    val left = deadline -
+                        System.currentTimeMillis()
+                    if (left <= 400) break
+                    val url = probe.videoUrl.trim()
+                        .toHttpUrlOrNull() ?: continue
+                    val text = fetchPlaylistText(
+                        url, probe, minOf(2_500L, left)
+                    ) ?: continue
+                    val found = TrackRecovery
+                        .inStreamAudioHostPaths(
+                            text, probe.videoUrl
+                        )
+                    if (inStreamAudioCache.size > 64) {
+                        inStreamAudioCache.clear()
+                    }
+                    inStreamAudioCache[key] =
+                        System.currentTimeMillis() to found
+                    found
+                }
+                if (hostPaths.isEmpty()) continue
+                var stripped = 0
+                result = result.map { video ->
+                    if (TrackRecovery.hostPath(video.videoUrl) !=
+                        key
+                    ) {
+                        video
+                    } else {
+                        val kept = video.audioTracks
+                            .filterNot { track ->
+                                TrackRecovery.isInStreamAudio(
+                                    track.url,
+                                    video.videoUrl,
+                                    hostPaths
+                                )
+                            }
+                        stripped +=
+                            video.audioTracks.size - kept.size
+                        if (kept.size == video.audioTracks.size) {
+                            video
+                        } else {
+                            video.copy(audioTracks = kept)
+                        }
+                    }
+                }
+                if (stripped > 0) {
+                    synchronized(trackRecoveryNotes) {
+                        trackRecoveryNotes +=
+                            TrackRecovery.redactedShape(
+                                probe.videoUrl
+                            ) + " verified master as handed " +
+                            "over — $stripped audio " +
+                            "rendition(s) stay in-stream, " +
+                            "separate merge skipped"
+                        while (trackRecoveryNotes.size > 24) {
+                            trackRecoveryNotes.removeAt(0)
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                // Best-effort only: unverified keeps the
+                // separate track, playback never blocks.
+            }
+        }
+        return result
+    }
+
+    private fun recoverMissingTracks(
+        videos: List<Video>,
+        deadlineMs: Long = Long.MAX_VALUE
+    ): List<Video> {
+        fun isHard(v: Video) = v.videoTitle.contains("hard", true)
+        val needy = videos.filter { v ->
+            val path = v.videoUrl.trim().toHttpUrlOrNull()
+                ?.encodedPath?.lowercase().orEmpty()
+            // Universal (1.22.38): extension-less and
+            // query-typed stream URLs count too — only
+            // plain media files are exempt. Gating on
+            // .m3u8 meant some sources never recovered
+            // and left no diagnostics evidence at all.
+            !(path.endsWith(".mp4") || path.endsWith(".mkv") ||
+                path.endsWith(".webm") || path.endsWith(".ts") ||
+                path.endsWith(".avi") || path.endsWith(".mov") ||
+                path.endsWith(".flv") || path.endsWith(".wmv") ||
+                path.endsWith(".3gp") || path.endsWith(".m4v")) &&
+                v.videoUrl.startsWith("http", true) &&
+                (v.audioTracks.isEmpty() ||
+                    (v.subtitleTracks.isEmpty() && !isHard(v)))
+        }
+        if (needy.isEmpty()) return videos
+        // Up to 3 needy server groups (host + directory):
+        // other servers in the same hoster still get their
+        // own chance instead of one server eating the budget.
+        val groups = needy.groupBy { v ->
+            val u = v.videoUrl.trim().toHttpUrlOrNull()
+            (u?.host ?: "") + "|" +
+                (u?.pathSegments?.dropLast(1)?.joinToString("/") ?: "")
+        }.values.take(3)
+        val deadline = minOf(
+            System.currentTimeMillis() + 3_500L, deadlineMs
+        )
+        var result = videos
+        for (group in groups) {
+          try {
+            val probe = group.first()
+            val negKey = probe.videoUrl.trim()
+                .toHttpUrlOrNull()?.let { it.host + it.encodedPath } ?: ""
+            val negAt = recoveryNegativeCache[negKey]
+            if (negAt != null &&
+                System.currentTimeMillis() - negAt < 600_000L
+            ) {
+                continue
+            }
+            val shape = TrackRecovery.redactedShape(probe.videoUrl)
+            var found: TrackRecovery.Recovered? = null
+            var note = "no verified master found"
+            val isDash = probe.videoUrl.trim().toHttpUrlOrNull()
+                ?.encodedPath?.endsWith(".mpd", true) == true
+            if (isDash) {
+                val cached = masterTrackCache[probe.videoUrl]
+                if (cached != null) {
+                    found = cached; note = cached.result + " (cached)"
+                } else {
+                    val left = deadline - System.currentTimeMillis()
+                    val text = if (left > 400) {
+                        probe.videoUrl.trim().toHttpUrlOrNull()?.let {
+                            fetchPlaylistText(it, probe, minOf(3_000L, left))
+                        }
+                    } else {
+                        null
+                    }
+                    val parsed = text?.let {
+                        TrackRecovery.parseDashTracks(it, probe.videoUrl)
+                    }
+                    if (parsed != null &&
+                        (parsed.audio.isNotEmpty() || parsed.subs.isNotEmpty())
+                    ) {
+                        found = parsed; note = parsed.result
+                        if (masterTrackCache.size > 64) masterTrackCache.clear()
+                        masterTrackCache[probe.videoUrl] = parsed
+                    } else if (parsed != null) {
+                        note = parsed.result
+                    }
+                }
+            } else {
+                for (candidate in TrackRecovery.masterCandidates(probe.videoUrl)) {
+                    val cached = masterTrackCache[candidate]
+                    if (cached != null) {
+                        // Cached positive still must verify
+                        // against THIS variant before donating.
+                        val variantHp = probe.videoUrl.trim()
+                            .toHttpUrlOrNull()
+                            ?.let { it.host + it.encodedPath } ?: ""
+                        if (variantHp in cached.streamHostPaths &&
+                            !TrackRecovery.sameHostPath(
+                                candidate, probe.videoUrl
+                            )
+                        ) {
+                            found = cached
+                            note = cached.result + " (cached)"
+                            break
+                        }
+                        // Re-verify failed: fall through and
+                        // fetch this candidate fresh.
+                    }
+                    val left = deadline - System.currentTimeMillis()
+                    if (left <= 400) {
+                        note = "recovery time budget spent"
+                        break
+                    }
+                    val candUrl = candidate.toHttpUrlOrNull() ?: continue
+                    val text = fetchPlaylistText(
+                        candUrl, probe, minOf(2_500L, left)
+                    ) ?: continue
+                    val parsed = TrackRecovery.parseVerifiedMaster(
+                        text, candidate, probe.videoUrl
+                    ) ?: continue
+                    if (TrackRecovery.sameHostPath(
+                            candidate, probe.videoUrl
+                        )
+                    ) {
+                        // The handed URL IS the master
+                        // (AniHub/KickAssAnime master-only
+                        // shape, 1.22.34): its EXT-X-MEDIA
+                        // renditions already play in-stream.
+                        // Donating them back as separate
+                        // audio/subtitle files made prepare()
+                        // merge master + its own rendition
+                        // playlist — the split-merge that
+                        // broke AniHub ("link format wasn't
+                        // recognised", 1.22.39). Recovery is
+                        // only for a DERIVED master whose
+                        // renditions the extension dropped.
+                        note = "master as handed over — " +
+                            "renditions stay in-stream"
+                        break
+                    }
+                    note = parsed.result
+                    if (parsed.audio.isNotEmpty() ||
+                        parsed.subs.isNotEmpty()
+                    ) {
+                        found = parsed
+                        if (masterTrackCache.size > 64) {
+                            masterTrackCache.clear()
+                        }
+                        masterTrackCache[candidate] = parsed
+                        break
+                    }
+                    // Verified but empty: keep looking at
+                    // remaining candidates.
+                    continue
+                }
+            }
+            synchronized(trackRecoveryNotes) {
+                trackRecoveryNotes +=
+                    "$shape audio=${probe.audioTracks.size} " +
+                    "subs=${probe.subtitleTracks.size} -> $note"
+                while (trackRecoveryNotes.size > 24) {
+                    trackRecoveryNotes.removeAt(0)
+                }
+            }
+            if (found == null && negKey.isNotBlank()) {
+                if (recoveryNegativeCache.size > 128) {
+                    recoveryNegativeCache.clear()
+                }
+                recoveryNegativeCache[negKey] =
+                    System.currentTimeMillis()
+            }
+            val tracks = found ?: continue
+            fun hostDir(u: String): String =
+                u.trim().toHttpUrlOrNull()?.let {
+                    it.host + it.encodedPath.substringBeforeLast('/')
+                } ?: ""
+            val probeDir = hostDir(probe.videoUrl)
+            result = result.map { video ->
+                if (hostDir(video.videoUrl) != probeDir) {
+                    video
+                } else {
+                    video.copy(
+                        audioTracks = if (video.audioTracks.isEmpty()) {
+                            tracks.audio
+                        } else {
+                            video.audioTracks
+                        },
+                        subtitleTracks = if (
+                            video.subtitleTracks.isEmpty() && !isHard(video)
+                        ) {
+                            tracks.subs
+                        } else {
+                            video.subtitleTracks
+                        }
+                    )
+                }
+            }
+          } catch (t: Throwable) {
+            // Recovery is best-effort only.
+          }
+        }
+        return result
+    }
+
+    /**
+     * Honest Quality for an "Auto" HLS master (WatchAnimeWorld
+     * shape): the source hands back ONE video titled Auto (or
+     * untitled) pointing at a master playlist, so Quality
+     * showed a single blurry-by-default Auto row and no real
+     * choice. When that master actually lists renditions,
+     * they become real rows — best first and preferred, so
+     * playback starts at the best rendition instead of ABR's
+     * low first segment — with the Auto master kept last as
+     * its own honest row.
+     *
+     * Deliberately narrow, to protect working flows (AnimeX):
+     * only a video with NO stated resolution whose title is
+     * blank or says Auto and whose URL is an .m3u8 is even
+     * looked at; a titled/resolution-stated video (AnimeX's
+     * soft-sub rows) passes through untouched, with no extra
+     * fetch. A master declaring separate audio/subtitle
+     * renditions (EXT-X-MEDIA) is NOT expanded — playing a
+     * variant directly would lose those tracks. Any failure
+     * (fetch, parse, no variants) returns the video as-is:
+     * Auto stays, never a dead row.
+     */
+    private fun expandAutoRenditions(
+        hosterName: String,
+        videos: List<Video>,
+        deadlineMs: Long = Long.MAX_VALUE
+    ): List<Video> {
+        if (videos.isEmpty()) return videos
+        val out = mutableListOf<Video>()
+        for (video in videos) {
+            val expanded = try {
+                if (System.currentTimeMillis() >
+                    deadlineMs - 400L
+                ) {
+                    null
+                } else {
+                    expandAutoMaster(
+                        hosterName, video, deadlineMs
+                    )
+                }
+            } catch (t: Throwable) {
+                null
+            }
+            if (expanded.isNullOrEmpty()) out += video
+            else out += expanded
+        }
+        return out
+    }
+
+    private fun expandAutoMaster(
+        hosterName: String,
+        video: Video,
+        deadlineMs: Long = Long.MAX_VALUE
+    ): List<Video>? {
+        if (video.resolution != null) return null
+        val title = video.videoTitle.trim()
+        // 1.22.54: any master with NO stated resolution
+        // expands in the drain (Gotaku's single 360p /
+        // unstated master shape), not only "Auto"-titled
+        // ones. Drain-only road: playback never waits
+        // for this fetch, and a master carrying separate
+        // audio/subtitle renditions still never expands
+        // (below).
+        if (Regex("""\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(title)
+        ) {
+            return null
+        }
+        val masterUrl = video.videoUrl.trim().toHttpUrlOrNull()
+            ?: return null
+        if (!masterUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
+            return null
+        }
+        // DoH client (same resolver as extension HTTP),
+        // never a bare system-DNS client.
+        val expandTimeoutMs = minOf(
+            6_000L,
+            deadlineMs - System.currentTimeMillis()
+        ).coerceAtLeast(400L)
+        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
+            .client.newBuilder()
+            .callTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .connectTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+        val request = Request.Builder().url(masterUrl).apply {
+            var hasUa = false
+            video.headers?.forEach { (name, value) ->
+                header(name, value)
+                if (name.equals("User-Agent", ignoreCase = true)) {
+                    hasUa = true
+                }
+            }
+            if (!hasUa) {
+                header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 10; K) " +
+                        "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                        "Chrome/135.0.0.0 Mobile Safari/537.36"
+                )
+            }
+        }.build()
+        val text = client.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) return null
+            val stream = res.body?.byteStream() ?: return null
+            val buf = ByteArray(262_144)
+            var read = 0
+            while (read < buf.size) {
+                val n = stream.read(buf, read, buf.size - read)
+                if (n < 0) break
+                read += n
+            }
+            String(buf, 0, read, Charsets.UTF_8)
+        }
+        if ("#EXT-X-STREAM-INF" !in text) return null
+        // Separate audio/subtitle renditions live only in
+        // the master; a bare variant would lose them.
+        if (Regex(
+                """#EXT-X-MEDIA:[^\n]*TYPE=(AUDIO|SUBTITLES)""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(text)
+        ) {
+            return null
+        }
+        data class Rendition(
+            val height: Int,
+            val bandwidth: Long,
+            val url: String
+        )
+        val renditions = mutableListOf<Rendition>()
+        val lines = text.lineSequence().map { it.trim() }.toList()
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (!line.startsWith("#EXT-X-STREAM-INF")) continue
+            val height = Regex(
+                """RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE
+            ).find(line)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            val bandwidth = Regex(
+                """BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE
+            ).find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val uri = lines.drop(i + 1)
+                .firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                ?: continue
+            var resolved = masterUrl.resolve(uri) ?: continue
+            // Signed masters: carry the master's query onto a
+            // query-less variant (the common token shape);
+            // a variant with its own query keeps it.
+            if (resolved.query == null && masterUrl.query != null) {
+                resolved = resolved.newBuilder()
+                    .query(masterUrl.query).build()
+            }
+            renditions += Rendition(height, bandwidth, resolved.toString())
+        }
+        if (renditions.isEmpty()) return null
+        // One row per height (highest bandwidth wins), best
+        // first; the best is preferred so it is the default,
+        // not blurry Auto.
+        val byHeight = renditions
+            .groupBy { it.height }
+            .mapValues { (_, same) -> same.maxByOrNull { it.bandwidth }!! }
+            .values.sortedByDescending { it.height }
+        val cleanTitle = title.replace(
+            Regex("""\bauto\b""", RegexOption.IGNORE_CASE), " "
+        ).replace(Regex("""\s+"""), " ").trim()
+        val hosterPart = hosterName.trim()
+            .takeIf {
+                it.isNotBlank() &&
+                    it != Hoster.NO_HOSTER_LIST
+            }.orEmpty()
+        val baseName = listOf(hosterPart, cleanTitle)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .joinToString(" ")
+            .ifBlank { "Server" }
+        val best = byHeight.first().height
+        val rows = byHeight.map { rendition ->
+            video.copy(
+                videoUrl = rendition.url,
+                videoTitle = listOf(baseName, "${rendition.height}p")
+                    .filter { it.isNotBlank() }.joinToString(" "),
+                resolution = rendition.height,
+                bitrate = rendition.bandwidth
+                    .takeIf { it > 0 }?.toInt(),
+                preferred = rendition.height == best
+            )
+        }
+        val auto = video.copy(
+            videoTitle = listOf(baseName, "Auto")
+                .filter { it.isNotBlank() }.joinToString(" "),
+            preferred = false
+        )
+        return rows + auto
+    }
+
+}

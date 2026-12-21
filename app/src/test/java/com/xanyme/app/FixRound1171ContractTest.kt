@@ -146,10 +146,35 @@ class FixRound1171ContractTest {
                 File(dir, "src/main/java/com/xanyme/app/$relative"),
                 File(dir, "app/src/main/java/com/xanyme/app/$relative")
             )) {
-                if (candidate.exists()) return candidate.readText()
+                if (candidate.exists()) return candidate.readText() + splitGroupText(candidate)
             }
             dir = dir.parentFile
         }
         throw AssertionError("source not found: $relative")
     }
+    // 1.22.55 code-cleaning splits: a contract that read the
+    // old big file now reads its split group together.
+    private fun splitGroupText(file: File): String {
+        val siblings = when (file.name) {
+            "PlayerScreen.kt" -> listOf(
+                "PlayerLogic.kt", "PlayerPanels.kt"
+            )
+            "SourcesScreen.kt" -> listOf(
+                "SourcesHelpers.kt", "SourcesRows.kt"
+            )
+            "SettingsScreen.kt" -> listOf(
+                "SettingsComponents.kt", "SettingsTv.kt"
+            )
+            "ExtensionLoader.kt" -> listOf(
+                "LoadedExtensions.kt", "TwinSwitch.kt",
+                "SourceRateGate.kt", "ExtensionBridge.kt"
+            )
+            else -> emptyList()
+        }
+        return siblings.joinToString("\n") { name ->
+            File(file.parentFile, name)
+                .takeIf { it.isFile }?.readText().orEmpty()
+        }
+    }
+
 }

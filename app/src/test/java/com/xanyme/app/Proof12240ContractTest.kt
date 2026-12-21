@@ -16,7 +16,7 @@ class Proof12240ContractTest {
             File("src/main/java/com/xanyme/app")
         )
         val root = roots.firstOrNull { it.exists() } ?: roots[0]
-        return File(root, path).readText()
+        return File(root, path).let { it.readText() + splitGroupText(it) }
     }
 
     @Test fun tvDetailsButtonsBiggerRoundedSquare() {
@@ -295,5 +295,30 @@ class Proof12240ContractTest {
             player.contains("textDoor(\n                            \"External\"")
         )
     }
+    // 1.22.55 code-cleaning splits: a contract that read the
+    // old big file now reads its split group together.
+    private fun splitGroupText(file: File): String {
+        val siblings = when (file.name) {
+            "PlayerScreen.kt" -> listOf(
+                "PlayerLogic.kt", "PlayerPanels.kt"
+            )
+            "SourcesScreen.kt" -> listOf(
+                "SourcesHelpers.kt", "SourcesRows.kt"
+            )
+            "SettingsScreen.kt" -> listOf(
+                "SettingsComponents.kt", "SettingsTv.kt"
+            )
+            "ExtensionLoader.kt" -> listOf(
+                "LoadedExtensions.kt", "TwinSwitch.kt",
+                "SourceRateGate.kt", "ExtensionBridge.kt"
+            )
+            else -> emptyList()
+        }
+        return siblings.joinToString("\n") { name ->
+            File(file.parentFile, name)
+                .takeIf { it.isFile }?.readText().orEmpty()
+        }
+    }
+
 }
 
