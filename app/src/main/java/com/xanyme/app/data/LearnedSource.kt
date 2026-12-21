@@ -2982,6 +2982,24 @@ object SiteLearner {
             seed.pageTitle
                 .substringBefore('|')
                 .substringBefore(" - Watch")
+                .replace(
+                    Regex(
+                        "^watch\\s+",
+                        RegexOption.IGNORE_CASE
+                    ), ""
+                )
+                .replace(
+                    Regex(
+                        "\\s+episode\\s+\\d+.*$",
+                        RegexOption.IGNORE_CASE
+                    ), ""
+                )
+                .replace(
+                    Regex(
+                        "\\s+ep\\s+\\d+.*$",
+                        RegexOption.IGNORE_CASE
+                    ), ""
+                )
         ).takeIf {
             it.isNotBlank() &&
                 !it.equals(displayName, true) &&
