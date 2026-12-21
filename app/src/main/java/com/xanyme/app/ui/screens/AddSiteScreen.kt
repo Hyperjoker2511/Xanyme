@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,9 +52,15 @@ import com.xanyme.app.data.learnedSourceId
 import com.xanyme.app.data.learnedStatusLabel
 import com.xanyme.app.data.mergeLearnedProfiles
 import com.xanyme.app.data.learnedSubtitleLabel
+import com.xanyme.app.data.LearnedPrimaryRoad
+import com.xanyme.app.data.LearnedTier
+import com.xanyme.app.data.learnedLegPills
+import com.xanyme.app.data.learnedPrimaryRoad
+import com.xanyme.app.data.learnedTierVerdict
 import com.xanyme.app.data.normalizeSiteInput
 import com.xanyme.app.data.redactLearnedReport
 import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -67,9 +75,12 @@ import kotlinx.coroutines.withContext
 // Unlock/Open/Repair/report doors, advanced domain section
 // Must never break: not cluttered, big plain buttons,
 // phone + TV D-pad, no dead/silent button, stream not
-// proven never called Working
+// proven never called Working; verdict = one plain
+// line + leg pills + one big primary button, technical
+// detail collapsed behind Copy report (1.22.62)
 // ============================================================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddSiteScreen(
     isTv: Boolean,
@@ -90,6 +101,7 @@ fun AddSiteScreen(
         mutableStateOf<LearnedProfile?>(null)
     }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showTechnical by remember { mutableStateOf(false) }
     var saved by remember {
         mutableStateOf<List<LearnedProfile>>(emptyList())
     }
@@ -451,7 +463,229 @@ fun AddSiteScreen(
             }
         }
 
-        if (stages.isNotEmpty()) {
+        // Beautiful verdict (1.22.62): one plain
+        // line, leg pills with tier words, one big
+        // primary button. Stage lines and POST
+        // detail live collapsed in Technical —
+        // the same sentence never prints thrice.
+        profile?.let { learned ->
+            val tiers = learned.tiers
+            val road = learnedPrimaryRoad(
+                learned.legs, tiers,
+                learned.portalMode, learned.nextRoad
+            )
+            Spacer(Modifier.height(16.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(SurfaceVariantDark)
+                    .padding(18.dp)
+            ) {
+                Text(
+                    learned.displayName,
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    learned.provenance + " · " +
+                        learned.statusLabel,
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .padding(top = 2.dp, bottom = 10.dp)
+                )
+                Text(
+                    learnedTierVerdict(
+                        learned.legs, tiers,
+                        learned.portalMode,
+                        learned.displayName
+                    ),
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 22.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp),
+                    verticalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    for (pill in learnedLegPills(
+                        learned.legs, tiers
+                    )) {
+                        val lit = pill.proven ||
+                            pill.tier ==
+                            LearnedTier.ASSISTED ||
+                            pill.tier ==
+                            LearnedTier.PORTAL
+                        Text(
+                            pill.label,
+                            color = if (lit) {
+                                MaterialTheme.colorScheme
+                                    .onPrimary
+                            } else {
+                                MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(
+                                    RoundedCornerShape(50)
+                                )
+                                .background(
+                                    if (lit) {
+                                        MaterialTheme
+                                            .colorScheme
+                                            .primary
+                                    } else {
+                                        MaterialTheme
+                                            .colorScheme
+                                            .surface
+                                    }
+                                )
+                                .padding(
+                                    horizontal = 12.dp,
+                                    vertical = 7.dp
+                                )
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                // One big primary next button. TV
+                // D-pad lands here first from the
+                // verdict; Back stays the page Back.
+                Box(
+                    Modifier.fillMaxWidth()
+                        .tvInitialFocusIf(isTv && justAdded)
+                ) {
+                    AddSiteButton(
+                        isTv, busy,
+                        when (road) {
+                            LearnedPrimaryRoad
+                                .USE_SOURCE ->
+                                "Use this source"
+                            LearnedPrimaryRoad
+                                .GUIDED_CAPTURE ->
+                                "Guided capture — play once"
+                            LearnedPrimaryRoad
+                                .COPY_REPORT ->
+                                "Copy report"
+                            LearnedPrimaryRoad.LEARN ->
+                                "Learn site"
+                            else ->
+                                "Unlock site — learn / pass check"
+                        },
+                        primary = true
+                    ) {
+                        when (road) {
+                            LearnedPrimaryRoad
+                                .USE_SOURCE ->
+                                onOpenSourcePage(
+                                    learnedSourceId(
+                                        learned.domain
+                                    )
+                                )
+                            LearnedPrimaryRoad
+                                .COPY_REPORT -> {
+                                showTechnical = true
+                                note = "Technical " +
+                                    "report is open " +
+                                    "below — tap " +
+                                    "Copy report there"
+                            }
+                            LearnedPrimaryRoad.LEARN ->
+                                learn()
+                            else -> {
+                                val source =
+                                    currentSource()
+                                val opened = source?.let {
+                                    SourceWebUnlock
+                                        .request(it)
+                                } ?: false
+                                if (opened) {
+                                    pendingUnlockAddress =
+                                        address
+                                    note = "Site " +
+                                        "opened — " +
+                                        "search, open " +
+                                        "an anime, " +
+                                        "play an " +
+                                        "episode, " +
+                                        "then Done"
+                                } else {
+                                    note = "Paste a " +
+                                        "site " +
+                                        "address first"
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        AddSiteButton(
+                            isTv, false, "Open source"
+                        ) {
+                            onOpenSourcePage(
+                                learnedSourceId(
+                                    learned.domain
+                                )
+                            )
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        AddSiteButton(
+                            isTv, busy, "Test again"
+                        ) { learn() }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                AddSiteButton(
+                    isTv, false,
+                    if (showTechnical) {
+                        "Hide technical report"
+                    } else {
+                        "Technical report"
+                    }
+                ) { showTechnical = !showTechnical }
+                if (showTechnical) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        learnedSubtitleLabel(
+                            learned.legs
+                        ) + " · " + learned.verdict,
+                        color = MaterialTheme
+                            .colorScheme
+                            .onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                    for (line in stages) {
+                        Text(
+                            "• $line",
+                            color = MaterialTheme
+                                .colorScheme
+                                .onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .padding(vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (profile == null && stages.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             for (line in stages) {
                 Text(
@@ -471,73 +705,6 @@ fun AddSiteScreen(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
-        }
-
-        profile?.let { learned ->
-            Spacer(Modifier.height(14.dp))
-            Text(
-                learned.displayName + "  ·  " +
-                    learned.provenance,
-                color = MaterialTheme.colorScheme.onBackground,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                learned.legs.entries.joinToString(" · ") {
-                    (leg, state) ->
-                        leg.replaceFirstChar {
-                            it.uppercase()
-                        } + " " + when (state) {
-                            "PROVEN" -> "✓"
-                            "FAILED" -> "✗"
-                            else -> "not proven"
-                        }
-                },
-                color = MaterialTheme.colorScheme
-                    .onSurfaceVariant,
-                fontSize = 13.5.sp,
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
-            Text(
-                learned.statusLabel + " · " +
-                    learnedSubtitleLabel(learned.legs),
-                color = MaterialTheme.colorScheme
-                    .onSurfaceVariant,
-                fontSize = 13.5.sp
-            )
-            if (justAdded) {
-                Spacer(Modifier.height(8.dp))
-                AddSiteButton(
-                    isTv, false,
-                    "Use this source",
-                    primary = true
-                ) {
-                    onOpenSourcePage(
-                        learnedSourceId(learned.domain)
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            Row(
-                horizontalArrangement =
-                    Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(Modifier.weight(1f)) {
-                    AddSiteButton(
-                        isTv, false, "Open source"
-                    ) {
-                        onOpenSourcePage(
-                            learnedSourceId(learned.domain)
-                        )
-                    }
-                }
-                Box(Modifier.weight(1f)) {
-                    AddSiteButton(
-                        isTv, busy, "Test again"
-                    ) { learn() }
-                }
-            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -670,6 +837,15 @@ fun AddSiteScreen(
                                 "Verdict: ${it.verdict}"
                             )
                             appendLine("Legs: ${it.legs}")
+                            appendLine(
+                                "Tiers: " + it.tiers
+                                    .entries.joinToString(
+                                        ", "
+                                    ) { (leg, tier) ->
+                                        leg + "=" +
+                                            tier.name
+                                    }
+                            )
                         }
                         profile?.let {
                             appendLine(
