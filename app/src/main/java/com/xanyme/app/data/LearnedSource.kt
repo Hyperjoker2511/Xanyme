@@ -218,6 +218,28 @@ class LearnedSource(
     override val id: Long = learnedSourceId(profile.domain)
     override val supportsLatest: Boolean = true
 
+    // Bounded road (1.22.64): one hung learned
+    // request dies in 20s, never minutes of
+    // "Learning…" (owner AnimeGG relearn stuck).
+    override val client: okhttp3.OkHttpClient
+        by lazy {
+            network.scopedSourceClient(id)
+                .newBuilder()
+                .connectTimeout(
+                    10, java.util.concurrent
+                        .TimeUnit.SECONDS
+                )
+                .readTimeout(
+                    10, java.util.concurrent
+                        .TimeUnit.SECONDS
+                )
+                .callTimeout(
+                    20, java.util.concurrent
+                        .TimeUnit.SECONDS
+                )
+                .build()
+        }
+
     // Stated base only: the scoped-client interceptor
     // rewrites to the effective domain, and Unlock
     // applies effectiveBase itself. Returning the
@@ -1828,6 +1850,26 @@ object SiteLearner {
             stages += line
             onStage(line)
         }
+        // Finish plain (1.22.64): checking stops
+        // adding new roads after the deadline and
+        // finishes with what already answered —
+        // never stuck on "Learning…" forever.
+        val deadlineMs = System.currentTimeMillis() +
+            75_000L
+        var deadlineNoted = false
+        fun pastDeadline(): Boolean {
+            val past = System.currentTimeMillis() >
+                deadlineMs
+            if (past && !deadlineNoted) {
+                deadlineNoted = true
+                stage(
+                    "Site is answering slowly — " +
+                        "finishing with what " +
+                        "already answered"
+                )
+            }
+            return past
+        }
         val legs = mutableMapOf<String, String>()
         fun leg(name: String, state: LearnedLeg) {
             legs[name] = state.name
@@ -1911,7 +1953,7 @@ object SiteLearner {
         )
         if (seed.hasPlayedPage) {
             stage(
-                Played episode: " +
+                "Played episode: " +
                     seed.slug.ifBlank { seed.showId } +
                     if (seed.episode.isNotBlank()) {
                         " ep " + seed.episode
@@ -1949,6 +1991,7 @@ object SiteLearner {
                 "/browse", "/anime", "/catalog",
                 "/popular", "/latest"
             )) {
+                if (pastDeadline()) break
                 val url = baseUrl + path
                 val got = try {
                     val (s, h) = learnedFetch(probe, url)
@@ -2057,6 +2100,7 @@ object SiteLearner {
                     learnedSearchTemplates(baseUrl)
                 ).distinct()
             for (template in searchRoads) {
+                if (pastDeadline()) break
                 val got = try {
                     val url = if (
                         "{query}" in template &&
@@ -2118,6 +2162,7 @@ object SiteLearner {
             ).distinctBy { learnedShowKey(it.url) }
             .take(5)
         for (item in candidates) {
+            if (pastDeadline()) break
             val anime = SAnime.create().apply {
                 url = item.url
                 this.title = item.title
@@ -2197,6 +2242,7 @@ object SiteLearner {
             seedEpisode
         ).distinctBy { it.url }
         for (episode in episodeRoads) {
+            if (pastDeadline()) break
             hosters = try {
                 probe.getHosterList(episode)
             } catch (t: Throwable) {
@@ -2224,6 +2270,7 @@ object SiteLearner {
         // never retry-hammer (sniffer sift).
         val probedShapes = mutableSetOf<String>()
         hosterLoop@ for (hoster in hosters.take(4)) {
+            if (pastDeadline()) break
             val videos = try {
                 probe.getVideoList(hoster)
             } catch (t: Throwable) {
