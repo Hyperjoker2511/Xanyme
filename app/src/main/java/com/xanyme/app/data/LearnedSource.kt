@@ -1,0 +1,640 @@
+package com.xanyme.app.data
+
+import android.content.Context
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Headers
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.Jsoup
+
+// ============================================================
+// Add site (Beta) — learned source interpreter + learner
+// Owns: browse/search/details/episodes/servers/stream for
+// a learned profile, six-leg test-drive before Working
+// Must never break: our network road only (scoped client,
+// domain profile, cookies, UA), 429 never Unlock, stream
+// not proven never Working, zero overhead when not learning
+// ============================================================
+
+class LearnedSiteException(message: String) :
+    Exception(message)
+
+/** Fetch one page on the source's scoped road.
+ *  Plain failures: 429 = wait (never Unlock),
+ *  challenge evidence = Unlock road, login named. */
+internal suspend fun learnedFetch(
+    source: AnimeHttpSource,
+    url: String,
+    referer: String? = null
+): Pair<Int, String> = withContext(Dispatchers.IO) {
+    val builder = Request.Builder().url(url)
+        .headers(source.headers)
+    if (!referer.isNullOrBlank()) {
+        builder.header("Referer", referer)
+    }
+    source.client.newCall(builder.build()).execute()
+        .use { response ->
+            val body = response.body?.string().orEmpty()
+                .take(2_500_000)
+            when {
+                response.code == 429 -> throw
+                    LearnedSiteException(
+                        "This site is rate limiting " +
+                            "(429) — wait a little, " +
+                            "Unlock will not help"
+                    )
+                response.code == 401 -> throw
+                    LearnedSiteException(
+                        "This site needs sign-in — " +
+                            "login sites are not " +
+                            "supported yet"
+                    )
+                else -> response.code to body
+            }
+        }
+}
+
+internal fun learnedThrowIfBlocked(
+    html: String,
+    status: Int,
+    url: String
+) {
+    when (classifyLearnedPage(html, status)) {
+        LearnedPageKind.CHALLENGE -> throw
+            LearnedSiteException(
+                "cf-mitigated challenge at $url — " +
+                    "Unlock site can pass this check"
+            )
+        LearnedPageKind.LOGIN -> throw
+            LearnedSiteException(
+                "This site needs sign-in — login " +
+                    "sites are not supported yet"
+            )
+        else -> Unit
+    }
+    if (status >= 400) {
+        throw LearnedSiteException(
+            "Site answered HTTP $status for $url"
+        )
+    }
+}
+
+class LearnedSource(
+    @Suppress("unused") private val context: Context,
+    val profile: LearnedProfile
+) : AnimeHttpSource() {
+
+    override val name: String = profile.displayName
+        .ifBlank { learnedDisplayName(profile.domain, "") }
+    override val lang: String = "multi"
+    override val id: Long = learnedSourceId(profile.domain)
+    override val supportsLatest: Boolean = true
+
+    override val baseUrl: String
+        get() = SourceDomain.effectiveBase(
+            id, profile.baseUrl
+        ) ?: profile.baseUrl
+
+    val statedBaseUrl: String get() = profile.baseUrl
+
+    private fun itemToAnime(item: LearnedItem): SAnime =
+        SAnime.create().apply {
+            url = item.url
+            title = item.title
+            thumbnail_url = item.poster
+            initialized = false
+        }
+
+    private suspend fun catalogPage(
+        url: String
+    ): AnimesPage {
+        val (status, html) = learnedFetch(this, url)
+        learnedThrowIfBlocked(html, status, url)
+        val items = parseLearnedCatalog(html, baseUrl)
+        return AnimesPage(
+            items.map { itemToAnime(it) }, false
+        )
+    }
+
+    override suspend fun getPopularAnime(
+        page: Int
+    ): AnimesPage = catalogPage(
+        profile.catalogUrl.ifBlank { baseUrl }
+    )
+
+    override suspend fun getLatestUpdates(
+        page: Int
+    ): AnimesPage = getPopularAnime(page)
+
+    override suspend fun getSearchAnime(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList
+    ): AnimesPage {
+        val templates = if (
+            profile.searchTemplate.isNotBlank()
+        ) {
+            listOf(profile.searchTemplate)
+        } else {
+            learnedSearchTemplates(baseUrl)
+        }
+        var lastError: Throwable? = null
+        for (template in templates) {
+            try {
+                val result = catalogPage(
+                    learnedSearchUrl(template, query)
+                )
+                if (result.animes.isNotEmpty()) {
+                    return result
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                lastError = t
+                // Rate limit / challenge stops the walk:
+                // trying more templates only hammers.
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "cf-mitigated" in msg
+                ) {
+                    throw t
+                }
+            }
+        }
+        lastError?.let { throw it }
+        return AnimesPage(emptyList(), false)
+    }
+
+    override suspend fun getAnimeDetails(
+        anime: SAnime
+    ): SAnime {
+        val url = anime.url
+        val (status, html) = learnedFetch(this, url)
+        learnedThrowIfBlocked(html, status, url)
+        val doc = Jsoup.parse(html, baseUrl)
+        val out = SAnime.create()
+        out.url = url
+        out.title = doc.selectFirst("h1")?.text()
+            ?.trim()?.ifBlank { anime.title }
+            ?: anime.title
+        out.description = doc
+            .selectFirst(
+                "meta[property=og:description]"
+            )?.attr("content")
+            ?: doc.selectFirst(
+                "[class*=synopsis], [class*=description]"
+            )?.text()
+        out.thumbnail_url = doc
+            .selectFirst("meta[property=og:image]")
+            ?.attr("content") ?: anime.thumbnail_url
+        out.initialized = true
+        return out
+    }
+
+    override suspend fun getEpisodeList(
+        anime: SAnime
+    ): List<SEpisode> {
+        val (status, html) = learnedFetch(this, anime.url)
+        learnedThrowIfBlocked(html, status, anime.url)
+        var episodes = parseLearnedEpisodes(html, baseUrl)
+        if (episodes.isEmpty()) {
+            // Details page may link a watch page whose
+            // own list carries every episode.
+            val watch = parseLearnedCatalog(html, baseUrl)
+                .firstOrNull {
+                    it.url.contains("/watch/", true)
+                }
+            if (watch != null && watch.url != anime.url) {
+                val (s2, h2) = learnedFetch(
+                    this, watch.url, anime.url
+                )
+                learnedThrowIfBlocked(h2, s2, watch.url)
+                episodes = parseLearnedEpisodes(h2, baseUrl)
+            }
+        }
+        return episodes.map { ep ->
+            SEpisode.create().apply {
+                url = ep.url
+                name = ep.name
+                episode_number = ep.number
+            }
+        }
+    }
+
+    /** Servers: direct streams stated on the episode
+     *  page carry their videos; embed iframes become
+     *  lazy hosters resolved on tap (one hop). */
+    override suspend fun getHosterList(
+        episode: SEpisode
+    ): List<Hoster> {
+        val (status, html) = learnedFetch(this, episode.url)
+        learnedThrowIfBlocked(html, status, episode.url)
+        val candidates = parseLearnedStreams(html, baseUrl)
+        if (candidates.isEmpty()) {
+            throw LearnedSiteException(
+                "No server or stream stated on this " +
+                    "episode page — Repair can relearn, " +
+                    "or Unlock site if a check is hiding it"
+            )
+        }
+        return candidates.map { cand ->
+            if (cand.kind == "embed") {
+                Hoster(
+                    hosterUrl = cand.url,
+                    hosterName = cand.serverName
+                        .ifBlank { "Server" },
+                    lazy = true
+                )
+            } else {
+                Hoster(
+                    hosterUrl = episode.url,
+                    hosterName = "Server",
+                    videoList = listOf(
+                        cand.toVideo(episode.url)
+                    )
+                )
+            }
+        }
+    }
+
+    override suspend fun getVideoList(
+        hoster: Hoster
+    ): List<Video> {
+        hoster.videoList?.let { return it }
+        val embedUrl = hoster.hosterUrl
+        val (status, html) = learnedFetch(
+            this, embedUrl, baseUrl
+        )
+        learnedThrowIfBlocked(html, status, embedUrl)
+        val candidates = parseLearnedStreams(html, embedUrl)
+            .filter { it.kind != "embed" }
+        if (candidates.isEmpty()) {
+            throw LearnedSiteException(
+                "This video server did not state a " +
+                    "playable stream — try another " +
+                    "server, or Unlock video server"
+            )
+        }
+        return candidates.map { it.toVideo(embedUrl) }
+    }
+
+    private fun LearnedStreamCandidate.toVideo(
+        referer: String
+    ): Video = Video(
+        videoUrl = url,
+        videoTitle = listOf(
+            serverName.ifBlank { "Server" },
+            kind.uppercase()
+        ).joinToString(" · "),
+        headers = Headers.Builder()
+            .add("Referer", referer)
+            .add(
+                "User-Agent",
+                headers["User-Agent"].orEmpty()
+            )
+            .build(),
+        subtitleTracks = subtitles.map { (u, lang) ->
+            Track(u, lang)
+        }
+    )
+
+    // Request/parse pairs are not this road: the
+    // suspend overrides above are the interpreter.
+    private fun unsupported(): Nothing = throw
+        LearnedSiteException(
+            "Learned source internal road"
+        )
+
+    override fun popularAnimeRequest(page: Int): Request =
+        unsupported()
+    override fun popularAnimeParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun searchAnimeRequest(
+        page: Int,
+        query: String,
+        filters: AnimeFilterList
+    ): Request = unsupported()
+    override fun searchAnimeParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun latestUpdatesRequest(page: Int): Request =
+        unsupported()
+    override fun latestUpdatesParse(
+        response: Response
+    ): AnimesPage = unsupported()
+    override fun animeDetailsParse(
+        response: Response
+    ): SAnime = unsupported()
+    override fun episodeListParse(
+        response: Response
+    ): List<SEpisode> = unsupported()
+    override fun seasonListParse(
+        response: Response
+    ): List<SAnime> = unsupported()
+    override fun hosterListParse(
+        response: Response
+    ): List<Hoster> = unsupported()
+}
+
+/**
+ * The learner: classify -> infer -> six-leg
+ * test-drive -> profile. Bounded requests, plain
+ * stage lines, cancel leaves nothing half-saved.
+ * Stream leg probes the manifest only (never a
+ * full segment, never a single-use link twice).
+ */
+object SiteLearner {
+
+    data class Result(
+        val profile: LearnedProfile,
+        val source: LearnedSource
+    )
+
+    suspend fun learn(
+        context: Context,
+        rawInput: String,
+        onStage: (String) -> Unit = {}
+    ): Result {
+        val (domain, baseUrl) = normalizeSiteInput(rawInput)
+            ?: throw LearnedSiteException(
+                "That address is not a public https " +
+                    "site — check it and try again"
+            )
+        val stages = mutableListOf<String>()
+        fun stage(line: String) {
+            stages += line
+            onStage(line)
+        }
+        val legs = mutableMapOf<String, String>()
+        fun leg(name: String, state: LearnedLeg) {
+            legs[name] = state.name
+        }
+
+        stage("Checking site…")
+        val draft = LearnedProfile(
+            domain = domain,
+            displayName = learnedDisplayName(domain, ""),
+            baseUrl = baseUrl,
+            catalogUrl = baseUrl
+        )
+        val probe = LearnedSource(
+            context.applicationContext, draft
+        )
+        val (status, homeHtml) = learnedFetch(
+            probe, baseUrl
+        )
+        learnedThrowIfBlocked(homeHtml, status, baseUrl)
+        val kind = classifyLearnedPage(homeHtml, status)
+        val title = runCatching {
+            Jsoup.parse(homeHtml, baseUrl).title()
+        }.getOrDefault("")
+        val displayName = learnedDisplayName(domain, title)
+
+        stage("Learning catalogue…")
+        var items = parseLearnedCatalog(homeHtml, baseUrl)
+        var catalogUrl = baseUrl
+        if (items.size < 4) {
+            for (path in listOf(
+                "/browse", "/anime", "/catalog",
+                "/popular", "/latest"
+            )) {
+                val url = baseUrl + path
+                val got = runCatching {
+                    val (s, h) = learnedFetch(probe, url)
+                    learnedThrowIfBlocked(h, s, url)
+                    parseLearnedCatalog(h, baseUrl)
+                }.getOrDefault(emptyList())
+                if (got.size > items.size) {
+                    items = got
+                    catalogUrl = url
+                }
+                if (items.size >= 8) break
+            }
+        }
+        if (items.isEmpty()) {
+            leg("catalog", LearnedLeg.FAILED)
+            throw LearnedSiteException(
+                if (kind == LearnedPageKind.SPA_SHELL) {
+                    "This site loads its catalogue " +
+                        "with scripts the learner " +
+                        "cannot read yet — Unlock site " +
+                        "may earn a session, then " +
+                        "Repair"
+                } else {
+                    "No catalogue could be learned " +
+                        "from this site yet"
+                }
+            )
+        }
+        leg("catalog", LearnedLeg.PROVEN)
+        stage(
+            "Catalogue learned · ${items.size} anime"
+        )
+
+        stage("Testing search…")
+        var searchTemplate = ""
+        val probeWord = items.first().title
+            .split(' ', '-', ':')
+            .firstOrNull { it.length >= 4 }
+            ?: items.first().title
+        for (template in learnedSearchTemplates(baseUrl)) {
+            val got = runCatching {
+                val url = learnedSearchUrl(
+                    template, probeWord
+                )
+                val (s, h) = learnedFetch(probe, url)
+                learnedThrowIfBlocked(h, s, url)
+                parseLearnedCatalog(h, baseUrl)
+            }.getOrDefault(emptyList())
+            if (got.isNotEmpty()) {
+                searchTemplate = template
+                break
+            }
+        }
+        leg(
+            "search",
+            if (searchTemplate.isNotBlank()) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+
+        stage("Testing one episode…")
+        var episodes: List<SEpisode> = emptyList()
+        var detailsOk = false
+        for (item in items.take(5)) {
+            val anime = SAnime.create().apply {
+                url = item.url
+                title = item.title
+                thumbnail_url = item.poster
+            }
+            val eps = runCatching {
+                probe.getEpisodeList(anime)
+            }.getOrDefault(emptyList())
+            if (eps.isNotEmpty()) {
+                episodes = eps
+                detailsOk = true
+                break
+            }
+        }
+        leg(
+            "details",
+            if (detailsOk) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+        leg(
+            "episodes",
+            if (episodes.isNotEmpty()) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+
+        stage("Testing servers…")
+        var hosters: List<Hoster> = emptyList()
+        if (episodes.isNotEmpty()) {
+            hosters = runCatching {
+                probe.getHosterList(episodes.first())
+            }.getOrDefault(emptyList())
+        }
+        leg(
+            "servers",
+            if (hosters.isNotEmpty()) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+
+        stage("Testing stream…")
+        var streamOk = false
+        var subtitleNote = ""
+        for (hoster in hosters.take(4)) {
+            val videos = runCatching {
+                probe.getVideoList(hoster)
+            }.getOrDefault(emptyList())
+            for (video in videos.take(2)) {
+                if (probeStream(probe, video)) {
+                    streamOk = true
+                    if (video.subtitleTracks.isNotEmpty()) {
+                        subtitleNote = video
+                            .subtitleTracks
+                            .joinToString(", ") { it.lang }
+                    }
+                    break
+                }
+            }
+            if (streamOk) break
+        }
+        leg(
+            "stream",
+            if (streamOk) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+        leg(
+            "subtitles",
+            if (subtitleNote.isNotBlank()) {
+                LearnedLeg.PROVEN
+            } else {
+                LearnedLeg.NOT_PROVEN
+            }
+        )
+
+        val verdict = when {
+            streamOk ->
+                "Working — catalogue to stream proved"
+            hosters.isNotEmpty() ->
+                "Added, stream not proven — servers " +
+                    "answer, playable stream not proved"
+            episodes.isNotEmpty() ->
+                "Added, stream not proven — episodes " +
+                    "learned, servers not proved"
+            else ->
+                "Added, stream not proven — catalogue " +
+                    "learned only"
+        }
+        stage(verdict)
+        val profile = draft.copy(
+            displayName = displayName,
+            catalogUrl = catalogUrl,
+            searchTemplate = searchTemplate,
+            archetype = kind.name,
+            legs = legs,
+            verdict = verdict,
+            lastTestedAt = System.currentTimeMillis(),
+            stageLines = stages
+        )
+        return Result(
+            profile,
+            LearnedSource(
+                context.applicationContext, profile
+            )
+        )
+    }
+
+    /** Manifest probe: fetch + parse shape only.
+     *  HLS must state #EXTM3U; MP4 must answer with
+     *  a video content type. Never downloads media. */
+    private suspend fun probeStream(
+        source: LearnedSource,
+        video: Video
+    ): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val builder = Request.Builder()
+                .url(video.videoUrl)
+                .headers(
+                    video.headers ?: source.headers
+                )
+            source.client.newCall(builder.build())
+                .execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@use false
+                    }
+                    val type = response.header(
+                        "Content-Type"
+                    ).orEmpty().lowercase()
+                    if (video.videoUrl
+                            .contains(".m3u8", true)
+                    ) {
+                        val buffer = ByteArray(4096)
+                        val read = response.body
+                            ?.byteStream()
+                            ?.read(buffer) ?: 0
+                        val head = if (read > 0) {
+                            String(
+                                buffer, 0, read,
+                                Charsets.UTF_8
+                            )
+                        } else {
+                            ""
+                        }
+                        head.contains("#EXTM3U")
+                    } else {
+                        type.startsWith("video/") ||
+                            type.contains("octet-stream")
+                    }
+                }
+        }.getOrDefault(false)
+    }
+}
