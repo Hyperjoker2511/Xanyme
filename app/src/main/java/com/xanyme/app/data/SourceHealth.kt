@@ -62,6 +62,9 @@ sealed interface SourceStatus {
     data object Unknown : SourceStatus
     data object Testing : SourceStatus
     data class Working(val proof: String) : SourceStatus
+    /** Browse/catalog answered, stream not proven
+     *  (learned sources): never shown as Working. */
+    data class NotProven(val reason: String) : SourceStatus
     data class Failed(val reason: String) : SourceStatus
 }
 
@@ -208,8 +211,30 @@ object SourceHealth {
         LoadedExtensions.all().filter { statusOf(it.id) is SourceStatus.Working }
 
     fun set(sourceId: Long, status: SourceStatus) {
+        // Learned honesty gate: browse/catalog proof
+        // never earns Working while stream leg is
+        // not proven. Real play / playable-link
+        // proof still earns it (stream proved then).
+        val gated = if (status is SourceStatus.Working) {
+            val learned = LoadedExtensions.all()
+                .filterIsInstance<LearnedSource>()
+                .firstOrNull { it.id == sourceId }
+            if (learned != null &&
+                !learned.profile.streamProven &&
+                "Played" !in status.proof &&
+                "playable" !in status.proof.lowercase()
+            ) {
+                SourceStatus.NotProven(
+                    "Stream not proven"
+                )
+            } else {
+                status
+            }
+        } else {
+            status
+        }
         val key = keyForId(sourceId)
-        identityStatuses.update { it + (key to status) }
+        identityStatuses.update { it + (key to gated) }
         if (!key.startsWith("id:")) {
             legacyStatuses.update { it - sourceId }
         }
@@ -479,6 +504,26 @@ object SourceHealth {
         proof: String
     ) {
         if (sourceId == 0L) return
+        val learnedGate = LoadedExtensions.all()
+            .filterIsInstance<LearnedSource>()
+            .firstOrNull { it.id == sourceId }
+        if (learnedGate != null &&
+            !learnedGate.profile.streamProven &&
+            "Played" !in proof &&
+            "playable" !in proof.lowercase()
+        ) {
+            if (statusOf(sourceId) !is
+                SourceStatus.Testing
+            ) {
+                set(
+                    sourceId,
+                    SourceStatus.NotProven(
+                        "Stream not proven"
+                    )
+                )
+            }
+            return
+        }
         // A check running right now keeps its Testing
         // words until it lands; proven use still records
         // the durable verdict underneath it.

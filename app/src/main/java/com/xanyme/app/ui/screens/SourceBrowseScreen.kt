@@ -980,6 +980,7 @@ internal fun SourceBrowseHeader(
     // (Test again) and Diagnostics, not here.
     val statusText = when (health) {
         is SourceStatus.Working -> "Working"
+        is SourceStatus.NotProven -> health.reason
         is SourceStatus.Failed -> "Check failed"
         SourceStatus.Testing -> "Checking…"
         SourceStatus.Unknown -> "Not checked yet"

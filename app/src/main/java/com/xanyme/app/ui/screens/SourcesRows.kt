@@ -374,6 +374,10 @@ fun InstalledSourceRow(
             healthText = "Working"
             healthColor = MaterialTheme.colorScheme.onBackground
         }
+        is SourceStatus.NotProven -> {
+            healthText = health.reason
+            healthColor = MaterialTheme.colorScheme.onSurfaceVariant
+        }
         is SourceStatus.Testing -> {
             healthText = "Testing…"
             healthColor = MaterialTheme.colorScheme.primary

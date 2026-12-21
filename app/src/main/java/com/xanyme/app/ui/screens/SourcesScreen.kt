@@ -3333,7 +3333,15 @@ internal fun SourcesScreenBody(
                     // (slow-source grace), and the row must still
                     // show that check's honest result instead of
                     // "Not checked yet".
-                    healthSummary = storedTest?.summaryLine(),
+                    healthSummary = if (
+                        loadedSource is
+                            com.xanyme.app.data.LearnedSource &&
+                        !loadedSource.profile.streamProven
+                    ) {
+                        "Stream not proven"
+                    } else {
+                        storedTest?.summaryLine()
+                    },
                     healthPassed = storedTest?.allOk,
                     loaded = loadedSource != null,
                     updateLine = updateRepo?.let { repo ->
@@ -3536,6 +3544,8 @@ internal fun SourcesScreenBody(
                         val sLine = when (sHealthNow) {
                             is SourceStatus.Working ->
                                 sTest?.summaryLine() ?: "Working"
+                            is SourceStatus.NotProven ->
+                                sHealthNow.reason
                             is SourceStatus.Failed -> sHealthNow.reason
                             is SourceStatus.Testing -> "Checking…"
                             // Stored verdict speaks (Round 1):

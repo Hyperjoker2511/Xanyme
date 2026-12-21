@@ -462,7 +462,11 @@ fun InstalledSourcesScreen(
                 (streamWords ?: "Working") to
                     MaterialTheme.colorScheme.onBackground
             }
-            testNow != null && testNow.allOk -> {
+            health is SourceStatus.NotProven ->
+                health.reason to
+                    MaterialTheme.colorScheme.onSurfaceVariant
+            testNow != null && testNow.allOk &&
+                source !is com.xanyme.app.data.LearnedSource -> {
                 // Stored verdict + stream mark together
                 // (1.22.45 P2): a passed check never hides
                 // a failing stream road.
