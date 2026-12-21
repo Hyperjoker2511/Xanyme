@@ -1313,7 +1313,7 @@ fun parseEmbeddedJsonItems(
     return out.values.toList()
 }
 
-"/** Balanced {...} slice starting at [start],
+/** Balanced {...} slice starting at [start],
  *  string/escape aware. Null when unbalanced.
  *  Pure; hostile page text stays data. */
 internal fun extractBalancedJson(
