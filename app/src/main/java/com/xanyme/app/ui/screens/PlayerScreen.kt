@@ -2791,6 +2791,17 @@ internal fun PlayerCore(
     // the sensor never fired (portrait-return fix).
     // A non-owner (the next episode's core already took over)
     // touches nothing, so next-episode stays fullscreen.
+    // Cache care stands down while any player core is
+    // alive (1.22.55 Patch 2): automatic cleaning must
+    // never run during playback, phone or TV. Counter
+    // in CacheCare, so next-episode core overlap (new
+    // core composed before old disposes) stays covered.
+    DisposableEffect(Unit) {
+        com.xanyme.app.data.CacheCare.enterPlayback()
+        onDispose {
+            com.xanyme.app.data.CacheCare.exitPlayback()
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             if (!isTv &&

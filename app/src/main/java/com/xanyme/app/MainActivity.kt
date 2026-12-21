@@ -248,7 +248,9 @@ class MainActivity : ComponentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Automatic cache care under memory pressure too
-        // (app start is the other trigger).
+        // (deferred daily app-start run is the other
+        // trigger). Forced past the daily throttle, but
+        // CacheCare still stands down during playback.
         if (level >= android.content.ComponentCallbacks2
                 .TRIM_MEMORY_RUNNING_LOW
         ) {
@@ -257,7 +259,7 @@ class MainActivity : ComponentActivity() {
                     kotlinx.coroutines.Dispatchers.IO
             ).launch {
                 com.xanyme.app.data.CacheCare
-                    .clean(this@MainActivity)
+                    .clean(this@MainActivity, force = true)
             }
         }
     }
@@ -372,6 +374,26 @@ class MainActivity : ComponentActivity() {
         // the app-start site — the same place Injekt and the
         // extension load are wired above and below.
         runCatching { com.xanyme.app.data.DownloadEngine.init(this) }
+        // Automatic cache + diagnosis care (1.22.55
+        // Patch 2): deferred well past the first frame
+        // on its own IO launch, so it can never delay
+        // startup or extension loading; throttled to
+        // once a day inside CacheCare, stood down
+        // during playback, and no longer recorded as a
+        // diagnostic entry (routine cleaning must not
+        // push real failure evidence out of the recent
+        // window — Settings shows the last-clean day).
+        // Diagnosis trim keeps the latest report always.
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+            kotlinx.coroutines.delay(
+                com.xanyme.app.data.CacheCare.START_DELAY_MS
+            )
+            runCatching {
+                com.xanyme.app.data.CacheCare
+                    .clean(this@MainActivity)
+            }
+            runCatching { db.diagnostics().trim() }
+        }
         // Load any extension APKs already in private storage, so they are
         // usable right after the app starts (no reinstall needed), then
         // prove each one with the Step 1b self-test (a real catalogue
@@ -379,14 +401,6 @@ class MainActivity : ComponentActivity() {
         // their real reason in SourceHealth / LoadedExtensions.loadErrors.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
             try {
-            com.xanyme.app.data.CacheCare
-                .clean(this@MainActivity)?.let { note ->
-                    com.xanyme.app.data.Diagnostics.record(
-                        db, "Xanyme", "", "Cache care",
-                        "Automatic cache cleanup", note
-                    )
-                }
-            runCatching { db.diagnostics().trim() }
             // Built-in removal migration (1.22.45): rows
             // for our formerly-bundled sources convert
             // to origin=preserved BEFORE loading — the

@@ -36,6 +36,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `SourceRateGate.kt` | HTTP 429 breaker + plain failure types (rate limit, Cloudflare challenge) |
 | `ExtensionBridge.kt` | The one choke point every source call passes through (dispatcher, deadlines) |
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
+| `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |
 | `SourcePackImport.kt` | Installing source packs and single-source files |
 | `ExternalPlayer.kt`, `ExternalStreamProxy.kt` | External player handoff and stream proxying |

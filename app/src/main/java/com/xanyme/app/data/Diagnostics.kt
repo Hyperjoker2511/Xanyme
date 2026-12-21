@@ -16,13 +16,16 @@ import kotlinx.coroutines.CancellationException
  */
 object Diagnostics {
 
-    /** Bounded retention (verified, 1.22.37): newest
+    /** Bounded retention (1.22.37; tightened to
+     *  recent-only 1.22.55 Patch 2): newest
      *  [MAX_ENTRIES] entries, [MAX_AGE_DAYS] days,
      *  summary truncated to [SUMMARY_MAX] chars, detail
-     *  to [DETAIL_MAX] — worst case about 0.9 MB.
-     *  Trim runs on every insert and at app start. */
-    const val MAX_ENTRIES = 200
-    const val MAX_AGE_DAYS = 30L
+     *  to [DETAIL_MAX] — worst case about 0.45 MB.
+     *  The LATEST report is always kept, however old,
+     *  so the copyable evidence never auto-vanishes.
+     *  Trim runs on every insert and daily at start. */
+    const val MAX_ENTRIES = 100
+    const val MAX_AGE_DAYS = 14L
     const val SUMMARY_MAX = 300
     const val DETAIL_MAX = 4000
 

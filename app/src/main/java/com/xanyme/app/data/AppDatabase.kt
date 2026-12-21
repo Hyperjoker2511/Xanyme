@@ -450,18 +450,28 @@ interface SourceShowDao {
 
 @Dao
 interface DiagnosticsDao {
-    @Query("SELECT * FROM diagnostic_entries ORDER BY at DESC LIMIT 200")
+    @Query("SELECT * FROM diagnostic_entries ORDER BY at DESC LIMIT 100")
     fun recent(): Flow<List<DiagnosticEntry>>
 
     @Insert
     suspend fun insert(e: DiagnosticEntry)
 
-    /** Keep only the newest 200 entries — evidence, not a log pile. */
+    /** Recent only (1.22.55 Patch 2): keep the newest
+     *  100 entries inside 14 days — evidence, not a log
+     *  pile — but ALWAYS keep the latest report (max
+     *  id), however old, so the copyable evidence the
+     *  viewer may still need never auto-vanishes.
+     *  Touches diagnostic_entries only: library,
+     *  history, downloads, logins, source settings,
+     *  domain profiles and installed sources are other
+     *  tables/stores and are never cleaned here. */
     @Query(
-        "DELETE FROM diagnostic_entries WHERE at < :cutoff OR id NOT IN " +
-            "(SELECT id FROM diagnostic_entries ORDER BY at DESC LIMIT 200)"
+        "DELETE FROM diagnostic_entries WHERE " +
+            "(at < :cutoff OR id NOT IN " +
+            "(SELECT id FROM diagnostic_entries ORDER BY at DESC LIMIT 100)) " +
+            "AND id != (SELECT MAX(id) FROM diagnostic_entries)"
     )
-    suspend fun trim(cutoff: Long = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000)
+    suspend fun trim(cutoff: Long = System.currentTimeMillis() - 14L * 24 * 60 * 60 * 1000)
 
     @Query("DELETE FROM diagnostic_entries")
     suspend fun clear()

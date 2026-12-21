@@ -114,6 +114,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.primaryTrackerWarning
+import com.xanyme.app.data.CacheCare
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.SourceHealth
@@ -440,6 +441,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     var phoneCacheBytes by remember {
         mutableStateOf(PlaybackCache.sizeBytes(context))
+    }
+    var phoneCacheStatus by remember {
+        mutableStateOf(CacheCare.statusLine(context))
     }
     var phonePosterSize by remember {
         mutableStateOf(PosterSizeSetting.current(context))
@@ -870,7 +874,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("playback cache clear storage") && sectionVisible("playback")) item {
             SettingRow(
                 "Playback cache",
-                "Cleans itself automatically. Clear is extra.",
+                phoneCacheStatus + ". Clear is extra.",
                 tvFormatBytes(phoneCacheBytes),
                 isTv = isTv,
                 trailingButton = "Clear"
@@ -879,10 +883,17 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     val ok = withContext(Dispatchers.IO) {
                         runCatching {
                             PlaybackCache.clear(context)
+                            // Manual Clear also sweeps the
+                            // unmanaged cache now (forced
+                            // past the daily throttle; still
+                            // stands down during playback).
+                            CacheCare.clean(context, force = true)
                         }.isSuccess
                     }
                     phoneCacheBytes =
                         PlaybackCache.sizeBytes(context)
+                    phoneCacheStatus =
+                        CacheCare.statusLine(context)
                     settingsPlainToast(
                         context,
                         if (ok) {

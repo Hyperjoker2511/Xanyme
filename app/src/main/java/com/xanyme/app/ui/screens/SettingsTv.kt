@@ -114,6 +114,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.primaryTrackerWarning
+import com.xanyme.app.data.CacheCare
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
 import com.xanyme.app.data.SourceHealth
@@ -314,6 +315,9 @@ internal fun TvSettingsHub(
         mutableStateOf(PlaybackSettings.preset(context).name)
     }
     var cacheBytes by remember { mutableStateOf(PlaybackCache.sizeBytes(context)) }
+    var cacheStatus by remember {
+        mutableStateOf(CacheCare.statusLine(context))
+    }
     var posterSizeValue by remember {
         mutableStateOf(PosterSizeSetting.current(context))
     }
@@ -1020,7 +1024,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Storage,
                                         title = "Playback cache",
-                                        subtitle = "Video kept on this device for smoother replay — select to clear it",
+                                        subtitle = cacheStatus + " — select to clear it now",
                                         value = tvFormatBytes(cacheBytes),
                                         showChevron = false
                                     ) {
@@ -1034,11 +1038,20 @@ internal fun TvSettingsHub(
                                                             .clear(
                                                                 context
                                                             )
+                                                        CacheCare.clean(
+                                                            context,
+                                                            force = true
+                                                        )
                                                     }.isSuccess
                                                 }
                                             cacheBytes =
                                                 PlaybackCache
                                                     .sizeBytes(
+                                                        context
+                                                    )
+                                            cacheStatus =
+                                                CacheCare
+                                                    .statusLine(
                                                         context
                                                     )
                                             settingsPlainToast(
