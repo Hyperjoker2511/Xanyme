@@ -1629,7 +1629,12 @@ class LearnedSource(
                     hosterName = listOf(
                         cand.serverName
                             .ifBlank { "Server" },
-                        cand.subDub
+                        cand.subDub,
+                        learnedServerClass(
+                            cand.url,
+                            profile.domain,
+                            cand.kind
+                        )
                     ).filter { it.isNotBlank() }
                         .joinToString(" · "),
                     lazy = true
@@ -1646,7 +1651,12 @@ class LearnedSource(
                                 )
                         },
                         cand.subDub,
-                        cand.quality
+                        cand.quality,
+                        learnedServerClass(
+                            cand.url,
+                            profile.domain,
+                            cand.kind
+                        )
                     ).filter { it.isNotBlank() }
                         .joinToString(" · "),
                     videoList = listOf(

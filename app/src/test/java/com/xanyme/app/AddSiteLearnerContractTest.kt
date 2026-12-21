@@ -20,6 +20,7 @@ import com.xanyme.app.data.learnedShowKey
 import com.xanyme.app.data.learnedStatusLabel
 import com.xanyme.app.data.mergeLearnedProfiles
 import com.xanyme.app.data.learnedArchetype
+import com.xanyme.app.data.learnedServerClass
 import com.xanyme.app.data.learnedSubtitleLabel
 import com.xanyme.app.data.fillCapturedTemplate
 import com.xanyme.app.data.learnedCatalogProven
@@ -742,6 +743,31 @@ class AddSiteLearnerContractTest {
             learnedArchetype(
                 "SSR", "<html>", emptyList(),
                 emptyList(), emptyList()
+            )
+        )
+    }
+
+    @Test
+    fun serverClassFromEvidenceOnly() {
+        assertEquals(
+            "Embed",
+            learnedServerClass(
+                "https://embed.example/v",
+                "site.example", "embed"
+            )
+        )
+        assertEquals(
+            "Built-in",
+            learnedServerClass(
+                "https://cdn.site.example/v.m3u8",
+                "site.example", "hls"
+            )
+        )
+        assertEquals(
+            "Unknown",
+            learnedServerClass(
+                "https://other.example/v.m3u8",
+                "site.example", "hls"
             )
         )
     }

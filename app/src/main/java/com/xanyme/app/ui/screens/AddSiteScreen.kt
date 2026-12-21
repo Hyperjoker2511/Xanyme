@@ -1063,7 +1063,27 @@ fun AddSiteScreen(
                             appendLine(
                                 "Verdict: ${it.verdict}"
                             )
+                            appendLine(
+                                "Archetype: " +
+                                    it.archetype
+                            )
                             appendLine("Legs: ${it.legs}")
+                            appendLine(
+                                "Seed: title=" +
+                                    it.seedTitle +
+                                    " anilist=" +
+                                    it.seedAniListId +
+                                    " ep=" +
+                                    it.seedEpisode +
+                                    " mediaHosts=" +
+                                    it.seedMediaHosts +
+                                    " subtitleHosts=" +
+                                    it.seedSubtitleHosts +
+                                    " streamSeen=" +
+                                    it.seedStreamSeen +
+                                    " subtitleSeen=" +
+                                    it.seedSubtitleSeen
+                            )
                             appendLine(
                                 "Tiers: " + it.tiers
                                     .entries.joinToString(
