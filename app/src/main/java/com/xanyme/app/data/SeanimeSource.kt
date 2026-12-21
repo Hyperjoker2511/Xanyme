@@ -519,7 +519,12 @@ class SeanimeSource(
         // collected) answers with the first plain
         // error. Bounded: the same two searches as
         // before, never a retry loop.
-        val supportsDub = settings().second
+        // Reviewer: a settings failure (incl. a
+        // challenge on that call alone) must not zero
+        // the search before either side is asked; the
+        // collect roads surface their own failure.
+        val supportsDub = runCatching { settings().second }
+            .getOrDefault(false)
         var firstFailure: Throwable? = null
         runCatching { collect(dub = false) }
             .onFailure { firstFailure = it }
