@@ -190,8 +190,11 @@ private fun WebUnlockPanel(
         SourceWebUnlock.UnlockPurpose
             .valueOf(purposeName)
     }.getOrDefault(request.purpose)
+    val assistedMode = purpose ==
+        SourceWebUnlock.UnlockPurpose.ASSISTED_RESOLVE
     val captureMode = purpose ==
-        SourceWebUnlock.UnlockPurpose.CAPTURE_LEARN
+        SourceWebUnlock.UnlockPurpose.CAPTURE_LEARN ||
+        assistedMode
     val viewMode = purpose ==
         SourceWebUnlock.UnlockPurpose.VIEW
     var desktopUa by rememberSaveable(request.session) {
@@ -219,11 +222,19 @@ private fun WebUnlockPanel(
         mutableStateOf(
             when (request.purpose) {
                 SourceWebUnlock.UnlockPurpose
+                    .ASSISTED_RESOLVE ->
+                    "Assisted play — " +
+                        (request.assistedServer
+                            .ifBlank { "server" }) +
+                        " selected here. Play " +
+                        "it, then tap Done and " +
+                        "Xanyme plays it."
+                SourceWebUnlock.UnlockPurpose
                     .CAPTURE_LEARN ->
-                    "Site open — play an episode " +
-                        "here once so Xanyme can " +
-                        "learn its servers. Tap " +
-                        "Done when it plays."
+                    "Learning this site's " +
+                        "request shapes — play " +
+                        "an episode here once, " +
+                        "then Done."
                 SourceWebUnlock.UnlockPurpose.VIEW ->
                     "Viewing the site — this does " +
                         "not unlock playback."
@@ -522,8 +533,61 @@ private fun WebUnlockPanel(
         pendingResultCount = count
     }
 
+    // Explicit teardown BEFORE completion:
+    // Media3 must never run beside the WebView
+    // renderer on a low-RAM TV (Tier-2 rule).
+    fun destroyWebViewNow() {
+        customView?.let { (view, callback) ->
+            runCatching {
+                (view.parent as? ViewGroup)
+                    ?.removeView(view)
+            }
+            runCatching {
+                callback.onCustomViewHidden()
+            }
+        }
+        customView = null
+        webView?.let { view ->
+            runCatching {
+                view.stopLoading()
+                view.onPause()
+                view.webChromeClient =
+                    WebChromeClient()
+                view.webViewClient = WebViewClient()
+                (view.parent as? ViewGroup)
+                    ?.removeView(view)
+                view.removeAllViews()
+                view.clearHistory()
+                view.destroy()
+            }
+        }
+        webView = null
+    }
+
+    fun finishAssisted() {
+        if (finished) return
+        finished = true
+        webView?.url?.let { noteVisited(it) }
+        val count = SourceWebUnlock.captureCookies(
+            visitedUrls(), includeClearance = false
+        )
+        // Teardown first, then complete: the
+        // waiting play call resumes only after
+        // the renderer is gone.
+        destroyWebViewNow()
+        SourceWebUnlock.complete(
+            request, count,
+            SourceWebUnlock.UnlockPurpose
+                .ASSISTED_RESOLVE
+        )
+    }
+
     fun onDoneTapped() {
         if (finished) return
+        if (assistedMode) {
+            finishAssisted()
+            return
+        }
         if (captureMode || viewMode) {
             finishCapture()
             return
@@ -556,6 +620,11 @@ private fun WebUnlockPanel(
     fun closeWithoutUnlock() {
         if (finished) return
         finished = true
+        if (assistedMode) {
+            com.xanyme.app.data.LearnedCapture
+                .disarmAssisted(request.sourceId)
+            destroyWebViewNow()
+        }
         // Cancel keeps ordinary cookies but never imports
         // an unverified clearance as if it were earned.
         SourceWebUnlock.captureCookies(
@@ -617,9 +686,12 @@ private fun WebUnlockPanel(
                 SourceWebUnlock.UnlockPurpose
                     .valueOf(purposeName)
             }.getOrDefault(request.purpose)
+            val assistedMode = livePurpose ==
+                SourceWebUnlock.UnlockPurpose
+                    .ASSISTED_RESOLVE
             val captureMode = livePurpose ==
                 SourceWebUnlock.UnlockPurpose
-                    .CAPTURE_LEARN
+                    .CAPTURE_LEARN || assistedMode
             val viewMode = livePurpose ==
                 SourceWebUnlock.UnlockPurpose.VIEW
             // Merge EVERY spelling's clearance, per cookie
@@ -664,7 +736,8 @@ private fun WebUnlockPanel(
             // finishes; otherwise status shows what
             // capture has learned so far.
             if (captureMode || viewMode) {
-                if (challenge && !viewMode) {
+                if (challenge && !viewMode &&
+                    !assistedMode) {
                     clearanceOffsetMs = elapsedMs
                     purposeName =
                         SourceWebUnlock.UnlockPurpose
@@ -714,7 +787,16 @@ private fun WebUnlockPanel(
                                         currentUrl
                                     )
                             )
-                        status = if (viewMode) {
+                        status = if (assistedMode) {
+                            "Assisted play — " +
+                                request.assistedServer
+                                    .ifBlank {
+                                        "server"
+                                    } +
+                                " on this exact " +
+                                "episode. Play it, " +
+                                "then Done. $summary"
+                        } else if (viewMode) {
                             "Viewing the site — this " +
                                 "does not unlock " +
                                 "playback. $summary"
@@ -734,6 +816,31 @@ private fun WebUnlockPanel(
                                 "$summary"
                         } else {
                             "$guided. $summary"
+                        }
+                    }
+                    // Assisted: select the stated
+                    // server + Sub/Dub by exact
+                    // label text. Pull/action only,
+                    // no JS bridge; a miss leaves
+                    // the viewer to tap it plainly.
+                    if (assistedMode &&
+                        pollTicks % 4 == 2
+                    ) {
+                        val server = request
+                            .assistedServer
+                        val side = request
+                            .assistedSubDub
+                        if (server.isNotBlank() ||
+                            side.isNotBlank()
+                        ) {
+                            runCatching {
+                                view.evaluateJavascript(
+                                    assistedClickScript(
+                                        server, side
+                                    ),
+                                    null
+                                )
+                            }
                         }
                     }
                     // DOM player probe (counts only)
@@ -1289,7 +1396,11 @@ private fun WebUnlockPanel(
                     // viewer tapped; the host under it is
                     // the marker's host, never a hardcoded
                     // site. Catalog road keeps its title.
-                    if (captureMode) {
+                    if (assistedMode) {
+                        "Assisted play · " +
+                            request.assistedServer
+                                .ifBlank { "Server" }
+                    } else if (captureMode) {
                         "Learn from ${request.sourceName}"
                     } else if (viewMode) {
                         request.sourceName
@@ -1453,7 +1564,9 @@ private fun WebUnlockPanel(
                 Text(
                     // Same button, same focus: the warn step
                     // relabels it instead of moving focus.
-                    if (captureMode || viewMode) {
+                    if (assistedMode) {
+                        "Done — play in Xanyme"
+                    } else if (captureMode || viewMode) {
                         "Done"
                     } else if (warned || timedOut) {
                         "Use anyway"
@@ -2133,4 +2246,37 @@ private fun WebUnlockPanel(
         }
         }
     }
+}
+
+
+/** Exact-label click script for assisted
+ *  resolve: buttons/links whose trimmed text
+ *  equals the stated server (then Sub/Dub).
+ *  No bridge, no return channel, nav/header/
+ *  footer refused. Pure string builder. */
+internal fun assistedClickScript(
+    server: String,
+    side: String
+): String {
+    fun esc(v: String) = v.replace("\\", "")
+        .replace("'", "").replace("\n", " ")
+        .take(24)
+    return "(function(){try{" +
+        "function clickExact(t){" +
+        "if(!t)return false;" +
+        "var els=document.querySelectorAll(" +
+        "'button,a,[role=button],li,span,div');" +
+        "for(var i=0;i<els.length;i++){" +
+        "var e=els[i];" +
+        "if(e.closest('header,nav,footer'))" +
+        "continue;" +
+        "var txt=(e.innerText||e.textContent||'')" +
+        ".trim();" +
+        "if(txt.toLowerCase()===t.toLowerCase()){" +
+        "e.click();return true;}}" +
+        "return false;}" +
+        "clickExact('" + esc(side) + "');" +
+        "return clickExact('" + esc(server) +
+        "')?'ok':'miss';" +
+        "}catch(e){return 'err';}})()"
 }

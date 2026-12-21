@@ -694,6 +694,8 @@ object LearnedCapture {
             LearnedCaptureKind.OTHER
         }
         count(sourceId, "kind:" + kind.name)
+        // Assisted fresh handoff (memory only).
+        runCatching { noteAssisted(sourceId, kind, url) }
         if (kind == LearnedCaptureKind.API_GET &&
             !learnedUrlLooksSigned(url)
         ) {
@@ -1169,6 +1171,145 @@ object LearnedCapture {
             synchronized(it) { it.toList() }
         }.orEmpty()
 
+    // ---- Tier-2 assisted fresh candidates ----
+    // Raw fresh media/subtitle URLs live ONLY
+    // while an assisted resolve the viewer started
+    // is armed, in memory, consumed once by the
+    // waiting play call, then cleared. Never
+    // persisted, never in Copy report, never
+    // probed twice. Signed URLs are handed over
+    // immediately — that is their one use.
+    data class AssistedCandidate(
+        val url: String,
+        val kind: String,
+        val subtitles: List<Pair<String, String>>,
+        val serverName: String,
+        val at: Long
+    )
+
+    private val assistedArmed =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    private val assistedMedia =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<Pair<String, Long>>
+            >()
+    private val assistedSubs =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<Pair<String, String>>
+            >()
+
+    fun armAssisted(sourceId: Long, server: String) {
+        assistedArmed[sourceId] = server
+        assistedMedia.remove(sourceId)
+        assistedSubs.remove(sourceId)
+    }
+
+    fun disarmAssisted(sourceId: Long) {
+        assistedArmed.remove(sourceId)
+        assistedMedia.remove(sourceId)
+        assistedSubs.remove(sourceId)
+    }
+
+    fun assistedArmedFor(sourceId: Long): Boolean =
+        assistedArmed.containsKey(sourceId)
+
+    /** Consume fresh candidates once. Only the
+     *  active server's own stream/subtitles: media
+     *  seen in this armed session, subtitles seen
+     *  in this same session. Quality is claimed
+     *  only from this manifest by the player. */
+    fun consumeAssisted(
+        sourceId: Long
+    ): List<AssistedCandidate> {
+        val server = assistedArmed.remove(sourceId)
+            ?: return emptyList()
+        val media = assistedMedia.remove(sourceId)
+            ?.let { synchronized(it) { it.toList() } }
+            .orEmpty()
+        val subs = assistedSubs.remove(sourceId)
+            ?.let { synchronized(it) { it.toList() } }
+            .orEmpty()
+            .distinctBy { it.first }
+        // Newest manifest first; dedupe by host+path
+        // shape so one stream is never offered twice.
+        val seen = mutableSetOf<String>()
+        return media.sortedByDescending { it.second }
+            .mapNotNull { (url, at) ->
+                val shape = runCatching {
+                    val uri = java.net.URI(url)
+                    (uri.host.orEmpty()) +
+                        (uri.path.orEmpty())
+                }.getOrDefault(url)
+                if (!seen.add(shape)) {
+                    null
+                } else {
+                    AssistedCandidate(
+                        url = url,
+                        kind = learnedStreamKind(url),
+                        subtitles = subs,
+                        serverName = server,
+                        at = at
+                    )
+                }
+            }.take(4)
+    }
+
+    private fun noteAssisted(
+        sourceId: Long,
+        kind: LearnedCaptureKind,
+        url: String
+    ) {
+        if (!assistedArmed.containsKey(sourceId)) {
+            return
+        }
+        when (kind) {
+            LearnedCaptureKind.MEDIA -> {
+                if (learnedStreamKind(url) == "embed") {
+                    return
+                }
+                val list = atomicGetOrPut(
+                    assistedMedia, sourceId
+                ) {
+                    java.util.Collections
+                        .synchronizedList(mutableListOf())
+                }
+                synchronized(list) {
+                    list += url to
+                        System.currentTimeMillis()
+                    while (list.size > 12) {
+                        list.removeAt(0)
+                    }
+                }
+            }
+            LearnedCaptureKind.SUBTITLE -> {
+                val list = atomicGetOrPut(
+                    assistedSubs, sourceId
+                ) {
+                    java.util.Collections
+                        .synchronizedList(mutableListOf())
+                }
+                synchronized(list) {
+                    val lang = when {
+                        url.contains("en", true) ->
+                            "English"
+                        url.contains("hi", true) ->
+                            "Hindi"
+                        else -> "Subtitle"
+                    }
+                    if (list.none { it.first == url }) {
+                        list += url to lang
+                    }
+                    while (list.size > 12) {
+                        list.removeAt(0)
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+
     fun clear(sourceId: Long) {
         sessionStartedAt.remove(sourceId)
         pageContext.remove(sourceId)
@@ -1178,6 +1319,8 @@ object LearnedCapture {
         serverHosts.remove(sourceId)
         synthesisEvidence.remove(sourceId)
         postShapes.remove(sourceId)
+        // Assisted arm survives beginSession:
+        // getVideoList arms before the panel opens.
         evidence.remove(sourceId)
         shapes.remove(sourceId)
         serverNames.remove(sourceId)

@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.Request
@@ -823,6 +824,39 @@ class LearnedSource(
         }
         val candidates = merged.values.toList()
         if (candidates.isEmpty()) {
+            // Tier-2 assisted road: stated servers
+            // resolve one at a time on tap through
+            // the exact episode page. Lazy hosters
+            // only — nothing resolves until chosen,
+            // and repo/native roads stay untouched.
+            val assistedNames = (
+                profile.serverNames +
+                    LearnedCapture.serverNamesFor(id)
+                ).distinct().take(8)
+            if (profile.assistedStream ||
+                assistedNames.isNotEmpty()
+            ) {
+                val names = assistedNames
+                    .ifEmpty { listOf("Server") }
+                val side = profile.subDubPreference
+                return names.map { server ->
+                    Hoster(
+                        hosterUrl = episode.url +
+                            "#assisted=" +
+                            java.net.URLEncoder.encode(
+                                server, "UTF-8"
+                            ) + "&side=" +
+                            java.net.URLEncoder.encode(
+                                side, "UTF-8"
+                            ),
+                        hosterName = listOf(
+                            server, side, "Assisted"
+                        ).filter { it.isNotBlank() }
+                            .joinToString(" · "),
+                        lazy = true
+                    )
+                }
+            }
             val note = LearnedCapture.noteFor(id)
             throw LearnedSiteException(
                 "No server or stream stated on this " +
@@ -979,6 +1013,9 @@ class LearnedSource(
         hoster: Hoster
     ): List<Video> {
         hoster.videoList?.let { return it }
+        if ("#assisted=" in hoster.hosterUrl) {
+            return assistedVideos(hoster)
+        }
         val embedUrl = hoster.hosterUrl
         val (status, html) = learnedFetch(
             this, embedUrl, baseUrl
@@ -994,6 +1031,101 @@ class LearnedSource(
             )
         }
         return candidates.map { it.toVideo(embedUrl) }
+    }
+
+    /**
+     * Tier-2 assisted resolve for ONE stated
+     * server: exact episode page in the visible
+     * panel, server/Sub-Dub selected there, fresh
+     * manifest/subtitles captured observe-only,
+     * WebView torn down BEFORE this returns, so
+     * Media3 never runs beside the renderer.
+     * Fresh every play; signed URL handed over
+     * immediately, never stored or probed.
+     * Cancel/Back = plain failure, no loop.
+     * 429 in capture = stop and wait.
+     */
+    private suspend fun assistedVideos(
+        hoster: Hoster
+    ): List<Video> {
+        val episodeUrl = hoster.hosterUrl
+            .substringBefore("#assisted=")
+        // hosterUrl shape: #assisted=<server>&side=
+        val frag = hoster.hosterUrl
+            .substringAfter("#assisted=", "")
+        val serverName = java.net.URLDecoder.decode(
+            frag.substringBefore('&'), "UTF-8"
+        ).ifBlank {
+            hoster.hosterName
+                .substringBefore(" · ").trim()
+        }
+        val params = frag.substringAfter('&', "")
+            .split('&').mapNotNull { part ->
+                val kv = part.split('=', limit = 2)
+                if (kv.size == 2) {
+                    kv[0] to java.net.URLDecoder
+                        .decode(kv[1], "UTF-8")
+                } else {
+                    null
+                }
+            }.toMap()
+        val side = params["side"].orEmpty()
+            .ifBlank { profile.subDubPreference }
+        LearnedCapture.armAssisted(id, serverName)
+        val session = SourceWebUnlock
+            .requestAssisted(
+                this, episodeUrl, serverName, side
+            )
+        if (session == null) {
+            LearnedCapture.disarmAssisted(id)
+            throw LearnedSiteException(
+                "Assisted resolve could not open " +
+                    "this exact episode page — " +
+                    "Repair can relearn the site"
+            )
+        }
+        val result = try {
+            kotlinx.coroutines.withTimeoutOrNull(
+                10 * 60 * 1000L
+            ) {
+                SourceWebUnlock.assistedResult
+                    .first { it?.session == session }
+            }
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            LearnedCapture.disarmAssisted(id)
+            throw e
+        }
+        if (result?.ok != true) {
+            LearnedCapture.disarmAssisted(id)
+            throw LearnedSiteException(
+                "Assisted resolve cancelled — " +
+                    "tap the server again to retry"
+            )
+        }
+        // Panel already destroyed its WebView
+        // before completing (teardown-before-
+        // Media3). Consume the fresh stream once.
+        val fresh = LearnedCapture.consumeAssisted(id)
+        if (fresh.isEmpty()) {
+            throw LearnedSiteException(
+                "The site player did not state a " +
+                    "stream on $serverName — play " +
+                    "it in the assisted page, " +
+                    "then tap Done"
+            )
+        }
+        markStreamProven(assisted = true)
+        return fresh.map { cand ->
+            LearnedStreamCandidate(
+                url = cand.url,
+                kind = cand.kind,
+                serverName = cand.serverName
+                    .ifBlank { serverName },
+                subtitles = cand.subtitles,
+                subDub = side
+            ).toVideo(episodeUrl)
+        }
     }
 
     private fun LearnedStreamCandidate.toVideo(

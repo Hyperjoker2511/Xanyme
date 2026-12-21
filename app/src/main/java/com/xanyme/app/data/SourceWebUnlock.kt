@@ -44,7 +44,11 @@ object SourceWebUnlock {
      *  no verifying countdown (owner 44-78s stuck).
      *  VIEW: look only, does not unlock playback. */
     enum class UnlockPurpose {
-        CLEARANCE, CAPTURE_LEARN, VIEW
+        CLEARANCE, CAPTURE_LEARN, VIEW,
+        // Tier-2 assisted resolve (1.22.62): exact
+        // episode page, stated server, fresh stream
+        // handed to Media3 after WebView teardown.
+        ASSISTED_RESOLVE
     }
 
     data class UnlockRequest(
@@ -94,7 +98,12 @@ object SourceWebUnlock {
          *  before any session exists). */
         val sessionDoor: Boolean = false,
         val purpose: UnlockPurpose =
-            UnlockPurpose.CLEARANCE
+            UnlockPurpose.CLEARANCE,
+        /** Assisted resolve: stated server label
+         *  to select on the exact episode page,
+         *  and stated Sub/Dub side. Names only. */
+        val assistedServer: String = "",
+        val assistedSubDub: String = ""
     ) {
         override fun toString(): String =
             "UnlockRequest(sourceId=$sourceId, " +
@@ -244,6 +253,20 @@ object SourceWebUnlock {
 
     private val _pending = MutableStateFlow<UnlockRequest?>(null)
     val pending: StateFlow<UnlockRequest?> = _pending.asStateFlow()
+
+    /** Assisted resolve outcome for the waiting
+     *  getVideoList call: session + ok. The fresh
+     *  stream itself rides LearnedCapture memory,
+     *  consumed once, never persisted. */
+    data class AssistedResult(
+        val session: Long,
+        val ok: Boolean
+    )
+
+    private val _assistedResult =
+        MutableStateFlow<AssistedResult?>(null)
+    val assistedResult: StateFlow<AssistedResult?> =
+        _assistedResult.asStateFlow()
 
     private val _completed = MutableStateFlow<UnlockDone?>(null)
     val completed: StateFlow<UnlockDone?> = _completed.asStateFlow()
@@ -402,7 +425,9 @@ object SourceWebUnlock {
         homeHost: String,
         sessionDoor: Boolean = false,
         purpose: UnlockPurpose =
-            UnlockPurpose.CLEARANCE
+            UnlockPurpose.CLEARANCE,
+        assistedServer: String = "",
+        assistedSubDub: String = ""
     ): Boolean {
         val parsed = url.toHttpUrlOrNull() ?: return false
         val continuing = _pending.value?.takeIf {
@@ -420,15 +445,90 @@ object SourceWebUnlock {
             exactTargetUrl = exactTargetUrl,
             homeHost = homeHost,
             sessionDoor = sessionDoor,
-            purpose = purpose
+            purpose = purpose,
+            assistedServer = assistedServer,
+            assistedSubDub = assistedSubDub
         )
         return true
+    }
+
+    /**
+     * Tier-2 assisted resolve: open the EXACT
+     * episode page (never homepage, never another
+     * show) in the visible panel, select the
+     * stated server/Sub-Dub there, and hand the
+     * fresh stream to Media3 after teardown.
+     * Refuses non-https, private hosts, and any
+     * episode host outside the source's own
+     * domain family. Returns session or null.
+     */
+    fun requestAssisted(
+        source: AnimeCatalogueSource,
+        episodeUrl: String,
+        server: String,
+        subDub: String
+    ): Long? {
+        val url = normalizeUnlockUrl(episodeUrl)
+            ?: return null
+        val parsed = url.toHttpUrlOrNull()
+            ?: return null
+        if (parsed.scheme != "https" ||
+            UnlockHostMarker
+                .isPrivateOrLoopbackHost(parsed.host)
+        ) {
+            return null
+        }
+        val homeHost = unlockUrlFor(source)
+            ?.toHttpUrlOrNull()?.host.orEmpty()
+        val family = homeHost.isNotBlank() && (
+            parsed.host == homeHost ||
+                parsed.host.endsWith(".$homeHost") ||
+                homeHost.endsWith(".${parsed.host}")
+            )
+        if (!family) return null
+        val cleanServer = server.trim().take(24)
+            .takeIf {
+                it.all { c ->
+                    c.isLetterOrDigit() || c in "-_ "
+                }
+            }.orEmpty()
+        val cleanSide = when (
+            subDub.trim().lowercase()
+        ) {
+            "sub" -> "Sub"
+            "dub" -> "Dub"
+            else -> ""
+        }
+        val opened = openPanel(
+            source, url,
+            videoServerHost = null,
+            doorNonce = 0L,
+            exactTargetUrl = null,
+            homeHost = parsed.host,
+            sessionDoor = false,
+            purpose =
+                UnlockPurpose.ASSISTED_RESOLVE,
+            assistedServer = cleanServer,
+            assistedSubDub = cleanSide
+        )
+        return if (opened) {
+            _pending.value?.session
+        } else {
+            null
+        }
     }
 
     /** Close the overlay without marking an unlock done
      *  (cookies captured along the way are still kept —
      *  the panel captures before calling this). */
     fun dismiss() {
+        val req = _pending.value
+        if (req?.purpose ==
+            UnlockPurpose.ASSISTED_RESOLVE
+        ) {
+            _assistedResult.value =
+                AssistedResult(req.session, false)
+        }
         _pending.value = null
         endSession()
     }
@@ -465,6 +565,12 @@ object SourceWebUnlock {
             videoServerHost = request.videoServerHost,
             purpose = purposeOverride ?: request.purpose
         )
+        if (request.purpose ==
+            UnlockPurpose.ASSISTED_RESOLVE
+        ) {
+            _assistedResult.value =
+                AssistedResult(request.session, true)
+        }
         if (_pending.value == request) _pending.value = null
         endSession()
     }
