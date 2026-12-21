@@ -87,7 +87,24 @@ data class LearnedProfile(
     // Server names the site itself stated during
     // capture (Yuki/Ciro/...), never invented.
     // Fills {server} in captured API templates.
-    val serverNames: List<String> = emptyList()
+    val serverNames: List<String> = emptyList(),
+    // Recipe fields (1.22.59, SPA sift): data only,
+    // token-strip rules apply — key names, stated
+    // names and presence flags, never values of
+    // cookies/tokens/session. portalMode is ""
+    // (site catalog) or "ANILIST" (honest portal:
+    // browse from AniList, resolve exact through
+    // learned search; never ticks catalog/Working).
+    val portalMode: String = "",
+    // JSON key names actually seen per role
+    // (title/id/slug/poster/episode/server).
+    val fieldMap: Map<String, String> = emptyMap(),
+    val serverPreference: String = "",
+    val subDubPreference: String = "",
+    // "MOBILE" / "DESKTOP" evidence profile only.
+    val uaProfile: String = "",
+    // Presence only: site needed its cookies.
+    val cookieRequired: Boolean = false
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -95,7 +112,7 @@ data class LearnedProfile(
         get() = legs["catalog"] == LearnedLeg.PROVEN.name
     /** Honest short label everywhere (rows, verdict). */
     val statusLabel: String
-        get() = learnedStatusLabel(legs)
+        get() = learnedStatusLabel(legs, portalMode)
     /** Plain provenance: Learned site · domain. */
     val provenance: String
         get() = "Learned site · $domain"
@@ -107,14 +124,29 @@ data class LearnedProfile(
  *  episodes, servers and stream are PROVEN.
  *  Search missing is named, never hidden.
  *  Stream missing forbids Working everywhere. Pure. */
-fun learnedStatusLabel(legs: Map<String, String>): String {
+fun learnedStatusLabel(
+    legs: Map<String, String>,
+    portalMode: String = ""
+): String {
     fun proven(name: String) =
         legs[name] == LearnedLeg.PROVEN.name
     if (!proven("stream")) return "Stream not proven"
     val core = listOf(
         "catalog", "details", "episodes", "servers"
     ).all { proven(it) }
-    if (!core) return "Stream proven · repair needed"
+    if (!core) {
+        // AniList portal is honest browse, never
+        // the site catalog and never plain Working.
+        return if (
+            portalMode == "ANILIST" &&
+            proven("search") && proven("episodes") &&
+            proven("servers")
+        ) {
+            "AniList portal · stream proven"
+        } else {
+            "Stream proven · repair needed"
+        }
+    }
     return if (proven("search")) {
         "Working"
     } else {
@@ -401,10 +433,31 @@ fun learnedStreamScore(url: String): Int {
 
 fun classifyCapturedRequest(
     method: String,
-    url: String
+    url: String,
+    // Request headers as evidence only (Accept,
+    // Sec-Fetch-Dest/Mode, Range). Values are
+    // read for classification, never stored.
+    headers: Map<String, String> = emptyMap()
 ): LearnedCaptureKind {
     val lower = url.lowercase()
     val path = lower.substringBefore('?')
+    val dest = headers.entries.firstOrNull {
+        it.key.equals("Sec-Fetch-Dest", true)
+    }?.value?.lowercase().orEmpty()
+    val accept = headers.entries.firstOrNull {
+        it.key.equals("Accept", true)
+    }?.value?.lowercase().orEmpty()
+    val hasRange = headers.keys.any {
+        it.equals("Range", true)
+    }
+    // Proxy-query decode, one level: ?url=<encoded
+    // .m3u8> hides the real shape in the query.
+    val decodedQuery = runCatching {
+        java.net.URLDecoder.decode(
+            lower.substringAfter('?', ""),
+            "UTF-8"
+        )
+    }.getOrDefault("")
     if (!method.equals("GET", true)) {
         // Any POST that is not analytics/ads is a
         // road the learner cannot read (graphql,
@@ -426,6 +479,38 @@ fun classifyCapturedRequest(
             LearnedCaptureKind.SEGMENT
         learnedStreamScore(url) >= 45 ->
             LearnedCaptureKind.MEDIA
+        // Header/destination widening (1.22.59):
+        // extensionless media/API paths classify
+        // by what the browser said it fetched.
+        dest == "video" ||
+            "mpegurl" in accept ||
+            "dash+xml" in accept ||
+            ".m3u8" in decodedQuery ||
+            ".mpd" in decodedQuery ->
+            LearnedCaptureKind.MEDIA
+        dest == "track" || "text/vtt" in accept ||
+            ".vtt" in decodedQuery ||
+            ".srt" in decodedQuery ->
+            LearnedCaptureKind.SUBTITLE
+        dest == "audio" ->
+            LearnedCaptureKind.AUDIO
+        dest == "iframe" || dest == "frame" ->
+            LearnedCaptureKind.EMBED
+        // Range + video/octet Accept on an
+        // extensionless path is media-shaped;
+        // Range alone proves nothing.
+        hasRange && (
+            accept.startsWith("video/") ||
+                "octet-stream" in accept
+            ) && !path.endsWith(".js") &&
+            !path.endsWith(".css") ->
+            LearnedCaptureKind.MEDIA
+        "application/json" in accept &&
+            !path.endsWith(".js") &&
+            !path.endsWith(".css") &&
+            !path.endsWith(".png") &&
+            !path.endsWith(".jpg") ->
+            LearnedCaptureKind.API_GET
         path.endsWith(".vtt") || path.endsWith(".srt") ||
             path.endsWith(".ass") ||
             path.endsWith(".ssa") ||
@@ -562,6 +647,291 @@ fun fillCapturedTemplate(
     .replace("{slug}", slug)
     .replace("{ep}", episode)
     .replace("{server}", server)
+
+/** Capture phase a shape was observed in, so a
+ *  catalog answer is told apart from details or
+ *  episode answers without guessing. Pure. */
+enum class LearnedCapturePhase {
+    HOME, SEARCH, DETAILS, EPISODE, UNKNOWN
+}
+
+/** Phase from the page URL the viewer is on.
+ *  Pure. */
+fun learnedPhaseFromUrl(url: String): LearnedCapturePhase {
+    val uri = runCatching { java.net.URI(url) }
+        .getOrNull() ?: return LearnedCapturePhase.UNKNOWN
+    val path = uri.path.orEmpty().lowercase()
+    val query = uri.rawQuery.orEmpty().lowercase()
+    val segs = path.split('/').filter { it.isNotBlank() }
+    return when {
+        "search" in path || query.startsWith("q=") ||
+            "&q=" in query || "query=" in query ||
+            "keyword=" in query ->
+            LearnedCapturePhase.SEARCH
+        segs.any {
+            it in setOf("watch", "episode", "ep", "play")
+        } -> LearnedCapturePhase.EPISODE
+        segs.any {
+            it in setOf(
+                "anime", "details", "detail", "title",
+                "series", "show"
+            )
+        } -> LearnedCapturePhase.DETAILS
+        segs.isEmpty() || segs.any {
+            it in setOf(
+                "browse", "popular", "latest",
+                "catalog", "home", "trending"
+            )
+        } -> LearnedCapturePhase.HOME
+        else -> LearnedCapturePhase.UNKNOWN
+    }
+}
+
+/** Structural JSON kind: classification proposes,
+ *  re-derivation through existing gates proves.
+ *  No confidence scores. Pure. */
+enum class LearnedJsonKind {
+    CATALOG, DETAILS, EPISODES, SERVERS, UNKNOWN
+}
+
+fun classifyLearnedJson(
+    text: String,
+    baseUrl: String
+): LearnedJsonKind {
+    val trimmed = text.trim()
+    if (!trimmed.startsWith("{") &&
+        !trimmed.startsWith("[")
+    ) {
+        return LearnedJsonKind.UNKNOWN
+    }
+    val root = runCatching {
+        JsonParser.parseString(trimmed)
+    }.getOrNull() ?: return LearnedJsonKind.UNKNOWN
+    // Servers: stated name + embed/stream road.
+    var serverObjects = 0
+    var detailsObject = false
+    fun walk(el: com.google.gson.JsonElement, depth: Int) {
+        if (depth > 8) return
+        when {
+            el.isJsonArray -> el.asJsonArray.forEach {
+                walk(it, depth + 1)
+            }
+            el.isJsonObject -> {
+                val obj = el.asJsonObject
+                fun has(vararg keys: String) = keys.any {
+                    obj.get(it)?.isJsonPrimitive == true
+                }
+                if (has("server", "hoster", "provider") &&
+                    has("url", "embed", "file", "link")
+                ) {
+                    serverObjects++
+                }
+                if (has("title", "name") &&
+                    has(
+                        "synopsis", "description",
+                        "overview", "plot"
+                    )
+                ) {
+                    detailsObject = true
+                }
+                obj.entrySet().forEach { (_, v) ->
+                    walk(v, depth + 1)
+                }
+            }
+        }
+    }
+    walk(root, 0)
+    val catalog = parseJsonCatalogText(text, baseUrl)
+    if (learnedRealShowCount(catalog) >= 3) {
+        return LearnedJsonKind.CATALOG
+    }
+    val episodes = parseJsonEpisodes(text, baseUrl)
+    if (episodes.size >= 2) {
+        return LearnedJsonKind.EPISODES
+    }
+    if (serverObjects >= 1) return LearnedJsonKind.SERVERS
+    if (detailsObject) return LearnedJsonKind.DETAILS
+    return LearnedJsonKind.UNKNOWN
+}
+
+/** Probe-head verdict: magic first, content type
+ *  second. Octet-stream without magic proves
+ *  nothing. DRM/login are terminal honest
+ *  labels; an HLS key entry alone is not DRM.
+ *  Pure. */
+enum class LearnedProbeKind {
+    HLS, DASH, SUBTITLE, JSON, LOGIN, DRM,
+    RATE_LIMITED, EXPIRED, UNRECOGNISED
+}
+
+fun classifyProbeHead(
+    status: Int,
+    contentType: String,
+    head: String
+): LearnedProbeKind {
+    if (status == 429) {
+        return LearnedProbeKind.RATE_LIMITED
+    }
+    if (status == 401) return LearnedProbeKind.LOGIN
+    if (status == 403 || status == 410) {
+        return LearnedProbeKind.EXPIRED
+    }
+    if (status !in 200..299) {
+        return LearnedProbeKind.UNRECOGNISED
+    }
+    val lower = head.lowercase()
+    val type = contentType.lowercase()
+    if ("widevine" in lower || "playready" in lower ||
+        "fairplay" in lower ||
+        "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" in
+        lower
+    ) {
+        return LearnedProbeKind.DRM
+    }
+    if ("#extm3u" in lower &&
+        ("#ext-x-stream-inf" in lower ||
+            "#extinf" in lower)
+    ) {
+        return LearnedProbeKind.HLS
+    }
+    if ("<mpd" in lower) return LearnedProbeKind.DASH
+    if ("webvtt" in head || "-->" in head ||
+        "[Script Info]" in head
+    ) {
+        return LearnedProbeKind.SUBTITLE
+    }
+    val trimmed = head.trimStart()
+    if (trimmed.startsWith("{") ||
+        trimmed.startsWith("[")
+    ) {
+        return LearnedProbeKind.JSON
+    }
+    if (("text/html" in type || "<html" in lower) &&
+        ("password" in lower || "sign in" in lower ||
+            "log in" in lower || "login" in lower)
+    ) {
+        return LearnedProbeKind.LOGIN
+    }
+    return LearnedProbeKind.UNRECOGNISED
+}
+
+/** API Anything two-example diff, ported as
+ *  method (MIT idea, our code): two captured
+ *  GETs of the same road, the parts that change
+ *  become placeholders, the rest is kept. A
+ *  third re-derivation through the app road is
+ *  the honesty gate. Signed either side = null.
+ *  Pure. */
+fun diffCapturedTemplates(
+    urlA: String,
+    urlB: String,
+    showId: String = "",
+    slug: String = "",
+    episode: String = ""
+): String? {
+    if (learnedUrlLooksSigned(urlA) ||
+        learnedUrlLooksSigned(urlB)
+    ) {
+        return null
+    }
+    val a = runCatching { java.net.URI(urlA) }
+        .getOrNull() ?: return null
+    val b = runCatching { java.net.URI(urlB) }
+        .getOrNull() ?: return null
+    val host = a.host?.lowercase() ?: return null
+    if (host != b.host?.lowercase() ||
+        a.scheme != "https" ||
+        UnlockHostMarker.isPrivateOrLoopbackHost(host)
+    ) {
+        return null
+    }
+    val segsA = a.path.orEmpty().split('/')
+    val segsB = b.path.orEmpty().split('/')
+    if (segsA.size != segsB.size) return null
+    var usedId = false
+    val outSegs = segsA.mapIndexed { i, seg ->
+        val other = segsB[i]
+        when {
+            seg == other -> seg
+            seg == showId || other == showId -> "{id}"
+            seg == slug || other == slug -> "{slug}"
+            seg == episode || other == episode -> "{ep}"
+            seg.all { it.isDigit() } &&
+                other.all { it.isDigit() } &&
+                seg.isNotBlank() -> {
+                if (i == segsA.lastIndex) {
+                    "{ep}"
+                } else if (!usedId) {
+                    usedId = true
+                    "{id}"
+                } else {
+                    "{ep}"
+                }
+            }
+            seg.isNotBlank() && other.isNotBlank() ->
+                "{slug}"
+            else -> return null
+        }
+    }
+    // Query: same allowlisted keys, differing
+    // plain values become key placeholders.
+    fun queryMap(uri: java.net.URI): Map<String, String> =
+        uri.rawQuery.orEmpty().split('&')
+            .filter { it.contains('=') }
+            .associate {
+                it.substringBefore('=').lowercase() to
+                    it.substringAfter('=')
+            }
+    val qa = queryMap(a)
+    val qb = queryMap(b)
+    val kept = qa.entries.mapNotNull { (key, value) ->
+        val other = qb[key] ?: return@mapNotNull null
+        val plain = value.length <= 64 &&
+            value.all { it.isLetterOrDigit() || it in "-_." }
+        when {
+            value == other ->
+                if (plain && key in setOf(
+                        "category", "type", "lang",
+                        "quality", "page", "limit"
+                    )
+                ) {
+                    "$key=$value"
+                } else {
+                    null
+                }
+            key in setOf(
+                "id", "animeid", "anime_id", "mediaid",
+                "showid", "aid"
+            ) -> "$key={id}"
+            key in setOf("slug", "title", "name") ->
+                "$key={slug}"
+            key in setOf(
+                "episode", "ep", "number"
+            ) -> "$key={ep}"
+            key in setOf(
+                "server", "hoster", "provider", "source"
+            ) -> "$key={server}"
+            else -> null
+        }
+    }
+    val base = "https://$host" + outSegs.joinToString("/")
+    // Secret-shaped segment survived the diff:
+    // refuse, same rule as capturedApiTemplate.
+    if (outSegs.any {
+            it.length >= 24 && !it.startsWith("{") &&
+                it.all { c ->
+                    c.isLetterOrDigit() || c in "-_."
+                }
+        }
+    ) {
+        return null
+    }
+    return if (kept.isEmpty()) {
+        base
+    } else {
+        base + "?" + kept.joinToString("&")
+    }
+}
 
 /** Normalise what the viewer pastes: bare domain,
  *  www, full URL. HTTPS only for public hosts;
@@ -1590,7 +1960,16 @@ object LearnedStore {
                     captureNote = parsed.captureNote
                         ?: "",
                     serverNames = parsed.serverNames
-                        ?: emptyList()
+                        ?: emptyList(),
+                    portalMode = parsed.portalMode
+                        ?: "",
+                    fieldMap = parsed.fieldMap
+                        ?: emptyMap(),
+                    serverPreference =
+                        parsed.serverPreference ?: "",
+                    subDubPreference =
+                        parsed.subDubPreference ?: "",
+                    uaProfile = parsed.uaProfile ?: ""
                 )
             }
         }
