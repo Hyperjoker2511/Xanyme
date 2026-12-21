@@ -2165,11 +2165,6 @@ object SiteLearner {
             mediaHosts = seed.mediaHosts,
             postRoads = postRoads,
             phasesSeen = phasesSeen,
-            legTiers = legTiers.mapValues {
-                it.value.name
-            },
-            assistedStream = assisted,
-            postShapes = draft.postShapes,
             attemptShapes = attemptShapes,
             previousShapes = savedProfile
                 ?.attemptShapes.orEmpty(),
@@ -2257,6 +2252,11 @@ object SiteLearner {
             seedPageUrl = draft.seedPageUrl,
             seedServer = draft.seedServer,
             seedSubDub = draft.seedSubDub,
+            legTiers = legTiers.mapValues {
+                it.value.name
+            },
+            assistedStream = assisted,
+            postShapes = draft.postShapes,
             legTiers = legTiers.mapValues {
                 it.value.name
             },
