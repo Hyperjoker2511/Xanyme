@@ -88,6 +88,151 @@ internal fun learnedThrowIfBlocked(
     }
 }
 
+
+/**
+ * Observe-only capture (Patch 3): WebView requests
+ * seen during Unlock/Learn, shapes only. URL path
+ * templates + host + kind; never query values of
+ * secret keys, never headers/cookies/bodies.
+ * Capture learns shapes; it never proves a leg —
+ * the recipe must re-fetch through our road.
+ */
+object LearnedCapture {
+    data class Shape(
+        val kind: LearnedCaptureKind,
+        val host: String,
+        val template: String,
+        val at: Long
+    )
+
+    private val shapes =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<Shape>
+            >()
+
+    fun record(
+        sourceId: Long,
+        method: String,
+        url: String,
+        showId: String = "",
+        slug: String = "",
+        episode: String = ""
+    ) {
+        val kind = classifyCapturedRequest(method, url)
+        if (kind == LearnedCaptureKind.OTHER) return
+        val host = runCatching {
+            java.net.URI(url).host.orEmpty().lowercase()
+        }.getOrDefault("")
+        if (host.isBlank() ||
+            UnlockHostMarker.isPrivateOrLoopbackHost(host)
+        ) {
+            return
+        }
+        val template = when (kind) {
+            LearnedCaptureKind.API_GET ->
+                capturedApiTemplate(
+                    url, showId, slug, episode
+                ) ?: return
+            LearnedCaptureKind.POST_UNOBSERVABLE ->
+                // Path shape only, named unobservable.
+                "POST https://$host" + runCatching {
+                    java.net.URI(url).path.orEmpty()
+                }.getOrDefault("")
+            else ->
+                // Media/subtitle/embed: host only.
+                // The URL itself may be signed or
+                // single-use and is never stored.
+                kind.name + " https://$host"
+        }
+        val list = shapes.getOrPut(sourceId) {
+            java.util.Collections.synchronizedList(
+                mutableListOf()
+            )
+        }
+        synchronized(list) {
+            if (list.none {
+                    it.kind == kind &&
+                        it.template == template
+                }
+            ) {
+                list += Shape(
+                    kind, host, template,
+                    System.currentTimeMillis()
+                )
+                while (list.size > 40) list.removeAt(0)
+            }
+        }
+    }
+
+    fun shapesFor(sourceId: Long): List<Shape> =
+        shapes[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+
+    fun apiTemplatesFor(sourceId: Long): List<String> =
+        shapesFor(sourceId)
+            .filter {
+                it.kind == LearnedCaptureKind.API_GET
+            }
+            .map { it.template }
+            .distinct()
+
+    fun embedHostsFor(sourceId: Long): List<String> =
+        shapesFor(sourceId)
+            .filter {
+                it.kind == LearnedCaptureKind.EMBED ||
+                    it.kind == LearnedCaptureKind.MEDIA
+            }
+            .map { it.host }
+            .distinct()
+
+    fun noteFor(sourceId: Long): String {
+        val all = shapesFor(sourceId)
+        if (all.isEmpty()) return ""
+        val post = all.count {
+            it.kind ==
+                LearnedCaptureKind.POST_UNOBSERVABLE
+        }
+        val api = all.count {
+            it.kind == LearnedCaptureKind.API_GET
+        }
+        return buildString {
+            if (api > 0) {
+                append(
+                    "Captured $api API shape(s) " +
+                        "from the site itself. "
+                )
+            }
+            if (post > 0) {
+                append(
+                    "Site uses a POST road the " +
+                        "learner cannot read — " +
+                        "stream stays not proven " +
+                        "unless Unlock earns it."
+                )
+            }
+        }.trim()
+    }
+
+    fun clear(sourceId: Long) {
+        shapes.remove(sourceId)
+    }
+}
+
+/** Learned external/download gate: only a proven
+ *  plain stream may leave the app. Signed or
+ *  session streams stay inside, plainly. Pure. */
+fun learnedExternalAllowed(
+    profile: LearnedProfile,
+    videoUrl: String
+): Boolean = profile.streamProven &&
+    !learnedUrlLooksSigned(videoUrl)
+
+fun learnedDownloadAllowed(
+    profile: LearnedProfile,
+    videoUrl: String
+): Boolean = learnedExternalAllowed(profile, videoUrl)
+
 class LearnedSource(
     @Suppress("unused") private val context: Context,
     val profile: LearnedProfile
@@ -123,9 +268,55 @@ class LearnedSource(
         val (status, html) = learnedFetch(this, url)
         learnedThrowIfBlocked(html, status, url)
         val items = parseLearnedCatalog(html, baseUrl)
-        return AnimesPage(
-            items.map { itemToAnime(it) }, false
-        )
+        val animes = items.map { itemToAnime(it) }
+        enrichLearnedPosters(animes)
+        return AnimesPage(animes, false)
+    }
+
+    /** AniList exact poster fill, missing only,
+     *  cleaned titles, batched + paced by the
+     *  AniList rate gate, answered-only publish
+     *  to the observable art map. Blank beats
+     *  wrong; never blocks catalog or play. */
+    private suspend fun enrichLearnedPosters(
+        animes: List<SAnime>
+    ) {
+        val blanks = animes.filter {
+            it.thumbnail_url.isNullOrBlank()
+        }.distinctBy { it.title.lowercase() }
+            .take(24)
+        if (blanks.isEmpty()) return
+        val titles = blanks.map { it.title }
+        val found = try {
+            kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                AniListApi.postersByTitles(
+                    titles, maxGateWaitMs = 2_500L
+                )
+            }
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        } ?: return
+        val publish = mutableMapOf<String, String>()
+        titles.forEachIndexed { i, title ->
+            val candidates = found.getOrNull(i)
+            if (!seanimePosterCacheable(candidates)) {
+                return@forEachIndexed
+            }
+            val cover = seanimePosterExactMatch(
+                title, candidates
+            )
+            if (!cover.isNullOrBlank()) {
+                animes.filter {
+                    it.title.equals(title, true) &&
+                        it.thumbnail_url.isNullOrBlank()
+                }.forEach { it.thumbnail_url = cover }
+                publish[title] = cover
+            }
+        }
+        SeanimePosterArt.publish(publish)
     }
 
     override suspend fun getPopularAnime(
@@ -251,12 +442,21 @@ class LearnedSource(
     ): List<Hoster> {
         val (status, html) = learnedFetch(this, episode.url)
         learnedThrowIfBlocked(html, status, episode.url)
-        val candidates = parseLearnedStreams(html, baseUrl)
+        var candidates = parseLearnedStreams(html, baseUrl)
         if (candidates.isEmpty()) {
+            candidates = capturedCandidates(episode.url)
+        }
+        if (candidates.isEmpty()) {
+            val note = LearnedCapture.noteFor(id)
             throw LearnedSiteException(
                 "No server or stream stated on this " +
                     "episode page — Repair can relearn, " +
-                    "or Unlock site if a check is hiding it"
+                    "or Unlock site if a check is hiding it" +
+                    if (note.isNotBlank()) {
+                        ". $note"
+                    } else {
+                        ""
+                    }
             )
         }
         return candidates.map { cand ->
@@ -279,6 +479,60 @@ class LearnedSource(
                 )
             }
         }
+    }
+
+    /** Re-derive servers through captured GET API
+     *  shapes: fill {id}/{slug}/{ep} from this
+     *  episode URL, fetch through our road, parse
+     *  stated streams/embeds from the answer.
+     *  POST shapes are never invented; signed
+     *  templates were refused at capture. */
+    private suspend fun capturedCandidates(
+        episodeUrl: String
+    ): List<LearnedStreamCandidate> {
+        val templates = (
+            profile.apiTemplates +
+                LearnedCapture.apiTemplatesFor(id)
+            ).distinct().take(6)
+        if (templates.isEmpty()) return emptyList()
+        val segs = runCatching {
+            java.net.URI(episodeUrl).path.orEmpty()
+        }.getOrDefault("")
+            .split('/').filter { it.isNotBlank() }
+        val showId = segs.firstOrNull {
+            it.all { c -> c.isDigit() }
+        }.orEmpty()
+        val slug = segs.getOrNull(
+            segs.indexOf(showId) + 1
+        ).orEmpty()
+        val ep = segs.lastOrNull {
+            it.all { c -> c.isDigit() }
+        }.orEmpty()
+        for (template in templates) {
+            val url = fillCapturedTemplate(
+                template, showId, slug, ep
+            )
+            if ("{" in url) continue
+            val got = try {
+                val (status, body) = learnedFetch(
+                    this, url, episodeUrl
+                )
+                learnedThrowIfBlocked(body, status, url)
+                parseLearnedStreams(body, url)
+            } catch (t: Throwable) {
+                val msg = t.message.orEmpty()
+                if ("429" in msg ||
+                    "cf-mitigated" in msg ||
+                    t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                emptyList()
+            }
+            if (got.isNotEmpty()) return got
+        }
+        return emptyList()
     }
 
     override suspend fun getVideoList(
@@ -308,7 +562,16 @@ class LearnedSource(
         videoUrl = url,
         videoTitle = listOf(
             serverName.ifBlank { "Server" },
-            kind.uppercase()
+            kind.uppercase(),
+            when {
+                serverName.contains("dub", true) ->
+                    "Dub stated"
+                subtitles.isNotEmpty() ->
+                    "Soft sub stated"
+                serverName.contains("hard", true) ->
+                    "Hard sub stated"
+                else -> "Type not stated"
+            }
         ).joinToString(" · "),
         headers = Headers.Builder()
             .add("Referer", referer)
@@ -602,18 +865,33 @@ object SiteLearner {
                 LearnedLeg.NOT_PROVEN
             }
         )
-        leg(
-            "subtitles",
-            if (subtitleNote.isNotBlank()) {
-                LearnedLeg.PROVEN
-            } else {
-                LearnedLeg.NOT_PROVEN
-            }
-        )
-
+        legs["subtitles"] = when {
+            subtitleNote.isNotBlank() ->
+                LearnedLeg.PROVEN.name
+            hosters.any {
+                it.hosterName.contains("hard", true)
+            } -> "HARD_SUB"
+            else -> LearnedLeg.NOT_PROVEN.name
+        }
+        // Merge observe-only capture shapes earned
+        // during Unlock into the recipe (GET only).
+        val captureId = learnedSourceId(domain)
+        val apiTemplates = LearnedCapture
+            .apiTemplatesFor(captureId)
+        val embedHosts = LearnedCapture
+            .embedHostsFor(captureId)
+        val captureNote = LearnedCapture
+            .noteFor(captureId)
+        if (captureNote.isNotBlank()) {
+            stage(captureNote)
+        }
+        val label = learnedStatusLabel(legs)
         val verdict = when {
-            streamOk ->
+            label == "Working" ->
                 "Working — catalogue to stream proved"
+            label.startsWith("Working") ->
+                "$label — stream proved, " +
+                    "search not proved"
             hosters.isNotEmpty() ->
                 "Added, stream not proven — servers " +
                     "answer, playable stream not proved"
@@ -623,7 +901,7 @@ object SiteLearner {
             else ->
                 "Added, stream not proven — catalogue " +
                     "learned only"
-        }
+        } + " · " + learnedSubtitleLabel(legs)
         stage(verdict)
         val profile = draft.copy(
             displayName = displayName,
@@ -633,7 +911,10 @@ object SiteLearner {
             legs = legs,
             verdict = verdict,
             lastTestedAt = System.currentTimeMillis(),
-            stageLines = stages
+            stageLines = stages,
+            apiTemplates = apiTemplates,
+            embedHosts = embedHosts,
+            captureNote = captureNote
         )
         return Result(
             profile,
