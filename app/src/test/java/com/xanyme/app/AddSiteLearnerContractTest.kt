@@ -3,7 +3,16 @@ package com.xanyme.app
 import com.xanyme.app.data.LearnedLeg
 import com.xanyme.app.data.LearnedPageKind
 import com.xanyme.app.data.LearnedProfile
+import com.xanyme.app.data.LearnedCaptureKind
+import com.xanyme.app.data.capturedApiTemplate
+import com.xanyme.app.data.classifyCapturedRequest
 import com.xanyme.app.data.classifyLearnedPage
+import com.xanyme.app.data.cleanLearnedTitle
+import com.xanyme.app.data.learnedExternalAllowed
+import com.xanyme.app.data.learnedShowKey
+import com.xanyme.app.data.learnedStatusLabel
+import com.xanyme.app.data.learnedSubtitleLabel
+import com.xanyme.app.data.redactLearnedReport
 import com.xanyme.app.data.learnedPkg
 import com.xanyme.app.data.learnedSourceId
 import com.xanyme.app.data.normalizeSiteInput
@@ -122,6 +131,142 @@ class AddSiteLearnerContractTest {
         // Signed URL carried exactly.
         assertTrue(
             got.any { "token=abc" in it.url }
+        )
+    }
+
+    @Test
+    fun messyKanzenTitlesCleanAndDedupe() {
+        assertEquals("", cleanLearnedTitle("Watch EP 1"))
+        assertEquals("", cleanLearnedTitle("Rank 2"))
+        assertEquals("", cleanLearnedTitle("EP 11"))
+        assertEquals(
+            "Black Clover Season 2",
+            cleanLearnedTitle(
+                "Rank 2 Black Clover Season 2 EP 11"
+            )
+        )
+        val html = """
+            <div><a href="/anime/195604/black-clover-season-2">
+              <img data-src="https://cdn.example/p.jpg"
+                   alt="Black Clover Season 2"></a></div>
+            <a href="/watch/195604/black-clover-season-2/1">
+              Watch EP 1</a>
+            <a href="/watch/195604/black-clover-season-2/11">
+              EP 11</a>
+        """.trimIndent()
+        val items = parseLearnedCatalog(
+            html, "https://kanzentv.com"
+        )
+        assertEquals(1, items.size)
+        assertEquals(
+            "Black Clover Season 2", items.first().title
+        )
+        assertEquals(
+            "https://kanzentv.com/anime/195604/" +
+                "black-clover-season-2",
+            items.first().url
+        )
+        assertEquals(
+            learnedShowKey(
+                "https://kanzentv.com/anime/195604/" +
+                    "black-clover-season-2"
+            ),
+            learnedShowKey(
+                "https://kanzentv.com/watch/195604/" +
+                    "black-clover-season-2/1"
+            )
+        )
+    }
+
+    @Test
+    fun workingLabelHonesty() {
+        fun legs(
+            search: String, stream: String
+        ) = mapOf(
+            "catalog" to "PROVEN",
+            "details" to "PROVEN",
+            "episodes" to "PROVEN",
+            "servers" to "PROVEN",
+            "search" to search,
+            "stream" to stream,
+            "subtitles" to "NOT_PROVEN"
+        )
+        assertEquals(
+            "Working",
+            learnedStatusLabel(legs("PROVEN", "PROVEN"))
+        )
+        assertEquals(
+            "Working · search not proven",
+            learnedStatusLabel(
+                legs("NOT_PROVEN", "PROVEN")
+            )
+        )
+        assertEquals(
+            "Stream not proven",
+            learnedStatusLabel(
+                legs("PROVEN", "NOT_PROVEN")
+            )
+        )
+        assertEquals(
+            "Subtitles not proven",
+            learnedSubtitleLabel(
+                legs("PROVEN", "PROVEN")
+            )
+        )
+    }
+
+    @Test
+    fun captureShapesAndRedaction() {
+        assertEquals(
+            LearnedCaptureKind.API_GET,
+            classifyCapturedRequest(
+                "GET",
+                "https://kanzentv.com/api/watch/" +
+                    "195604/servers?category=sub"
+            )
+        )
+        assertEquals(
+            LearnedCaptureKind.POST_UNOBSERVABLE,
+            classifyCapturedRequest(
+                "POST",
+                "https://kanzentv.com/api/watch/servers"
+            )
+        )
+        assertEquals(
+            "https://kanzentv.com/api/watch/{id}/" +
+                "servers?category=sub",
+            capturedApiTemplate(
+                "https://kanzentv.com/api/watch/" +
+                    "195604/servers?category=sub",
+                "195604", "black-clover-season-2", "1"
+            )
+        )
+        assertNull(
+            capturedApiTemplate(
+                "https://v.example/hls.m3u8?token=abc",
+                "1", "x", "1"
+            )
+        )
+        val redacted = redactLearnedReport(
+            "Cookie: abc123 https://v.example/" +
+                "hls.m3u8?token=secret&x=1"
+        )
+        assertFalse("abc123" in redacted)
+        assertFalse("secret" in redacted)
+        val proven = LearnedProfile(
+            domain = "kanzentv.com",
+            legs = mapOf("stream" to "PROVEN")
+        )
+        assertTrue(
+            learnedExternalAllowed(
+                proven, "https://v.example/hls.m3u8"
+            )
+        )
+        assertFalse(
+            learnedExternalAllowed(
+                proven,
+                "https://v.example/hls.m3u8?token=a"
+            )
         )
     }
 
