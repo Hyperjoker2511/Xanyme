@@ -83,7 +83,11 @@ data class LearnedProfile(
     // session values, or POST bodies.
     val apiTemplates: List<String> = emptyList(),
     val embedHosts: List<String> = emptyList(),
-    val captureNote: String = ""
+    val captureNote: String = "",
+    // Server names the site itself stated during
+    // capture (Yuki/Ciro/...), never invented.
+    // Fills {server} in captured API templates.
+    val serverNames: List<String> = emptyList()
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -131,34 +135,133 @@ private val TITLE_BADGE_RX = listOf(
     Regex("""^\s*watch\s+(ep|episode)\s*\d+\s*[:.\-]?\s*""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(ep|episode)\s*\d+\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
     Regex("""\s*[\[(]?\b(sub|dub|hard sub|soft sub)\b[\])]?\s*$""", RegexOption.IGNORE_CASE),
-    Regex("""\s+\d+\.\d+\s*(★|/10)?\s*$"""),
-    Regex("""\s+\d+\s*(★|/10)\s*$"""),
     Regex("""\s+\d+\s*eps?\s*$""", RegexOption.IGNORE_CASE)
 )
 
-/** Clean a catalog card title: strip rank, Watch
- *  EP, trailing EP/sub/dub/rating badges. A title
- *  that is only a badge ("Watch EP 1", "Rank 2",
- *  "EP 11") cleans to blank and is rejected by
- *  the catalog parser. Pure. */
+// Rating badge anywhere after the title proper:
+// "Season 2 8.8 out of 10 average", "Beerus 8.5",
+// "Overgeared 8.0 out of 10 avera..." (truncated
+// card text). Season/part numbers are words, not
+// decimals, so they survive.
+private val RATING_PHRASE_RX = Regex(
+    """\s+[·|\-]?\s*\d\.\d+\s*(out of 10|/10|★|stars?|average.*|rating.*)?\s*$""",
+    RegexOption.IGNORE_CASE
+)
+private val RATING_MID_RX = Regex(
+    """\s+\d\.\d+\s+(out of 10|average|rating)\b.*$""",
+    RegexOption.IGNORE_CASE
+)
+
+// Titles that really start with a number: never
+// strip their number as a rank.
+private val NUMERIC_TITLE_GUARD = setOf(
+    "seeds", "eighty-six", "eighty", "gintama"
+)
+
+/** Clean a catalog card title: strip rank (bare
+ *  leading too: "1 Black Clover Season 2 8.8"),
+ *  Watch EP, trailing EP/sub/dub, rating phrases.
+ *  A title that is only a badge ("Watch EP 1",
+ *  "Rank 2", "EP 11", "Schedule") cleans to blank
+ *  and is rejected. Numeric titles ("86",
+ *  "7 Seeds") and season numbers survive. Pure. */
 fun cleanLearnedTitle(raw: String): String {
     var title = raw.replace(Regex("""\s+"""), " ").trim()
+    // A bare numeric title is a real title (86).
+    if (title.matches(Regex("""\d{2,4}"""))) return title
     var changed = true
     var guard = 0
-    while (changed && guard++ < 6) {
+    while (changed && guard++ < 8) {
         changed = false
-        for (rx in TITLE_BADGE_RX) {
+        for (rx in listOf(RATING_MID_RX, RATING_PHRASE_RX) +
+            TITLE_BADGE_RX) {
             val next = rx.replace(title, "").trim()
                 .trim('-', '·', ':', '|')
-            if (next != title) {
+            if (next != title && next.isNotBlank()) {
                 title = next
                 changed = true
             }
         }
+        // Bare leading rank: "1 Black Clover Season 2",
+        // "10 Dragon Ball Super: Beerus",
+        // "4 Overgeared" (rating already stripped).
+        // Require a capitalised title after it and
+        // never strip a guarded numeric title.
+        val rank = Regex(
+            """^(\d{1,3})\s+([A-Z][^\s]*(?:\s+.*)?)$"""
+        ).find(title)
+        if (rank != null) {
+            val rest = rank.groupValues[2].trim()
+            val firstWord = rest.substringBefore(' ')
+                .lowercase().trim(':', '-', '·')
+            val restWords = rest.split(' ')
+                .filter { it.isNotBlank() }
+            if (firstWord !in NUMERIC_TITLE_GUARD &&
+                (restWords.size >= 2 ||
+                    firstWord.length >= 4)
+            ) {
+                title = rest
+                changed = true
+            }
+        }
+        // Leading "Watch <Title>" card verb.
+        val watch = Regex(
+            """^watch\s+(?=[A-Z])""",
+            RegexOption.IGNORE_CASE
+        )
+        if (watch.containsMatchIn(title) &&
+            title.split(' ').size >= 3
+        ) {
+            title = watch.replace(title, "").trim()
+            changed = true
+        }
     }
     if (title.lowercase() in NAV_WORDS) return ""
-    if (title.all { it.isDigit() || it == '.' }) return ""
+    if (title.all { it.isDigit() || it == '.' }) {
+        return if (title.matches(Regex("""\d{2,4}"""))) {
+            title
+        } else {
+            ""
+        }
+    }
     return title
+}
+
+/** Real-show count for catalog honesty: detail-
+ *  shaped URL + clean non-nav title. Nav items
+ *  never count, however many the shell states. */
+fun learnedRealShowCount(items: List<LearnedItem>): Int =
+    items.count { item ->
+        looksLikeAnimeLink(item.url) &&
+            cleanLearnedTitle(item.title).length >= 2 &&
+            cleanLearnedTitle(item.title)
+                .lowercase() !in NAV_WORDS
+    }
+
+/** Catalog leg honesty: a minimum of real shows,
+ *  not merely non-empty (4 nav items ticked in
+ *  1.22.57). Small real catalogs still browse;
+ *  the leg just is not called proven below this. */
+fun learnedCatalogProven(items: List<LearnedItem>): Boolean =
+    learnedRealShowCount(items) >= 3
+
+/** Search leg honesty: a result must be the probe
+ *  show itself (same show key or exact clean
+ *  title), never merely contain the probe word
+ *  (site name in the shell ticked in 1.22.57). */
+fun learnedSearchProven(
+    results: List<LearnedItem>,
+    probe: LearnedItem
+): Boolean {
+    val probeKey = learnedShowKey(probe.url)
+    val probeTitle = cleanLearnedTitle(probe.title)
+        .lowercase()
+    if (probeTitle.isBlank()) return false
+    return results.any { item ->
+        learnedShowKey(item.url) == probeKey ||
+            cleanLearnedTitle(item.title)
+                .lowercase() == probeTitle
+    }
 }
 
 /** Canonical show identity from a detail or watch
@@ -234,7 +337,42 @@ fun redactLearnedReport(text: String): String {
  *  proves a leg. POST is named unobservable,
  *  never invented. Pure. */
 enum class LearnedCaptureKind {
-    API_GET, MEDIA, SUBTITLE, EMBED, POST_UNOBSERVABLE, OTHER
+    API_GET, MEDIA, SUBTITLE, EMBED,
+    POST_UNOBSERVABLE, SEGMENT, AUDIO, OTHER
+}
+
+/** 1DM-style stream recognition score for one
+ *  observed URL (research 2026-12-21): strong
+ *  extensions first, weak path signals scored,
+ *  segments are evidence never the stream,
+ *  preview/trailer/ad shapes penalised. Pure. */
+fun learnedStreamScore(url: String): Int {
+    val path = url.lowercase().substringBefore('?')
+    if (path.endsWith(".ts") || path.endsWith(".m4s") ||
+        path.endsWith(".aac") && "/seg" in path
+    ) {
+        return -1
+    }
+    var score = when {
+        path.endsWith(".m3u8") || path.endsWith(".m3u") ->
+            if ("master" in path) 100 else 90
+        path.endsWith(".mpd") -> 85
+        path.endsWith(".mp4") || path.endsWith(".webm") ||
+            path.endsWith(".mkv") || path.endsWith(".mov") ->
+            70
+        "/hls/" in path || "manifest" in path ||
+            "playlist" in path || "chunklist" in path ||
+            "/master" in path -> 45
+        else -> 0
+    }
+    if (score > 0 && listOf(
+            "preview", "trailer", "/ads/", "advert",
+            "thumb", "sprite", "storyboard"
+        ).any { it in path }
+    ) {
+        score -= 50
+    }
+    return score
 }
 
 fun classifyCapturedRequest(
@@ -255,16 +393,25 @@ fun classifyCapturedRequest(
         }
     }
     return when {
-        path.endsWith(".m3u8") || path.endsWith(".mp4") ->
+        path.endsWith(".ts") || path.endsWith(".m4s") ->
+            LearnedCaptureKind.SEGMENT
+        learnedStreamScore(url) >= 45 ->
             LearnedCaptureKind.MEDIA
         path.endsWith(".vtt") || path.endsWith(".srt") ||
-            path.endsWith(".ass") ->
+            path.endsWith(".ass") ||
+            path.endsWith(".ssa") ||
+            path.endsWith(".ttml") ->
             LearnedCaptureKind.SUBTITLE
+        path.endsWith(".m4a") || path.endsWith(".aac") ||
+            path.endsWith(".mp3") ||
+            path.endsWith(".ogg") ->
+            LearnedCaptureKind.AUDIO
         "/api/" in path || path.endsWith(".json") ||
             "servers" in path || "sources" in path ||
-            "stream" in path ->
+            "stream" in path || "episode" in path ->
             LearnedCaptureKind.API_GET
-        "/embed" in path || "/e/" in path ->
+        "/embed" in path || "/e/" in path ||
+            "/player" in path ->
             LearnedCaptureKind.EMBED
         else -> LearnedCaptureKind.OTHER
     }
@@ -321,22 +468,47 @@ fun capturedApiTemplate(
                 }
             }
     }
-    // Query: keep only non-secret keys with their
-    // plain values (category/tier shapes); secret
-    // keys were refused above.
+    // Query placeholders (recipe v2): id/slug/ep/
+    // server keys become placeholders so another
+    // episode re-derives; plain stated keys keep
+    // their plain values; secret keys were refused
+    // above and opaque values are dropped, never
+    // stored.
     val query = uri.rawQuery.orEmpty()
     val kept = query.split('&').mapNotNull { part ->
+        if (part.isBlank()) return@mapNotNull null
         val key = part.substringBefore('=').lowercase()
+        val value = part.substringAfter('=', "")
+        val plain = value.isNotBlank() &&
+            value.length <= 64 &&
+            value.all { c ->
+                c.isLetterOrDigit() || c in "-_."
+            }
         when (key) {
-            "category", "tier", "type", "lang" ->
-                part.takeIf {
-                    it.substringAfter('=', "")
-                        .all { c ->
-                            c.isLetterOrDigit() ||
-                                c in "-_"
-                        }
+            "id", "animeid", "anime_id", "mediaid",
+            "media_id", "showid", "show_id", "aid" ->
+                if (value == showId ||
+                    value.all { it.isDigit() }
+                ) {
+                    "$key={id}"
+                } else {
+                    null
                 }
-            "episode", "ep" -> "$key={ep}"
+            "slug", "title", "name" ->
+                if (value == slug || plain) {
+                    "$key={slug}"
+                } else {
+                    null
+                }
+            "episode", "ep", "number", "episodenumber" ->
+                "$key={ep}"
+            "server", "host", "source", "provider",
+            "hoster" ->
+                if (plain) "$key={server}" else null
+            "category", "tier", "type", "lang",
+            "language", "sub", "dub", "audio",
+            "quality", "limit", "page", "perpage" ->
+                part.takeIf { plain }
             else -> null
         }
     }
@@ -354,11 +526,13 @@ fun fillCapturedTemplate(
     template: String,
     showId: String,
     slug: String,
-    episode: String
+    episode: String,
+    server: String = ""
 ): String = template
     .replace("{id}", showId)
     .replace("{slug}", slug)
     .replace("{ep}", episode)
+    .replace("{server}", server)
 
 /** Normalise what the viewer pastes: bare domain,
  *  www, full URL. HTTPS only for public hosts;
@@ -414,10 +588,22 @@ data class LearnedItem(
 
 private val NAV_WORDS = setOf(
     "home", "login", "sign in", "sign up", "register",
-    "search", "browse", "popular", "latest", "genres",
-    "genre", "schedule", "watch together", "settings",
-    "profile", "library", "history", "download",
-    "next", "previous", "prev", "more", "view all"
+    "search", "browse", "browse anime", "popular",
+    "latest", "genres", "genre", "schedule",
+    "watch together", "settings", "profile",
+    "library", "history", "download", "downloads",
+    "next", "previous", "prev", "more", "view all",
+    "explore", "discover", "trending", "menu",
+    "anime", "movies", "movie", "tv shows",
+    "top anime", "new releases", "recently added",
+    "continue watching", "my list", "watchlist",
+    "bookmarks", "notifications", "random",
+    "a-z", "az list", "filter", "filters",
+    "community", "forum", "discord", "telegram",
+    "premium", "vip", "app", "download app",
+    "contact", "about", "faq", "terms", "privacy",
+    "dmca", "anistream", "kanzentv", "home page",
+    "watch", "episodes", "servers", "sub", "dub"
 )
 
 private fun absUrl(base: String, href: String): String? {
@@ -606,6 +792,21 @@ fun parseEmbeddedJsonItems(
     return out.values.toList()
 }
 
+/** Catalog items from a raw JSON API answer
+ *  (captured GET recipe re-derive), same nav/
+ *  title/link gates as embedded JSON. Pure. */
+fun parseJsonCatalogText(
+    text: String,
+    baseUrl: String
+): List<LearnedItem> {
+    val root = runCatching {
+        JsonParser.parseString(text.trim())
+    }.getOrNull() ?: return emptyList()
+    val out = LinkedHashMap<String, LearnedItem>()
+    collectJsonItems(root, baseUrl, out, 0)
+    return out.values.toList()
+}
+
 private fun collectJsonItems(
     el: com.google.gson.JsonElement,
     baseUrl: String,
@@ -629,7 +830,9 @@ private fun collectJsonItems(
             val title = s("title", "name", "romaji")
             val slug = s("slug", "url", "href", "path")
             val id = s("id", "anilistId", "malId")
-            if (title.length >= 2 &&
+            val cleanTitle = cleanLearnedTitle(title)
+            if (cleanTitle.length >= 2 &&
+                cleanTitle.lowercase() !in NAV_WORDS &&
                 (slug.isNotBlank() || id.isNotBlank())
             ) {
                 val url = when {
@@ -649,19 +852,38 @@ private fun collectJsonItems(
                         absUrl(baseUrl, "/anime/$id")
                     else -> null
                 }
-                if (url != null) {
+                // Same gates as anchors: detail-shaped
+                // URL only, cleaned title never
+                // resurrected, nav slugs rejected.
+                // SPA nav JSON (Explore/Schedule)
+                // is catalog NOT learned.
+                val slugPath = slug.substringBefore('?')
+                    .trim('/').lowercase()
+                val navSlug = slugPath in NAV_WORDS ||
+                    slugPath.substringAfterLast('/')
+                        in NAV_WORDS
+                if (url != null && !navSlug &&
+                    looksLikeAnimeLink(url)
+                ) {
                     val poster = s(
                         "cover", "poster", "image",
                         "thumbnail", "coverImage"
                     ).takeIf { it.startsWith("http") }
-                    out.putIfAbsent(
-                        learnedShowKey(url),
-                        LearnedItem(
-                            cleanLearnedTitle(title)
-                                .ifBlank { title },
-                            learnedDetailUrl(url), poster
+                    // Poster-or-id evidence: a bare
+                    // title+word slug is menu-shaped.
+                    val hasEvidence = poster != null ||
+                        id.any { it.isDigit() } ||
+                        slug.count { it == '/' } >= 2
+                    if (hasEvidence) {
+                        out.putIfAbsent(
+                            learnedShowKey(url),
+                            LearnedItem(
+                                cleanTitle,
+                                learnedDetailUrl(url),
+                                poster
+                            )
                         )
-                    )
+                    }
                 }
             }
             obj.entrySet().forEach { (_, v) ->
@@ -724,63 +946,328 @@ fun parseLearnedEpisodes(
 
 data class LearnedStreamCandidate(
     val url: String,
-    val kind: String, // hls | mp4 | embed
+    val kind: String, // hls | dash | mp4 | embed
     val serverName: String = "",
-    val subtitles: List<Pair<String, String>> = emptyList()
+    val subtitles: List<Pair<String, String>> = emptyList(),
+    // Sub/Dub only on stated evidence, never guessed.
+    val subDub: String = "",
+    val quality: String = ""
 )
 
 private val MEDIA_URL_RX = Regex(
-    """https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""",
+    """https?://[^\s"'<>\\]+?\.(?:m3u8|m3u|mpd|mp4|webm|mkv|mov)(?:\?[^\s"'<>\\]*)?""",
     RegexOption.IGNORE_CASE
 )
 private val SUBTITLE_RX = Regex(
-    """https?://[^\s"'<>\\]+?\.(?:vtt|srt|ass)(?:\?[^\s"'<>\\]*)?""",
+    """https?://[^\s"'<>\\]+?\.(?:vtt|srt|ass|ssa|ttml)(?:\?[^\s"'<>\\]*)?""",
     RegexOption.IGNORE_CASE
 )
 
-/** Stream candidates stated in a page: direct
- *  HLS/MP4 URLs, video/source tags, embed iframes,
- *  subtitle tracks. Signed URLs are carried exactly,
- *  never rewritten. Pure. */
+fun learnedStreamKind(url: String): String {
+    val path = url.lowercase().substringBefore('?')
+    return when {
+        path.endsWith(".m3u8") || path.endsWith(".m3u") ||
+            "/hls/" in path || "manifest" in path ||
+            "playlist" in path || "chunklist" in path ->
+            "hls"
+        path.endsWith(".mpd") -> "dash"
+        else -> "mp4"
+    }
+}
+
+/** Host-family server name as data (clean-room
+ *  pattern, no extractor code): known embed
+ *  families name themselves; otherwise the host
+ *  label the page stated. Pure. */
+fun learnedHostFamilyName(host: String): String {
+    val h = host.lowercase().removePrefix("www.")
+    val families = listOf(
+        "dood" to "DoodStream", "filemoon" to "Filemoon",
+        "streamtape" to "Streamtape",
+        "vidcloud" to "Vidcloud",
+        "megacloud" to "MegaCloud",
+        "rapidcloud" to "RapidCloud",
+        "vidsrc" to "VidSrc", "vidplay" to "Vidplay",
+        "mp4upload" to "Mp4Upload",
+        "streamwish" to "StreamWish",
+        "filelions" to "FileLions",
+        "mixdrop" to "MixDrop", "voe" to "VOE",
+        "upstream" to "Upstream",
+        "streamhub" to "StreamHub",
+        "frostpier" to "Frostpier"
+    )
+    families.firstOrNull { it.first in h }
+        ?.let { return it.second }
+    return h.substringBefore('.')
+        .replaceFirstChar { it.uppercase() }
+}
+
+private fun subtitleLang(url: String): String = when {
+    url.contains("english", true) ||
+        Regex("""[/_.\-]en([/_.\\-]|$)""")
+            .containsMatchIn(url.lowercase()) ->
+        "English"
+    url.contains("hindi", true) ||
+        Regex("""[/_.\-]hi([/_.\\-]|$)""")
+            .containsMatchIn(url.lowercase()) ->
+        "Hindi"
+    url.contains("japanese", true) -> "Japanese"
+    else -> "Unknown"
+}
+
+private fun statedSubDub(text: String): String {
+    val t = text.lowercase()
+    return when {
+        "hard sub" in t || "hardsub" in t -> "Hard sub"
+        "soft sub" in t || "softsub" in t -> "Soft sub"
+        Regex("""\bdub\b""").containsMatchIn(t) -> "Dub"
+        Regex("""\bsub\b""").containsMatchIn(t) -> "Sub"
+        else -> ""
+    }
+}
+
+/** JSON server list stated by an API answer:
+ *  objects with url/file/src/embed + name/server
+ *  + type/lang + subtitle tracks. Names and
+ *  Sub/Dub only as stated. Pure. */
+private fun collectJsonStreams(
+    el: com.google.gson.JsonElement,
+    baseUrl: String,
+    out: MutableMap<String, LearnedStreamCandidate>,
+    depth: Int
+) {
+    if (depth > 8 || out.size >= 40) return
+    when {
+        el.isJsonArray -> el.asJsonArray.forEach {
+            collectJsonStreams(it, baseUrl, out, depth + 1)
+        }
+        el.isJsonObject -> {
+            val obj = el.asJsonObject
+            fun str(vararg keys: String): String =
+                keys.firstNotNullOfOrNull { k ->
+                    obj.get(k)?.takeIf {
+                        it.isJsonPrimitive
+                    }?.asString?.trim()
+                        ?.takeIf { v -> v.isNotBlank() }
+                }.orEmpty()
+            val rawUrl = str(
+                "url", "file", "src", "embed",
+                "embedUrl", "stream", "source", "link"
+            )
+            val name = str(
+                "name", "server", "serverName",
+                "host", "hoster", "provider", "label"
+            )
+            val typeText = listOf(
+                str("type", "category", "kind"),
+                str("lang", "language", "audio"),
+                name
+            ).joinToString(" ")
+            if (rawUrl.isNotBlank()) {
+                val url = absUrl(baseUrl, rawUrl)
+                    ?: rawUrl.takeIf {
+                        it.startsWith("https://")
+                    }
+                if (url != null &&
+                    learnedStreamScore(url) >= 45
+                ) {
+                    val subs = mutableListOf<
+                        Pair<String, String>>()
+                    for (key in listOf(
+                        "subtitles", "captions",
+                        "tracks", "subs"
+                    )) {
+                        val arr = obj.get(key)
+                            ?.takeIf { it.isJsonArray }
+                            ?.asJsonArray ?: continue
+                        for (t in arr) {
+                            if (!t.isJsonObject) continue
+                            val to = t.asJsonObject
+                            fun ts(vararg ks: String) =
+                                ks.firstNotNullOfOrNull { k ->
+                                    to.get(k)?.takeIf {
+                                        it.isJsonPrimitive
+                                    }?.asString?.trim()
+                                        ?.takeIf { v ->
+                                            v.isNotBlank()
+                                        }
+                                }.orEmpty()
+                            val su = ts(
+                                "url", "file", "src"
+                            )
+                            val lang = ts(
+                                "label", "lang",
+                                "language", "name"
+                            ).ifBlank {
+                                subtitleLang(su)
+                            }
+                            if (su.startsWith("http")) {
+                                subs += su to lang
+                            }
+                        }
+                    }
+                    out.putIfAbsent(
+                        url,
+                        LearnedStreamCandidate(
+                            url = url,
+                            kind = learnedStreamKind(url),
+                            serverName = name,
+                            subtitles = subs
+                                .distinctBy { it.first },
+                            subDub = statedSubDub(typeText),
+                            quality = str(
+                                "quality", "resolution"
+                            )
+                        )
+                    )
+                } else if (url != null &&
+                    ("/embed" in url.lowercase() ||
+                        name.isNotBlank())
+                ) {
+                    out.putIfAbsent(
+                        url,
+                        LearnedStreamCandidate(
+                            url = url,
+                            kind = "embed",
+                            serverName = name.ifBlank {
+                                learnedHostFamilyName(
+                                    runCatching {
+                                        java.net.URI(url)
+                                            .host.orEmpty()
+                                    }.getOrDefault("")
+                                )
+                            },
+                            subDub = statedSubDub(typeText)
+                        )
+                    )
+                }
+            }
+            obj.entrySet().forEach { (_, v) ->
+                collectJsonStreams(
+                    v, baseUrl, out, depth + 1
+                )
+            }
+        }
+    }
+}
+
+/** Stream candidates stated in a page/answer —
+ *  generic ladder (yt-dlp GenericIE shape, native):
+ *  direct media, video/source, og:video, JSON-LD,
+ *  inline JSON server lists, base64/atob scan,
+ *  embed iframes, subtitle tracks. Signed URLs
+ *  carried exactly, never rewritten. Pure. */
 fun parseLearnedStreams(
     html: String,
     baseUrl: String
 ): List<LearnedStreamCandidate> {
     val out = LinkedHashMap<String, LearnedStreamCandidate>()
-    val unescaped = html.replace("\\/", "/")
+    var unescaped = html.replace("\\/", "/")
+        .replace("\\u0026", "&")
+    // Light deobfuscation: atob("...") / base64
+    // blobs that decode to a stated media URL.
+    val b64 = Regex(
+        """(?:atob\(["']|["'])([A-Za-z0-9+/=]{40,})["']"""
+    )
+    for (m in b64.findAll(unescaped).take(20)) {
+        val decoded = runCatching {
+            String(
+                java.util.Base64.getDecoder()
+                    .decode(m.groupValues[1]),
+                Charsets.UTF_8
+            )
+        }.getOrNull() ?: continue
+        if ("http" in decoded &&
+            learnedStreamScore(
+                decoded.substringAfter("http")
+            ) >= 0 && MEDIA_URL_RX.containsMatchIn(decoded)
+        ) {
+            unescaped += "\n" + decoded
+        }
+    }
+    // JSON answer: stated server list first.
+    val trimmed = unescaped.trim()
+    if (trimmed.startsWith("{") ||
+        trimmed.startsWith("[")
+    ) {
+        runCatching { JsonParser.parseString(trimmed) }
+            .getOrNull()?.let { root ->
+                collectJsonStreams(root, baseUrl, out, 0)
+            }
+    }
     val subtitles = SUBTITLE_RX.findAll(unescaped)
         .map { it.value }
         .distinct()
-        .map { url ->
-            val lang = when {
-                url.contains("english", true) ||
-                    url.contains("/en", true) ||
-                    url.contains("_en", true) -> "English"
-                url.contains("hindi", true) ||
-                    url.contains("/hi/", true) ||
-                    url.contains("_hi.", true) -> "Hindi"
-                else -> "Unknown"
-            }
-            url to lang
-        }.distinctBy { it.second }.toList()
+        .map { url -> url to subtitleLang(url) }
+        .toList()
     for (match in MEDIA_URL_RX.findAll(unescaped)) {
-        val url = match.value
-            .replace("\\/", "/")
-        val kind = if (url.contains(".m3u8", true)) {
-            "hls"
-        } else {
-            "mp4"
-        }
-        out.putIfAbsent(
-            url,
-            LearnedStreamCandidate(
-                url, kind, "", subtitles
-            )
+        val url = match.value.replace("\\/", "/")
+        if (learnedStreamScore(url) < 45) continue
+        val existing = out[url]
+        out[url] = (existing ?: LearnedStreamCandidate(
+            url, learnedStreamKind(url), "", subtitles
+        )).copy(
+            subtitles = (
+                (existing?.subtitles.orEmpty()) +
+                    subtitles
+                ).distinctBy { it.first }
         )
     }
     val doc = runCatching { Jsoup.parse(html, baseUrl) }
         .getOrNull()
     if (doc != null) {
+        // og:video / twitter stream / JSON-LD.
+        val metaUrls = doc.select(
+            "meta[property=og:video], " +
+                "meta[property=og:video:url], " +
+                "meta[property=og:video:secure_url], " +
+                "meta[name=twitter:player:stream]"
+        ).map { it.attr("content") }
+        for (raw in metaUrls) {
+            val url = absUrl(baseUrl, raw) ?: continue
+            if (learnedStreamScore(url) >= 45) {
+                out.putIfAbsent(
+                    url,
+                    LearnedStreamCandidate(
+                        url, learnedStreamKind(url),
+                        "", subtitles
+                    )
+                )
+            }
+        }
+        for (script in doc.select(
+            "script[type=application/ld+json]"
+        )) {
+            runCatching {
+                JsonParser.parseString(script.data())
+            }.getOrNull()?.let { root ->
+                collectJsonStreams(root, baseUrl, out, 0)
+            }
+        }
+        for (video in doc.select(
+            "video[src], video source[src], " +
+                "video[data-src], [data-video], " +
+                "[data-file], [data-stream]"
+        )) {
+            val raw = listOf(
+                "src", "data-src", "data-video",
+                "data-file", "data-stream"
+            ).firstNotNullOfOrNull { attr ->
+                video.attr(attr).takeIf {
+                    it.isNotBlank()
+                }
+            } ?: continue
+            val url = absUrl(baseUrl, raw) ?: continue
+            if (learnedStreamScore(url) >= 45) {
+                out.putIfAbsent(
+                    url,
+                    LearnedStreamCandidate(
+                        url, learnedStreamKind(url),
+                        "", subtitles
+                    )
+                )
+            }
+        }
         for (frame in doc.select(
             "iframe[src], iframe[data-src]"
         )) {
@@ -793,15 +1280,23 @@ fun parseLearnedStreams(
             if (listOf(
                     "recaptcha", "disqus",
                     "doubleclick", "googlesyndication",
-                    "google-analytics", "facebook.com"
+                    "google-analytics", "facebook.com",
+                    "youtube.com", "youtu.be"
                 ).any { it in host.lowercase() }
             ) {
                 continue
             }
+            val label = frame.attr("title")
+                .ifBlank { frame.attr("name") }
             out.putIfAbsent(
                 url,
                 LearnedStreamCandidate(
-                    url, "embed", host, subtitles
+                    url, "embed",
+                    label.ifBlank {
+                        learnedHostFamilyName(host)
+                    },
+                    subtitles,
+                    subDub = statedSubDub(label)
                 )
             )
         }
@@ -811,9 +1306,11 @@ fun parseLearnedStreams(
             val lang = track.attr("label")
                 .ifBlank { track.attr("srclang") }
                 .ifBlank { "Unknown" }
-            // Attach to every candidate found so far.
             for ((key, cand) in out) {
-                if (cand.subtitles.none { it.first == url }) {
+                if (cand.subtitles.none {
+                        it.first == url
+                    }
+                ) {
                     out[key] = cand.copy(
                         subtitles = cand.subtitles +
                             (url to lang)
@@ -822,7 +1319,10 @@ fun parseLearnedStreams(
             }
         }
     }
-    return out.values.toList()
+    // Master/highest recognition first.
+    return out.values.sortedByDescending {
+        learnedStreamScore(it.url)
+    }
 }
 
 /** Page classification for the learner + Unlock
@@ -966,7 +1466,9 @@ object LearnedStore {
                     embedHosts = parsed.embedHosts
                         ?: emptyList(),
                     captureNote = parsed.captureNote
-                        ?: ""
+                        ?: "",
+                    serverNames = parsed.serverNames
+                        ?: emptyList()
                 )
             }
         }
