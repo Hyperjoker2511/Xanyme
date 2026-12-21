@@ -143,6 +143,18 @@ private fun WebUnlockPanel(
     var sessionEarned by remember(request.session) {
         mutableStateOf(false)
     }
+    // Reviewer P1: a session key that ALREADY stood
+    // in storage when the panel opened (earned last
+    // time, maybe expired, or an analytics *_ws_*
+    // key) must not auto-pass before the viewer can
+    // play anything — that trapped the door in a
+    // pass/fail loop. Only a session that appears or
+    // changes on the same origin while the panel is
+    // up is the earned true pass. Baseline is a hash
+    // made in the page; the value never leaves it.
+    var sessionBaseline by remember(request.session) {
+        mutableStateOf<String?>(null)
+    }
     // Fullscreen video custom view (site player going
     // fullscreen): shown over the WebView, Back leaves
     // fullscreen first.
@@ -384,31 +396,53 @@ private fun WebUnlockPanel(
             // site saves its session in page storage
             // after an episode plays / its check passes
             // (AniChan: localStorage anichan_ws_n). The
-            // JS answers yes/no only; the session value
-            // never leaves the page. Narrow key shape
-            // (ws / watch-session) so analytics keys
-            // cannot false-pass the door.
-            if (request.sessionDoor && !sessionEarned &&
-                !pageLoading
-            ) {
+            // JS answers origin + a hash only; the
+            // session value never leaves the page.
+            // Probed even while the page still loads
+            // (a playing episode can hold loading open);
+            // the gate itself still needs a loaded,
+            // non-check page before passing.
+            if (request.sessionDoor && !sessionEarned) {
                 runCatching {
                     view.evaluateJavascript(
                         "(function(){try{" +
                             "var r=/(_ws_|watch.?session" +
                             "|session.?watch)/i;" +
+                            "var h=5381,found=false;" +
                             "for(var i=0;i<localStorage" +
                             ".length;i++){" +
                             "var k=localStorage.key(i);" +
                             "if(k&&r.test(k)){" +
                             "var v=localStorage" +
                             ".getItem(k);" +
-                            "if(v&&v.length>0)" +
-                            "return 'yes';}}" +
-                            "return 'no';" +
-                            "}catch(e){return 'no';}})()"
+                            "if(v&&v.length>0){" +
+                            "found=true;" +
+                            "var t=k+'='+v;" +
+                            "for(var j=0;j<t.length;" +
+                            "j++){h=((h<<5)+h+" +
+                            "t.charCodeAt(j))>>>0;}}}}" +
+                            "return location.origin+'|'" +
+                            "+(found?h:'none');" +
+                            "}catch(e){return 'none';}})()"
                     ) { raw ->
-                        if (raw?.contains("yes") == true) {
-                            sessionEarned = true
+                        val answer = raw?.trim()
+                            ?.trim('"').orEmpty()
+                        if (answer.contains("|")) {
+                            val baseline = sessionBaseline
+                            when {
+                                baseline == null ->
+                                    sessionBaseline = answer
+                                baseline.substringBefore("|") !=
+                                    answer.substringBefore("|") ->
+                                    // New origin: its
+                                    // standing storage is
+                                    // the new baseline,
+                                    // never an earned pass.
+                                    sessionBaseline = answer
+                                answer != baseline &&
+                                    !answer.endsWith("|none") ->
+                                    sessionEarned = true
+                            }
                         }
                     }
                 }
@@ -701,20 +735,30 @@ private fun WebUnlockPanel(
                                         customView = null
                                     }
 
-                                    // Protected-media /
-                                    // autoplay permission
-                                    // requests from the
-                                    // site player: grant
-                                    // what it asks (this
-                                    // panel exists to play
-                                    // the site's own check).
+                                    // Protected-media
+                                    // permission from the
+                                    // site player only
+                                    // (reviewer P1: never
+                                    // grant camera/mic a
+                                    // site asks for here).
                                     override fun onPermissionRequest(
                                         request: PermissionRequest?
                                     ) {
                                         runCatching {
-                                            request?.grant(
-                                                request.resources
-                                            )
+                                            val wanted = request
+                                                ?.resources
+                                                ?.filter {
+                                                    it == PermissionRequest
+                                                        .RESOURCE_PROTECTED_MEDIA_ID
+                                                }
+                                                ?.toTypedArray()
+                                            if (!wanted
+                                                    .isNullOrEmpty()
+                                            ) {
+                                                request.grant(wanted)
+                                            } else {
+                                                request?.deny()
+                                            }
                                         }
                                     }
                                 }
