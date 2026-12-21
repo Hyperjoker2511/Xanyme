@@ -108,7 +108,12 @@ fun SourcePosterCard(
     isTv: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // AniList art found for this title after the
+    // results landed (Seanime background fills).
+    // Provider-stated art on the anime itself
+    // always wins; this only fills a blank.
+    posterOverride: String? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     // Card roundness reaches source cards too (was fixed
@@ -203,7 +208,11 @@ fun SourcePosterCard(
             // small constraint-sized decode poison Coil's
             // URL-only memory cache for larger slots.
             val thumbUrl = com.xanyme.app.data
-                .upgradeAniListCoverUrl(anime.thumbnail_url).orEmpty()
+                .upgradeAniListCoverUrl(
+                    anime.thumbnail_url
+                        ?.takeIf { it.isNotBlank() }
+                        ?: posterOverride
+                ).orEmpty()
             val thumbWpx = with(density) { width.roundToPx() }
             val thumbHpx = with(density) { height.roundToPx() }
             val imageModel: Any =
@@ -330,6 +339,14 @@ fun SourceBrowseScreen(
         return
     }
 
+    // Observable AniList poster fills (Seanime
+    // search): background chunks publish a new map
+    // and the grid below recomposes with the art —
+    // no scroll needed, phone and TV alike. The
+    // same list instance of results is never the
+    // signal any more.
+    val posterArt by com.xanyme.app.data
+        .SeanimePosterArt.art.collectAsState()
     // Row 307: only this source's slice is derived, so
     // other sources' checks never recompose this page.
     val healthState = SourceHealth.statuses.collectAsState()
@@ -723,6 +740,7 @@ fun SourceBrowseScreen(
             else -> {
                 SourceResultsGrid(
                     items = items,
+                    posterArt = posterArt,
                     gridState = gridState,
                     sidePad = sidePad,
                     isTv = isTv,
@@ -1048,6 +1066,7 @@ internal fun SourceBrowseHeader(
 @Composable
 internal fun SourceResultsGrid(
     items: List<SAnime>,
+    posterArt: Map<String, String> = emptyMap(),
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     sidePad: Dp,
     isTv: Boolean,
@@ -1133,6 +1152,10 @@ internal fun SourceResultsGrid(
                 isTv = isTv,
                 onClick = { onOpenShow(anime) },
                 onLongClick = { onLongClick(anime) },
+                posterOverride = posterArt[
+                    com.xanyme.app.data
+                        .seanimeTitleNorm(anime.title)
+                ],
                 modifier = if (isTv) {
                     Modifier.tvRestoreFocusKey("srcbrowse:${anime.url}")
                 } else {

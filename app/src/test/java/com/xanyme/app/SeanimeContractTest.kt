@@ -655,7 +655,7 @@ class SeanimeContractTest {
     }
 
     @Test
-    fun posterMatchExactThenContainedNeverGuessed() {
+    fun posterMatchExactOnlyNeverGuessed() {
         val candidates = listOf(
             listOf(
                 "Frieren: Beyond Journey's End",
@@ -670,10 +670,25 @@ class SeanimeContractTest {
                 "Sousou no Frieren", candidates
             )
         )
+        // Containment never guesses, either way:
+        // a year-tagged / longer title is not the
+        // same show by name alone.
+        assertNull(
+            seanimePosterMatch(
+                "One Piece (2023)", candidates
+            )
+        )
+        assertNull(
+            seanimePosterMatch(
+                "One Piece Film: Red", candidates
+            )
+        )
+        // A bracketed side tag is not a different
+        // show: (Sub)/(Dub) strip identically.
         assertEquals(
             "https://cdn.example/op.jpg",
             seanimePosterMatch(
-                "One Piece (2023)", candidates
+                "One Piece (Dub)", candidates
             )
         )
         assertNull(
@@ -705,21 +720,37 @@ class SeanimeContractTest {
 
     @Test
     fun posterBatchQueryAndExactMatch() {
-        // Row 326: one aliased request per chunk of
-        // titles; exact-name acceptance only.
+        // One aliased Page(perPage: 5) request per
+        // chunk of titles — never a bare Media alias
+        // (its no-match 404 killed the whole chunk);
+        // exact-name acceptance vs up to 5 hits.
         val q = seanimePosterBatchQuery(3)
-        assertTrue(q.contains("a0: Media(search: \$s0"))
-        assertTrue(q.contains("a2: Media(search: \$s2"))
+        assertTrue(
+            q.contains(
+                "a0: Page(page: 1, perPage: 5)"
+            )
+        )
+        assertTrue(
+            q.contains("media(search: \$s0")
+        )
+        assertTrue(
+            q.contains("media(search: \$s2")
+        )
         assertTrue(q.contains("\$s0: String"))
         assertFalse(q.contains("a3:"))
+        assertFalse(q.contains(": Media(search:"))
         assertEquals(
             "https://cdn.example/n.jpg",
             seanimePosterExactMatch(
                 "Naruto: Shippuuden",
                 listOf(
-                    "Naruto Shippuden",
-                    "Naruto: Shippuuden"
-                ) to "https://cdn.example/n.jpg"
+                    listOf("Naruto") to
+                        "https://cdn.example/wrong.jpg",
+                    listOf(
+                        "Naruto Shippuden",
+                        "Naruto: Shippuuden"
+                    ) to "https://cdn.example/n.jpg"
+                )
             )
         )
         // Containment is not enough on this road:
@@ -727,11 +758,21 @@ class SeanimeContractTest {
         assertNull(
             seanimePosterExactMatch(
                 "One Piece Film: Red",
-                listOf("One Piece") to
-                    "https://cdn.example/op.jpg"
+                listOf(
+                    listOf("One Piece") to
+                        "https://cdn.example/op.jpg"
+                )
             )
         )
+        // Unanswered alias (rejection) and answered
+        // empty are both no poster here — only the
+        // cache treats them differently.
         assertNull(seanimePosterExactMatch("Naruto", null))
+        assertNull(
+            seanimePosterExactMatch(
+                "Naruto", emptyList()
+            )
+        )
     }
 
     @Test

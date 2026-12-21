@@ -514,22 +514,48 @@ fun seanimeVideoTitle(
     }
 }
 
+/** A bracketed side tag a provider appends to a
+ *  title ("Foo (Dub)", "Foo [Hard Sub]"): it states
+ *  the audio side, never a different show, so poster
+ *  matching and the AniList search word both strip
+ *  it — identically on the result title and on every
+ *  candidate name. Only the bracketed tag goes; a
+ *  title that merely contains the word keeps it. */
+private val SEANIME_SIDE_TAG = Regex(
+    """(?i)[\(\[]\s*(?:hard\s*-?\s*sub(?:bed)?|soft\s*-?\s*sub(?:bed|s)?|multi\s*-?\s*sub(?:bed|s)?|sub(?:bed|s)?|dub(?:bed|bing)?|sub\s*/\s*dub|dub\s*/\s*sub)\s*[\)\]]"""
+)
+
+/** The title as AniList should be asked for it:
+ *  side tags stripped, spacing tidied, the show's
+ *  own words untouched. Pure. */
+fun seanimePosterSearchTitle(title: String): String =
+    title.replace(SEANIME_SIDE_TAG, " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .trim('-', '·', ':', ' ')
+        .ifBlank { title.trim() }
+
 /** Normalised title for poster matching: case,
- *  punctuation and spacing never decide. */
+ *  punctuation, spacing and bracketed (Sub)/(Dub)
+ *  side tags never decide; native-script titles
+ *  keep their letters. The SAME normalisation
+ *  runs on the result title and on every candidate
+ *  name, so the comparison is always like with
+ *  like. Pure. */
 fun seanimeTitleNorm(title: String): String =
-    title.lowercase()
-        .replace(Regex("""[^a-z0-9]+"""), " ")
+    seanimePosterSearchTitle(title).lowercase()
+        .replace(Regex("""[^\p{L}\p{N}]+"""), " ")
         .trim()
         .replace(Regex("""\s+"""), " ")
 
 /**
  * Poster for one search result from AniList
  * candidates (each: its name set to its cover URL).
- * Exact normalised name match first; then a result
- * title that contains a candidate name (or the
- * reverse) when the shorter side is substantial —
- * a wrong poster is worse than a blank one, so
- * loose similarity never guesses. Pure.
+ * Exact normalised name match ONLY — never loose
+ * containment, in either direction: "One Piece"
+ * art on a "One Piece Film: Red" card (or the
+ * reverse) is a wrong poster, and a wrong poster
+ * is worse than a blank one. Pure.
  */
 fun seanimePosterMatch(
     resultTitle: String,
@@ -543,57 +569,94 @@ fun seanimePosterMatch(
             return cover
         }
     }
-    for ((names, cover) in candidates) {
-        if (cover.isBlank()) continue
-        val hit = names.any { name ->
-            val n = seanimeTitleNorm(name)
-            n.length >= 8 &&
-                (norm.contains(n) || n.contains(norm))
-        }
-        if (hit) return cover
-    }
     return null
 }
 
 /** Exact-name poster match for title-batched
- *  lookup (row 326): AniList's best search hit for a
- *  title is accepted only when one of its names IS
- *  that title (normalised) — containment is not
- *  enough here, a wrong poster is worse than a
- *  blank one. Pure. */
+ *  lookup: AniList's search hits for a title (up
+ *  to five candidates) are accepted only when one
+ *  candidate's name IS that title (normalised,
+ *  side tags stripped on both sides) — the first
+ *  hit alone rejected the correct season whenever
+ *  AniList ranked a sibling first, and containment
+ *  is never enough. Null candidates = AniList did
+ *  not answer that alias (rejection/error), which
+ *  is NOT "no poster" and must never be cached.
+ *  Pure. */
 fun seanimePosterExactMatch(
     resultTitle: String,
-    candidate: Pair<List<String>, String>?
+    candidates: List<Pair<List<String>, String>>?
 ): String? {
-    if (candidate == null) return null
-    val (names, cover) = candidate
-    if (cover.isBlank()) return null
-    val norm = seanimeTitleNorm(resultTitle)
-    if (norm.isBlank()) return null
-    return if (names.any { seanimeTitleNorm(it) == norm }) {
-        cover
-    } else {
-        null
-    }
+    if (candidates == null) return null
+    return seanimePosterMatch(
+        resultTitle, candidates.take(5)
+    )
 }
 
-/** Aliased AniList poster query for [count] titles
- *  (row 326): one GraphQL request, one `Media`
+/** Whether a title's poster answer may be cached:
+ *  only an ANSWERED alias (candidates present,
+ *  possibly empty, possibly with no exact match).
+ *  A rejected/errored alias is unknown — caching
+ *  it would blank the card for the cache's whole
+ *  life on one transient failure. Pure. */
+fun seanimePosterCacheable(
+    candidates: List<Pair<List<String>, String>>?
+): Boolean = candidates != null
+
+/** Aliased AniList poster query for [count] titles:
+ *  one GraphQL request, one `Page(perPage: 5)`
  *  alias per title (`a0`, `a1`, …), variables
- *  `s0`, `s1`, … — the same alias road Home rows
- *  already ride. Pure. */
+ *  `s0`, `s1`, …. Page, never a bare `Media`
+ *  alias: AniList answers a no-match Media search
+ *  with HTTP 404 + partial data, Retrofit throws,
+ *  and ONE obscure title used to kill the whole
+ *  24-title chunk (every card blank). A Page with
+ *  no hits is a plain empty list — an answered
+ *  "no candidates", never a chunk failure — and
+ *  five hits let exact-match find the right season
+ *  even when AniList ranks a sibling first. Pure. */
 fun seanimePosterBatchQuery(count: Int): String {
     val n = count.coerceIn(1, 25)
     val vars = (0 until n).joinToString(", ") {
         "\$s$it: String"
     }
     val fields = (0 until n).joinToString("\n") {
-        "a$it: Media(search: \$s$it, type: ANIME, " +
-            "isAdult: false) { title { romaji " +
-            "english native } synonyms coverImage " +
-            "{ large extraLarge } }"
+        "a$it: Page(page: 1, perPage: 5) { " +
+            "media(search: \$s$it, type: ANIME, " +
+            "isAdult: false, sort: SEARCH_MATCH) " +
+            "{ title { romaji english native } " +
+            "synonyms coverImage " +
+            "{ large extraLarge } } }"
     }
     return "query($vars) {\n$fields\n}"
+}
+
+/** Merge freshly found poster art into the
+ *  observable poster map (normalised title to
+ *  cover URL), returning a NEW map instance so
+ *  collectors always see the change — background
+ *  fills appear on the grid without a scroll or a
+ *  recomposition miss, phone and TV alike. Blank
+ *  covers never enter; the map is bounded (oldest
+ *  entries drop first). Pure. */
+fun seanimePosterArtMerge(
+    current: Map<String, String>,
+    found: Map<String, String>
+): Map<String, String> {
+    val additions = LinkedHashMap<String, String>()
+    for ((title, cover) in found) {
+        val key = seanimeTitleNorm(title)
+        if (key.isNotBlank() && cover.isNotBlank()) {
+            additions[key] = cover
+        }
+    }
+    if (additions.isEmpty()) return current
+    val merged = LinkedHashMap(current)
+    merged.putAll(additions)
+    while (merged.size > 512) {
+        merged.remove(merged.keys.first())
+    }
+    return merged
 }
 
 /** A provider-stated poster URL, cleaned: web URLs

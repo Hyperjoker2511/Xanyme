@@ -416,22 +416,48 @@ object AniListApi {
         searchDetailed(query, page, perPage) ?: (emptyList<Media>() to false)
 
     /**
-     * Title-batched poster lookup (row 326): ONE
-     * aliased GraphQL request for up to 25 titles,
-     * through the shared rate gate — a 200-result
-     * provider search enriches in a handful of
-     * requests, never one per row. Result aligns with
-     * [titles]: each entry is that title's candidate
-     * (name set to cover URL) or null when AniList
-     * has no hit for it. Null overall = the request
-     * itself failed (unknown, not "no posters").
-     * Exact-name acceptance is the caller's check.
+     * Title-batched poster lookup: ONE aliased
+     * GraphQL request for up to 25 titles, through
+     * the shared rate gate — a 200-result provider
+     * search enriches in a handful of requests,
+     * never one per row. Each alias is a
+     * `Page(perPage: 5)` search (see
+     * [seanimePosterBatchQuery]): a title AniList
+     * has no hit for answers an empty list, NEVER
+     * the HTTP 404 a bare Media alias returned —
+     * one obscure title used to throw away the
+     * whole 24-title chunk and every card stayed
+     * blank. Result aligns with [titles]: each
+     * entry is that title's candidate list (up to
+     * five, each a name set to cover URL; empty =
+     * AniList answered, no candidates), or null
+     * when that alias was NOT answered (GraphQL
+     * error on it / missing from the reply) —
+     * unknown, never cached as "no poster". Null
+     * overall = the request itself failed, or was
+     * deferred by [maxGateWaitMs]. Exact-name
+     * acceptance is the caller's check.
+     *
+     * [maxGateWaitMs]: when the rate gate's wait
+     * alone exceeds this, return null WITHOUT
+     * joining the queue — the first-screen poster
+     * chunk must not silently spend its whole
+     * search budget waiting inside the gate and
+     * then time out; the caller defers the chunk
+     * to background and search returns at once.
      */
     suspend fun postersByTitles(
-        titles: List<String>
-    ): List<Pair<List<String>, String>?>? {
+        titles: List<String>,
+        maxGateWaitMs: Long? = null
+    ): List<List<Pair<List<String>, String>>?>? {
         val wanted = titles.take(25)
         if (wanted.isEmpty()) return emptyList()
+        if (maxGateWaitMs != null &&
+            AniListRateGate.shared.peekWaitMs() >
+            maxGateWaitMs
+        ) {
+            return null
+        }
         // Cancellation must propagate (reviewer): the
         // caller's first-screenful timeout relies on
         // it; runCatching would swallow it and the
@@ -439,7 +465,7 @@ object AniListApi {
         return try {
             AniListRateGate.shared.acquire()
             val variables = wanted.mapIndexed { i, t ->
-                "s$i" to t as Any?
+                "s$i" to seanimePosterSearchTitle(t) as Any?
             }.toMap()
             val response = service.raw(
                 GraphQlRequest(
@@ -447,22 +473,78 @@ object AniListApi {
                     variables
                 )
             )
-            val data = response.data ?: return null
-            wanted.indices.map { i ->
-                val node = data.get("a$i")
-                val media = if (node != null &&
-                    node.isJsonObject
-                ) {
+            posterCandidatesOf(wanted.size, response)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            notePublicFailure(t)
+            // Partial data riding an HTTP error (the
+            // old Media-alias 404 shape) still answers
+            // the aliases AniList did resolve: salvage
+            // them instead of losing the whole chunk.
+            // Aliases named in the errors stay
+            // unanswered (null), never cached.
+            val salvaged = (t as? retrofit2.HttpException)
+                ?.let { http ->
                     runCatching {
-                        gson.fromJson(
-                            node, Media::class.java
-                        )
+                        val body = http.response()
+                            ?.errorBody()?.string()
+                            ?: return@runCatching null
+                        val type = object :
+                            com.google.gson.reflect.TypeToken<
+                                GraphQlResponse<
+                                    com.google.gson.JsonObject
+                                >
+                            >() {}.type
+                        val parsed: GraphQlResponse<
+                            com.google.gson.JsonObject
+                        > = gson.fromJson(body, type)
+                        posterCandidatesOf(wanted.size, parsed)
                     }.getOrNull()
-                } else {
-                    null
                 }
+            salvaged
+        }
+    }
+
+    /** Per-alias candidate lists from a poster-batch
+     *  reply, aligned by alias index. An alias in
+     *  the GraphQL errors, absent from data, or
+     *  without a media list is UNANSWERED (null);
+     *  a present empty list is an answered "no
+     *  candidates". Null overall when the reply
+     *  carries no data at all. */
+    private fun posterCandidatesOf(
+        count: Int,
+        response: GraphQlResponse<com.google.gson.JsonObject>
+    ): List<List<Pair<List<String>, String>>?>? {
+        val data = response.data ?: return null
+        val errorAliases = response.errors.orEmpty()
+            .mapNotNull { err ->
+                (err["path"] as? List<*>)
+                    ?.firstOrNull()?.toString()
+            }.toSet()
+        return (0 until count).map { i ->
+            val alias = "a$i"
+            if (alias in errorAliases) {
+                return@map null
+            }
+            val node = data.get(alias)
+            val arr = if (node != null &&
+                node.isJsonObject
+            ) {
+                node.asJsonObject
+                    .getAsJsonArray("media")
+            } else {
+                null
+            } ?: return@map null
+            arr.take(5).mapNotNull { el ->
+                val media = runCatching {
+                    gson.fromJson(el, Media::class.java)
+                }.getOrNull()
                 val cover = media?.coverUrl()
-                if (media == null || cover.isNullOrBlank()) {
+                if (media == null ||
+                    cover.isNullOrBlank()
+                ) {
                     null
                 } else {
                     (listOfNotNull(
@@ -472,11 +554,6 @@ object AniListApi {
                     ) + media.synonyms.orEmpty()) to cover
                 }
             }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            notePublicFailure(t)
-            null
         }
     }
 

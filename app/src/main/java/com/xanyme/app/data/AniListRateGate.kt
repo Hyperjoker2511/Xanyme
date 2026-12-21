@@ -35,9 +35,42 @@ class AniListRateGate internal constructor(
     constructor() : this({ System.currentTimeMillis() }, { delay(it) })
 
     private val mutex = Mutex()
+    @Volatile
     private var lastStartMs: Long? = null
+    @Volatile
     private var notBeforeMs: Long = 0L
     private val windowStartsMs = ArrayDeque<Long>()
+
+    /** When the acquire currently waiting inside the
+     *  gate expects to start (0 = nobody waiting).
+     *  Read by [peekWaitMs] so a caller with a short
+     *  budget can see the queue ahead of it, not
+     *  just the spacing clock. */
+    @Volatile
+    private var waitingUntilMs: Long = 0L
+
+    /** How long a new acquire would wait before its
+     *  request may start, WITHOUT joining the queue:
+     *  spacing, a 429/header pause, and a waiter
+     *  already inside the gate all count. A caller
+     *  whose budget the wait alone would eat (the
+     *  Seanime first-screen poster chunk) defers to
+     *  background instead of queueing, timing out
+     *  inside the gate, and silently spending its
+     *  whole budget on waiting. Pure read; the real
+     *  acquire still enforces every rule. */
+    fun peekWaitMs(): Long {
+        val now = nowMs()
+        val spacingReady =
+            lastStartMs?.let { it + MIN_SPACING_MS } ?: now
+        val queueReady = if (waitingUntilMs > now) {
+            waitingUntilMs + MIN_SPACING_MS
+        } else {
+            now
+        }
+        val ready = maxOf(spacingReady, notBeforeMs, queueReady)
+        return (ready - now).coerceAtLeast(0L)
+    }
 
     suspend fun acquire() {
         mutex.withLock {
@@ -47,11 +80,20 @@ class AniListRateGate internal constructor(
                 val spacingReady = lastStartMs?.let { it + MIN_SPACING_MS } ?: now
                 val ready = maxOf(spacingReady, notBeforeMs)
                 if (ready <= now) {
+                    waitingUntilMs = 0L
                     lastStartMs = now
                     windowStartsMs.addLast(now)
                     return
                 }
-                delayMs(ready - now)
+                waitingUntilMs = ready
+                try {
+                    delayMs(ready - now)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // A cancelled waiter must not leave a
+                    // phantom queue behind for peekWaitMs.
+                    waitingUntilMs = 0L
+                    throw e
+                }
             }
         }
     }
