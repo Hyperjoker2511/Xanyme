@@ -319,7 +319,28 @@ private fun WebUnlockPanel(
     // unlocks can be set on any hop. Capture probes all.
     // Kept in the session (SourceWebUnlock), so rotation
     // does not forget the hops.
-    fun noteVisited(url: String) = SourceWebUnlock.noteVisited(url)
+    // Page URL snapshot for the capture observer
+    // (1.22.60 ROOT CAUSE): shouldInterceptRequest
+    // runs OFF the UI thread, and touching
+    // view.url there throws IllegalStateException
+    // ("WebView methods on wrong thread"). The old
+    // code read view?.url inside runCatching
+    // BEFORE LearnedCapture.record, so every
+    // request died silently and capture stayed at
+    // zero while the page/video played (owner
+    // 1.22.59 Anistream proof; the DOM probe, on
+    // the UI thread, still lit the Player pill).
+    // The observer now reads only this snapshot,
+    // updated on the UI thread.
+    val pageUrlRef = remember(request.session) {
+        java.util.concurrent.atomic.AtomicReference(
+            request.url
+        )
+    }
+    fun noteVisited(url: String) {
+        if (url.isNotBlank()) pageUrlRef.set(url)
+        SourceWebUnlock.noteVisited(url)
+    }
     fun visitedUrls(): Set<String> {
         val all = SourceWebUnlock.visitedUrls() + request.url
         val markerHost = request.videoServerHost
@@ -1524,19 +1545,33 @@ private fun WebUnlockPanel(
                                     view: WebView?,
                                     req: WebResourceRequest?
                                 ): WebResourceResponse? {
-                                    runCatching {
-                                        // Observe-only for
-                                        // every source kind;
-                                        // shapes only, cap
-                                        // in LearnedCapture.
+                                    // Entry counter FIRST,
+                                    // before anything that
+                                    // can throw (1.22.60).
+                                    // NEVER touch view here:
+                                    // this runs off the UI
+                                    // thread and view.url
+                                    // throws there — that
+                                    // silently zeroed all
+                                    // capture in 1.22.59.
+                                    // Page URL comes from
+                                    // the UI-thread snapshot.
+                                    val capture =
+                                        com.xanyme.app.data
+                                            .LearnedCapture
+                                    capture.noteInterceptEntry(
+                                        request.sourceId,
+                                        "MAIN"
+                                    )
+                                    try {
                                         val url = req?.url
                                             ?.toString()
                                             .orEmpty()
+                                        val pageUrl =
+                                            pageUrlRef.get()
+                                                ?: request.url
                                         val segs = android.net.Uri
-                                            .parse(
-                                                view?.url
-                                                    ?: request.url
-                                            )
+                                            .parse(pageUrl)
                                             .pathSegments
                                             .orEmpty()
                                         val showId = segs
@@ -1562,27 +1597,32 @@ private fun WebUnlockPanel(
                                                     c.isDigit()
                                                 }
                                             }.orEmpty()
-                                        com.xanyme.app.data
-                                            .LearnedCapture.record(
-                                                request.sourceId,
-                                                req?.method
-                                                    .orEmpty(),
-                                                url,
-                                                showId,
-                                                slug,
-                                                ep,
-                                                headers = req
-                                                    ?.requestHeaders
-                                                    .orEmpty(),
-                                                origin = "MAIN",
-                                                phase = com
-                                                    .xanyme.app
-                                                    .data
-                                                    .learnedPhaseFromUrl(
-                                                        view?.url
-                                                            ?: request
-                                                                .url
-                                                    )
+                                        capture.record(
+                                            request.sourceId,
+                                            req?.method
+                                                .orEmpty(),
+                                            url,
+                                            showId,
+                                            slug,
+                                            ep,
+                                            headers = req
+                                                ?.requestHeaders
+                                                .orEmpty(),
+                                            origin = "MAIN",
+                                            phase = com
+                                                .xanyme.app
+                                                .data
+                                                .learnedPhaseFromUrl(
+                                                    pageUrl
+                                                )
+                                        )
+                                    } catch (t: Throwable) {
+                                        capture
+                                            .noteInterceptError(
+                                                request
+                                                    .sourceId,
+                                                "MAIN",
+                                                t
                                             )
                                     }
                                     return null
@@ -1722,22 +1762,39 @@ private fun WebUnlockPanel(
                                             override fun shouldInterceptRequest(
                                                 req: WebResourceRequest?
                                             ): WebResourceResponse? {
-                                                runCatching {
+                                                val capture =
                                                     com.xanyme
                                                         .app.data
                                                         .LearnedCapture
-                                                        .record(
+                                                capture
+                                                    .noteInterceptEntry(
+                                                        request
+                                                            .sourceId,
+                                                        "SW"
+                                                    )
+                                                try {
+                                                    capture.record(
+                                                        request
+                                                            .sourceId,
+                                                        req?.method
+                                                            .orEmpty(),
+                                                        req?.url
+                                                            ?.toString()
+                                                            .orEmpty(),
+                                                        headers = req
+                                                            ?.requestHeaders
+                                                            .orEmpty(),
+                                                        origin = "SW"
+                                                    )
+                                                } catch (
+                                                    t: Throwable
+                                                ) {
+                                                    capture
+                                                        .noteInterceptError(
                                                             request
                                                                 .sourceId,
-                                                            req?.method
-                                                                .orEmpty(),
-                                                            req?.url
-                                                                ?.toString()
-                                                                .orEmpty(),
-                                                            headers = req
-                                                                ?.requestHeaders
-                                                                .orEmpty(),
-                                                            origin = "SW"
+                                                            "SW",
+                                                            t
                                                         )
                                                 }
                                                 return null
