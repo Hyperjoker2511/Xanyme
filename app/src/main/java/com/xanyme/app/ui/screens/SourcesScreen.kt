@@ -278,9 +278,13 @@ internal fun ManagePill(
                 if (selected) MaterialTheme.colorScheme.primary
                 else SurfaceVariantDark
             )
+            // Row 343: ring only, no focus grow in
+            // Manage — the grow catching a dropped frame
+            // while the heavy list composes read as page
+            // zoom/ghosting on open/close (owner TV).
             .tvFocus(
                 isTv, RoundedCornerShape(14.dp),
-                focusedScale = 1.05f,
+                focusedScale = 1f,
                 ringColor = if (selected) {
                     MaterialTheme.colorScheme.onPrimary
                 } else {
@@ -2376,7 +2380,7 @@ private fun SourcesScreenBody(
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "Add source from files",
@@ -2405,7 +2409,7 @@ private fun SourcesScreenBody(
                                 down = searchGate.requester
                                 up = FocusRequester.Cancel
                             }
-                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             "+ Add Repo",
@@ -2450,7 +2454,7 @@ private fun SourcesScreenBody(
                                 up = FocusRequester.Cancel
                             }
                             .tvInitialFocusIf(claimInitialFocus && !installClaimsFocus && !inTvShell)
-                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(true, RoundedCornerShape(12.dp), focusedScale = 1f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) {
                         Text(
                             if (loading) "Checking…" else "↻ Refresh",

@@ -359,13 +359,15 @@ fun Modifier.tvFocus(
         },
         label = "tvFocusScale"
     )
+    // Row 343 (owner ghosting/double outline): the
+    // ring SNAPS. A spring-faded ring left the previous
+    // item's outline still visible while the new item's
+    // ring faded in — two outlines at once, worse at
+    // dropped TV frame rates. Scale keeps its spring;
+    // the outline is one clean line, instantly.
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = if (reduced) {
-            androidx.compose.animation.core.snap()
-        } else {
-            spring(dampingRatio = 1f, stiffness = 600f)
-        },
+        animationSpec = androidx.compose.animation.core.snap(),
         label = "tvFocusRing"
     )
     // Accent focus: the ring is the picked accent (the
@@ -414,13 +416,12 @@ fun Modifier.tvRowFocus(
     // the live accent.
     val ringColor = MaterialTheme.colorScheme.onSurface
     val tintColor = MaterialTheme.colorScheme.primary
+    // Row 343: ring + tint snap with focus (see
+    // tvFocus) — no lingering ghost outline on the
+    // row focus just left.
     val ringAlpha = animateFloatAsState(
         targetValue = if (focused) 1f else 0f,
-        animationSpec = if (AppearanceStore.reduceAnimations) {
-            androidx.compose.animation.core.snap()
-        } else {
-            spring(dampingRatio = 1f, stiffness = 600f)
-        },
+        animationSpec = androidx.compose.animation.core.snap(),
         label = "tvRowFocusRingAlpha"
     )
     return this

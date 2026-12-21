@@ -37,7 +37,6 @@ import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.tv.LocalTvShellFocus
-import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.launch
 
@@ -135,7 +134,12 @@ fun RepositoriesScreen(
                 modifier = Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark)
-                    .tvRowFocus(isTv, RoundedCornerShape(16.dp))
+                    // Row 342 (owner 1.22.52): NO whole-row
+                    // ring here — it plus the switch ring
+                    // read as an ugly double outline. One
+                    // clean outline at a time: the name
+                    // column rings when it holds focus,
+                    // the switch rings when it does.
                     // TV (row 322): the row container takes
                     // NO click — a focusable Switch inside
                     // a full-width clickable row is
@@ -144,9 +148,8 @@ fun RepositoriesScreen(
                     // repo switch not selectable). The
                     // text column is the browse stop and
                     // the Switch its own stop beside it;
-                    // tvRowFocus rings the whole row for
-                    // either, the Switch ring tells them
-                    // apart. Phone keeps whole-row tap.
+                    // each rings alone (row 342).
+                    // Phone keeps whole-row tap.
                     .then(
                         if (isTv) Modifier
                         else Modifier.clickable {
@@ -182,9 +185,19 @@ fun RepositoriesScreen(
                                         ?.requester
                                         ?: FocusRequester.Cancel
                                 }
+                                .tvFocus(
+                                    true,
+                                    RoundedCornerShape(12.dp),
+                                    focusedScale = 1f
+                                )
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onOpenRepo(repo)
                                 }
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 8.dp
+                                )
                         } else {
                             Modifier
                         }
@@ -332,7 +345,12 @@ fun RepositoriesScreen(
                 modifier = Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark)
-                    .tvRowFocus(isTv, RoundedCornerShape(16.dp))
+                    // Row 342 (owner 1.22.52): NO whole-row
+                    // ring here — it plus the switch ring
+                    // read as an ugly double outline. One
+                    // clean outline at a time: the name
+                    // column rings when it holds focus,
+                    // the switch rings when it does.
                     // Row 322: same TV focus split as the
                     // named repos above — text column
                     // browses, Switch is its own stop.
@@ -361,9 +379,19 @@ fun RepositoriesScreen(
                                         ?.requester
                                         ?: FocusRequester.Cancel
                                 }
+                                .tvFocus(
+                                    true,
+                                    RoundedCornerShape(12.dp),
+                                    focusedScale = 1f
+                                )
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable {
                                     onOpenCustomRepo(url)
                                 }
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 8.dp
+                                )
                         } else {
                             Modifier
                         }

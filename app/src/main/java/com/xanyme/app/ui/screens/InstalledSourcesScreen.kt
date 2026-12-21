@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -109,7 +111,7 @@ import kotlinx.coroutines.withContext
  * same things. A section is never removed alone: an extension
  * is one file, and the confirmation says so.
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun InstalledSourcesScreen(
     isTv: Boolean,
@@ -157,6 +159,7 @@ fun InstalledSourcesScreen(
     val shellFocus = LocalTvShellFocus.current
     val manageGate = remember { com.xanyme.app.ui.components.FocusGate() }
     val checkGate = remember { com.xanyme.app.ui.components.FocusGate() }
+    val reposGate = remember { com.xanyme.app.ui.components.FocusGate() }
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val navClearance =
         com.xanyme.app.ui.components.rememberPhoneNavClearance()
@@ -474,50 +477,23 @@ fun InstalledSourcesScreen(
         }
     }
 
-    val installedBody: @Composable () -> Unit = {
-    PhonePullToRefresh(
-        isTv = isTv,
-        isRefreshing = pullRefreshing,
-        onRefresh = { refreshForUpdates() }
-    ) {
-    LazyColumn(
-        // Opaque page background before the padding: no
-        // white/transparent break at the gutters (owner,
-        // 1.22.27), same colour the shell paints behind us.
-        modifier = Modifier.fillMaxSize()
-            .background(
-                if (isTv) {
-                    com.xanyme.app.ui.tv.TvColors.Bg
-                } else {
-                    com.xanyme.app.ui.components.Pack.Bg
-                }
-            )
-            .padding(horizontal = sidePad),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            // TV stable alignment (owner 2026-12-18): the
-            // shell insets left 78du / right 24du, so the
-            // cards hugged the right edge. +54 end makes
-            // both page lines equal (gridlines page inset);
-            // phone padding unchanged.
-            end = if (isTv && shellFocus?.currentRoute == "installed") {
-                54.dp
-            } else {
-                0.dp
-            },
-            bottom = if (isTv) 24.dp else navClearance
-        )
-    ) {
-        // Row 332 (owner): Sources top stays FIXED like
-        // the previous version — only the source list
-        // scrolls under it. Compact neat top like Manage
-        // Sources, but comfortable TV size (not tiny).
-        stickyHeader {
+    // Patch 1 (rows 340-341, owner 1.22.52 verdict):
+    // the page top is ONE block used two ways. Phone
+    // keeps it as the sticky header (owner: top fixed,
+    // only the list scrolls = GOOD, keep exactly). TV
+    // gets it as a plain first list item: no sticky /
+    // overlay top, so sources can never hide behind
+    // Manage/Repositories and D-pad scroll geometry is
+    // the real list order (Down top buttons -> sources,
+    // Up the reverse, no bounce).
+    val sourcesTop: @Composable () -> Unit = {
           Column(
             modifier = Modifier.fillMaxWidth().background(
                 if (isTv) com.xanyme.app.ui.tv.TvColors.Bg
                 else com.xanyme.app.ui.components.Pack.Bg
             )
           ) {
+            val reporter = LocalTvFocusReporter.current
             Row(
                 modifier = Modifier.fillMaxWidth().padding(
                     top = if (isTv) 10.dp else 10.dp, bottom = 2.dp
@@ -536,11 +512,10 @@ fun InstalledSourcesScreen(
                         // (files installed) and sources (what they
                         // provide) — a bare count contradicted the
                         // management screen's number.
-                        if (isTv) {
-                            installedCountText(groups.size, rows.size)
-                        } else {
-                            "${installedCountText(groups.size, rows.size)} — tap one to browse what it carries"
-                        },
+                        // Row 340 (owner 1.22.52): no
+                        // explanation clutter at the top —
+                        // the count alone, both faces.
+                        installedCountText(groups.size, rows.size),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = if (isTv) 13.5.sp else ad.sp(15f),
                         modifier = Modifier.padding(top = if (isTv) 2.dp else 4.dp)
@@ -579,7 +554,33 @@ fun InstalledSourcesScreen(
                     // strands the D-pad. Guarded in onClick
                     // instead, always focusable.
                     modifier = Modifier
+                        .then(
+                            if (isTv) Modifier.height(48.dp)
+                            else Modifier
+                        )
                         .focusGate(checkGate)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) {
+                                reporter?.invoke(checkGate)
+                            }
+                        }
+                        .then(
+                            if (isTv) {
+                                Modifier.focusProperties {
+                                    // Row 341: Down from
+                                    // Check all lands on
+                                    // Manage, never jumps
+                                    // past the top buttons;
+                                    // Up stays (page top).
+                                    // Left exits to the
+                                    // rail via the host.
+                                    down = manageGate.requester
+                                    up = FocusRequester.Cancel
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                 ) {
                     // Derived boolean: this label recomposes
@@ -607,9 +608,9 @@ fun InstalledSourcesScreen(
         // only: the gesture's own hint until first pulled,
         // then checking / updates / up to date / failed —
         // the same words as Manage sources, never silent.
-        if (!isTv) {
+        if (!isTv && pullStatus != null) {
                 Text(
-                    pullStatus ?: "Pull down to check for source updates",
+                    pullStatus.orEmpty(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -631,11 +632,125 @@ fun InstalledSourcesScreen(
         // Right returns to the same place (page host).
         // Add source from files inside Manage stays at
         // Manage's top, unchanged.
-            val reporter = LocalTvFocusReporter.current
+            if (isTv) {
+                // Row 341 (owner TV verdict 1.22.52): the
+                // two doors are Manage-style buttons side
+                // by side at a comfortable TV size — not
+                // giant full-width banners with long
+                // subtitles, nothing sticky over the
+                // list. Down from either lands on the
+                // first source below (real list order);
+                // Up from the first source returns here;
+                // Left from Manage exits to the rail
+                // (host), Right from the rail returns to
+                // the same place (reporter + host memory).
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(
+                        top = 10.dp, bottom = 12.dp
+                    ),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f).height(56.dp)
+                            .focusGate(manageGate)
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    reporter?.invoke(manageGate)
+                                }
+                            }
+                            .focusProperties {
+                                up = checkGate.requester
+                                right = if (
+                                    onOpenRepositories != null
+                                ) {
+                                    reposGate.requester
+                                } else {
+                                    FocusRequester.Cancel
+                                }
+                            }
+                            .tvFocus(
+                                true, RoundedCornerShape(14.dp),
+                                focusedScale = 1f
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(manageCardColor(false))
+                            .clickable { onManageSources() }
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Manage sources",
+                            color = MaterialTheme.colorScheme
+                                .onBackground,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, softWrap = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "Open \u203a",
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, softWrap = false
+                        )
+                    }
+                    if (onOpenRepositories != null) {
+                        Row(
+                            modifier = Modifier.weight(1f)
+                                .height(56.dp)
+                                .focusGate(reposGate)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        reporter?.invoke(reposGate)
+                                    }
+                                }
+                                .focusProperties {
+                                    up = checkGate.requester
+                                    left = manageGate.requester
+                                }
+                                .tvFocus(
+                                    true,
+                                    RoundedCornerShape(14.dp),
+                                    focusedScale = 1f
+                                )
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(manageCardColor(false))
+                                .clickable {
+                                    onOpenRepositories()
+                                }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Repositories",
+                                color = MaterialTheme.colorScheme
+                                    .onBackground,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, softWrap = false,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "Open \u203a",
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    }
+                }
+            } else {
             Column(
                 modifier = Modifier.padding(
-                    top = if (isTv) 8.dp else ad.dp(10f),
-                    bottom = if (isTv) 10.dp else ad.dp(12f)
+                    top = ad.dp(10f),
+                    bottom = ad.dp(12f)
                 )
             ) {
                 Row(
@@ -747,13 +862,56 @@ fun InstalledSourcesScreen(
                     Text(
                         "Open \u203a",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = if (isTv) 14.sp else ad.sp(15f),
+                        fontSize = ad.sp(15f),
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, softWrap = false
                     )
                 }
         }
+            }
           }
+    }
+    val installedBody: @Composable () -> Unit = {
+    PhonePullToRefresh(
+        isTv = isTv,
+        isRefreshing = pullRefreshing,
+        onRefresh = { refreshForUpdates() }
+    ) {
+    LazyColumn(
+        // Opaque page background before the padding: no
+        // white/transparent break at the gutters (owner,
+        // 1.22.27), same colour the shell paints behind us.
+        modifier = Modifier.fillMaxSize()
+            .background(
+                if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.components.Pack.Bg
+                }
+            )
+            .padding(horizontal = sidePad),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            // TV stable alignment (owner 2026-12-18): the
+            // shell insets left 78du / right 24du, so the
+            // cards hugged the right edge. +54 end makes
+            // both page lines equal (gridlines page inset);
+            // phone padding unchanged.
+            end = if (isTv && shellFocus?.currentRoute == "installed") {
+                54.dp
+            } else {
+                0.dp
+            },
+            bottom = if (isTv) 24.dp else navClearance
+        )
+    ) {
+        // Rows 340-341: phone top stays FIXED (sticky,
+        // owner GOOD); TV top is a normal first item
+        // that scrolls away with the list — no overlay,
+        // no source hiding behind the top buttons.
+        if (isTv) {
+            item(key = "sources-top") { sourcesTop() }
+        } else {
+            stickyHeader { sourcesTop() }
         }
         if (loaded.isEmpty()) {
             item {

@@ -5,9 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -316,20 +314,15 @@ fun TvRail(
     }
     Box(
         modifier = modifier
-            .animateContentSize(
-                // Reduce animations (system or Appearance
-                // toggle, via TvMotion.reduced): cut to the
-                // new width, no spring (review P1).
-                animationSpec = if (TvMotion.reduced) {
-                    snap()
-                } else {
-                    spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    )
-                }
-            )
-            .shadow(du(18f), barShape)
+            // Row 343 (owner ghosting): NO width spring
+            // on the bar or the pill. The nested pair
+            // (bar + pill animateContentSize) expanded
+            // over the page through many intermediate
+            // frames — content ghosting through the
+            // glass, label sliding, double edges. The
+            // pill label still shows on focus; the bar
+            // takes its new width in one clean frame.
+            .shadow(du(10f), barShape) // row 343: softer halo, less ghost edge over content
             // Frosted/liquid glass (1.18.1, owner ruling
             // 2026-12-13): replaces the old 78%-solid dark
             // fill the owner could not see any frost in.
@@ -379,7 +372,7 @@ fun TvRail(
                     targetValue = when {
                         selected -> AccentStore.current.color
                         focused ->
-                            TvColors.Text.copy(alpha = 0.16f)
+                            TvColors.Text.copy(alpha = 0.28f)
                         else -> Color.Transparent
                     },
                     animationSpec = if (TvMotion.reduced) {
@@ -497,39 +490,15 @@ fun TvRail(
                             },
                             indication = null
                         ) { handleKey(index, TvRailKey.CENTRE) }
-                        .animateContentSize(
-                            // Reduce animations (system or
-                            // Appearance toggle, via
-                            // TvMotion.reduced): cut to the
-                            // new width, no spring
-                            // (review P1).
-                            animationSpec = if (TvMotion.reduced) {
-                                snap()
-                            } else {
-                                spring(
-                                    dampingRatio =
-                                        Spring.DampingRatioNoBouncy,
-                                    stiffness =
-                                        Spring.StiffnessMediumLow
-                                )
-                            }
-                        )
-                        .background(pillFill, pillShape)
-                        // Focus ring (1.22.12): frame ring
-                        // on the focused pill only, so
-                        // focus reads apart from the
-                        // selected route's accent fill.
-                        .then(
-                            if (focused) {
-                                Modifier.border(
-                                    2.dp,
-                                    TvColors.FocusRing,
-                                    pillShape
-                                )
-                            } else {
-                                Modifier
-                            }
-                        ),
+                        // Row 343 (owner: nav double
+                        // outline): NO border on the
+                        // focused pill — it sat inside the
+                        // bar's own glass border as a
+                        // second outline. Focus reads from
+                        // the stronger wash (or accent
+                        // fill when selected) + its label
+                        // showing; one outline, the bar's.
+                        .background(pillFill, pillShape),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
