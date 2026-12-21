@@ -192,6 +192,11 @@ internal suspend fun uninstallExtensionEverywhere(
             if (com.xanyme.app.data.isSeanimePkg(pkg)) {
                 com.xanyme.app.data.SeanimeStore
                     .uninstall(context, pkg)
+            } else if (
+                com.xanyme.app.data.isLearnedPkg(pkg)
+            ) {
+                com.xanyme.app.data.LearnedStore
+                    .uninstall(context, pkg)
             } else {
                 ExtensionLoader.uninstall(context, pkg)
             }

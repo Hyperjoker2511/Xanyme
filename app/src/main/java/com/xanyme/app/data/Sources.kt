@@ -644,10 +644,12 @@ fun identityKeysMatch(a: String, b: String): Boolean {
  * settled catalogue behaviour). Pure.
  */
 fun sourceOriginKind(repoUrl: String?, pkg: String?): String =
-    if (repoUrl == REPO_SEANIME || isSeanimePkg(pkg)) {
-        "seanime"
-    } else {
-        "apk"
+    when {
+        isLearnedRepoUrl(repoUrl) || isLearnedPkg(pkg) ->
+            "learned"
+        repoUrl == REPO_SEANIME || isSeanimePkg(pkg) ->
+            "seanime"
+        else -> "apk"
     }
 
 /** Catalogue identity with origin kind (row 350). */
@@ -718,6 +720,11 @@ fun sourceProvenanceLabel(
 ): String {
     val url = repoUrl.orEmpty()
     return when {
+        isLearnedRepoUrl(url) ->
+            "Learned site · " +
+                url.removePrefix(REPO_LEARNED_PREFIX)
+        origin == SourceOrigin.LEARNED ||
+            isLearnedPkg(pkg) -> "Learned site"
         url == REPO_SEANIME || isSeanimePkg(pkg) ->
             "Seanime"
         origin == SourceOrigin.FILE ||

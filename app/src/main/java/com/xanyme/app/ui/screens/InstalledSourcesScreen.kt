@@ -120,7 +120,8 @@ fun InstalledSourcesScreen(
     onOpenSourcePage: (Long) -> Unit,
     onManageSources: () -> Unit,
     onBack: (() -> Unit)? = null,
-    onOpenRepositories: (() -> Unit)? = null
+    onOpenRepositories: (() -> Unit)? = null,
+    onOpenAddSite: (() -> Unit)? = null
 ) {
     // Own Back handling (1.17.11, audit B3): see
     // DiagnosticsScreen — full-screen routes carry their own
@@ -858,6 +859,41 @@ fun InstalledSourcesScreen(
                     )
                 }
             }
+        if (onOpenAddSite != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = if (isTv) 10.dp else ad.dp(12f))
+                        .tvRowFocus(isTv, RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(manageCardColor(false))
+                        .clickable { onOpenAddSite() }
+                        .padding(if (isTv) 14.dp else ad.dp(12f)),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Add site · Beta",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = if (isTv) 17.sp else ad.sp(17f),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Paste any anime site — Xanyme learns it",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = if (isTv) 13.5.sp else ad.sp(14f),
+                            maxLines = 1, minLines = 1,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = ad.sp(15f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, softWrap = false
+                    )
+                }
+        }
         if (onOpenRepositories != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth()

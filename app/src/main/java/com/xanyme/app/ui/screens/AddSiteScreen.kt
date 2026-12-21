@@ -1,0 +1,513 @@
+package com.xanyme.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.InstalledSource
+import com.xanyme.app.data.LearnedProfile
+import com.xanyme.app.data.LearnedSource
+import com.xanyme.app.data.LearnedStore
+import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.SiteLearner
+import com.xanyme.app.data.SourceOrigin
+import com.xanyme.app.data.SourceWebUnlock
+import com.xanyme.app.data.learnedPkg
+import com.xanyme.app.data.learnedRepoUrl
+import com.xanyme.app.data.learnedSourceId
+import com.xanyme.app.data.normalizeSiteInput
+import com.xanyme.app.ui.components.tvRowFocus
+import com.xanyme.app.ui.theme.SurfaceVariantDark
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// ============================================================
+// Add site (Beta) screen
+// Owns: paste -> Learn -> honest verdict -> source saved,
+// Unlock/Open/Repair/report doors, advanced domain section
+// Must never break: not cluttered, big plain buttons,
+// phone + TV D-pad, no dead/silent button, stream not
+// proven never called Working
+// ============================================================
+
+@Composable
+fun AddSiteScreen(
+    isTv: Boolean,
+    db: AppDatabase,
+    onBack: () -> Unit,
+    onOpenSourcePage: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var address by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var stages by remember {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    var note by remember { mutableStateOf<String?>(null) }
+    var profile by remember {
+        mutableStateOf<LearnedProfile?>(null)
+    }
+    var showAdvanced by remember { mutableStateOf(false) }
+    val unlockDone by SourceWebUnlock.completed
+        .collectAsState()
+
+    fun learn() {
+        if (busy) return
+        val input = address.trim()
+        if (input.isBlank()) {
+            note = "Paste a site address first, " +
+                "like kanzentv.com"
+            return
+        }
+        if (normalizeSiteInput(input) == null) {
+            note = "That address is not a public " +
+                "https site — check it and try again"
+            return
+        }
+        busy = true
+        stages = emptyList()
+        note = null
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    SiteLearner.learn(context, input) { line ->
+                        scope.launch {
+                            stages = stages + line
+                        }
+                    }
+                }
+                val learned = result.profile
+                withContext(Dispatchers.IO) {
+                    LearnedStore.save(context, learned)
+                    db.source().upsert(
+                        InstalledSource(
+                            id = learnedSourceId(
+                                learned.domain
+                            ).toString(),
+                            name = learned.displayName,
+                            language = "multi",
+                            version = "Beta",
+                            repoUrl = learnedRepoUrl(
+                                learned.domain
+                            ),
+                            enabled = true,
+                            pkg = learnedPkg(learned.domain),
+                            apkUrl = learned.baseUrl,
+                            versionCode = 1,
+                            origin = SourceOrigin.LEARNED
+                        )
+                    )
+                }
+                LoadedExtensions.register(
+                    listOf(result.source),
+                    learnedPkg(learned.domain)
+                )
+                LoadedExtensions.applyEnabledStates(
+                    db.source().all().first(), context
+                )
+                profile = learned
+                note = learned.verdict
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (t is OutOfMemoryError) throw t
+                note = t.message
+                    ?: "Learning failed — try Unlock " +
+                    "site, then Learn again"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // After Unlock passes, learning resumes by itself
+    // when a verdict is waiting on it.
+    LaunchedEffect(unlockDone?.nonce) {
+        val done = unlockDone ?: return@LaunchedEffect
+        val current = profile
+        if (current != null &&
+            done.sourceId ==
+            learnedSourceId(current.domain) &&
+            !current.streamProven
+        ) {
+            note = "Unlock finished — learning again…"
+            address = current.domain
+            learn()
+        }
+    }
+
+    fun currentSource(): LearnedSource? {
+        val current = profile ?: return null
+        return LoadedExtensions.all()
+            .filterIsInstance<LearnedSource>()
+            .firstOrNull {
+                it.profile.domain == current.domain
+            } ?: LearnedSource(context, current)
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Add site",
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "Beta",
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        MaterialTheme.colorScheme.primary
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        Text(
+            "Paste an anime site. Xanyme learns it " +
+                "and tests catalogue to stream. " +
+                "If a check appears, Unlock site " +
+                "will open it.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it },
+            label = { Text("Site address") },
+            placeholder = { Text("kanzentv.com") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(12.dp))
+        AddSiteButton(
+            isTv, busy,
+            if (busy) {
+                "Learning…"
+            } else if (profile == null) {
+                "Learn site"
+            } else {
+                "Repair / relearn"
+            },
+            primary = true
+        ) { learn() }
+
+        if (stages.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            for (line in stages) {
+                Text(
+                    "• $line",
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+        }
+        note?.let {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        profile?.let { learned ->
+            Spacer(Modifier.height(14.dp))
+            Text(
+                learned.displayName + "  ·  " +
+                    learned.provenance,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                learned.legs.entries.joinToString(" · ") {
+                    (leg, state) ->
+                        leg.replaceFirstChar {
+                            it.uppercase()
+                        } + " " + when (state) {
+                            "PROVEN" -> "✓"
+                            "FAILED" -> "✗"
+                            else -> "not proven"
+                        }
+                },
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant,
+                fontSize = 13.5.sp,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+            Row(
+                horizontalArrangement =
+                    Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(Modifier.weight(1f)) {
+                    AddSiteButton(
+                        isTv, false, "Open source"
+                    ) {
+                        onOpenSourcePage(
+                            learnedSourceId(learned.domain)
+                        )
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    AddSiteButton(
+                        isTv, busy, "Test again"
+                    ) { learn() }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(Modifier.weight(1f)) {
+                AddSiteButton(isTv, false, "Unlock site") {
+                    val source = currentSource()
+                    val opened = when {
+                        source != null ->
+                            SourceWebUnlock.request(source)
+                        normalizeSiteInput(address) != null -> {
+                            val (domain, base) =
+                                normalizeSiteInput(address)!!
+                            val draft = LearnedSource(
+                                context,
+                                LearnedProfile(
+                                    domain = domain,
+                                    displayName = domain,
+                                    baseUrl = base,
+                                    catalogUrl = base
+                                )
+                            )
+                            SourceWebUnlock.requestSite(
+                                draft, base
+                            )
+                        }
+                        else -> false
+                    }
+                    note = if (opened) {
+                        "Unlock opened — pass the check, " +
+                            "then learning continues"
+                    } else {
+                        "Paste a site address first"
+                    }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                AddSiteButton(isTv, false, "Open site") {
+                    val source = currentSource()
+                    val base = profile?.baseUrl
+                        ?: normalizeSiteInput(address)?.second
+                    val opened = if (
+                        source != null && base != null
+                    ) {
+                        SourceWebUnlock.requestSite(
+                            source, base
+                        )
+                    } else {
+                        false
+                    }
+                    note = if (opened) {
+                        "Site opened"
+                    } else {
+                        "Paste a site address first"
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(Modifier.weight(1f)) {
+                AddSiteButton(
+                    isTv, false, "Unlock video server"
+                ) {
+                    // Exact embed host is known only
+                    // after a stream failure earns the
+                    // door in the player; here we say
+                    // that plainly, never homepage.
+                    note = "Play an episode first — if " +
+                        "its video server has a check, " +
+                        "Unlock video server appears " +
+                        "in the player on that exact page"
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                AddSiteButton(isTv, false, "Copy report") {
+                    val report = buildString {
+                        appendLine("Xanyme Add site report")
+                        appendLine("Address: $address")
+                        profile?.let {
+                            appendLine(
+                                "Source: ${it.displayName}"
+                            )
+                            appendLine(
+                                "Domain: ${it.domain}"
+                            )
+                            appendLine(
+                                "Verdict: ${it.verdict}"
+                            )
+                            appendLine("Legs: ${it.legs}")
+                        }
+                        stages.forEach { appendLine(it) }
+                        note?.let { appendLine(it) }
+                    }
+                    clipboard.setText(
+                        AnnotatedString(report)
+                    )
+                    note = "Report copied"
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        AddSiteButton(
+            isTv, false,
+            if (showAdvanced) {
+                "Hide advanced"
+            } else {
+                "Advanced — domain, mirror, clone"
+            }
+        ) {
+            if (profile == null) {
+                note = "Learn a site first — domain, " +
+                    "mirror and clone live here after"
+            } else {
+                showAdvanced = !showAdvanced
+            }
+        }
+        if (showAdvanced && profile != null) {
+            Spacer(Modifier.height(8.dp))
+            // Domain changer stays: Test / Save mirror /
+            // Set main / Clone / Remove old / Restore,
+            // real-evidence guard inside the panel.
+            SourceSettingsPanel(
+                sourceId = learnedSourceId(
+                    profile!!.domain
+                ),
+                isTv = isTv
+            )
+            Spacer(Modifier.height(10.dp))
+            AddSiteButton(isTv, false, "Remove source") {
+                val learned = profile ?: return@AddSiteButton
+                scope.launch {
+                    val rows = db.source().all().first()
+                    val target = rows.firstOrNull {
+                        it.pkg == learnedPkg(learned.domain)
+                    }
+                    if (target != null) {
+                        uninstallExtensionEverywhere(
+                            context, db, rows, target
+                        )
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            LearnedStore.uninstall(
+                                context,
+                                learnedPkg(learned.domain)
+                            )
+                        }
+                    }
+                    profile = null
+                    showAdvanced = false
+                    note = "Learned source removed"
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        AddSiteButton(isTv, false, "Back") { onBack() }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun AddSiteButton(
+    isTv: Boolean,
+    busy: Boolean,
+    label: String,
+    primary: Boolean = false,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (primary) {
+                    MaterialTheme.colorScheme.primary
+                        .copy(alpha = if (busy) 0.55f else 1f)
+                } else {
+                    SurfaceVariantDark
+                }
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (primary) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onBackground
+            },
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}

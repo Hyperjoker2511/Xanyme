@@ -131,7 +131,8 @@ fun SourcesScreen(
     claimInitialFocus: Boolean = true,
     initialRepo: RepoId? = null,
     onOpenRepositories: (() -> Unit)? = null,
-    initialRepoUrl: String? = null
+    initialRepoUrl: String? = null,
+    onOpenAddSite: (() -> Unit)? = null
 ) {
     val shellFocus = LocalTvShellFocus.current
     val gate = entryGate ?: remember { FocusGate() }
@@ -158,7 +159,8 @@ fun SourcesScreen(
                 onInstallClaimsFocus = { installClaimsFocus = it },
                 initialRepo = initialRepo,
                 onOpenRepositories = onOpenRepositories,
-                initialRepoUrl = initialRepoUrl
+                initialRepoUrl = initialRepoUrl,
+                onOpenAddSite = onOpenAddSite
             )
         }
     } else {
@@ -172,7 +174,8 @@ fun SourcesScreen(
             claimInitialFocus = claimInitialFocus,
             initialRepo = initialRepo,
             onOpenRepositories = onOpenRepositories,
-            initialRepoUrl = initialRepoUrl
+            initialRepoUrl = initialRepoUrl,
+            onOpenAddSite = onOpenAddSite
         )
     }
 }
@@ -190,7 +193,8 @@ internal fun SourcesScreenBody(
     onInstallClaimsFocus: (Boolean) -> Unit = {},
     initialRepo: RepoId? = null,
     onOpenRepositories: (() -> Unit)? = null,
-    initialRepoUrl: String? = null
+    initialRepoUrl: String? = null,
+    onOpenAddSite: (() -> Unit)? = null
 ) {
     // Own Back handling (1.17.11, audit B3): registered ONLY
     // when a caller passes onBack (the route caller passes
@@ -2318,6 +2322,42 @@ internal fun SourcesScreenBody(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
+                    )
+                }
+            }
+            if (onOpenAddSite != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .heightIn(min = if (isTv) 52.dp else ad.dp(52f))
+                        .tvRowFocus(isTv, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(SurfaceVariantDark)
+                        .clickable { onOpenAddSite() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Add site \u00b7 Beta",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = if (isTv) 15.sp else ad.sp(15f),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false
+                        )
+                        Text(
+                            "Paste any anime site \u2014 Xanyme learns it",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        "Open \u203a",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = if (isTv) 13.5.sp else ad.sp(14f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false
                     )
                 }
             }
