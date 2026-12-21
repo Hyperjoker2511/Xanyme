@@ -64,6 +64,7 @@ import com.xanyme.app.ui.components.tvRowFocus
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
+import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.theme.SurfaceDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -916,12 +917,15 @@ fun InstalledSourcesScreen(
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             // TV stable alignment (owner 2026-12-18): the
-            // shell insets left 78du / right 24du, so the
-            // cards hugged the right edge. +54 end makes
-            // both page lines equal (gridlines page inset);
-            // phone padding unchanged.
+            // shell insets left du(78) / right du(24), so
+            // the cards hugged the right edge. +du(54) end
+            // makes both page lines equal at EVERY window
+            // scale (1.22.55 patch 1: fixed 54dp matched
+            // only at the 960x540 reference, so the column
+            // jumped against Manage elsewhere — the zoom
+            // the owner reported). Phone unchanged.
             end = if (isTv && shellFocus?.currentRoute == "installed") {
-                54.dp
+                du(54f)
             } else {
                 0.dp
             },

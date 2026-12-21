@@ -144,28 +144,24 @@ fun Modifier.tvRailLabel(progress: () -> Float): Modifier = graphicsLayer {
 // ── Images ───────────────────────────────────────────────────────
 
 /**
- * Image arrival: 450 ms fade with a 4% settle-down scale.
- * Drive [loaded] from the image loader's success callback
- * (Coil: `onSuccess = { loaded = true }`, and turn the
- * loader's own crossfade OFF so there is a single, consistent
- * reveal). Images already in the memory cache that report
- * success on the first frame skip the animation — the state
- * starts at its target.
+ * Image arrival: a short fade ONLY (1.22.55 patch 1).
+ * The old 450 ms fade + 4% settle-down scale ran on
+ * every poster of a cold page entry (Search -> Home
+ * above all) — dozens of simultaneous zooms over a
+ * heavy first composition read as the page itself
+ * zooming/ghosting at dropped TV frames. Drive
+ * [loaded] from the image loader's success callback;
+ * cached images reporting success on frame one skip
+ * the fade — the state starts at its target.
  */
 @Composable
 fun Modifier.tvImageReveal(loaded: Boolean): Modifier {
     val p = animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
-        animationSpec = TvMotion.enter(TvMotion.Duration.Long),
+        animationSpec = TvMotion.enter(TvMotion.Duration.Short),
         label = "imageReveal",
     )
-    return graphicsLayer {
-        val v = p.value
-        alpha = v
-        val s = 1.04f - 0.04f * v
-        scaleX = s
-        scaleY = s
-    }
+    return graphicsLayer { alpha = p.value }
 }
 
 /**
@@ -190,12 +186,16 @@ fun Modifier.tvPlaceholderPulse(): Modifier {
 }
 
 /**
- * Entrance for the first [maxSteps] items of a row/grid: rise
- * 18 dp + fade, each 40 ms after the previous (max delay
- * 240 ms). Items beyond [maxSteps] — off-screen in a LazyRow —
- * appear instantly, so scrolling is never delayed. Pass a
- * [replayKey] (e.g. the screen's route) to re-run when the
- * screen is re-entered.
+ * Entrance for the first [maxSteps] items of a row/grid:
+ * a short fade ONLY, each 25 ms after the previous
+ * (1.22.55 patch 1). The old 18 dp rise + 450 ms fade
+ * replayed on EVERY Home entry (replayKey is the row
+ * title, constant) — moving posters/titles over the
+ * page beneath while the cold composition dropped
+ * frames is the ghost the owner reported checking
+ * pages. Nothing translates now; the fade runs over
+ * the opaque page background. Items beyond [maxSteps]
+ * appear instantly, so scrolling is never delayed.
  */
 @Composable
 fun Modifier.tvEnterStagger(index: Int, replayKey: Any? = Unit, maxSteps: Int = 6): Modifier {
@@ -203,12 +203,8 @@ fun Modifier.tvEnterStagger(index: Int, replayKey: Any? = Unit, maxSteps: Int = 
     val progress = remember(replayKey) { Animatable(if (animated) 0f else 1f) }
     LaunchedEffect(replayKey) {
         if (animated) {
-            progress.animateTo(1f, TvMotion.enter(TvMotion.Duration.Long, delayMillis = index * 40))
+            progress.animateTo(1f, TvMotion.enter(TvMotion.Duration.Short, delayMillis = index * 25))
         }
     }
-    return graphicsLayer {
-        val v = progress.value
-        alpha = v
-        translationY = (1f - v) * 18.dp.toPx()
-    }
+    return graphicsLayer { alpha = progress.value }
 }

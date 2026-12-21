@@ -16,9 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.navigation.NavBackStackEntry
 
@@ -143,8 +141,14 @@ object TvMotion {
      * 98.5% scale over 320 ms. Size changes snap, so layout
      * never animates.
      */
+    // 1.22.55 patch 1: NO scale/slide on any page spec,
+    // ever — a scaling page over a heavy cold composition
+    // is the owner's zoom/ghost. Fade-through only, the
+    // same sequencing MainActivity ships (TV itself cuts:
+    // Enter/Exit None, one tree). These halves stay as
+    // the safe tokens if a caller ever wires them.
     fun <S> topLevel(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        (fadeIn(enter(Duration.Medium, 90)) + scaleIn(enter(Duration.Medium, 90), initialScale = 0.985f)) togetherWith
+        fadeIn(enter(Duration.Medium, 90)) togetherWith
             fadeOut(exit(Duration.ExitShort)) using SizeTransform(clip = false) { _, _ -> snap() }
     }
 
@@ -156,10 +160,10 @@ object TvMotion {
      * reversible.
      */
     fun <S> drill(forward: Boolean): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        val inScale = if (forward) 0.94f else 1.04f
-        val outScale = if (forward) 1.04f else 0.94f
-        ((fadeIn(enter(Duration.Medium, 60)) + scaleIn(enter(Duration.Medium, 60), initialScale = inScale)) togetherWith
-            (fadeOut(exit(140)) + scaleOut(exit(140), targetScale = outScale)) using
+        // Forward/back read the same fade-through; direction
+        // never scales the page (1.22.55 patch 1).
+        (fadeIn(enter(Duration.Medium, 60)) togetherWith
+            fadeOut(exit(140)) using
             SizeTransform(clip = false) { _, _ -> snap() }).apply { targetContentZIndex = 1f }
     }
 
@@ -171,9 +175,10 @@ object TvMotion {
      * tab order.
      */
     fun <S> tab(indexOf: (S) -> Int): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        val dir = if (indexOf(targetState) >= indexOf(initialState)) 1 else -1
-        (fadeIn(enter(Duration.Medium, 60)) + slideInHorizontally(enter(Duration.Medium, 60)) { dir * it / 20 }) togetherWith
-            (fadeOut(exit(120)) + slideOutHorizontally(exit(120)) { -dir * it / 20 }) using
+        // No slide: translating text prints over the page
+        // beneath at dropped frames (1.22.55 patch 1).
+        fadeIn(enter(Duration.Medium, 60)) togetherWith
+            fadeOut(exit(120)) using
             SizeTransform(clip = false) { _, _ -> snap() }
     }
 
@@ -225,7 +230,7 @@ object TvMotion {
      *  320 ms fade with a 0.985 settle-in scale. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabEnter(): EnterTransition =
         if (reduced) EnterTransition.None
-        else fadeIn(enter(Duration.Medium, 90)) + scaleIn(enter(Duration.Medium, 90), initialScale = 0.985f)
+        else fadeIn(enter(Duration.Medium, 90))
 
     /** Tab route leaving: gone in 110 ms, before the incoming
      *  screen is opaque — the fade-through's other half. */
@@ -236,7 +241,7 @@ object TvMotion {
     /** Returning to a tab route (pop): same fade-through in. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabPopEnter(): EnterTransition =
         if (reduced) EnterTransition.None
-        else fadeIn(enter(Duration.Medium, 90)) + scaleIn(enter(Duration.Medium, 90), initialScale = 0.985f)
+        else fadeIn(enter(Duration.Medium, 90))
 
     /** A tab route being popped away: same quick fade out. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabPopExit(): ExitTransition =
@@ -247,23 +252,23 @@ object TvMotion {
      *  (60 ms delay, 320 ms). */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillEnter(): EnterTransition =
         if (reduced) EnterTransition.None
-        else fadeIn(enter(Duration.Medium, 60)) + scaleIn(enter(Duration.Medium, 60), initialScale = 0.94f)
+        else fadeIn(enter(Duration.Medium, 60))
 
     /** Drill forward, leaving: fade + swell out to 104%
      *  over 140 ms. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillExit(): ExitTransition =
         if (reduced) ExitTransition.None
-        else fadeOut(exit(140)) + scaleOut(exit(140), targetScale = 1.04f)
+        else fadeOut(exit(140))
 
     /** Drill pop, arriving back: the mirror — fade + settle in
      *  from 104%. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillPopEnter(): EnterTransition =
         if (reduced) EnterTransition.None
-        else fadeIn(enter(Duration.Medium, 60)) + scaleIn(enter(Duration.Medium, 60), initialScale = 1.04f)
+        else fadeIn(enter(Duration.Medium, 60))
 
     /** Drill pop, leaving: fade + shrink out to 94%
      *  over 140 ms. */
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillPopExit(): ExitTransition =
         if (reduced) ExitTransition.None
-        else fadeOut(exit(140)) + scaleOut(exit(140), targetScale = 0.94f)
+        else fadeOut(exit(140))
 }

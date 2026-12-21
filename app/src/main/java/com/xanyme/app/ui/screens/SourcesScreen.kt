@@ -94,7 +94,10 @@ import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.LocalTvScale
 import com.xanyme.app.ui.tv.TvPageFocusHost
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.tvPageColumnPadDp
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -345,14 +348,17 @@ internal fun SourcesScreenBody(
         com.xanyme.app.ui.components.rememberPhoneNavClearance()
     val sidePad = when {
         inTvShell -> 0.dp
-        // 1.22.39 Manage balloon fix: full-screen Manage
-        // keeps the Installed column edges (126dp at the
-        // 960dp reference) so opening it never jumps
-        // +22% wider in one frame.
-        isTv -> maxOf(
-            com.xanyme.app.ui.components.SafeMargins.margin(context, isTv),
-            126.dp
-        )
+        // 1.22.55 patch 1 (owner: Manage opening zooms
+        // the Sources page): full-screen Manage states
+        // the SAME column as Installed from the same
+        // formula (du(78)+safeH both edges). The old
+        // fixed 126dp matched only at the 960x540
+        // reference; at any other window scale the
+        // column jumped in one frame and read as zoom.
+        isTv -> tvPageColumnPadDp(
+            LocalTvScale.current,
+            LocalTvSafeFrame.current.insetHDp
+        ).dp
         else -> ad.gutter
     }
     // Deep-scroll return (1.22.11): the list place survives
@@ -390,7 +396,14 @@ internal fun SourcesScreenBody(
             null
         }
     }
-    val updatePkgs = installed.mapNotNull { row -> updateRepoFor(row)?.let { row.pkg } }.toSet()
+    // Remembered (1.22.55 patch 1): this ran over every
+    // installed row on every recomposition of a heavy
+    // page; its real inputs are the three keys.
+    val updatePkgs = remember(installed, repoByPkg, diskCodes) {
+        installed.mapNotNull { row ->
+            updateRepoFor(row)?.let { row.pkg }
+        }.toSet()
+    }
 
     // Self-test batches are launched through
     // SourceHealth.launchSelfTests (patch6 reviewer P1):
@@ -935,6 +948,12 @@ internal fun SourcesScreenBody(
     // (repoByPkg / updatePkgs above, disk codes below) —
     // neither is skipped by a fresh entry.
     LaunchedEffect(Unit) {
+        // Off the first frame (1.22.55 patch 1): the
+        // cached catalogue paints first; heal/fetch
+        // start two frames later instead of competing
+        // with the cold composition the viewer is
+        // watching land.
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
         val seanimeWanted =
             com.xanyme.app.data.RepoSettings.isEnabled(
                 context, RepoId.SEANIME
@@ -1610,6 +1629,20 @@ internal fun SourcesScreenBody(
             )
         }
     }
+    // Language grouping remembered on its one input
+    // (1.22.55 patch 1): it used to group+sort the whole
+    // visible catalogue inside the LazyListScope on
+    // every recomposition of this heavy page.
+    val byLanguage = remember(visibleRepoSources) {
+        visibleRepoSources.groupBy { it.language.lowercase() }
+            .entries
+            .sortedWith(
+                compareBy(
+                    { if (it.key == "en") 0 else 1 },
+                    { languageName(it.key) }
+                )
+            )
+    }
     val installedShown = remember(
         installed, searching, query, manageFilter,
         effectiveRepoUrl, isTv, enabledRepos,
@@ -2028,8 +2061,13 @@ internal fun SourcesScreenBody(
     // must clear the TV overscan safe frame itself. The old
     // 6dp top sat inside the crop, cutting Refresh's top
     // off (owner proof); focus scale needs the air too.
+    // Same top line as Installed (shell du(24)+insetV,
+    // then the header's own 10dp) so opening Manage
+    // moves neither the column edges nor the title
+    // line (1.22.55 patch 1; was insetV+12, a 12dp+
+    // jump at reference scale, worse scaled).
     val manageTopPad = if (isTv && !inTvShell) {
-        LocalTvSafeFrame.current.insetVDp.dp + 12.dp
+        du(24f) + LocalTvSafeFrame.current.insetVDp.dp
     } else {
         0.dp
     }
@@ -3659,11 +3697,8 @@ internal fun SourcesScreenBody(
                     )
                 }
             }
-            // Language grouping within the filtered list —
-            // English first, then A–Z.
-            val byLanguage = visibleRepoSources.groupBy { it.language.lowercase() }
-                .entries
-                .sortedWith(compareBy({ if (it.key == "en") 0 else 1 }, { languageName(it.key) }))
+            // Language grouping: remembered above
+            // (English first, then A–Z).
             // EXACT lazy index of the first language header
             // (fresh review): installed block + repo-tabs/
             // search-head item. Each group then adds its

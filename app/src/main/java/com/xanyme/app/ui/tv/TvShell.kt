@@ -367,11 +367,19 @@ fun TvShell(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Liquid tier only: the page is the blur
-                    // source for the rail's glass. Frosted
-                    // tier pays nothing here.
+                    // Liquid tier only, and only while the
+                    // rail is actually composed (tab routes):
+                    // the page is the blur source for the
+                    // rail's glass. Full-screen pages
+                    // (Manage/Repositories/Details/player)
+                    // have no rail — recording the whole
+                    // page as a blur source there was pure
+                    // per-frame cost on entry/scroll
+                    // (1.22.55 patch 1). Frosted pays nothing.
                     .then(
-                        if (glassTier == NavGlassTier.Liquid) {
+                        if (glassTier == NavGlassTier.Liquid &&
+                            isTabRoute
+                        ) {
                             Modifier.hazeSource(hazeState)
                         } else {
                             Modifier

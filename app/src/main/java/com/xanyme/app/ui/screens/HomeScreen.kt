@@ -897,6 +897,10 @@ fun HomeScreen(
     // Frequent pull on Home open (throttled + backoff-gated
     // inside the sync facades; IO only, focus-safe).
     LaunchedEffect(Unit) {
+        // Off the first frame (1.22.55 patch 1): Home's
+        // cold composition paints first; the throttled
+        // sync pull starts two frames later.
+        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
         com.xanyme.app.data.AniListSync.onHomeOpen(context)
     }
     var cwTracker by remember { mutableStateOf(cwTrackerName(context)) }
@@ -5201,21 +5205,13 @@ fun HeroBanner(
                 translationX = dragOffset.value
             },
             backdrop = { stageMedia ->
-                // Premium art (1.22.2): new art settles from
-                // 1.06 scale while crossfading (transform only).
-                // Row 327: settle 1.02 over 450 ms
-                // (was 1.05 / 900 ms full-backdrop
-                // rescale every hero change — GPU
-                // cost + zoom-big read at dropped
-                // frames). Same premium settle, less.
-                val artScale = remember(stageMedia.id) {
-                    Animatable(if (TvMotion.reduced) 1f else 1.02f)
-                }
-                LaunchedEffect(stageMedia.id) {
-                    if (!TvMotion.reduced) {
-                        artScale.animateTo(1f, tween(450, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
-                    }
-                }
+                // 1.22.55 patch 1: NO art settle scale.
+                // The 1.02 -> 1 zoom ran on every Home
+                // entry and every hero change over the
+                // full-bleed backdrop — with the cold
+                // composition dropping frames it read as
+                // the page zooming/ghosting. The stage
+                // crossfade alone carries the change.
                 Box(modifier = Modifier.fillMaxSize()) {
                     // 1.22.17 (owner verdict on 1.22.16):
                     // REVERTED to the previous premium
@@ -5229,13 +5225,7 @@ fun HeroBanner(
                     // decode stay, so a faulty poster falls
                     // back cover -> banner -> title, never
                     // blank. Settle scale rides the art.
-                    Box(
-                        modifier = Modifier.fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = artScale.value
-                                scaleY = artScale.value
-                            }
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         ArtImageWithFallback(
                             urls = listOf(
                                 stageMedia.coverUrl(),

@@ -36,7 +36,11 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoSettings
 import com.xanyme.app.ui.components.tvFocus
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
+import com.xanyme.app.ui.tv.LocalTvScale
 import com.xanyme.app.ui.tv.LocalTvShellFocus
+import com.xanyme.app.ui.tv.du
+import com.xanyme.app.ui.tv.tvPageColumnPadDp
 import com.xanyme.app.ui.theme.SurfaceVariantDark
 import kotlinx.coroutines.launch
 
@@ -100,13 +104,26 @@ fun RepositoriesScreen(
             runCatching { nameRequesters.firstOrNull()?.requestFocus() }
         }
     }
+    // Same column + title line as Installed/Manage on
+    // TV (1.22.55 patch 1): the old fixed 64dp/36dp
+    // jumped the column wider and the title up in one
+    // frame against both neighbours — read as zoom.
+    // Focus behaviour inside is untouched.
+    val tvColumnPad = tvPageColumnPadDp(
+        LocalTvScale.current,
+        LocalTvSafeFrame.current.insetHDp
+    ).dp
+    val tvTopPad = du(24f) +
+        LocalTvSafeFrame.current.insetVDp.dp + 10.dp
     Column(
         modifier = Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(
-                horizontal = if (isTv) 64.dp else 20.dp,
-                vertical = if (isTv) 36.dp else 20.dp
+                start = if (isTv) tvColumnPad else 20.dp,
+                end = if (isTv) tvColumnPad else 20.dp,
+                top = if (isTv) tvTopPad else 20.dp,
+                bottom = if (isTv) 36.dp else 20.dp
             )
     ) {
         Text(

@@ -28,6 +28,23 @@ val LocalTvScale: ProvidableCompositionLocal<Float> = compositionLocalOf { 1f }
 @Composable
 fun du(v: Float): Dp = (v * LocalTvScale.current).dp
 
+/**
+ * The one TV page column (1.22.55 patch 1, owner TV
+ * verdict: opening Manage zoomed the Sources page).
+ * Installed (tab route) sits inside the shell inset
+ * start du(78)+safeH / end du(24)+safeH and adds du(54)
+ * at the end, so its column edges are BOTH this pad.
+ * Full-screen Manage/Repositories used fixed symmetric
+ * dp (126 / 64) that matched only at the 960x540
+ * reference and jumped the column wider/narrower at
+ * every other window scale — read as zoom. Every page
+ * in this family now states the same pad from the
+ * same formula, so opening one over another moves
+ * neither edge, at any scale.
+ */
+fun tvPageColumnPadDp(scale: Float, safeHDp: Float): Float =
+    78f * scale + safeHDp
+
 /** [v] design units as a type size: `v × LocalTvScale` sp. */
 @Composable
 fun su(v: Float): TextUnit = (v * LocalTvScale.current).sp

@@ -1,6 +1,7 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.SelfTestPacing
+import com.xanyme.app.ui.tv.tvPageColumnPadDp
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
@@ -170,14 +171,15 @@ class NavLagGhostingTest {
         val rail = mainSource("ui/tv/TvRail.kt")
         assertTrue(rail.contains("frozen = glassFrozen"))
 
-        // Focus damping 0.9, press 0.75 — bounce kept.
+        // Focus critically damped (row 330: no overshoot
+        // catch-frame), press 0.75 — bounce kept there.
         assertTrue(
             mainSource("ui/components/Common.kt")
-                .contains("spring(dampingRatio = 0.9f, stiffness = 420f)")
+                .contains("spring(dampingRatio = 1f, stiffness = 420f)")
         )
         assertTrue(
             mainSource("ui/tv/TvMotion.kt")
-                .contains("spring(dampingRatio = 0.9f, stiffness = 420f)")
+                .contains("spring(dampingRatio = 1f, stiffness = 420f)")
         )
         assertTrue(
             mainSource("ui/components/MobileDesign.kt")
@@ -332,6 +334,67 @@ class NavLagGhostingTest {
         assertTrue(pack.contains("shouldContinue"))
         assertTrue(sources.contains("tvCandidatesJob?.cancel()"))
     }
+    @Test
+    fun patch1PageZoomContracts() {
+        // One column formula at every scale: Installed
+        // edges are du(78)+safeH both sides (shell start
+        // du(78), end du(24)+du(54)); Manage/Repositories
+        // state the same pad, never fixed reference dp.
+        assertEquals(126f, tvPageColumnPadDp(1f, 48f), 0.001f)
+        assertEquals(
+            78f * 1.333f + 48f,
+            tvPageColumnPadDp(1.333f, 48f), 0.001f
+        )
+        assertEquals(
+            tvPageColumnPadDp(0.75f, 60f),
+            24f * 0.75f + 54f * 0.75f + 60f, 0.001f
+        )
+        val sources = mainSource("ui/screens/SourcesScreen.kt")
+        assertTrue(sources.contains("tvPageColumnPadDp("))
+        assertFalse(sources.contains("126.dp"))
+        assertTrue(sources.contains("remember(installed, repoByPkg, diskCodes)"))
+        assertTrue(sources.contains("remember(visibleRepoSources)"))
+        val repos = mainSource("ui/screens/RepositoriesScreen.kt")
+        assertTrue(repos.contains("tvPageColumnPadDp("))
+        assertFalse(repos.contains("horizontal = if (isTv) 64.dp"))
+        val installed = mainSource(
+            "ui/screens/InstalledSourcesScreen.kt"
+        )
+        assertTrue(installed.contains("du(54f)"))
+        assertFalse(installed.contains("54.dp"))
+
+        // No page scale/slide tokens; TV NavHost cuts.
+        val motion = mainSource("ui/tv/TvMotion.kt")
+        for (banned in listOf(
+            "initialScale = 0.985f", "initialScale = 0.94f",
+            "initialScale = 1.04f", "targetScale = 1.04f",
+            "targetScale = 0.94f", "slideInHorizontally",
+            "slideOutHorizontally"
+        )) {
+            assertFalse(banned, motion.contains(banned))
+        }
+        val main = mainSource("MainActivity.kt")
+        assertTrue(main.contains("if (isTv) ({ EnterTransition.None })"))
+        assertTrue(main.contains("if (isTv) ({ ExitTransition.None })"))
+        // Blur source only while its bar/rail composes.
+        assertTrue(main.contains("!isPlayer && !isDetails"))
+        val shell = mainSource("ui/tv/TvShell.kt")
+        assertTrue(shell.contains("isTabRoute"))
+
+        // Entry motion: fade only, no rise/scale replay.
+        val surface = mainSource("ui/tv/TvSurfaceMotion.kt")
+        assertFalse(surface.contains("1.04f - 0.04f"))
+        assertFalse(surface.contains("(1f - v) * 18.dp"))
+        val home = mainSource("ui/screens/HomeScreen.kt")
+        assertFalse(home.contains("artScale"))
+        // Focus ring/shadow snap universally (row 343).
+        val focus = mainSource("ui/tv/TvFocus.kt")
+        assertFalse(
+            focus.contains("TvMotion.enter(TvMotion.Duration.Focus)")
+        )
+        assertTrue(focus.contains("animationSpec = snap()"))
+    }
+
     // 1.22.55 code-cleaning splits: a contract that read the
     // old big file now reads its split group together.
     private fun splitGroupText(file: File): String {

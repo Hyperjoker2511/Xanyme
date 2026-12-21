@@ -1142,7 +1142,13 @@ fun XanymeApp(db: AppDatabase) {
                     // bar's blur source. TV's shell owns its
                     // own source; frosted tier pays nothing.
                     .then(
-                        if (!isTv && glassTier == NavGlassTier.Liquid) {
+                        // Only while the floating bar is
+                        // composed (not Details/player): no
+                        // bar, no whole-page blur recording
+                        // (1.22.55 patch 1).
+                        if (!isTv && !isPlayer && !isDetails &&
+                            glassTier == NavGlassTier.Liquid
+                        ) {
                             Modifier.hazeSource(hazeState)
                         } else {
                             Modifier
