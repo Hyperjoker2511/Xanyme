@@ -318,6 +318,12 @@ function __execRecover(re, str) {
   var pos = start;
   var windowSize = 16384;
   var guard = 0;
+  // Reviewer P1: widening into a window size that
+  // already overflowed at this pos, then halving on
+  // the overflow, oscillated until the guard threw
+  // (long-span match). Remember overflowed windows;
+  // a span needing one is skipped past, as promised.
+  var overflowedWindows = {};
   while (pos <= str.length) {
     if (++guard > 20000) {
       throw new Error(
@@ -333,6 +339,7 @@ function __execRecover(re, str) {
       m = __nativeRegExpExec.call(clone, slice);
     } catch (e) {
       if (!__isStackOverflowError(e)) throw e;
+      overflowedWindows[pos + ":" + windowSize] = true;
       if (windowSize > 1024) {
         windowSize = Math.floor(windowSize / 2);
         continue;
@@ -359,8 +366,12 @@ function __execRecover(re, str) {
         return m;
       }
       // Match touches the window edge: it may be
-      // truncated, so widen before accepting.
-      if (windowSize < 262144) {
+      // truncated, so widen before accepting —
+      // unless that wider window already overflowed
+      // here: the span is too long, skip past it.
+      if (windowSize < 262144 &&
+          !overflowedWindows[
+            pos + ":" + (windowSize * 2)]) {
         windowSize *= 2;
         continue;
       }
@@ -375,7 +386,9 @@ function __execRecover(re, str) {
     if (re.sticky) {
       // Sticky must match at pos; a match spanning
       // past the window gets wider windows first.
-      if (windowSize < 262144) {
+      if (windowSize < 262144 &&
+          !overflowedWindows[
+            pos + ":" + (windowSize * 2)]) {
         windowSize *= 2;
         continue;
       }
@@ -422,7 +435,7 @@ String.prototype.match = function (re) {
   re.lastIndex = 0;
   while ((m = re.exec(text)) !== null) {
     out.push(m[0]);
-    if (m[0] === "") re.lastIndex++;
+    if (m[0] === "" && re.lastIndex === m.index) re.lastIndex++;
     if (out.length > 20000) break;
   }
   re.lastIndex = 0;
@@ -451,7 +464,7 @@ String.prototype.matchAll = function (re) {
       done = true;
       return { value: undefined, done: true };
     }
-    if (m[0] === "") clone.lastIndex++;
+    if (m[0] === "" && clone.lastIndex === m.index) clone.lastIndex++;
     return { value: m, done: false };
   };
   if (typeof Symbol !== "undefined" &&
@@ -536,7 +549,7 @@ String.prototype.replace = function (search, replacement) {
     out += __replaceSubstitution(
       replacement, m, text);
     lastEnd = m.index + m[0].length;
-    if (m[0] === "") clone.lastIndex++;
+    if (m[0] === "" && clone.lastIndex === m.index) clone.lastIndex++;
     if (!clone.global) break;
   }
   out += text.slice(lastEnd);
