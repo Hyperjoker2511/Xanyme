@@ -197,6 +197,24 @@ private fun WebUnlockPanel(
     var desktopUa by rememberSaveable(request.session) {
         mutableStateOf(false)
     }
+    // Fresh capture session (1.22.61): stale
+    // shapes from an older session are cleared
+    // once, so synthesis judges only this run.
+    // Rotation must not re-clear (saveable flag).
+    var captureSessionBegun by rememberSaveable(
+        request.session
+    ) { mutableStateOf(false) }
+    LaunchedEffect(request.session) {
+        if (captureMode && !captureSessionBegun) {
+            captureSessionBegun = true
+            com.xanyme.app.data.LearnedCapture
+                .beginSession(request.sourceId)
+            com.xanyme.app.data.LearnedCapture
+                .recordUaMode(
+                    request.sourceId, "MOBILE"
+                )
+        }
+    }
     var status by rememberSaveable(request.session) {
         mutableStateOf(
             when (request.purpose) {
@@ -457,7 +475,24 @@ private fun WebUnlockPanel(
     fun finishCapture() {
         if (finished) return
         finished = true
-        webView?.url?.let { noteVisited(it) }
+        webView?.url?.let {
+            noteVisited(it)
+            // Done hands Learn the played page
+            // seed (shape-safe path only).
+            com.xanyme.app.data.LearnedCapture
+                .recordPageContext(
+                    request.sourceId, it
+                )
+        }
+        com.xanyme.app.data.LearnedCapture
+            .recordUaMode(
+                request.sourceId,
+                if (desktopUa) {
+                    "DESKTOP"
+                } else {
+                    "MOBILE"
+                }
+            )
         // Never import unverified clearance on a
         // capture Done; existing clearance in the
         // jar stays untouched.
@@ -664,6 +699,21 @@ private fun WebUnlockPanel(
                                     .latestProbeSawPlayer(
                                         request.sourceId
                                     )
+                        capture.recordPageContext(
+                            request.sourceId,
+                            currentUrl
+                        )
+                        val guided = com.xanyme.app
+                            .data.learnedGuidedStep(
+                                capture.shapesFor(
+                                    request.sourceId
+                                ).map { it.phase }
+                                    .toSet(),
+                                com.xanyme.app.data
+                                    .learnedPhaseFromUrl(
+                                        currentUrl
+                                    )
+                            )
                         status = if (viewMode) {
                             "Viewing the site — this " +
                                 "does not unlock " +
@@ -673,21 +723,17 @@ private fun WebUnlockPanel(
                                     request.sourceId
                                 )
                         ) {
-                            "Player seen on this " +
-                                "page. $summary Tap " +
-                                "Done when it plays."
+                            "Player seen. $guided. " +
+                                "$summary"
                         } else if (noPlayer) {
                             "No player found on this " +
                                 "page yet. Try the " +
                                 "Desktop button above, " +
                                 "or tap a server on " +
-                                "the site. $summary"
+                                "the site. $guided. " +
+                                "$summary"
                         } else {
-                            "Play an episode here " +
-                                "once so Xanyme can " +
-                                "learn its servers. " +
-                                "$summary Tap Done " +
-                                "when it plays."
+                            "$guided. $summary"
                         }
                     }
                     // DOM player probe (counts only)
@@ -720,7 +766,33 @@ private fun WebUnlockPanel(
                                     ".getBoundingClientRect" +
                                     "();if(r.width>=200&&" +
                                     "r.height>=120)big++;});" +
-                                    "var labels=[];" +
+                                    "var labels=[];var selected='';" +
+                                    "var subDub='';" +
+                                    "function txt(e){return" +
+                                    " (e.getAttribute(" +
+                                    "'data-server')||" +
+                                    "e.textContent||'')" +
+                                    ".replace(/\\s+/g,' ')" +
+                                    ".trim();}" +
+                                    "function isSel(e){var c=" +
+                                    "(e.className||'')+' ';" +
+                                    "return /\\b(active|" +
+                                    "selected|current)\\b/i" +
+                                    ".test(c)||e" +
+                                    ".getAttribute(" +
+                                    "'aria-selected')===" +
+                                    "'true'||e.getAttribute(" +
+                                    "'aria-pressed')===" +
+                                    "'true';}" +
+                                    "function addLabel(t,sel){" +
+                                    "if(t.length>=2&&" +
+                                    "t.length<=24&&" +
+                                    "labels.length<24&&" +
+                                    "labels.indexOf(t)<0)" +
+                                    "labels.push(t);" +
+                                    "if(sel&&t.length>=2&&" +
+                                    "t.length<=24)" +
+                                    "selected=t;}" +
                                     "document" +
                                     ".querySelectorAll" +
                                     "('[class*=server i] " +
@@ -733,15 +805,58 @@ private fun WebUnlockPanel(
                                     "button[class*=server i]," +
                                     "a[class*=server i]')" +
                                     ".forEach(function(e){" +
-                                    "var t=(e.getAttribute" +
-                                    "('data-server')||" +
-                                    "e.textContent||'')" +
-                                    ".replace(/\\s+/g,' ')" +
-                                    ".trim();if(t.length>=2&&" +
-                                    "t.length<=24&&" +
-                                    "labels.length<24&&" +
-                                    "labels.indexOf(t)<0)" +
-                                    "labels.push(t);});" +
+                                    "addLabel(txt(e)," +
+                                    "isSel(e));});" +
+                                    // Widened (1.22.61):
+                                    // repeated sibling
+                                    // short plain buttons
+                                    // near a Sub/Dub
+                                    // control or player
+                                    // (Anistream Yuki/
+                                    // Ciro/Amini shape).
+                                    // Nav/header/footer
+                                    // groups refused;
+                                    // Kotlin stopwords
+                                    // still filter.
+                                    "var hasPlayer=v>0||f>0" +
+                                    "||p>0;var hasSubDub=" +
+                                    "false;document" +
+                                    ".querySelectorAll" +
+                                    "('button,a,[role=" +
+                                    "button]')" +
+                                    ".forEach(function(e){" +
+                                    "var t=txt(e);" +
+                                    "if(/^(sub|dub)$/i" +
+                                    ".test(t)){hasSubDub=" +
+                                    "true;if(isSel(e))" +
+                                    "subDub=t;}});" +
+                                    "if(hasPlayer||" +
+                                    "hasSubDub){var groups=" +
+                                    "new Map();document" +
+                                    ".querySelectorAll" +
+                                    "('button,a,[role=" +
+                                    "button]')" +
+                                    ".forEach(function(e){" +
+                                    "var t=txt(e);if(" +
+                                    "t.length<2||" +
+                                    "t.length>24||" +
+                                    "!/^[A-Za-z0-9][A-Za-z" +
+                                    "0-9 _-]*$/.test(t))" +
+                                    "return;if(e.closest(" +
+                                    "'nav,header,footer'))" +
+                                    "return;var par=" +
+                                    "e.parentElement;if(" +
+                                    "!par)return;if(!groups" +
+                                    ".has(par))groups.set" +
+                                    "(par,[]);groups.get" +
+                                    "(par).push(e);});" +
+                                    "groups.forEach(" +
+                                    "function(list){if(" +
+                                    "list.length>=3&&" +
+                                    "list.length<=16)list" +
+                                    ".forEach(function(e){" +
+                                    "addLabel(txt(e)," +
+                                    "isSel(e));});});}" +
                                     "var vid=document" +
                                     ".querySelector" +
                                     "('video');" +
@@ -774,6 +889,9 @@ private fun WebUnlockPanel(
                                     "+' playerIframe='+big" +
                                     "+' servers='" +
                                     "+labels.join('|')" +
+                                    "+' selected='" +
+                                    "+selected" +
+                                    "+' subDub='+subDub" +
                                     "+' ready='+" +
                                     "document.readyState" +
                                     "+(vid?(' videoReady='" +
@@ -810,13 +928,27 @@ private fun WebUnlockPanel(
                                             "servers=", ""
                                         )
                                         .substringBefore(
-                                            " ready="
+                                            " selected="
                                         ).split('|')
+                                    fun word(
+                                        key: String
+                                    ) = Regex(
+                                        "$key=([^\\s]*)"
+                                    ).find(line)
+                                        ?.groupValues
+                                        ?.getOrNull(1)
+                                        .orEmpty()
                                     capture
                                         .recordServerLabels(
                                             request
                                                 .sourceId,
-                                            labels
+                                            labels,
+                                            selected = word(
+                                                "selected"
+                                            ),
+                                            subDub = word(
+                                                "subDub"
+                                            )
                                         )
                                     fun field(
                                         key: String
@@ -1216,6 +1348,16 @@ private fun WebUnlockPanel(
                             // Kanzen evidence: UA
                             // mode actually tried,
                             // in Copy report.
+                            com.xanyme.app.data
+                                .LearnedCapture
+                                .recordUaMode(
+                                    request.sourceId,
+                                    if (desktopUa) {
+                                        "DESKTOP"
+                                    } else {
+                                        "MOBILE"
+                                    }
+                                )
                             com.xanyme.app.data
                                 .LearnedCapture
                                 .recordEvidence(
@@ -1737,7 +1879,13 @@ private fun WebUnlockPanel(
                                                 .data
                                                 .learnedPhaseFromUrl(
                                                     pageUrl
-                                                )
+                                                ),
+                                            pageHost =
+                                                android.net.Uri
+                                                    .parse(
+                                                        pageUrl
+                                                    ).host
+                                                    .orEmpty()
                                         )
                                     } catch (t: Throwable) {
                                         capture

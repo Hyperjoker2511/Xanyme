@@ -48,6 +48,7 @@ import com.xanyme.app.data.learnedPkg
 import com.xanyme.app.data.learnedRepoUrl
 import com.xanyme.app.data.learnedSourceId
 import com.xanyme.app.data.learnedStatusLabel
+import com.xanyme.app.data.mergeLearnedProfiles
 import com.xanyme.app.data.learnedSubtitleLabel
 import com.xanyme.app.data.normalizeSiteInput
 import com.xanyme.app.data.redactLearnedReport
@@ -174,27 +175,13 @@ fun AddSiteScreen(
                         context, result.profile.domain
                     )
                 }
-                val learned = result.profile.copy(
-                    apiTemplates = result.profile
-                        .apiTemplates.ifEmpty {
-                            oldProfile?.apiTemplates
-                                .orEmpty()
-                        },
-                    embedHosts = result.profile
-                        .embedHosts.ifEmpty {
-                            oldProfile?.embedHosts
-                                .orEmpty()
-                        },
-                    searchTemplate = result.profile
-                        .searchTemplate.ifBlank {
-                            oldProfile?.searchTemplate
-                                .orEmpty()
-                        },
-                    serverNames = result.profile
-                        .serverNames.ifEmpty {
-                            oldProfile?.serverNames
-                                .orEmpty()
-                        }
+                // Merge relearn into saved profile:
+                // templates/hosts/names union,
+                // phases merged (never lost while
+                // templates survive), recipe fields
+                // and seed kept (1.22.61).
+                val learned = mergeLearnedProfiles(
+                    result.profile, oldProfile
                 )
                 val existingRows = db.source().all().first()
                 val wasEnabled = existingRows.firstOrNull {
@@ -247,13 +234,22 @@ fun AddSiteScreen(
                 // statically (SPA) — open capture-learn
                 // once so the site itself teaches its
                 // catalog/servers while it plays.
+                // Anti-loop: never auto-reopen the
+                // same capture after a terminal /
+                // POST-catalog verdict — the next
+                // road must be a different one.
                 if ((learned.legs["catalog"] !=
                     "PROVEN" ||
                     (learned.legs["episodes"] ==
                         "PROVEN" &&
                         learned.legs["stream"] !=
                         "PROVEN")) &&
-                    learned.domain !in guidedAttempted
+                    learned.domain !in guidedAttempted &&
+                    learned.nextRoad !in setOf(
+                        "TERMINAL",
+                        "POST_CATALOG_TERMINAL",
+                        "PORTAL"
+                    )
                 ) {
                     guidedAttempted =
                         guidedAttempted + learned.domain
@@ -264,10 +260,21 @@ fun AddSiteScreen(
                             learned.baseUrl
                         )
                     if (opened) {
-                        note = "Play an episode " +
-                            "once here so Xanyme " +
-                            "can learn its servers, " +
-                            "then tap Done."
+                        note = if (
+                            learned.nextRoad ==
+                            "GUIDED_PHASES"
+                        ) {
+                            "Guided capture: home, " +
+                                "then search, open " +
+                                "an anime, play an " +
+                                "episode, then Done."
+                        } else {
+                            "Play an episode " +
+                                "once here so Xanyme " +
+                                "can learn its " +
+                                "servers, then tap " +
+                                "Done."
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -688,6 +695,47 @@ fun AddSiteScreen(
                                 "Servers stated: " +
                                     it.serverNames
                                         .joinToString(", ")
+                            )
+                            if (it.nextRoad
+                                    .isNotBlank()
+                            ) {
+                                appendLine(
+                                    "Next road: " +
+                                        it.nextRoad +
+                                        " attempt=" +
+                                        it.attemptShapes +
+                                        " legsChanged=" +
+                                        it.attemptLegsChanged
+                                )
+                            }
+                            if (it.postRoads
+                                    .isNotEmpty()
+                            ) {
+                                appendLine(
+                                    "POST roads: " +
+                                        it.postRoads
+                                            .joinToString(
+                                                ", "
+                                            )
+                                )
+                            }
+                            if (it.fieldMap
+                                    .isNotEmpty()
+                            ) {
+                                appendLine(
+                                    "Field map: " +
+                                        it.fieldMap
+                                )
+                            }
+                            appendLine(
+                                "Recipe: server=" +
+                                    it.serverPreference +
+                                    " subDub=" +
+                                    it.subDubPreference +
+                                    " ua=" +
+                                    it.uaProfile +
+                                    " cookieRequired=" +
+                                    it.cookieRequired
                             )
                             com.xanyme.app.data
                                 .LearnedCapture
