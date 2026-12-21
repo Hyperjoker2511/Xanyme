@@ -874,6 +874,189 @@ object SourceWebUnlock {
     }
 
     /**
+     * True-pass replay (Patch 4): GET the exact
+     * failing page through OkHttp with the cookies
+     * captured from the WebView (CookieManager, fresh
+     * this session, winning over the jar's copies)
+     * and the exact User-Agent the WebView earned
+     * them under ([capturedUserAgent]). Only a
+     * non-challenge response passes ([UnlockReplay]
+     * judges); page-finished in the WebView proves
+     * nothing here. Bounded: one call, short timeouts,
+     * body read capped, no cache (a cached check page
+     * must never answer), redirects followed and the
+     * FINAL hop judged. A passed replay's rotated
+     * cookies are imported into the jar so the retry
+     * presents exactly what just proved itself; a
+     * failed/challenge replay imports nothing.
+     * Runs on the caller's IO dispatcher. Cookie and
+     * URL values never leave this call.
+     */
+    fun replayExactRequest(
+        plan: UnlockReplay.Plan,
+        capturedUserAgent: String?
+    ): UnlockReplay.Verdict {
+        val target = plan.url.toHttpUrlOrNull()
+            ?: return UnlockReplay.Verdict.FAILED
+        if (UnlockHostMarker.isPrivateOrLoopbackHost(
+                target.host
+            )
+        ) {
+            return UnlockReplay.Verdict.FAILED
+        }
+        val network = runCatching { NetworkHelper.get() }
+            .getOrNull() ?: return UnlockReplay.Verdict.FAILED
+        val manager = runCatching {
+            CookieManager.getInstance()
+        }.getOrNull()
+        // Captured cookies: jar first, WebView's fresh
+        // copies last (they win per name in the merge).
+        val jarHeader = runCatching {
+            network.cookieJar.loadForRequest(target)
+                .joinToString("; ") {
+                    "${it.name}=${it.value}"
+                }
+        }.getOrNull()
+        val webHeaders = (listOf(plan.url) +
+            hostVariants(plan.url)).map { probe ->
+            runCatching { manager?.getCookie(probe) }
+                .getOrNull()
+        }
+        val cookieHeader = UnlockReplay.mergeCookieHeaders(
+            listOf(jarHeader) + webHeaders
+        )
+        val ua = capturedUserAgent?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+                network.defaultUserAgentProvider()
+            }.getOrNull()
+        val requestBuilder = okhttp3.Request.Builder()
+            .url(target)
+            .get()
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml," +
+                    "application/json;q=0.9,*/*;q=0.8"
+            )
+        if (ua != null) {
+            requestBuilder.header("User-Agent", ua)
+        }
+        if (cookieHeader != null) {
+            requestBuilder.header("Cookie", cookieHeader)
+        }
+        // No app interceptors on this road: no domain
+        // rewrite (the exact page is already on the
+        // effective host), no deadline registration, no
+        // ledger line claiming a source call. Same DNS
+        // and connection pool as the shared client.
+        val client = network.client.newBuilder()
+            .apply {
+                interceptors().clear()
+                networkInterceptors().clear()
+            }
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .cache(null)
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        return try {
+            client.newCall(requestBuilder.build())
+                .execute().use { response ->
+                    val snippet = runCatching {
+                        response.body?.byteStream()?.use {
+                            stream ->
+                            val buffer = ByteArray(65_536)
+                            var total = 0
+                            while (total < buffer.size) {
+                                val read = stream.read(
+                                    buffer, total,
+                                    buffer.size - total
+                                )
+                                if (read < 0) break
+                                total += read
+                            }
+                            String(
+                                buffer, 0, total,
+                                Charsets.UTF_8
+                            )
+                        }
+                    }.getOrNull()
+                    val verdict = UnlockReplay.judge(
+                        targetUrl = plan.url,
+                        finalUrl = response.request.url
+                            .toString(),
+                        statusCode = response.code,
+                        cfMitigated = response.header(
+                            "cf-mitigated"
+                        ),
+                        bodySnippet = snippet
+                    )
+                    if (verdict ==
+                        UnlockReplay.Verdict.PASSED
+                    ) {
+                        // Rotated cookies from the proved
+                        // response ride into the jar for
+                        // the retry (names/values only,
+                        // final host only).
+                        val pairs = response.headers(
+                            "Set-Cookie"
+                        ).mapNotNull { header ->
+                            val first = header
+                                .substringBefore(';').trim()
+                            first.takeIf {
+                                it.contains('=')
+                            }
+                        }
+                        if (pairs.isNotEmpty()) {
+                            runCatching {
+                                network.cookieJar
+                                    .importCookieHeader(
+                                        response.request.url,
+                                        pairs.joinToString(
+                                            "; "
+                                        )
+                                    )
+                            }
+                        }
+                    }
+                    verdict
+                }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) {
+                throw t
+            }
+            UnlockReplay.Verdict.FAILED
+        }
+    }
+
+    /**
+     * UA lockstep (Patch 4): remember the exact UA
+     * this session earned clearance under for every
+     * host it visited, so OkHttp replays that UA for
+     * those hosts (NetworkHelper.applyUserAgent).
+     * Called only on a finished unlock, never on a
+     * cancel that earned nothing.
+     */
+    fun rememberCapturedUserAgent(
+        urls: Collection<String>,
+        capturedUserAgent: String?
+    ) {
+        val ua = capturedUserAgent?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return
+        val network = runCatching { NetworkHelper.get() }
+            .getOrNull() ?: return
+        for (url in urls) {
+            val host = url.toHttpUrlOrNull()?.host
+                ?: continue
+            runCatching {
+                network.rememberUnlockUserAgent(host, ua)
+            }
+        }
+    }
+
+    /**
      * Seed the WebView with cookies the jar already holds
      * for [url], so a site logged into through extension
      * HTTP does not start from a blank browser. Clearance

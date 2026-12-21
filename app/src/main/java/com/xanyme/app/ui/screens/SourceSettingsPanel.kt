@@ -48,6 +48,7 @@ import com.xanyme.app.data.SourceDomain
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceRateGate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.xanyme.app.ui.components.tvFocus
@@ -77,6 +78,32 @@ private fun Modifier.tvSettingsFieldOkKey(
         event.type == KeyEventType.KeyUp -> true
         else -> false
     }
+}
+
+/**
+ * Unlock return snapshot (Patch 4): the settings
+ * dialog is UNMOUNTED while the full-screen Unlock
+ * surface is up (no ghost overlap), so its scroll,
+ * typed address and focused row would be lost on
+ * remount. Open site / Unlock site snapshot them
+ * here before asking; the remounted panel restores
+ * scroll + text and puts focus back on the SAME row
+ * (TV D-pad and phone alike), then clears it. One
+ * snapshot, newest wins; a different source's
+ * settings never inherits it.
+ */
+internal object SourceSettingsReturn {
+    data class Snapshot(
+        val sourceId: Long,
+        val label: String,
+        val text: String,
+        val scroll: Int
+    )
+
+    var snapshot: Snapshot? = null
+
+    fun forSource(sourceId: Long): Snapshot? =
+        snapshot?.takeIf { it.sourceId == sourceId }
 }
 
 /**
@@ -147,6 +174,14 @@ fun SourceSettingsPanel(
             emptyList()
         }
     }
+    // Unlock return (Patch 4): same scroll place the
+    // viewer left, restored on the dialog's remount.
+    val returnSnapshot = remember(sourceId) {
+        SourceSettingsReturn.forSource(sourceId)
+    }
+    val scrollState = rememberScrollState(
+        initial = returnSnapshot?.scroll ?: 0
+    )
     Column(
         modifier = Modifier
             // Fixed height (Patch 4): the dialog
@@ -154,14 +189,25 @@ fun SourceSettingsPanel(
             // mirror row appears — content scrolls
             // inside, no ghost/resize at the tap.
             .height(if (isTv) 420.dp else 480.dp)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
     ) {
         SourceDomainSection(
             sourceId = sourceId,
             isTv = isTv,
             isOurs = isOurs,
             declaredPrefs = prefs,
-            onChanged = { refresh++ }
+            onChanged = { refresh++ },
+            returnLabel = returnSnapshot?.label,
+            returnText = returnSnapshot?.text,
+            onOpenUnlock = { label, text ->
+                SourceSettingsReturn.snapshot =
+                    SourceSettingsReturn.Snapshot(
+                        sourceId = sourceId,
+                        label = label,
+                        text = text,
+                        scroll = scrollState.value
+                    )
+            }
         )
         prefNote?.let { note ->
             Text(
@@ -484,7 +530,11 @@ private fun SourceDomainSection(
     isTv: Boolean,
     isOurs: Boolean,
     declaredPrefs: List<androidx.preference.Preference>,
-    onChanged: () -> Unit
+    onChanged: () -> Unit,
+    returnLabel: String? = null,
+    returnText: String? = null,
+    onOpenUnlock: (String, String) -> Unit =
+        { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -611,7 +661,9 @@ private fun SourceDomainSection(
     }
     var text by remember(sourceId) {
         mutableStateOf(
-            profile.mainBase
+            // The typed address the viewer left for
+            // Unlock, restored exactly (Patch 4).
+            returnText ?: profile.mainBase
                 ?: profile.mirrors.firstOrNull().orEmpty()
         )
     }
@@ -649,6 +701,26 @@ private fun SourceDomainSection(
     }
     val openRequester = remember {
         androidx.compose.ui.focus.FocusRequester()
+    }
+    val unlockRequester = remember {
+        androidx.compose.ui.focus.FocusRequester()
+    }
+    // Focus restore (Patch 4): back from Unlock
+    // (Done or Back/Close), focus lands on the SAME
+    // row that opened it — TV D-pad ring and phone
+    // alike — never the dialog's Close button. One
+    // frame for the dialog window to attach first.
+    LaunchedEffect(returnLabel) {
+        val label = returnLabel ?: return@LaunchedEffect
+        delay(80)
+        runCatching {
+            when (label) {
+                "Open site" ->
+                    openRequester.requestFocus()
+                else -> unlockRequester.requestFocus()
+            }
+        }
+        SourceSettingsReturn.snapshot = null
     }
 
     fun clearStale(vararg hosts: String?) {
@@ -1252,20 +1324,19 @@ private fun SourceDomainSection(
             }
         }
         DomainButton("Open site", modifier = Modifier
-            .then(
-                if (isTv) {
-                    Modifier.focusRequester(openRequester)
-                } else {
-                    Modifier
-                }
-            )) {
+            .focusRequester(openRequester)) {
             val mirror = SourceDomain.normalizeMirror(text)
                 ?: nowBase ?: profile.effectiveBase
             val src = source
+            // Snapshot BEFORE asking: the dialog
+            // unmounts under the Unlock surface and
+            // remounts at this same row/place.
+            onOpenUnlock("Open site", text)
             if (mirror == null || src == null ||
                 !com.xanyme.app.data.SourceWebUnlock
                     .requestSite(src, mirror)
             ) {
+                SourceSettingsReturn.snapshot = null
                 note = "No new site address to open yet."
             } else {
                 note = "Opening the site — play an " +
@@ -1273,14 +1344,20 @@ private fun SourceDomainSection(
                     "Test again."
             }
         }
-        DomainButton("Unlock site") {
+        DomainButton(
+            "Unlock site",
+            modifier = Modifier
+                .focusRequester(unlockRequester)
+        ) {
             val mirror = SourceDomain.normalizeMirror(text)
                 ?: nowBase ?: profile.effectiveBase
             val src = source
+            onOpenUnlock("Unlock site", text)
             if (mirror == null || src == null ||
                 !com.xanyme.app.data.SourceWebUnlock
                     .requestSite(src, mirror)
             ) {
+                SourceSettingsReturn.snapshot = null
                 note = "No new site address to unlock yet."
             }
         }

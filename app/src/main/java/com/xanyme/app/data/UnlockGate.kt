@@ -58,23 +58,36 @@ package com.xanyme.app.data
  *    storage only after an episode plays / its check
  *    passes there (AniChan shape: localStorage
  *    anichan_ws_n). The panel probes that storage and
- *    feeds [observe]'s sessionEarned; held stable on a
- *    loaded non-check page it is a true pass beside
- *    fresh clearance — the old gate knew only
- *    clearance cookies, so a session earned in the
- *    panel never passed and verifying ran past 120 s
- *    until Done was tapped by hand. A homepage with
- *    no session and no clearance still never passes.
+ *    feeds [observe]'s sessionEarned. Since Patch 4
+ *    it is an ADDITIONAL signal, never the sole pass:
+ *    a session key standing in storage while the
+ *    app's own road still gets the check is exactly
+ *    the false pass the replay exists to catch.
  *  - Exact-target probe (patch 3): when the panel opened
  *    the exact failing embed/catalog page (not a
  *    homepage), that page itself loading clean — same
  *    host/path, no check page, no refusal status, held
- *    for the same stability window — is also a true
- *    pass, for gates that set no known clearance cookie.
- *    The caller judges the probe shape
+ *    for the same stability window — counts beside
+ *    the replay. The caller judges the probe shape
  *    (UnlockHostMarker.exactTargetProbePassed); a
  *    homepage with no check and no clearance still
  *    never passes.
+ *  - True-pass replay (Patch 4, Phase B): when the
+ *    exact failing request can be replayed safely
+ *    ([observe]'s replayRequired), auto-pass needs
+ *    the replay itself to have answered non-challenge
+ *    through OkHttp with the captured cookies + exact
+ *    UA (UnlockReplay judges). Page-finished and
+ *    challenge-text-gone are not a pass. On a session
+ *    door the earned session must ALSO stand (the
+ *    replay alone cannot prove a storage session);
+ *    on the homepage road fresh clearance or an
+ *    earned session must stand beside the replay (a
+ *    clean homepage alone proves nothing). Only the
+ *    signed/single-use road (replayRequired false —
+ *    replaying could burn the link) falls back to
+ *    clearance / exact-probe, and even there a
+ *    session alone never passes.
  *  - No clearance ever appears (a gate with no known
  *    cookie, or a site that never challenges the WebView):
  *    the gate never auto-passes. After [TIMEOUT_MS] it
@@ -117,6 +130,13 @@ class UnlockGate(
     var confirming: Boolean = false
         private set
 
+    /** True when the last observation carried an
+     *  eligible fresh clearance (the panel's cue to
+     *  start the true-pass replay: the cookies that
+     *  would be captured just changed). */
+    var clearanceEligibleNow: Boolean = false
+        private set
+
     /**
      * One poll tick. [elapsedMs] is session age;
      * [clearanceFingerprints] maps each clearance cookie
@@ -132,7 +152,14 @@ class UnlockGate(
         challengePage: Boolean,
         pageLoaded: Boolean,
         exactTargetProbePassed: Boolean = false,
-        sessionEarned: Boolean = false
+        sessionEarned: Boolean = false,
+        // Patch 4 replay matrix (class doc): the panel
+        // always passes these; the defaults keep the
+        // signed-road fallback shape for older callers.
+        replayPassed: Boolean = false,
+        replayRequired: Boolean = false,
+        replayExact: Boolean = false,
+        sessionRequired: Boolean = false
     ): Phase {
         if (passed) return Phase.PASSED
         if (elapsedMs >= TIMEOUT_MS) timedOut = true
@@ -153,13 +180,29 @@ class UnlockGate(
         } else {
             freshFingerprints.isNotEmpty()
         }
-        // Exact-target probe: the failing page itself
-        // probing clean counts beside fresh clearance,
-        // through the same stability window — a check
-        // page reappearing resets it below exactly as a
-        // clearance rotation does.
-        val eligible = clearanceEligible ||
-            exactTargetProbePassed || sessionEarned
+        clearanceEligibleNow = clearanceEligible
+        // Eligibility matrix (Patch 4):
+        //  - Replay required: the replay's non-challenge
+        //    answer is the pass proof. A session door
+        //    also needs its earned session; the
+        //    homepage road (replay not exact) also
+        //    needs fresh clearance or an earned
+        //    session beside the clean homepage.
+        //  - Replay not required (signed/single-use
+        //    exact link, never replayed): fresh
+        //    clearance or the exact page probing clean,
+        //    through the same stability window. A
+        //    session alone still never passes — it
+        //    needs clearance beside it.
+        val eligible = if (replayRequired) {
+            replayPassed &&
+                (!sessionRequired || sessionEarned) &&
+                (replayExact || clearanceEligible ||
+                    sessionEarned)
+        } else {
+            clearanceEligible || exactTargetProbePassed ||
+                (sessionEarned && clearanceEligible)
+        }
         if (eligible && !challengePage && pageLoaded) {
             if (confirmingSinceMs == null) {
                 confirmingSinceMs = elapsedMs

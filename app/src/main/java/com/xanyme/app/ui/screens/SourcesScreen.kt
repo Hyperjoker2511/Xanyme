@@ -4361,8 +4361,18 @@ internal fun SourcesScreenBody(
     } // page Column (TV fixed header / phone one scroll)
     } // PhonePullToRefresh
 
+    // Unlock surface (Patch 4): while the full-screen
+    // opaque Unlock window is up, NO dialog window of
+    // this screen is composed — settings, import,
+    // twin offer, uninstall, errors all wait, state
+    // kept, so nothing can ghost over the site while
+    // scrolling. Done/Back remounts them same place.
+    val unlockPending by com.xanyme.app.data
+        .SourceWebUnlock.pending.collectAsState()
     // Add source from files sheets (1.22.43).
-    if (importPhase == ImportPhase.Browser) {
+    if (importPhase == ImportPhase.Browser &&
+        unlockPending == null
+    ) {
         ImportBrowserDialog(
             isTv = isTv,
             candidates = tvCandidates,
@@ -4381,7 +4391,9 @@ internal fun SourcesScreenBody(
             onRefresh = { loadTvCandidates() },
             onClose = { closeImport() }
         )
-    } else if (importPhase != null) {
+    } else if (importPhase != null &&
+        unlockPending == null
+    ) {
         ImportFlowDialog(
             isTv = isTv,
             phase = importPhase ?: ImportPhase.Reading,
@@ -4407,7 +4419,7 @@ internal fun SourcesScreenBody(
             onClose = { closeImport() }
         )
     }
-    if (showRemovePack) {
+    if (showRemovePack && unlockPending == null) {
         AlertDialog(
             onDismissRequest = { if (!removingPack) showRemovePack = false },
             containerColor = SurfaceDark,
@@ -4482,7 +4494,9 @@ internal fun SourcesScreenBody(
             dismissButton = {}
         )
     }
-    installErrorDetail?.let { (srcName, reason) ->
+    installErrorDetail
+        ?.takeIf { unlockPending == null }
+        ?.let { (srcName, reason) ->
         AlertDialog(
             onDismissRequest = {
                 installErrorDetail = null
@@ -4531,16 +4545,11 @@ internal fun SourcesScreenBody(
             }
         )
     }
-    // Open new site / Unlock (1.22.53 Patch 2): the
-    // settings AlertDialog is its own window ABOVE the
-    // root Unlock overlay, so it covered the site the
-    // viewer had just opened (owner had to Close it
-    // first). While an unlock panel is up the dialog
-    // simply is not composed; the Settings state
-    // stays, so Done/Back from the site returns to
-    // these same settings, same place.
-    val unlockPending by com.xanyme.app.data
-        .SourceWebUnlock.pending.collectAsState()
+    // Open new site / Unlock: settings dialog
+    // unmounted while Unlock is up (above); the
+    // Settings state stays, so Done/Back returns to
+    // these same settings, same row (snapshot in
+    // SourceSettingsPanel restores focus/scroll/text).
     (sourceDialog as? SourceDialogState.Settings)
         ?.takeIf { unlockPending == null }
         ?.let { settings ->
@@ -4634,7 +4643,14 @@ internal fun SourcesScreenBody(
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .tvInitialFocusIf(isTv)
+                        // Back from Unlock: focus returns
+                        // to the same settings row (the
+                        // panel's snapshot), never Close.
+                        .tvInitialFocusIf(
+                            isTv &&
+                                SourceSettingsReturn
+                                    .forSource(srcId) == null
+                        )
                         .tvFocus(
                             isTv, RoundedCornerShape(12.dp),
                             focusedScale = 1f
@@ -4650,7 +4666,9 @@ internal fun SourcesScreenBody(
     // the viewer picks which one the app uses, in
     // plain provenance words. Focus starts on
     // keeping the current copy (no stray switch).
-    twinOffer?.let { (activeIdentity, newIdentity) ->
+    twinOffer
+        ?.takeIf { unlockPending == null }
+        ?.let { (activeIdentity, newIdentity) ->
         fun labelFor(identity: String): String {
             val row = installed.firstOrNull {
                 identityKeysMatch(
@@ -4788,7 +4806,9 @@ internal fun SourcesScreenBody(
     // Uninstall confirmation (1.1.4): two big choices, and focus
     // starts on Cancel — removing a source is never one stray press
     // from the couch.
-    uninstallTarget?.let { target ->
+    uninstallTarget
+        ?.takeIf { unlockPending == null }
+        ?.let { target ->
         val pkgRows = if (target.pkg.isBlank()) {
             listOf(target)
         } else {

@@ -1784,6 +1784,22 @@ internal fun PlayerCore(
     var unlockDoorBesidePlayback by remember {
         mutableStateOf(false)
     }
+    // Unlock player release (Patch 4): opening Unlock
+    // pauses AND releases Media3 (decoder claim
+    // unproven, RAM/decoder pressure on low boxes is
+    // real either way), so the link/place to restore
+    // on a cancel is parked here. A finished unlock
+    // retries the same episode/server/quality instead
+    // and never restores the parked link.
+    var unlockRestoreLink by remember {
+        mutableStateOf<VideoLink?>(null)
+    }
+    var unlockRestorePosMs by remember {
+        mutableStateOf(0L)
+    }
+    var unlockRetryStarted by remember {
+        mutableStateOf(false)
+    }
     // Brief seek note (1.22.12, row 107): hidden-controls
     // Left/Right seek shows "-10s  12:34" for ~1.4 s while
     // the controls stay hidden. Tick-keyed so repeat
@@ -4279,11 +4295,17 @@ internal fun PlayerCore(
 
     /**
      * Open the second-domain Unlock panel for the door
-     * this episode earned. Playback pauses first — the
-     * verification can take a minute, and the failover
-     * picture must not play on unseen behind the panel.
-     * Cancelling leaves the door standing and the place
-     * kept; finishing retries the same episode on the
+     * this episode earned. Playback pauses and Media3
+     * is RELEASED first (Patch 4) — the verification
+     * can take a minute, the failover picture must not
+     * play on unseen, and no decoder/renderer stays
+     * alive under the WebView on a low-RAM box (the
+     * decoder-starvation claim itself is unproven;
+     * releasing is cheap and honest either way). A
+     * fresh empty player stands in its place, so every
+     * consumer keeps a live instance; the parked
+     * link/place restores paused on a cancel, and a
+     * finished unlock retries the same episode on the
      * same source (the completion effect below), ranked
      * by the viewer's Quality intent exactly as a manual
      * source pick is — same hoster/quality selection,
@@ -4297,7 +4319,34 @@ internal fun PlayerCore(
                 "right now."
             return
         }
+        // Panels close first: nothing of the player's
+        // own UI stands over the Unlock surface.
+        settingsOpen = false
+        sourcesOpen = false
+        episodesOpen = false
         runCatching { exoPlayer.pause() }
+        unlockRestoreLink =
+            videos.getOrNull(currentIndex)
+        unlockRestorePosMs = runCatching {
+            exoPlayer.currentPosition
+        }.getOrDefault(0L).coerceAtLeast(0L)
+        unlockRetryStarted = false
+        // Pause-release: swap in a fresh empty player
+        // (listener moved, exactly as the decoder swap
+        // does), then release the old instance BEFORE
+        // the WebView is asked to open.
+        val oldPlayer = exoPlayer
+        val newPlayer = buildPlayer(
+            softwareDecoders = decoderSoftware
+        )
+        playerListenerRef?.let { listener ->
+            oldPlayer.removeListener(listener)
+            newPlayer.addListener(listener)
+        }
+        exoPlayer = newPlayer
+        isPlaying = false
+        buffering = false
+        runCatching { oldPlayer.release() }
         controlsVisible = true
         if (!com.xanyme.app.data.SourceWebUnlock
                 .requestVideoServer(
@@ -4310,6 +4359,13 @@ internal fun PlayerCore(
                     targetUrl = door.targetUrl
                 )
         ) {
+            // The door could not open: put the parked
+            // link back paused at once, place kept.
+            val link = unlockRestoreLink
+            unlockRestoreLink = null
+            if (link != null) {
+                prepare(link, unlockRestorePosMs, false)
+            }
             playerNote = "That video server can't be " +
                 "unlocked from here."
         }
@@ -7522,6 +7578,10 @@ internal fun PlayerCore(
                 )
         handledUnlockNonce = done.nonce
         if (!retry || door == null) return@LaunchedEffect
+        // The retry owns the player now: the parked
+        // pre-Unlock link must never restore over it.
+        unlockRetryStarted = true
+        unlockRestoreLink = null
         unlockDoor = null
         unlockDoorBesidePlayback = false
         loadError = null
@@ -7541,6 +7601,26 @@ internal fun PlayerCore(
         } else {
             retryTick++
         }
+    }
+
+    // Unlock cancelled (Back/Close, no finish): the
+    // parked link restores paused at the same place
+    // on the fresh player (Media3 was released before
+    // the WebView opened). Declared AFTER the
+    // completion effect above so a finished unlock's
+    // retry is decided first in the same frame; a
+    // retry-started session restores nothing. The
+    // door stays standing, exactly as before.
+    val unlockPending by com.xanyme.app.data
+        .SourceWebUnlock.pending.collectAsState()
+    LaunchedEffect(unlockPending) {
+        if (unlockPending != null) return@LaunchedEffect
+        val link = unlockRestoreLink
+            ?: return@LaunchedEffect
+        unlockRestoreLink = null
+        if (unlockRetryStarted) return@LaunchedEffect
+        prepare(link, unlockRestorePosMs, false)
+        controlsVisible = true
     }
 
     // Menus hide at 15 s (spec §3.7): an open panel left alone
@@ -7707,6 +7787,12 @@ internal fun PlayerCore(
         var ticks = 0
         while (true) {
             delay(500)
+            // Unlock up (Patch 4): Media3 was released
+            // and the fresh player is empty — its 0
+            // position/duration must never overwrite
+            // the parked place. Freeze the ticker
+            // until the surface closes.
+            if (unlockPending != null) continue
             val livePos =
                 exoPlayer.currentPosition.coerceAtLeast(0L)
             if (exoPlayer.isPlaying &&

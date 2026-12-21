@@ -31,11 +31,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,12 +46,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xanyme.app.data.SourceWebUnlock
 import com.xanyme.app.data.UnlockGate
+import com.xanyme.app.data.UnlockReplay
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The WebView unlock overlay (Cloudflare / gateway solver),
@@ -61,6 +69,18 @@ import kotlinx.coroutines.delay
  * cookies earned are captured into the shared extension
  * cookie jar so the source's HTTP reuses them.
  *
+ * Surface (Patch 4, Phase B): a full-screen OPAQUE
+ * dialog window of its own — never a panel composed
+ * over the settings dialog or the player. The source
+ * settings dialog is unmounted while this is up
+ * (SourcesScreen), so no settings text can ghost over
+ * the site while scrolling, and D-pad/touch cannot
+ * reach anything underneath. Where a player is alive
+ * it is paused and released before this opens
+ * (PlayerScreen.openUnlockDoor). Focus restore to the
+ * same settings row is the settings panel's snapshot
+ * (SourceSettingsPanel), consumed on remount.
+ *
  * Finish rules (row 304 — the old panel auto-closed on a
  * stale seeded clearance before the site's verification
  * loop had earned anything, and the catalog 403'd again):
@@ -68,12 +88,20 @@ import kotlinx.coroutines.delay
  *    cleared from jar + CookieManager and never seeded
  *    back in; only clearance freshly earned this session
  *    counts.
- *  - [com.xanyme.app.data.UnlockGate] decides the pass:
- *    fresh clearance held unchanged on a loaded non-check
- *    page for its stability window. A check page coming
- *    back (success → verifying again) restarts the wait.
- *    Only then are cookies captured and the panel closes
- *    by itself, after showing the plain result.
+ *  - [com.xanyme.app.data.UnlockGate] decides the pass,
+ *    and since Patch 4 the proof is the true-pass
+ *    replay: the exact failing request replayed through
+ *    OkHttp with the captured cookies + exact UA must
+ *    answer non-challenge (UnlockReplay), held stable
+ *    on a loaded non-check page. Page-finished /
+ *    challenge-text-gone alone never passes; the
+ *    session-key probe is an additional signal beside
+ *    the replay, never the sole pass. A check page
+ *    coming back (success → verifying again) restarts
+ *    the wait and voids a replay pass. Only then are
+ *    cookies captured, the captured UA remembered for
+ *    that host (UA lockstep), and the panel closes by
+ *    itself, after showing the plain result.
  *  - Done before a pass warns first ("still verifying,
  *    no clearance yet"); a second tap finishes anyway,
  *    honestly labelled, for gates with no clearance
@@ -93,11 +121,45 @@ import kotlinx.coroutines.delay
 @Composable
 fun WebUnlockOverlay(isTv: Boolean) {
     val request by SourceWebUnlock.pending.collectAsState()
+    // The panel registers its Back logic here so the
+    // dialog window's own Back road (dismiss request)
+    // and the activity BackHandler road run the SAME
+    // close — fullscreen first, result-beat finish,
+    // else cancel without unverified clearance.
+    var dismissHandler by remember {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
     request?.let { req ->
-        // Keyed by source+url: a new request for another
-        // source never inherits this page's WebView state.
-        androidx.compose.runtime.key(req.sourceId, req.url, req.session) {
-            WebUnlockPanel(request = req, isTv = isTv)
+        // Full-screen opaque surface (Patch 4): its own
+        // dialog window above everything, no platform
+        // width cap, no window animation to ghost, Back
+        // owned by the panel's own BackHandler (never a
+        // bare dismiss that would skip cookie capture).
+        Dialog(
+            onDismissRequest = {
+                dismissHandler?.invoke()
+            },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false
+            )
+        ) {
+            NoDialogWindowAnimation()
+            // Keyed by source+url: a new request for
+            // another source never inherits this page's
+            // WebView state.
+            androidx.compose.runtime.key(
+                req.sourceId, req.url, req.session
+            ) {
+                WebUnlockPanel(
+                    request = req,
+                    isTv = isTv,
+                    onRegisterDismiss = { handler ->
+                        dismissHandler = handler
+                    }
+                )
+            }
         }
     }
 }
@@ -106,7 +168,8 @@ fun WebUnlockOverlay(isTv: Boolean) {
 @Composable
 private fun WebUnlockPanel(
     request: SourceWebUnlock.UnlockRequest,
-    isTv: Boolean
+    isTv: Boolean,
+    onRegisterDismiss: (() -> Unit) -> Unit = {}
 ) {
     // Saveable (patch5 reviewer): a rotation mid-session
     // must not reset the warn/finished/result state — and
@@ -170,6 +233,48 @@ private fun WebUnlockPanel(
     var mainFrameHttpStatus by remember {
         mutableStateOf<Int?>(null)
     }
+    // True-pass replay (Patch 4): the exact failing
+    // request, replayed through OkHttp with captured
+    // cookies + the exact UA below. Bounded attempts
+    // with a cooldown; a 429 stops replaying outright.
+    val replayPlan = remember(request.session) {
+        UnlockReplay.plan(
+            exactTargetUrl = request.exactTargetUrl,
+            openedUrl = request.url,
+            sessionDoor = request.sessionDoor,
+            looksSigned = {
+                com.xanyme.app.data.SourceDomain
+                    .looksSigned(it)
+            }
+        )
+    }
+    var capturedUserAgent by remember(request.session) {
+        mutableStateOf<String?>(null)
+    }
+    var replayPassed by remember(request.session) {
+        mutableStateOf(false)
+    }
+    var replayRunning by remember(request.session) {
+        mutableStateOf(false)
+    }
+    var replayRateLimited by remember(request.session) {
+        mutableStateOf(false)
+    }
+    var replayAttempts by remember(request.session) {
+        mutableStateOf(0)
+    }
+    var lastReplayMs by remember(request.session) {
+        mutableStateOf(0L)
+    }
+    // Clearance fingerprints the standing replay pass
+    // was proved with (hashes only): if clearance
+    // rotates/lands after the replay, that pass no
+    // longer presents the cookies the retry will —
+    // void it and re-prove with the new set.
+    var replayFingerprintKey by remember(request.session) {
+        mutableStateOf<String?>(null)
+    }
+    val replayScope = rememberCoroutineScope()
     // Every URL the page has visited: a gateway may bounce
     // www → bare → check host → back, and the cookie that
     // unlocks can be set on any hop. Capture probes all.
@@ -216,6 +321,12 @@ private fun WebUnlockPanel(
         webView?.url?.let { noteVisited(it) }
         val count = SourceWebUnlock.captureCookies(
             visitedUrls(), includeClearance = true
+        )
+        // UA lockstep: OkHttp replays the exact UA this
+        // clearance was earned under, for these hosts.
+        SourceWebUnlock.rememberCapturedUserAgent(
+            visitedUrls() + request.url,
+            capturedUserAgent
         )
         val clearance = SourceWebUnlock.clearanceFor(request.url)
         // A second-domain unlock retries the same
@@ -307,7 +418,7 @@ private fun WebUnlockPanel(
     // rule) — never the screen underneath it. The screen
     // underneath stays composed, so focus returns to the
     // control that opened Unlock.
-    BackHandler {
+    fun onBackPressed() {
         // Fullscreen site video: Back leaves fullscreen
         // first, never the whole panel.
         customView?.let { (view, callback) ->
@@ -316,14 +427,19 @@ private fun WebUnlockPanel(
             }
             runCatching { callback.onCustomViewHidden() }
             customView = null
-            return@BackHandler
+            return
         }
         // Result already earned and showing: Back finishes
         // now, never a dead 1.4 s wait. Otherwise Back
-        // cancels as before.
+        // cancels as before. Both Back roads (activity
+        // dispatcher + dialog dismiss) land here; the
+        // finished/pending guards make a double-fire
+        // harmless.
         if (pendingResultCount != null) completeNow()
         else closeWithoutUnlock()
     }
+    SideEffect { onRegisterDismiss { onBackPressed() } }
+    BackHandler { onBackPressed() }
 
     // Poll the gate while the panel is up. CookieManager
     // is the live truth; page callbacks alone miss cookies
@@ -447,6 +563,67 @@ private fun WebUnlockPanel(
                     }
                 }
             }
+            // A check page coming back voids a replay
+            // pass (verification loop): the exact page
+            // must prove itself again after it settles.
+            if (challenge && replayPassed) {
+                replayPassed = false
+            }
+            if (replayPassed &&
+                replayFingerprintKey != null &&
+                replayFingerprintKey !=
+                fingerprints.toString()
+            ) {
+                replayPassed = false
+            }
+            // True-pass replay trigger: a candidate
+            // signal stands (fresh clearance, exact page
+            // clean, session earned) on a settled
+            // non-check page — or, for a gate that sets
+            // no cookie and shows no session, a bounded
+            // periodic probe after 25 s. Never while the
+            // check page is up, never past the attempt
+            // budget/cooldown, never after a 429.
+            val replayCandidate =
+                gate.clearanceEligibleNow || exactProbe ||
+                    sessionEarned || elapsedMs >= 25_000L
+            if (replayPlan.required && !replayPassed &&
+                !replayRunning && !challenge &&
+                !pageLoading && replayCandidate &&
+                UnlockReplay.mayReplay(
+                    attempts = replayAttempts,
+                    lastAttemptMs = lastReplayMs,
+                    nowMs = elapsedMs,
+                    rateLimited = replayRateLimited
+                )
+            ) {
+                replayRunning = true
+                replayAttempts++
+                lastReplayMs = elapsedMs
+                replayFingerprintKey =
+                    fingerprints.toString()
+                val ua = capturedUserAgent
+                replayScope.launch {
+                    val verdict = withContext(
+                        Dispatchers.IO
+                    ) {
+                        SourceWebUnlock.replayExactRequest(
+                            replayPlan, ua
+                        )
+                    }
+                    replayRunning = false
+                    if (!finished) {
+                        when (verdict) {
+                            UnlockReplay.Verdict.PASSED ->
+                                replayPassed = true
+                            UnlockReplay
+                                .Verdict.RATE_LIMITED ->
+                                replayRateLimited = true
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             when (
                 gate.observe(
                     elapsedMs = elapsedMs,
@@ -455,7 +632,11 @@ private fun WebUnlockPanel(
                     pageLoaded = !pageLoading,
                     exactTargetProbePassed = exactProbe,
                     sessionEarned = request.sessionDoor &&
-                        sessionEarned
+                        sessionEarned,
+                    replayPassed = replayPassed,
+                    replayRequired = replayPlan.required,
+                    replayExact = replayPlan.exact,
+                    sessionRequired = request.sessionDoor
                 )
             ) {
                 UnlockGate.Phase.PASSED ->
@@ -468,6 +649,22 @@ private fun WebUnlockPanel(
                     timedOut = true
                     status =
                         "Still not passed after ${elapsedSec}s. " +
+                            (if (replayRateLimited) {
+                                "The site is asking us to " +
+                                    "slow down (too many " +
+                                    "requests), so Xanyme " +
+                                    "stopped checking. "
+                            } else if (
+                                replayPlan.required &&
+                                replayAttempts > 0 &&
+                                !replayPassed
+                            ) {
+                                "The exact page still " +
+                                    "answers with a check " +
+                                    "on the app's road. "
+                            } else {
+                                ""
+                            }) +
                             (if (request.sessionDoor) {
                                 "If the episode played, tap " +
                                     "\"Use anyway\" — the " +
@@ -485,6 +682,15 @@ private fun WebUnlockPanel(
                 }
                 UnlockGate.Phase.VERIFYING -> {
                     status = when {
+                        replayRateLimited ->
+                            "The site is asking us to slow " +
+                                "down (too many requests) — " +
+                                "waiting, not retrying. " +
+                                "(${elapsedSec}s)"
+                        replayRunning ->
+                            "Check looks passed — proving " +
+                                "it on the exact page… " +
+                                "(${elapsedSec}s)"
                         gate.confirming && request.sessionDoor ->
                             "Session saved — confirming… " +
                                 "(${elapsedSec}s)"
@@ -531,10 +737,20 @@ private fun WebUnlockPanel(
             // cookies live in CookieManager + the jar, not
             // in the view.
             webView?.let { view ->
+                // Clean destroy (low-RAM boxes): stop,
+                // pause, detach from its parent, drop
+                // history/views, then destroy — a
+                // WebView left attached or merely
+                // stopped keeps its renderer alive.
                 runCatching {
                     view.stopLoading()
+                    view.onPause()
                     view.webChromeClient = WebChromeClient()
                     view.webViewClient = WebViewClient()
+                    (view.parent as? ViewGroup)
+                        ?.removeView(view)
+                    view.removeAllViews()
+                    view.clearHistory()
                     view.destroy()
                 }
             }
@@ -655,7 +871,21 @@ private fun WebUnlockPanel(
             AndroidView(
                 factory = { ctx ->
                     try {
+                        // Low-RAM: free the poster memory
+                        // cache before the WebView renderer
+                        // starts (disk cache kept — posters
+                        // return from disk, not network).
+                        runCatching {
+                            coil.Coil.imageLoader(ctx)
+                                .memoryCache?.clear()
+                        }
                         WebView(ctx).apply {
+                            // Opaque surface: transparent
+                            // page areas show this, never
+                            // whatever composed underneath.
+                            setBackgroundColor(
+                                android.graphics.Color.WHITE
+                            )
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
@@ -667,6 +897,13 @@ private fun WebUnlockPanel(
                                 NetworkHelper.get()
                                     .defaultUserAgentProvider()
                             }.getOrNull() ?: settings.userAgentString
+                            // Captured UA: the exact string
+                            // clearance is earned under,
+                            // replayed by the true-pass
+                            // check and remembered for
+                            // OkHttp lockstep on finish.
+                            capturedUserAgent =
+                                settings.userAgentString
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             settings.builtInZoomControls = true
@@ -690,6 +927,19 @@ private fun WebUnlockPanel(
                                 WebSettings
                                     .MIXED_CONTENT_COMPATIBILITY_MODE
                             settings.allowContentAccess = true
+                            // No file road out of the unlock
+                            // page (security boundary): the
+                            // site gets web access only.
+                            settings.allowFileAccess = false
+                            @Suppress("DEPRECATION")
+                            val noFileUrls = run {
+                                settings
+                                    .allowFileAccessFromFileURLs =
+                                    false
+                                settings
+                                    .allowUniversalAccessFromFileURLs =
+                                    false
+                            }
                             settings
                                 .javaScriptCanOpenWindowsAutomatically =
                                 true

@@ -10,8 +10,10 @@ import org.junit.Test
 
 /**
  * 1.22.53 Patch 2 (Beta domain + watch session +
- * automatic recovery): session earned in page storage
- * is a true pass beside fresh clearance; a homepage
+ * automatic recovery), Patch 4 amended: session
+ * earned in page storage is an additional signal
+ * beside the true-pass replay, never the sole pass;
+ * a homepage
  * with neither never passes; session-gate evidence
  * earns the exact door, 429 never does; the door
  * target is the episode page on the effective domain.
@@ -19,7 +21,7 @@ import org.junit.Test
 class DomainBetaSessionContractTest {
 
     @Test
-    fun sessionEarnedPassesAfterStability() {
+    fun sessionEarnedPlusReplayPassesAfterStability() {
         val gate = UnlockGate()
         assertEquals(
             UnlockGate.Phase.VERIFYING,
@@ -28,7 +30,11 @@ class DomainBetaSessionContractTest {
                 clearanceFingerprints = emptyMap(),
                 challengePage = false,
                 pageLoaded = true,
-                sessionEarned = true
+                sessionEarned = true,
+                replayPassed = true,
+                replayRequired = true,
+                replayExact = true,
+                sessionRequired = true
             )
         )
         assertEquals(
@@ -38,7 +44,11 @@ class DomainBetaSessionContractTest {
                 clearanceFingerprints = emptyMap(),
                 challengePage = false,
                 pageLoaded = true,
-                sessionEarned = true
+                sessionEarned = true,
+                replayPassed = true,
+                replayRequired = true,
+                replayExact = true,
+                sessionRequired = true
             )
         )
     }

@@ -448,6 +448,97 @@ class NetworkHelper(context: Context) {
      */
     val cookieJar = AndroidCookieJar(appContext)
 
+    // UA lockstep (1.22.55 Patch 4): clearance earned
+    // in the Unlock WebView is bound to the exact
+    // User-Agent that earned it. The panel captures
+    // that UA and it is replayed here for that host
+    // (www/bare twins share one entry), overriding a
+    // source's own per-request UA on that host only —
+    // a mismatched UA is the classic reason a solved
+    // check "doesn't stick" on the app road. Every
+    // other host is untouched: one map lookup, the
+    // happy playback path pays nothing. Persisted
+    // beside the clearance cookie's own lifetime;
+    // bounded to the newest few hosts.
+    private val unlockUserAgents =
+        java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    init {
+        runCatching {
+            val prefs = appContext.getSharedPreferences(
+                "unlock_ua_lockstep", Context.MODE_PRIVATE
+            )
+            for ((host, ua) in prefs.all) {
+                val key = com.xanyme.app.data.UnlockReplay
+                    .userAgentHostKey(host)
+                val value = ua as? String
+                if (key != null &&
+                    !value.isNullOrBlank()
+                ) {
+                    unlockUserAgents[key] = value
+                }
+            }
+        }
+    }
+
+    /** Record the UA an Unlock session earned its
+     *  clearance under, for [host] and its twin. */
+    fun rememberUnlockUserAgent(host: String, userAgent: String) {
+        val key = com.xanyme.app.data.UnlockReplay
+            .userAgentHostKey(host) ?: return
+        val ua = userAgent.trim()
+            .takeIf { it.isNotEmpty() && it.length <= 512 }
+            ?: return
+        unlockUserAgents[key] = ua
+        runCatching {
+            val prefs = appContext.getSharedPreferences(
+                "unlock_ua_lockstep", Context.MODE_PRIVATE
+            )
+            val edit = prefs.edit().putString(key, ua)
+            // Bounded: forget hosts beyond the newest
+            // few (their clearance has long expired).
+            val keys = prefs.all.keys + key
+            if (keys.size > 16) {
+                for (old in keys.take(keys.size - 16)) {
+                    if (old != key) {
+                        edit.remove(old)
+                        unlockUserAgents.remove(old)
+                    }
+                }
+            }
+            edit.apply()
+        }
+    }
+
+    /** The lockstep UA for [host], or null. */
+    fun unlockUserAgentFor(host: String): String? =
+        com.xanyme.app.data.UnlockReplay
+            .userAgentHostKey(host)
+            ?.let { unlockUserAgents[it] }
+
+    /**
+     * The one UA write for every OkHttp road: the
+     * host's captured Unlock UA when one stands
+     * (lockstep, overriding), else the app default
+     * when the request carries none. A source's own
+     * UA on a non-unlocked host is never touched.
+     */
+    private fun applyUserAgent(
+        builder: okhttp3.Request.Builder,
+        request: okhttp3.Request
+    ): okhttp3.Request.Builder {
+        val lockstep = unlockUserAgentFor(request.url.host)
+        return when {
+            lockstep != null ->
+                builder.header("User-Agent", lockstep)
+            request.header("User-Agent") == null ->
+                builder.header(
+                    "User-Agent", defaultUserAgentProvider()
+                )
+            else -> builder
+        }
+    }
+
     // Post-Unlock force-network (1.22.37, universal):
     // hosts whose check was just passed in the WebView.
     // The next requests to such a host bypass the HTTP
@@ -602,7 +693,8 @@ class NetworkHelper(context: Context) {
                 .ifBlank { "failure" } + stageSuffix
             val ua = sent.header("User-Agent")
             val uaAligned = ua?.let {
-                it == defaultUserAgentProvider()
+                it == defaultUserAgentProvider() ||
+                    it == unlockUserAgentFor(sent.url.host)
             }
             val cookies = runCatching {
                 cookieJar.loadForRequest(sent.url).size +
@@ -725,11 +817,9 @@ class NetworkHelper(context: Context) {
             }
             rb.build()
         }
-        var builder = request.newBuilder()
-        if (request.header("User-Agent") == null) {
-            builder = builder
-                .header("User-Agent", defaultUserAgentProvider())
-        }
+        var builder = applyUserAgent(
+            request.newBuilder(), request
+        )
         if (consumeForceNetwork(request.url.host)) {
             builder = builder.cacheControl(
                 okhttp3.CacheControl.FORCE_NETWORK
@@ -1011,13 +1101,9 @@ class NetworkHelper(context: Context) {
                     domain.hasActiveProfile(sourceId)
                 }.getOrDefault(true)
             ) {
-                val rb = original.newBuilder()
-                if (original.header("User-Agent") == null) {
-                    rb.header(
-                        "User-Agent",
-                        defaultUserAgentProvider()
-                    )
-                }
+                val rb = applyUserAgent(
+                    original.newBuilder(), original
+                )
                 if (consumeForceNetwork(original.url.host)) {
                     rb.cacheControl(
                         okhttp3.CacheControl.FORCE_NETWORK
@@ -1136,13 +1222,9 @@ class NetworkHelper(context: Context) {
                     }
                     rb.build()
                 }
-                val rb = request.newBuilder()
-                if (request.header("User-Agent") == null) {
-                    rb.header(
-                        "User-Agent",
-                        defaultUserAgentProvider()
-                    )
-                }
+                val rb = applyUserAgent(
+                    request.newBuilder(), request
+                )
                 // Post-Unlock: bypass cached check page.
                 // Each candidate actually sent may
                 // consume ITS host's token (re-review
