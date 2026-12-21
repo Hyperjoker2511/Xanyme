@@ -665,9 +665,22 @@ class LearnedSource(
         }
     }
 
+    /** Assisted/portal browse (1.22.64): when the
+     *  site catalogue itself never worked, browse
+     *  is seed + AniList first — never a native
+     *  catalogue walk, never search guesses, and
+     *  a failed title never jumps over the seed. */
+    private val assistedBrowse: Boolean
+        get() = (profile.assistedStream ||
+            profile.portalMode == "ANILIST") &&
+            !profile.catalogProven
+
     override suspend fun getPopularAnime(
         page: Int
     ): AnimesPage {
+        if (assistedBrowse) {
+            return assistedBrowsePage(page)
+        }
         val own = try {
             catalogPage(
                 profile.catalogUrl.ifBlank { baseUrl }
@@ -680,29 +693,35 @@ class LearnedSource(
             }
             throw t
         }
-        if (own.animes.size >= 3) return own
-        if (profile.portalMode != "ANILIST") {
-            if (own.animes.isEmpty()) {
-                seedAnime()?.let {
-                    return AnimesPage(listOf(it), false)
-                }
-            }
-            return own
+        if (own.animes.isNotEmpty()) return own
+        seedAnime()?.let {
+            return AnimesPage(listOf(it), false)
         }
-        // AniList portal (honest): browse AniList,
-        // resolve each title exact through the
-        // learned site search. No match = blank,
-        // never a wrong show. Catalog leg stays
-        // not proven for the site itself.
+        return own
+    }
+
+    private suspend fun assistedBrowsePage(
+        page: Int
+    ): AnimesPage {
+        val out = mutableListOf<SAnime>()
+        // The episode the user actually played is
+        // always first and always reachable.
+        seedAnime()?.let { out += it }
+        if (profile.portalMode != "ANILIST") {
+            return AnimesPage(out, false)
+        }
+        // Browse AniList, resolve each title exact
+        // through the site's own search road. No
+        // match = skipped, never a wrong show, and
+        // one title failing never ends the page.
         val trending = try {
             AniListApi.trending(page, 12)
         } catch (e: kotlinx.coroutines
                 .CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return own
+            return AnimesPage(out, false)
         }
-        val out = mutableListOf<SAnime>()
         for (media in trending.take(4)) {
             val titles = listOfNotNull(
                 media.title?.english,
@@ -711,10 +730,28 @@ class LearnedSource(
                 .filter { it.isNotBlank() }
                 .distinct()
             var resolved: SAnime? = null
+            var stop = false
             for (title in titles) {
-                val found = getSearchAnime(
-                    1, title, AnimeFilterList()
-                ).animes
+                val found = try {
+                    getSearchAnime(
+                        1, title, AnimeFilterList()
+                    ).animes
+                } catch (e: kotlinx.coroutines
+                        .CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    val msg = t.message.orEmpty()
+                    if ("429" in msg ||
+                        "cf-mitigated" in msg
+                    ) {
+                        // Rate limit / check: stop
+                        // asking, keep seed + what
+                        // already resolved.
+                        stop = true
+                    }
+                    emptyList()
+                }
+                if (stop) break
                 val exact = found.filter { item ->
                     cleanLearnedTitle(item.title)
                         .equals(title, true)
@@ -736,18 +773,9 @@ class LearnedSource(
                 }
                 out += resolved
             }
+            if (stop) break
         }
-        if (out.isNotEmpty()) {
-            return AnimesPage(out, false)
-        }
-        // Seed episode stays reachable assisted
-        // even when portal search resolves nothing
-        // yet (POST search): one honest entry for
-        // the episode capture actually played.
-        seedAnime()?.let {
-            return AnimesPage(listOf(it), false)
-        }
-        return own
+        return AnimesPage(out, false)
     }
 
     override suspend fun getLatestUpdates(
@@ -767,11 +795,26 @@ class LearnedSource(
             setOf(LearnedCapturePhase.SEARCH),
             setOf("query")
         ).filter { "{query}" in it }
+        // Static search guesses only when search
+        // itself already works here. On an
+        // assisted/portal site they are wasted
+        // calls and a guess 404 must never become
+        // the page the user sees (1.22.64).
+        val guesses = if (assistedBrowse ||
+            profile.legs["search"] !=
+            LearnedLeg.PROVEN.name &&
+            (profile.assistedStream ||
+                profile.portalMode == "ANILIST")
+        ) {
+            emptyList()
+        } else {
+            learnedSearchTemplates(baseUrl)
+        }
         val templates = (
             captured +
                 listOf(profile.searchTemplate)
                     .filter { it.isNotBlank() } +
-                learnedSearchTemplates(baseUrl)
+                guesses
             ).distinct()
         var lastError: Throwable? = null
         for (template in templates) {
@@ -837,7 +880,15 @@ class LearnedSource(
                 )
             }
         }
-        lastError?.let { throw it }
+        // Assisted/portal search failing is an
+        // empty result, never an error page: the
+        // seed episode road stays reachable.
+        if (!assistedBrowse &&
+            !profile.assistedStream &&
+            profile.portalMode != "ANILIST"
+        ) {
+            lastError?.let { throw it }
+        }
         return AnimesPage(emptyList(), false)
     }
 
