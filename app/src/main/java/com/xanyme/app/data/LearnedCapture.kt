@@ -29,7 +29,16 @@ object LearnedCapture {
         val phase: LearnedCapturePhase =
             LearnedCapturePhase.UNKNOWN,
         // MAIN road or service-worker (SW) road.
-        val origin: String = "MAIN"
+        val origin: String = "MAIN",
+        // Lineage (1.22.61): hosts only, never
+        // URLs/values — the page that asked, its
+        // referer host, the embed parent host, and
+        // the stated server name bound to this
+        // request when the site/DOM stated one.
+        val pageHost: String = "",
+        val refererHost: String = "",
+        val embedParentHost: String = "",
+        val serverName: String = ""
     )
 
     private val shapes =
@@ -63,6 +72,264 @@ object LearnedCapture {
         java.util.concurrent.ConcurrentHashMap<
             Long, MutableList<String>
             >()
+
+    // Synthesis session state (1.22.61): fresh
+    // capture session start (stale shapes from an
+    // older session are cleared/named, never
+    // silently counted as fresh), played-page
+    // context for the seed, selected server +
+    // Sub/Dub stated by the DOM, server->hosts
+    // binding, UA mode, synthesis skip evidence.
+    private val sessionStartedAt =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, Long
+            >()
+    private val pageContext =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    private val selectedServer =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    private val statedSubDub =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    private val uaMode =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    private val serverHosts =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableMap<String, String>
+            >()
+    private val synthesisEvidence =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<String>
+            >()
+
+    /** Fresh capture session: stale shapes from a
+     *  previous session are cleared so synthesis
+     *  judges only what this session saw. The
+     *  saved profile keeps merged templates, so
+     *  clearing loses no learned recipe. */
+    fun beginSession(sourceId: Long) {
+        clear(sourceId)
+        sessionStartedAt[sourceId] =
+            System.currentTimeMillis()
+    }
+
+    fun sessionStartedAtFor(sourceId: Long): Long =
+        sessionStartedAt[sourceId] ?: 0L
+
+    /** Shapes older than this capture session (or
+     *  with no session) are stale evidence. */
+    fun staleShapeCount(sourceId: Long): Int {
+        val started = sessionStartedAtFor(sourceId)
+        if (started == 0L) return 0
+        return shapesFor(sourceId).count {
+            it.at < started
+        }
+    }
+
+    /** Played-page context for the seed (Done
+     *  hands Learn what the viewer played).
+     *  Shape-safe path only; an episode page is
+     *  kept over a later home page. */
+    fun recordPageContext(
+        sourceId: Long,
+        pageUrl: String
+    ) {
+        val safe = learnedSeedPageUrl(pageUrl)
+        if (safe.isBlank()) return
+        val existing = pageContext[sourceId]
+        if (existing != null &&
+            learnedPhaseFromUrl(existing) ==
+            LearnedCapturePhase.EPISODE &&
+            learnedPhaseFromUrl(safe) !=
+            LearnedCapturePhase.EPISODE
+        ) {
+            return
+        }
+        pageContext[sourceId] = safe
+    }
+
+    fun recordUaMode(sourceId: Long, mode: String) {
+        val clean = mode.trim().uppercase()
+        if (clean == "MOBILE" || clean == "DESKTOP") {
+            uaMode[sourceId] = clean
+        }
+    }
+
+    fun uaModeFor(sourceId: Long): String =
+        uaMode[sourceId].orEmpty()
+
+    fun selectedServerFor(sourceId: Long): String =
+        selectedServer[sourceId].orEmpty()
+
+    fun subDubFor(sourceId: Long): String =
+        statedSubDub[sourceId].orEmpty()
+
+    fun serverHostsFor(
+        sourceId: Long
+    ): Map<String, String> =
+        serverHosts[sourceId]?.let {
+            synchronized(it) { it.toMap() }
+        }.orEmpty()
+
+    /** Bind a stated server label to the media/
+     *  subtitle hosts seen while it was selected.
+     *  Hosts only. */
+    private fun bindServerHosts(
+        sourceId: Long,
+        hosts: List<String>
+    ) {
+        val server = selectedServerFor(sourceId)
+        if (server.isBlank()) return
+        val clean = hosts.map {
+            it.trim().lowercase()
+        }.filter {
+            it.isNotBlank() &&
+                !UnlockHostMarker
+                    .isPrivateOrLoopbackHost(it)
+        }.distinct()
+        if (clean.isEmpty()) return
+        val map = atomicGetOrPut(serverHosts, sourceId) {
+            java.util.Collections.synchronizedMap(
+                mutableMapOf()
+            )
+        }
+        synchronized(map) {
+            val merged = (
+                map[server].orEmpty()
+                    .split(',').filter {
+                        it.isNotBlank()
+                    } + clean
+                ).distinct().take(4)
+            map[server] = merged.joinToString(",")
+        }
+    }
+
+    /** Synthesis skip/ranking evidence for Copy
+     *  report (hosts/phases/reasons only). */
+    fun recordSynthesisEvidence(
+        sourceId: Long,
+        lines: List<String>
+    ) {
+        if (lines.isEmpty()) return
+        val list = atomicGetOrPut(
+            synthesisEvidence, sourceId
+        ) {
+            java.util.Collections.synchronizedList(
+                mutableListOf()
+            )
+        }
+        synchronized(list) {
+            for (line in lines) {
+                val clean = redactLearnedReport(line)
+                    .take(220)
+                if (clean.isNotBlank() &&
+                    clean !in list
+                ) {
+                    list += clean
+                }
+            }
+            while (list.size > 24) list.removeAt(0)
+        }
+    }
+
+    fun synthesisEvidenceFor(
+        sourceId: Long
+    ): List<String> =
+        synthesisEvidence[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+
+    /** POST roads by leg: "<leg> <host><path>".
+     *  Path shape only; body never read. */
+    fun postRoadsFor(sourceId: Long): List<String> =
+        shapesFor(sourceId)
+            .filter {
+                it.kind ==
+                    LearnedCaptureKind.POST_UNOBSERVABLE
+            }
+            .map { shape ->
+                learnedPostLeg(
+                    shape.phase, shape.template
+                ) + " " + shape.template
+                    .removePrefix("POST https://")
+            }
+            .distinct()
+
+    /** Template evidence with lineage, for
+     *  ranking in the interpreter/learner. */
+    fun templateEvidenceFor(
+        sourceId: Long
+    ): List<TemplateEvidence> =
+        shapesFor(sourceId)
+            .filter {
+                it.kind == LearnedCaptureKind.API_GET ||
+                    it.kind ==
+                    LearnedCaptureKind.POST_UNOBSERVABLE
+            }
+            .map { shape ->
+                TemplateEvidence(
+                    template = shape.template,
+                    phase = shape.phase,
+                    host = shape.host,
+                    pageHost = shape.pageHost,
+                    refererHost = shape.refererHost,
+                    embedParentHost =
+                        shape.embedParentHost,
+                    serverName = shape.serverName,
+                    at = shape.at
+                )
+            }
+
+    /** The seed Done hands Learn. Evidence only;
+     *  re-derivation proves every leg. */
+    fun seedFor(sourceId: Long): CaptureSeed {
+        val page = pageContext[sourceId].orEmpty()
+        val (showId, slug, episode) =
+            learnedSeedIds(page)
+        val all = shapesFor(sourceId)
+        fun hosts(kind: LearnedCaptureKind) = all
+            .filter { it.kind == kind }
+            .map { it.host }.distinct()
+        val started = sessionStartedAtFor(sourceId)
+        val latest = all.maxOfOrNull { it.at } ?: 0L
+        return CaptureSeed(
+            pageUrl = page,
+            phase = if (page.isBlank()) {
+                LearnedCapturePhase.UNKNOWN
+            } else {
+                learnedPhaseFromUrl(page)
+            },
+            showId = showId,
+            slug = slug,
+            episode = episode,
+            serverLabels = serverNamesFor(sourceId),
+            selectedServer =
+                selectedServerFor(sourceId),
+            subDub = subDubFor(sourceId),
+            mediaHosts = hosts(
+                LearnedCaptureKind.MEDIA
+            ),
+            subtitleHosts = hosts(
+                LearnedCaptureKind.SUBTITLE
+            ),
+            embedHosts = embedHostsFor(sourceId),
+            apiTemplates = apiTemplatesFor(sourceId),
+            apiTemplatePhases =
+                apiTemplatePhasesFor(sourceId),
+            postRoads = postRoadsFor(sourceId),
+            uaMode = uaModeFor(sourceId),
+            capturedAt = latest,
+            stale = started > 0L &&
+                latest in 1 until started
+        )
+    }
 
     // Atomic get-or-create (1.22.60 review):
     // ConcurrentHashMap.getOrPut is not atomic,
@@ -174,7 +441,15 @@ object LearnedCapture {
                         kind.name + " https://$clean",
                         System.currentTimeMillis(),
                         LearnedCapturePhase.EPISODE,
-                        "DOM"
+                        "DOM",
+                        pageHost = runCatching {
+                            java.net.URI(
+                                pageContext[sourceId]
+                                    .orEmpty()
+                            ).host.orEmpty().lowercase()
+                        }.getOrDefault(""),
+                        serverName =
+                            selectedServerFor(sourceId)
                     )
                     while (list.size > 40) {
                         list.removeAt(0)
@@ -210,6 +485,10 @@ object LearnedCapture {
         if (trackCount > 0) {
             count(sourceId, "dom:tracks")
         }
+        bindServerHosts(
+            sourceId,
+            listOf(mediaHost) + embedHosts
+        )
     }
 
     /** Pill truth from shapes as well as request
@@ -250,8 +529,28 @@ object LearnedCapture {
      *  (DOM probe): plain short names only. */
     fun recordServerLabels(
         sourceId: Long,
-        labels: List<String>
+        labels: List<String>,
+        selected: String = "",
+        subDub: String = ""
     ) {
+        val sel = selected.trim()
+        if (sel.length in 2..24 &&
+            sel.all {
+                it.isLetterOrDigit() || it in "-_ "
+            }
+        ) {
+            selectedServer[sourceId] =
+                sel.replaceFirstChar {
+                    it.uppercase()
+                }
+        }
+        val sd = subDub.trim().lowercase()
+        if (sd == "sub" || sd == "dub") {
+            statedSubDub[sourceId] =
+                sd.replaceFirstChar {
+                    it.uppercase()
+                }
+        }
         for (raw in labels) {
             val name = raw.trim()
             if (name.lowercase() in setOf(
@@ -261,7 +560,21 @@ object LearnedCapture {
                     "next", "previous", "back", "close",
                     "done", "cancel", "settings",
                     "library", "history", "download",
-                    "my list", "rate", "share"
+                    "my list", "rate", "share",
+                    "genres", "genre", "movies",
+                    "movie", "tv shows", "trending",
+                    "popular", "latest", "menu",
+                    "profile", "premium", "vip",
+                    "discord", "telegram", "dmca",
+                    "about", "contact", "faq",
+                    "terms", "privacy", "random",
+                    "filter", "filters", "watch",
+                    "episodes", "servers", "more",
+                    "view all", "discover",
+                    "watchlist", "bookmarks",
+                    "notifications", "sign up",
+                    "register", "hard sub",
+                    "soft sub", "auto", "quality"
                 )
             ) {
                 continue
@@ -320,7 +633,8 @@ object LearnedCapture {
         headers: Map<String, String> = emptyMap(),
         origin: String = "MAIN",
         phase: LearnedCapturePhase =
-            LearnedCapturePhase.UNKNOWN
+            LearnedCapturePhase.UNKNOWN,
+        pageHost: String = ""
     ) {
         // Count FIRST (1.22.60): nothing before
         // this line may throw, so a recorded
@@ -442,13 +756,46 @@ object LearnedCapture {
                         it.template == template
                 }
             ) {
+                val refererHost = runCatching {
+                    val ref = headers.entries
+                        .firstOrNull {
+                            it.key.equals(
+                                "Referer", true
+                            )
+                        }?.value.orEmpty()
+                    java.net.URI(ref).host
+                        .orEmpty().lowercase()
+                }.getOrDefault("")
+                val cleanPageHost = pageHost
+                    .trim().lowercase()
                 list += Shape(
                     kind, host, template,
                     System.currentTimeMillis(),
-                    phase, origin
+                    phase, origin,
+                    pageHost = cleanPageHost,
+                    refererHost = refererHost,
+                    // Embed parent: the page host
+                    // when the request went to a
+                    // different (embed/media) host.
+                    embedParentHost = if (
+                        cleanPageHost.isNotBlank() &&
+                        cleanPageHost != host
+                    ) {
+                        cleanPageHost
+                    } else {
+                        ""
+                    },
+                    serverName =
+                        selectedServerFor(sourceId)
                 )
                 while (list.size > 40) list.removeAt(0)
             }
+        }
+        if (kind == LearnedCaptureKind.MEDIA ||
+            kind == LearnedCaptureKind.SUBTITLE ||
+            kind == LearnedCaptureKind.EMBED
+        ) {
+            bindServerHosts(sourceId, listOf(host))
         }
     }
 
@@ -508,10 +855,9 @@ object LearnedCapture {
             }
             if (post > 0) {
                 append(
-                    "Site uses a POST road the " +
-                        "learner cannot read — " +
-                        "stream stays not proven " +
-                        "unless Unlock earns it."
+                    learnedPostLegLines(
+                        postRoadsFor(sourceId)
+                    ).joinToString(". ") + "."
                 )
             }
         }.trim()
@@ -703,18 +1049,89 @@ object LearnedCapture {
             if (probe.isNotBlank()) {
                 appendLine("Latest probe: $probe")
             }
+            val stale = staleShapeCount(sourceId)
+            if (stale > 0) {
+                appendLine(
+                    "Stale shapes: $stale (older " +
+                        "than this capture session)"
+                )
+            }
+            val seed = seedFor(sourceId)
+            if (seed.pageUrl.isNotBlank()) {
+                appendLine(
+                    "Seed: phase=" + seed.phase.name +
+                        " id=" +
+                        seed.showId.ifBlank { "-" } +
+                        " slug=" +
+                        seed.slug.ifBlank { "-" } +
+                        " ep=" +
+                        seed.episode.ifBlank { "-" } +
+                        " server=" +
+                        seed.selectedServer
+                            .ifBlank { "-" } +
+                        " subDub=" +
+                        seed.subDub.ifBlank { "-" } +
+                        if (seed.stale) {
+                            " stale"
+                        } else {
+                            ""
+                        }
+                )
+            }
+            if (seed.postRoads.isNotEmpty()) {
+                appendLine(
+                    "POST roads: " +
+                        seed.postRoads
+                            .joinToString(", ")
+                )
+                learnedPostLegLines(seed.postRoads)
+                    .forEach { appendLine(it) }
+            }
+            val bound = serverHostsFor(sourceId)
+            if (bound.isNotEmpty()) {
+                appendLine(
+                    "Server hosts: " + bound.entries
+                        .joinToString(", ") {
+                            it.key + " -> " + it.value
+                        }
+                )
+            }
+            synthesisEvidenceFor(sourceId)
+                .forEach { appendLine(it) }
             shapesFor(sourceId).forEach { shape ->
                 appendLine(
                     "Shape: " + shape.kind.name +
                         " " + shape.host +
                         " phase=" + shape.phase.name +
-                        " road=" + shape.origin
+                        " road=" + shape.origin +
+                        if (shape.pageHost
+                                .isNotBlank()
+                        ) {
+                            " page=" + shape.pageHost
+                        } else {
+                            ""
+                        } +
+                        if (shape.serverName
+                                .isNotBlank()
+                        ) {
+                            " server=" +
+                                shape.serverName
+                        } else {
+                            ""
+                        }
                 )
             }
         }.trim()
     }
 
     fun clear(sourceId: Long) {
+        sessionStartedAt.remove(sourceId)
+        pageContext.remove(sourceId)
+        selectedServer.remove(sourceId)
+        statedSubDub.remove(sourceId)
+        uaMode.remove(sourceId)
+        serverHosts.remove(sourceId)
+        synthesisEvidence.remove(sourceId)
         evidence.remove(sourceId)
         shapes.remove(sourceId)
         serverNames.remove(sourceId)

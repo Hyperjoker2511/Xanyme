@@ -109,7 +109,22 @@ data class LearnedProfile(
     // catalog-road template is never fetched
     // as an episode/server road (reviewer P0).
     val apiTemplatePhases: Map<String, String> =
-        emptyMap()
+        emptyMap(),
+    // Synthesis state (1.22.61): server label ->
+    // media/subtitle hosts seen while it was the
+    // selected server (hosts only); POST roads by
+    // leg ("catalog host/path", body never read);
+    // played-page seed (path only, shape-safe);
+    // persisted anti-loop attempt state.
+    val serverHosts: Map<String, String> = emptyMap(),
+    val postRoads: List<String> = emptyList(),
+    val seedPageUrl: String = "",
+    val seedServer: String = "",
+    val seedSubDub: String = "",
+    val attemptShapes: String = "",
+    val attemptLegsChanged: String = "",
+    val nextRoad: String = "",
+    val lastCaptureAt: Long = 0L
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -646,6 +661,12 @@ fun capturedApiTemplate(
             "server", "host", "source", "provider",
             "hoster" ->
                 if (plain) "$key={server}" else null
+            // Search road (1.22.61): the query the
+            // viewer typed becomes {query} so the
+            // captured SEARCH shape replays for
+            // another title. Plain words only.
+            "q", "query", "keyword", "search" ->
+                if (plain) "$key={query}" else null
             "category", "tier", "type", "lang",
             "language", "sub", "dub", "audio",
             "quality", "limit", "page", "perpage" ->
@@ -668,12 +689,18 @@ fun fillCapturedTemplate(
     showId: String,
     slug: String,
     episode: String,
-    server: String = ""
+    server: String = "",
+    query: String = ""
 ): String = template
     .replace("{id}", showId)
     .replace("{slug}", slug)
     .replace("{ep}", episode)
     .replace("{server}", server)
+    .replace(
+        "{query}",
+        URLEncoder.encode(query, "UTF-8")
+            .replace("+", "%20")
+    )
 
 /** Capture phase a shape was observed in, so a
  *  catalog answer is told apart from details or
@@ -2000,7 +2027,24 @@ object LearnedStore {
                     apiTemplatePhases =
                         parsed.apiTemplatePhases
                             ?.filterValues { it != null }
-                            ?: emptyMap()
+                            ?: emptyMap(),
+                    serverHosts = parsed.serverHosts
+                        ?.filterValues { it != null }
+                        ?: emptyMap(),
+                    postRoads = parsed.postRoads
+                        ?.filterNotNull() ?: emptyList(),
+                    seedPageUrl = parsed.seedPageUrl
+                        ?: "",
+                    seedServer = parsed.seedServer
+                        ?: "",
+                    seedSubDub = parsed.seedSubDub
+                        ?: "",
+                    attemptShapes =
+                        parsed.attemptShapes ?: "",
+                    attemptLegsChanged =
+                        parsed.attemptLegsChanged
+                            ?: "",
+                    nextRoad = parsed.nextRoad ?: ""
                 )
             }
         }
