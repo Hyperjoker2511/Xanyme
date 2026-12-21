@@ -27,6 +27,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -138,11 +139,16 @@ fun AddSiteScreen(
         }
         saved = all
         if (profile == null && all.isNotEmpty()) {
-            val first = all.first()
+            // Restore the site in the address box
+            // first (back from browse/Unlock),
+            // never a stale first site.
+            val typed = normalizeSiteInput(address)
+                ?.first
+            val first = all.firstOrNull {
+                it.domain == typed
+            } ?: all.first()
             profile = first
-            if (address.isBlank()) {
-                address = first.domain
-            }
+            address = first.domain
             stages = first.stageLines
             note = null
         }
@@ -624,7 +630,18 @@ fun AddSiteScreen(
                 address = value
                 val domain = normalizeSiteInput(value)
                     ?.first
-                if (profile != null &&
+                val savedMatch = saved.firstOrNull {
+                    it.domain == domain
+                }
+                if (savedMatch != null &&
+                    profile?.domain != domain
+                ) {
+                    // Typing a saved address brings
+                    // its verdict back at once.
+                    profile = savedMatch
+                    stages = savedMatch.stageLines
+                    note = null
+                } else if (profile != null &&
                     domain != profile?.domain
                 ) {
                     // Typing a new site clears the old
