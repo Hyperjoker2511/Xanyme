@@ -232,10 +232,11 @@ private val TITLE_BADGE_RX = listOf(
     // Card words (1.22.63 easy polish): type/year/
     // status/ep-count/english-sub-dub tails.
     Regex("""\s*[-\u00b7|]\s*(tv|movie|ona|ova|special|completed|ongoing|hd)\s*$""", RegexOption.IGNORE_CASE),
-    Regex("""\s+(19|20)\d\d\s*$"""),
+    Regex("""\s*[-\u00b7|]\s*(19|20)\d\d\s*$"""),
     Regex("""\s+\d+\s*(episodes|eps|ep)\s*$""", RegexOption.IGNORE_CASE),
     Regex("""\s*[-\u00b7|]?\s*(english\s+)?(subbed|dubbed|sub\s*&\s*dub|sub/dub)\s*$""", RegexOption.IGNORE_CASE),
-    Regex("""^\s*(tv|movie|ona|ova)\s*[-\u00b7|:]\s*""", RegexOption.IGNORE_CASE)
+    Regex("""^\s*(tv|movie|ona|ova)\s*[-\u00b7|:]\s*""", RegexOption.IGNORE_CASE),
+    Regex("""\s+(TV|ONA|OVA)\s*$""")
 )
 
 // Rating badge anywhere after the title proper:
@@ -409,8 +410,9 @@ fun learnedShowKey(url: String): String {
 private fun stripVariant(slug: String): String =
     slug.replace(
         Regex(
-            "[-_](sub|dub|subbed|dubbed|english|" +
-                "eng-sub|eng-dub)$"),
+            "[-_](sub|dub|subbed|dubbed|" +
+                "eng-sub|eng-dub)$",
+            RegexOption.IGNORE_CASE),
         ""
     )
 

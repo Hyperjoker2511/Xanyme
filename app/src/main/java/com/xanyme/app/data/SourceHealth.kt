@@ -224,8 +224,15 @@ object SourceHealth {
         val played = "Played" in status.proof ||
             "playable" in status.proof.lowercase()
         if (played) {
-            learned.markStreamProven()
-            return status
+            learned.markStreamProven(
+                assisted = learned.profile
+                    .assistedStream)
+            val label = learned.profile.statusLabel
+            return if (label == "Working") {
+                status
+            } else {
+                SourceStatus.Working(label)
+            }
         }
         if (!learned.profile.streamProven) {
             return SourceStatus.NotProven(

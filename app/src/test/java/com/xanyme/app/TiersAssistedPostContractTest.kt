@@ -13,6 +13,11 @@ import com.xanyme.app.data.learnedStatusLabel
 import com.xanyme.app.data.learnedTierVerdict
 import com.xanyme.app.data.parseEmbeddedJsonItems
 import com.xanyme.app.data.parseLearnedPostShapes
+import com.xanyme.app.data.CaptureSeed
+import com.xanyme.app.data.LearnedCapturePhase
+import com.xanyme.app.data.cleanLearnedTitle
+import com.xanyme.app.data.learnedSeedIds
+import com.xanyme.app.data.learnedShowKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -228,5 +233,60 @@ class TiersAssistedPostContractTest {
         )
         assertEquals(1, items.size)
         assertEquals("Frieren", items[0].title)
+    }
+
+    @Test
+    fun seedEvidenceOpensAssistedNoLegTick() {
+        val seed = CaptureSeed(
+            pageUrl = "https://anistream.one/watch/x",
+            phase = LearnedCapturePhase.EPISODE,
+            serverLabels = listOf("Ciro"),
+            mediaHosts = listOf("s-95.bcdn2.se")
+        )
+        assertTrue(seed.hasEpisodeEvidence)
+        assertFalse(seed.hasPlayedPage)
+        val tiers = learnedLegTiers(
+            legs(), "ANILIST", setOf("catalog"),
+            assistedStream = true
+        )
+        assertEquals(LearnedTier.PORTAL, tiers["catalog"])
+        assertEquals(LearnedTier.ASSISTED, tiers["stream"])
+        assertEquals(
+            "Assisted · play to prove",
+            learnedStatusLabel(
+                legs(), "ANILIST", assistedStream = true)
+        )
+    }
+
+    @Test
+    fun seedIdsQueryHashShapeSafe() {
+        assertEquals(
+            Triple("12345", "black-clover", "7"),
+            learnedSeedIds(
+                "https://x.example/watch?id=12345" +
+                    "&slug=black-clover&ep=7&token=abc"))
+        assertEquals(
+            "frieren",
+            learnedSeedIds(
+                "https://x.example/#/watch/frieren/3")
+                .second)
+        assertEquals(
+            "",
+            learnedSeedIds(
+                "https://x.example/watch?token=" +
+                    "aaaaaaaaaaaaaaaaaaaaaaaa").first)
+    }
+
+    @Test
+    fun easyTitleAndVariantDedupe() {
+        assertEquals(
+            "Naruto Shippuden",
+            cleanLearnedTitle(
+                "Naruto Shippuden 500 Episodes TV - 2007"))
+        assertEquals(
+            learnedShowKey(
+                "https://x.example/anime/naruto-sub"),
+            learnedShowKey(
+                "https://x.example/anime/naruto-dub"))
     }
 }

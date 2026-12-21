@@ -307,6 +307,10 @@ fun InstalledSourcesScreen(
                 }
             }
         }
+        if (missing.isNotEmpty()) {
+            LoadedExtensions.applyEnabledStates(
+                installed, context)
+        }
         loaded = LoadedExtensions.all()
     }
     LaunchedEffect(installed.isNotEmpty(), loaded.isEmpty()) {
@@ -1067,12 +1071,7 @@ fun InstalledSourcesScreen(
                                 row?.pkg
                                     ?: LoadedExtensions
                                         .pkgOf(source.id)
-                            ) + ((source as?
-                                com.xanyme.app.data
-                                    .LearnedSource)
-                                ?.profile?.domain
-                                ?.let { "  \u00b7  " + it }
-                                .orEmpty())
+                            )
                     val h = sectionHealth(source)
                     val learned = source as?
                         com.xanyme.app.data.LearnedSource

@@ -133,8 +133,7 @@ fun AddSiteScreen(
             profile = first
             address = first.domain
             stages = first.stageLines
-            note = first.provenance + " · " +
-                first.statusLabel
+            note = null
         }
     }
     fun refreshSaved(selected: LearnedProfile?) {
@@ -421,8 +420,7 @@ fun AddSiteScreen(
                         removeArmed = false
                         address = item.domain
                         stages = item.stageLines
-                        note = item.provenance +
-                            " · " + item.statusLabel
+                        note = null
                         justAdded = false
                     }
                     Spacer(Modifier.height(4.dp))
@@ -476,6 +474,17 @@ fun AddSiteScreen(
                                                 learnedPkg(
                                                     item.domain))
                                     }
+                                    com.xanyme.app.data
+                                        .LoadedExtensions
+                                        .unregister(
+                                            com.xanyme.app
+                                                .data
+                                                .LoadedExtensions
+                                                .sourcesOfPkg(
+                                                    learnedPkg(
+                                                        item.domain)),
+                                            promoteTwin =
+                                                false)
                                 }
                                 if (profile?.domain ==
                                     item.domain) {

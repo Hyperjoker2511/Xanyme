@@ -207,8 +207,10 @@ fun learnedDownloadAllowed(
 
 class LearnedSource(
     @Suppress("unused") private val context: Context,
-    val profile: LearnedProfile
+    profile: LearnedProfile
 ) : AnimeHttpSource() {
+    var profile: LearnedProfile = profile
+        private set
 
     override val name: String = profile.displayName
         .ifBlank { learnedDisplayName(profile.domain, "") }
@@ -256,15 +258,16 @@ class LearnedSource(
     /** Real play proved the stream: persist the
      *  leg so Working survives restart. */
     fun markStreamProven(assisted: Boolean = false) {
-        // Native proof never downgrades to
-        // assisted because a later play helped.
+        // Assisted is sticky (reviewer P0): a real
+        // assisted play ticking through the player
+        // must never upgrade itself to plain
+        // native/Working. Only a relearn whose
+        // native stream leg re-derives clears it.
+        val effectiveAssisted = assisted ||
+            profile.assistedStream
         if (profile.streamProven &&
-            !profile.assistedStream
-        ) {
-            return
-        }
-        if (profile.streamProven &&
-            profile.assistedStream == assisted
+            profile.assistedStream ==
+            effectiveAssisted
         ) {
             return
         }
@@ -274,13 +277,20 @@ class LearnedSource(
             val tiers = learnedLegTiers(
                 legs, profile.portalMode,
                 learnedPostLegNames(profile.postRoads),
-                assisted, profile.nextRoad
+                effectiveAssisted, profile.nextRoad
+            )
+            profile = profile.copy(
+                legs = legs,
+                assistedStream = effectiveAssisted,
+                legTiers = tiers.mapValues {
+                    it.value.name
+                }
             )
             LearnedStore.save(
                 context,
                 profile.copy(
                     legs = legs,
-                    assistedStream = assisted,
+                    assistedStream = effectiveAssisted,
                     legTiers = tiers.mapValues {
                         it.value.name
                     }
@@ -658,9 +668,18 @@ class LearnedSource(
     override suspend fun getPopularAnime(
         page: Int
     ): AnimesPage {
-        val own = catalogPage(
-            profile.catalogUrl.ifBlank { baseUrl }
-        )
+        val own = try {
+            catalogPage(
+                profile.catalogUrl.ifBlank { baseUrl }
+            )
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines
+                    .CancellationException) throw t
+            seedAnime()?.let {
+                return AnimesPage(listOf(it), false)
+            }
+            throw t
+        }
         if (own.animes.size >= 3) return own
         if (profile.portalMode != "ANILIST") {
             if (own.animes.isEmpty()) {
@@ -826,7 +845,8 @@ class LearnedSource(
         anime: SAnime
     ): SAnime {
         val url = anime.url
-        if (profile.assistedStream &&
+        if ((profile.assistedStream ||
+                profile.portalMode == "ANILIST") &&
             url == profile.seedPageUrl) {
             // SPA shell states nothing native; the
             // seed entry itself is the details.
@@ -957,6 +977,9 @@ class LearnedSource(
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines
                     .CancellationException) throw t
+            val msg = t.message.orEmpty()
+            if ("429" in msg ||
+                "cf-mitigated" in msg) throw t
             if (!profile.assistedStream) throw t
             ""
         }
@@ -1012,7 +1035,8 @@ class LearnedSource(
             }
         }
         if (episodes.isEmpty() &&
-            profile.assistedStream &&
+            (profile.assistedStream ||
+                profile.portalMode == "ANILIST") &&
             anime.url == profile.seedPageUrl) {
             val (_, _, epNum) =
                 learnedSeedIds(anime.url)
@@ -1115,6 +1139,9 @@ class LearnedSource(
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines
                     .CancellationException) throw t
+            val msg = t.message.orEmpty()
+            if ("429" in msg ||
+                "cf-mitigated" in msg) throw t
             if (!profile.assistedStream &&
                 profile.serverNames.isEmpty()) throw t
             ""
@@ -1235,7 +1262,13 @@ class LearnedSource(
             }
         }
         if (hosters.isNotEmpty() &&
-            hosters.all { it.videoList.isNullOrEmpty() }) {
+            hosters.all {
+                it.videoList.isNullOrEmpty() &&
+                    !learnedUrlLooksSigned(it.hosterUrl)
+            }) {
+            if (hosterCache.size >= 8) {
+                hosterCache.clear()
+            }
             hosterCache[episode.url] = hosters
         }
         return hosters
@@ -1409,9 +1442,20 @@ class LearnedSource(
         }
         // Cache only unsigned embed results; signed
         // streams re-resolve fresh (seek/expiry).
-        if (videos.none {
-                learnedUrlLooksSigned(it.videoUrl)
+        if (videos.none { v ->
+                learnedUrlLooksSigned(v.videoUrl) ||
+                    v.videoUrl.substringBefore('?')
+                        .split('/').any { seg ->
+                            seg.length >= 32 &&
+                                seg.all { c ->
+                                    c.isLetterOrDigit() ||
+                                        c in "-_."
+                                }
+                        }
             }) {
+            if (embedVideoCache.size >= 8) {
+                embedVideoCache.clear()
+            }
             embedVideoCache[embedUrl] = videos
         }
         return videos
@@ -1499,7 +1543,9 @@ class LearnedSource(
                     "then tap Done"
             )
         }
-        markStreamProven(assisted = true)
+        // No tick here: stream proves only when
+        // Media3 actually plays (player road
+        // ticks via SourceHealth, assisted-sticky).
         return fresh.map { cand ->
             LearnedStreamCandidate(
                 url = cand.url,
@@ -1794,7 +1840,7 @@ object SiteLearner {
                 seed.postRoads +
                     savedProfile?.postRoads.orEmpty()
                 ).distinct(),
-            seedPageUrl = seed.pageUrl.ifBlank {
+            seedPageUrl = seed.seedUrl().ifBlank {
                 savedProfile?.seedPageUrl.orEmpty()
             },
             seedServer = seed.selectedServer.ifBlank {

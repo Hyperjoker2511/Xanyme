@@ -54,7 +54,31 @@ data class CaptureSeed(
         get() = mediaHosts.isNotEmpty() &&
             serverLabels.isNotEmpty() &&
             (phase == LearnedCapturePhase.EPISODE ||
-                pageUrl.isNotBlank())
+                selectedServer.isNotBlank())
+    /** Played page with shape-safe ids reattached
+     *  (query ids only; raw query never kept), so
+     *  the seed entry opens the exact episode. */
+    fun seedUrl(): String {
+        if (pageUrl.isBlank()) return ""
+        val params = mutableListOf<String>()
+        if (showId.isNotBlank() &&
+            "/$showId" !in pageUrl) {
+            params += "id=$showId"
+        }
+        if (slug.isNotBlank() &&
+            slug !in pageUrl) {
+            params += "slug=$slug"
+        }
+        if (episode.isNotBlank() &&
+            !pageUrl.endsWith("/$episode")) {
+            params += "ep=$episode"
+        }
+        return if (params.isEmpty()) {
+            pageUrl
+        } else {
+            pageUrl + "?" + params.joinToString("&")
+        }
+    }
     /** Detail page for the played show, when the
      *  played URL shape states it. */
     fun detailUrl(baseUrl: String): String {
