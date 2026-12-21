@@ -1232,10 +1232,23 @@ object LearnedCapture {
             ?.let { synchronized(it) { it.toList() } }
             .orEmpty()
             .distinctBy { it.first }
-        // Newest manifest first; dedupe by host+path
-        // shape so one stream is never offered twice.
+        // Active server's bound hosts first (a
+        // trailer/ad manifest must not win), then
+        // newest; dedupe by host+path shape.
+        val boundHosts = serverHostsFor(sourceId)[
+            server
+        ].orEmpty().split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }.toSet()
         val seen = mutableSetOf<String>()
-        return media.sortedByDescending { it.second }
+        return media.sortedWith(
+            compareByDescending<Pair<String, Long>> {
+                runCatching {
+                    java.net.URI(it.first).host
+                        .orEmpty().lowercase()
+                }.getOrDefault("") in boundHosts
+            }.thenByDescending { it.second }
+        )
             .mapNotNull { (url, at) ->
                 val shape = runCatching {
                     val uri = java.net.URI(url)
@@ -1291,10 +1304,17 @@ object LearnedCapture {
                         .synchronizedList(mutableListOf())
                 }
                 synchronized(list) {
+                    val lower = url.lowercase()
                     val lang = when {
-                        url.contains("en", true) ->
+                        Regex(
+                            "(^|[^a-z])(en|eng|" +
+                                "english)([^a-z]|$)"
+                        ).containsMatchIn(lower) ->
                             "English"
-                        url.contains("hi", true) ->
+                        Regex(
+                            "(^|[^a-z])(hi|hin|" +
+                                "hindi)([^a-z]|$)"
+                        ).containsMatchIn(lower) ->
                             "Hindi"
                         else -> "Subtitle"
                     }

@@ -38,7 +38,7 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
 | `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |
-| `LearnedSite.kt` + `LearnedSource.kt` + `LearnedCapture.kt` + `LearnedSynthesis.kt` | Add site (Beta): learned profile/parsers, interpreter, six-leg learner (legs independent, capture seed proposes, re-derivation proves); capture evidence store (entry/record counters, shapes with host lineage, server labels — observer must never touch the WebView off the UI thread); synthesis brain (seed ids, template ranking + skip evidence, POST-per-leg naming, anti-loop verdict, profile merge) |
+| `LearnedSite.kt` + `LearnedSource.kt` + `LearnedCapture.kt` + `LearnedSynthesis.kt` + `LearnedTiers.kt` + `LearnedPostShape.kt` | Add site (Beta): learned profile/parsers, interpreter, six-leg learner (legs independent, capture seed proposes, re-derivation proves); capture evidence store (entry/record counters, shapes with host lineage, server labels — observer must never touch the WebView off the UI thread); synthesis brain (seed ids, template ranking + skip evidence, POST-per-leg naming, anti-loop verdict, profile merge); per-leg tiers Native/Assisted/Portal/Terminal (assisted never plain Working, Tier-2 exact-episode assisted resolve tears WebView down before Media3); guarded POST shape recorder (exact-origin, pull-only at Done, no JS bridge, secrets refused, one fresh replay proves) |
 | `AddSiteScreen.kt` | Add site page: paste, Learn, Unlock/Open/Repair/report, advanced domain |
 | `CallLedger.kt` | Per-call evidence ring (hosts/status/UA/cookies, old-host annotation) armed only on browse/domain Test/self-test or failure; copyable report on empty/failed states |
 | `SourcePackImport.kt` | Installing source packs and single-source files |
@@ -85,4 +85,4 @@ can break at once. See `CONTRIBUTING.md`.
 Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
 See `CONTRIBUTING.md` for the full developer guide.
 
-Proof build 1.22.55 (code 109): page zoom/lag, automatic cache + diagnosis clean, CallLedger + Clone learned-base, Unlock true-pass replay. Proof only, no release.
+Proof build 1.22.62 (code 116): per-leg tiers, beautiful verdict UI, Tier-2 assisted resolve, guarded POST recorder/replay, inline-JSON easy extractor. Proof only, no release; stable 1.22.18 untouched.

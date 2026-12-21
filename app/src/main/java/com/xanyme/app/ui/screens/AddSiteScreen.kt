@@ -594,11 +594,45 @@ fun AddSiteScreen(
                                 )
                             LearnedPrimaryRoad
                                 .COPY_REPORT -> {
+                                val report =
+                                    "Xanyme Add " +
+                                        "site report\n" +
+                                        "Source: " +
+                                        learned
+                                            .displayName +
+                                        "\nDomain: " +
+                                        learned.domain +
+                                        "\nVerdict: " +
+                                        learned.verdict +
+                                        "\nLegs: " +
+                                        learned.legs +
+                                        "\nTiers: " +
+                                        tiers.entries
+                                            .joinToString(
+                                                ", "
+                                            ) {
+                                                (leg, t) ->
+                                                leg + "=" +
+                                                    t.name
+                                            } + "\n" +
+                                        com.xanyme.app
+                                            .data
+                                            .LearnedCapture
+                                            .reportFor(
+                                                learnedSourceId(
+                                                    learned
+                                                        .domain
+                                                )
+                                            )
+                                clipboard.setText(
+                                    AnnotatedString(
+                                        redactLearnedReport(
+                                            report
+                                        )
+                                    )
+                                )
                                 showTechnical = true
-                                note = "Technical " +
-                                    "report is open " +
-                                    "below — tap " +
-                                    "Copy report there"
+                                note = "Report copied"
                             }
                             LearnedPrimaryRoad.LEARN ->
                                 learn()

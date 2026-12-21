@@ -246,6 +246,13 @@ class LearnedSource(
     /** Real play proved the stream: persist the
      *  leg so Working survives restart. */
     fun markStreamProven(assisted: Boolean = false) {
+        // Native proof never downgrades to
+        // assisted because a later play helped.
+        if (profile.streamProven &&
+            !profile.assistedStream
+        ) {
+            return
+        }
         if (profile.streamProven &&
             profile.assistedStream == assisted
         ) {
