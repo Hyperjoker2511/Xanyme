@@ -6,6 +6,13 @@ import com.xanyme.app.data.LearnedProfile
 import com.xanyme.app.data.LearnedCaptureKind
 import com.xanyme.app.data.capturedApiTemplate
 import com.xanyme.app.data.classifyCapturedRequest
+import com.xanyme.app.data.LearnedCapturePhase
+import com.xanyme.app.data.LearnedJsonKind
+import com.xanyme.app.data.LearnedProbeKind
+import com.xanyme.app.data.classifyLearnedJson
+import com.xanyme.app.data.classifyProbeHead
+import com.xanyme.app.data.diffCapturedTemplates
+import com.xanyme.app.data.learnedPhaseFromUrl
 import com.xanyme.app.data.classifyLearnedPage
 import com.xanyme.app.data.cleanLearnedTitle
 import com.xanyme.app.data.learnedExternalAllowed
@@ -465,5 +472,168 @@ class AddSiteLearnerContractTest {
         )
         assertTrue(notProven.catalogProven)
         assertFalse(notProven.streamProven)
+    }
+
+    @Test
+    fun classifierHeaderDestinationWidening() {
+        // Extensionless media by destination.
+        assertEquals(
+            LearnedCaptureKind.MEDIA,
+            classifyCapturedRequest(
+                "GET",
+                "https://cdn.example.net/play/abc",
+                mapOf("Sec-Fetch-Dest" to "video")
+            )
+        )
+        assertEquals(
+            LearnedCaptureKind.API_GET,
+            classifyCapturedRequest(
+                "GET",
+                "https://site.example.net/data/list",
+                mapOf(
+                    "Accept" to "application/json"
+                )
+            )
+        )
+        // Proxy-query decode one level.
+        assertEquals(
+            LearnedCaptureKind.MEDIA,
+            classifyCapturedRequest(
+                "GET",
+                "https://proxy.example.net/p?url=" +
+                    "https%3A%2F%2Fcdn.example.net" +
+                    "%2Fmaster.m3u8"
+            )
+        )
+        // Range alone proves nothing.
+        assertEquals(
+            LearnedCaptureKind.OTHER,
+            classifyCapturedRequest(
+                "GET",
+                "https://site.example.net/page",
+                mapOf("Range" to "bytes=0-99")
+            )
+        )
+    }
+
+    @Test
+    fun phaseTagging() {
+        assertEquals(
+            LearnedCapturePhase.HOME,
+            learnedPhaseFromUrl(
+                "https://anistream.one/"
+            )
+        )
+        assertEquals(
+            LearnedCapturePhase.EPISODE,
+            learnedPhaseFromUrl(
+                "https://anistream.one/watch/1/x/2"
+            )
+        )
+        assertEquals(
+            LearnedCapturePhase.SEARCH,
+            learnedPhaseFromUrl(
+                "https://site.example.net/search?q=x"
+            )
+        )
+        assertEquals(
+            LearnedCapturePhase.DETAILS,
+            learnedPhaseFromUrl(
+                "https://kanzentv.com/anime/1/x"
+            )
+        )
+    }
+
+    @Test
+    fun structuralJsonAndProbeHead() {
+        val catalog = (1..4).joinToString(
+            ",", "[", "]"
+        ) { i ->
+            "{\"title\":\"Show $i\"," +
+                "\"id\":$i," +
+                "\"slug\":\"show-$i\"," +
+                "\"poster\":\"https://img" +
+                ".example.net/$i.jpg\"}"
+        }
+        assertEquals(
+            LearnedJsonKind.CATALOG,
+            classifyLearnedJson(
+                catalog, "https://site.example.net"
+            )
+        )
+        assertEquals(
+            LearnedJsonKind.EPISODES,
+            classifyLearnedJson(
+                "[{\"number\":1},{\"number\":2}]",
+                "https://site.example.net/anime/1/x"
+            )
+        )
+        assertEquals(
+            LearnedProbeKind.HLS,
+            classifyProbeHead(
+                200, "application/octet-stream",
+                "#EXTM3U\n#EXT-X-STREAM-INF:B=1"
+            )
+        )
+        assertEquals(
+            LearnedProbeKind.UNRECOGNISED,
+            classifyProbeHead(
+                200, "application/octet-stream",
+                "binary"
+            )
+        )
+        assertEquals(
+            LearnedProbeKind.DRM,
+            classifyProbeHead(
+                200, "application/dash+xml",
+                "<MPD>widevine</MPD>"
+            )
+        )
+        assertEquals(
+            LearnedProbeKind.EXPIRED,
+            classifyProbeHead(403, "text/html", "")
+        )
+        assertEquals(
+            LearnedProbeKind.RATE_LIMITED,
+            classifyProbeHead(429, "", "")
+        )
+    }
+
+    @Test
+    fun twoExampleDiffAndPortalHonesty() {
+        assertEquals(
+            "https://api.example.net/anime/" +
+                "{id}/ep/{ep}?server={server}",
+            diffCapturedTemplates(
+                "https://api.example.net/anime/" +
+                    "10/ep/1?server=yuki",
+                "https://api.example.net/anime/" +
+                    "20/ep/2?server=ciro"
+            )
+        )
+        assertNull(
+            diffCapturedTemplates(
+                "https://api.example.net/a/1" +
+                    "?token=secret",
+                "https://api.example.net/a/2" +
+                    "?token=secret"
+            )
+        )
+        val legs = mapOf(
+            "catalog" to LearnedLeg.NOT_PROVEN.name,
+            "search" to LearnedLeg.PROVEN.name,
+            "details" to LearnedLeg.PROVEN.name,
+            "episodes" to LearnedLeg.PROVEN.name,
+            "servers" to LearnedLeg.PROVEN.name,
+            "stream" to LearnedLeg.PROVEN.name
+        )
+        assertEquals(
+            "AniList portal · stream proven",
+            learnedStatusLabel(legs, "ANILIST")
+        )
+        assertFalse(
+            learnedStatusLabel(legs, "ANILIST") ==
+                "Working"
+        )
     }
 }

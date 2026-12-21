@@ -218,6 +218,18 @@ object LearnedCapture {
     ) {
         for (raw in labels) {
             val name = raw.trim()
+            if (name.lowercase() in setOf(
+                    "home", "login", "log in", "sign in",
+                    "play", "sub", "dub", "search",
+                    "browse", "schedule", "explore",
+                    "next", "previous", "back", "close",
+                    "done", "cancel", "settings",
+                    "library", "history", "download",
+                    "my list", "rate", "share"
+                )
+            ) {
+                continue
+            }
             if (name.length !in 2..24 ||
                 !name.all {
                     it.isLetterOrDigit() || it in "-_ "
@@ -234,7 +246,11 @@ object LearnedCapture {
                 val clean = name.replaceFirstChar {
                     it.uppercase()
                 }
-                if (clean !in list) list += clean
+                if (clean !in list &&
+                    list.size < 16
+                ) {
+                    list += clean
+                }
             }
         }
     }
@@ -345,11 +361,25 @@ object LearnedCapture {
                 capturedApiTemplate(
                     url, showId, slug, episode
                 ) ?: return
-            LearnedCaptureKind.POST_UNOBSERVABLE ->
-                // Path shape only, named unobservable.
-                "POST https://$host" + runCatching {
+            LearnedCaptureKind.POST_UNOBSERVABLE -> {
+                // Path shape only, named
+                // unobservable; opaque segments
+                // refused like GET templates.
+                val path = runCatching {
                     java.net.URI(url).path.orEmpty()
                 }.getOrDefault("")
+                if (path.split('/').any { seg ->
+                        seg.length >= 24 &&
+                            seg.all {
+                                it.isLetterOrDigit() ||
+                                    it in "-_."
+                            }
+                    }
+                ) {
+                    return
+                }
+                "POST https://$host" + path
+            }
             else ->
                 // Media/subtitle/embed: host only.
                 // The URL itself may be signed or
@@ -382,13 +412,26 @@ object LearnedCapture {
             synchronized(it) { it.toList() }
         }.orEmpty()
 
-    fun apiTemplatesFor(sourceId: Long): List<String> =
+    fun apiTemplatesFor(
+        sourceId: Long,
+        phases: Set<LearnedCapturePhase>? = null
+    ): List<String> =
+        shapesFor(sourceId)
+            .filter {
+                it.kind == LearnedCaptureKind.API_GET &&
+                    (phases == null || it.phase in phases)
+            }
+            .map { it.template }
+            .distinct()
+
+    fun apiTemplatePhasesFor(
+        sourceId: Long
+    ): Map<String, String> =
         shapesFor(sourceId)
             .filter {
                 it.kind == LearnedCaptureKind.API_GET
             }
-            .map { it.template }
-            .distinct()
+            .associate { it.template to it.phase.name }
 
     fun embedHostsFor(sourceId: Long): List<String> =
         shapesFor(sourceId)
@@ -609,6 +652,7 @@ fun learnedExternalAllowed(
     profile: LearnedProfile,
     videoUrl: String
 ): Boolean = profile.streamProven &&
+    !profile.cookieRequired &&
     !learnedUrlLooksSigned(videoUrl)
 
 fun learnedDownloadAllowed(
@@ -697,13 +741,44 @@ class LearnedSource(
         return AnimesPage(animes, false)
     }
 
+    /** Phase-filtered templates: a catalog
+     *  road is never fetched as servers, an
+     *  episode road never as catalog. Unknown
+     *  phase (old profiles) stays usable. */
+    private fun templatesFor(
+        phases: Set<LearnedCapturePhase>
+    ): List<String> {
+        val fromProfile = profile.apiTemplates
+            .filter { template ->
+                val phase = profile.apiTemplatePhases[
+                    template
+                ]?.let {
+                    runCatching {
+                        LearnedCapturePhase.valueOf(it)
+                    }.getOrNull()
+                } ?: LearnedCapturePhase.UNKNOWN
+                phase in phases ||
+                    phase ==
+                    LearnedCapturePhase.UNKNOWN
+            }
+        return (
+            fromProfile +
+                LearnedCapture.apiTemplatesFor(
+                    id, phases + LearnedCapturePhase
+                        .UNKNOWN
+                )
+            ).distinct().take(6)
+    }
+
     internal suspend fun capturedCatalogItems(
         referer: String
     ): List<LearnedItem> {
-        val templates = (
-            profile.apiTemplates +
-                LearnedCapture.apiTemplatesFor(id)
-            ).distinct().take(6)
+        val templates = templatesFor(
+            setOf(
+                LearnedCapturePhase.HOME,
+                LearnedCapturePhase.SEARCH
+            )
+        )
         for (template in templates) {
             if ("{ep}" in template ||
                 "{server}" in template ||
@@ -839,7 +914,7 @@ class LearnedSource(
             return own
         }
         val out = mutableListOf<SAnime>()
-        for (media in trending.take(6)) {
+        for (media in trending.take(4)) {
             val titles = listOfNotNull(
                 media.title?.english,
                 media.title?.romaji
@@ -851,10 +926,14 @@ class LearnedSource(
                 val found = getSearchAnime(
                     1, title, AnimeFilterList()
                 ).animes
-                resolved = found.firstOrNull { item ->
+                val exact = found.filter { item ->
                     cleanLearnedTitle(item.title)
                         .equals(title, true)
                 }
+                // Same-title remakes: ambiguous
+                // exact matches resolve to none,
+                // never the wrong show.
+                resolved = exact.singleOrNull()
                 if (resolved != null) break
             }
             if (resolved != null &&
@@ -994,10 +1073,12 @@ class LearnedSource(
     private suspend fun capturedEpisodes(
         animeUrl: String
     ): List<LearnedEpisode> {
-        val templates = (
-            profile.apiTemplates +
-                LearnedCapture.apiTemplatesFor(id)
-            ).distinct().take(6)
+        val templates = templatesFor(
+            setOf(
+                LearnedCapturePhase.DETAILS,
+                LearnedCapturePhase.EPISODE
+            )
+        )
         val segs = runCatching {
             java.net.URI(animeUrl).path.orEmpty()
         }.getOrDefault("")
@@ -1145,14 +1226,16 @@ class LearnedSource(
     private suspend fun capturedCandidates(
         episodeUrl: String
     ): List<LearnedStreamCandidate> {
-        val templates = (
-            profile.apiTemplates +
-                LearnedCapture.apiTemplatesFor(id)
-            ).distinct().take(6)
+        val templates = templatesFor(
+            setOf(
+                LearnedCapturePhase.EPISODE,
+                LearnedCapturePhase.DETAILS
+            )
+        )
         val servers = (
             profile.serverNames +
                 LearnedCapture.serverNamesFor(id)
-            ).distinct().ifEmpty { listOf("") }
+            ).distinct().take(8).ifEmpty { listOf("") }
         if (templates.isEmpty()) return emptyList()
         val segs = runCatching {
             java.net.URI(episodeUrl).path.orEmpty()
@@ -1667,10 +1750,11 @@ object SiteLearner {
                         break@hosterLoop
                     }
                     LearnedProbeKind.EXPIRED -> {
+                        // One refused server never
+                        // blocks probing the rest.
                         probeBlock =
                             "stream link expired " +
                                 "or refused (403/410)"
-                        break@hosterLoop
                     }
                     LearnedProbeKind.RATE_LIMITED -> {
                         probeBlock =
@@ -1753,6 +1837,10 @@ object SiteLearner {
             label.startsWith("Working") ->
                 "$label — stream proved, " +
                     "search not proved"
+            legs["stream"] ==
+                LearnedLeg.PROVEN.name ->
+                "Added, stream proven — repair " +
+                    "needed for the missing legs"
             hosters.isNotEmpty() ->
                 "Added, stream not proven — servers " +
                     "answer, playable stream not proved"
@@ -1786,20 +1874,10 @@ object SiteLearner {
             serverPreference = LearnedCapture
                 .serverNamesFor(captureId)
                 .firstOrNull().orEmpty(),
-            subDubPreference = when {
-                hosters.any {
-                    it.hosterName.contains(
-                        "dub", true
-                    )
-                } -> "Dub"
-                hosters.any {
-                    it.hosterName.contains(
-                        "sub", true
-                    )
-                } -> "Sub"
-                else -> ""
-            },
-            uaProfile = "MOBILE"
+            subDubPreference = 
+            uaProfile = "",
+            apiTemplatePhases = LearnedCapture
+                .apiTemplatePhasesFor(captureId)
         )
         return Result(
             profile,

@@ -702,7 +702,11 @@ private fun WebUnlockPanel(
                                     "var labels=[];" +
                                     "document" +
                                     ".querySelectorAll" +
-                                    "('button,a,[role=button]')" +
+                                    "('[class*=server i] " +
+                                    "button,[class*=server i] a," +
+                                    "[id*=server i] button," +
+                                    "[class*=host i] button," +
+                                    "[class*=source i] button')" +
                                     ".forEach(function(e){" +
                                     "var t=(e.textContent||'')" +
                                     ".trim();if(t.length>=2&&" +

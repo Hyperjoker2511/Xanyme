@@ -104,7 +104,12 @@ data class LearnedProfile(
     // "MOBILE" / "DESKTOP" evidence profile only.
     val uaProfile: String = "",
     // Presence only: site needed its cookies.
-    val cookieRequired: Boolean = false
+    val cookieRequired: Boolean = false,
+    // Template -> capture phase name, so a
+    // catalog-road template is never fetched
+    // as an episode/server road (reviewer P0).
+    val apiTemplatePhases: Map<String, String> =
+        emptyMap()
 ) {
     val streamProven: Boolean
         get() = legs["stream"] == LearnedLeg.PROVEN.name
@@ -359,7 +364,8 @@ private val SECRET_QUERY_KEYS = setOf(
     "x-amz-signature", "cf_clearance",
     "access_token", "api_key", "apikey",
     "auth_token", "jwt", "code", "secret",
-    "private_key", "refresh_token"
+    "private_key", "refresh_token", "sign",
+    "authkey", "accesskey", "access_key"
 )
 
 /** True when a URL looks signed/single-use: it
@@ -1949,27 +1955,31 @@ object LearnedStore {
                         parsed.searchTemplate ?: "",
                     archetype = parsed.archetype
                         ?: "SSR_HTML",
-                    legs = parsed.legs ?: emptyMap(),
+                    legs = parsed.legs?.filterValues { it != null } ?: emptyMap(),
                     verdict = parsed.verdict ?: "",
-                    stageLines = parsed.stageLines
+                    stageLines = parsed.stageLines?.filterNotNull()
                         ?: emptyList(),
-                    apiTemplates = parsed.apiTemplates
+                    apiTemplates = parsed.apiTemplates?.filterNotNull()
                         ?: emptyList(),
-                    embedHosts = parsed.embedHosts
+                    embedHosts = parsed.embedHosts?.filterNotNull()
                         ?: emptyList(),
                     captureNote = parsed.captureNote
                         ?: "",
-                    serverNames = parsed.serverNames
+                    serverNames = parsed.serverNames?.filterNotNull()
                         ?: emptyList(),
                     portalMode = parsed.portalMode
                         ?: "",
-                    fieldMap = parsed.fieldMap
+                    fieldMap = parsed.fieldMap?.filterValues { it != null }
                         ?: emptyMap(),
                     serverPreference =
                         parsed.serverPreference ?: "",
                     subDubPreference =
                         parsed.subDubPreference ?: "",
-                    uaProfile = parsed.uaProfile ?: ""
+                    uaProfile = parsed.uaProfile ?: "",
+                    apiTemplatePhases =
+                        parsed.apiTemplatePhases
+                            ?.filterValues { it != null }
+                            ?: emptyMap()
                 )
             }
         }
@@ -1995,14 +2005,20 @@ object LearnedStore {
                         LearnedProfile::class.java
                     )
                 }.getOrNull()?.let { parsed ->
-                    if (parsed.domain.isBlank()) {
+                    @Suppress("UNNECESSARY_SAFE_CALL")
+                    val domain = parsed.domain ?: ""
+                    if (domain.isBlank()) {
                         null
                     } else {
-                        load(context, parsed.domain)
-                            ?: parsed
+                        // Never return unrepaired:
+                        // load() repairs Gson nulls.
+                        load(context, domain)
                     }
                 }
-        }.filter { it.domain.isNotBlank() }
+        }.filter {
+            @Suppress("UNNECESSARY_SAFE_CALL")
+            !it.domain.isNullOrBlank()
+        }
             .distinctBy { it.domain.lowercase() }
             .sortedBy { it.displayName.lowercase() }
     }
