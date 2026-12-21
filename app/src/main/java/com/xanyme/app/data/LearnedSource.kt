@@ -2055,10 +2055,34 @@ object SiteLearner {
         )
         activeProbe = probe
         probe.learnDeadlineMs = deadlineMs
-        val (status, homeHtml) = learnedFetch(
-            probe, baseUrl
-        )
-        learnedThrowIfBlocked(homeHtml, status, baseUrl)
+        val (status, homeHtml) = try {
+            val got = learnedFetch(probe, baseUrl)
+            learnedThrowIfBlocked(
+                got.second, got.first, baseUrl
+            )
+            got
+        } catch (t: Throwable) {
+            // Unlock played the video but the app
+            // road is still challenged: do not
+            // throw the whole learn away and ask
+            // Unlock again (owner loop 1.22.64).
+            // Seed evidence opens Plays-with-help;
+            // legs stay honest not-proven.
+            if (seed.hasEpisodeEvidence ||
+                seed.streamSeen &&
+                draft.serverNames.isNotEmpty()
+            ) {
+                stage(
+                    "Site check still blocks " +
+                        "the app road — using " +
+                        "the played episode, " +
+                        "plays with help"
+                )
+                0 to ""
+            } else {
+                throw t
+            }
+        }
         val kind = classifyLearnedPage(homeHtml, status)
         val title = runCatching {
             Jsoup.parse(homeHtml, baseUrl).title()
@@ -2422,7 +2446,9 @@ object SiteLearner {
             }
         )
         legs["subtitles"] = when {
-            subtitleNote.isNotBlank() ->
+            subtitleNote.isNotBlank() ||
+                seed.subtitleSeen ||
+                seed.subtitleHosts.isNotEmpty() ->
                 LearnedLeg.PROVEN.name
             hosters.any {
                 it.hosterName.contains(
@@ -2471,6 +2497,7 @@ object SiteLearner {
             (seed.hasEpisodeEvidence ||
                 (draft.serverNames.isNotEmpty() &&
                     (seed.mediaHosts.isNotEmpty() ||
+                        seed.streamSeen ||
                         savedProfile?.assistedStream ==
                         true ||
                         draft.seedPageUrl.isNotBlank())))

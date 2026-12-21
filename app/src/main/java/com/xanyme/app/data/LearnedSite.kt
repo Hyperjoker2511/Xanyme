@@ -583,7 +583,10 @@ fun classifyCapturedRequest(
             LearnedCaptureKind.MEDIA
         dest == "track" || "text/vtt" in accept ||
             ".vtt" in decodedQuery ||
-            ".srt" in decodedQuery ->
+            ".srt" in decodedQuery ||
+            ".ass" in decodedQuery ||
+            "subtitle" in decodedQuery ||
+            "caption" in decodedQuery ->
             LearnedCaptureKind.SUBTITLE
         dest == "audio" ->
             LearnedCaptureKind.AUDIO

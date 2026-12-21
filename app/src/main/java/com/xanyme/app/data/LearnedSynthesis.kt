@@ -38,7 +38,13 @@ data class CaptureSeed(
     val postRoads: List<String> = emptyList(),
     val uaMode: String = "",
     val capturedAt: Long = 0L,
-    val stale: Boolean = false
+    val stale: Boolean = false,
+    // Stream/subtitles actually seen playing in
+    // capture (segment/media/subtitle counters,
+    // DOM tracks) even when no host shape stored
+    // (blob/MSE/HLS-embedded subs) — 1.22.64.
+    val streamSeen: Boolean = false,
+    val subtitleSeen: Boolean = false
 ) {
     val hasPlayedPage: Boolean
         get() = pageUrl.isNotBlank() &&
@@ -51,7 +57,8 @@ data class CaptureSeed(
      *  leg; stream ticks only after a real
      *  assisted play hands a stream to Media3. */
     val hasEpisodeEvidence: Boolean
-        get() = mediaHosts.isNotEmpty() &&
+        get() = (mediaHosts.isNotEmpty() ||
+            streamSeen) &&
             serverLabels.isNotEmpty() &&
             (phase == LearnedCapturePhase.EPISODE ||
                 selectedServer.isNotBlank())

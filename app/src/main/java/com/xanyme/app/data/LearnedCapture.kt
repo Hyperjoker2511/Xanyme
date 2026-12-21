@@ -352,7 +352,22 @@ object LearnedCapture {
             uaMode = uaModeFor(sourceId),
             capturedAt = latest,
             stale = started > 0L &&
-                latest in 1 until started
+                latest in 1 until started,
+            streamSeen = hosts(
+                LearnedCaptureKind.MEDIA
+            ).isNotEmpty() ||
+                (segmentEvidence[sourceId] ?: 0) > 0 ||
+                (countersFor(sourceId)[
+                    "kind:MEDIA"] ?: 0) > 0 ||
+                (countersFor(sourceId)[
+                    "kind:SEGMENT"] ?: 0) > 0,
+            subtitleSeen = hosts(
+                LearnedCaptureKind.SUBTITLE
+            ).isNotEmpty() ||
+                (countersFor(sourceId)[
+                    "kind:SUBTITLE"] ?: 0) > 0 ||
+                (countersFor(sourceId)[
+                    "dom:tracks"] ?: 0) > 0
         )
     }
 

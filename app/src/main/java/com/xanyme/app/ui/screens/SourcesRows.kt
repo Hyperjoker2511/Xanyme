@@ -1025,11 +1025,12 @@ fun InstalledSourceRow(
                         when {
                             testing -> "Checking…"
                             !isActiveCopy ->
-                                Check again — use this " +
-                                    "copy first"
+                                "Check again — use " +
+                                    "this copy first"
                             !loaded ->
-                                Check again — reopen " +
-                                    "the app first"
+                                "Check again — " +
+                                    "reopen the app " +
+                                    "first"
                             else -> "Check again"
                         },
                         MaterialTheme.colorScheme
