@@ -131,7 +131,11 @@ object LearnedCapture {
         val kind: LearnedCaptureKind,
         val host: String,
         val template: String,
-        val at: Long
+        val at: Long,
+        val phase: LearnedCapturePhase =
+            LearnedCapturePhase.UNKNOWN,
+        // MAIN road or service-worker (SW) road.
+        val origin: String = "MAIN"
     )
 
     private val shapes =
@@ -146,6 +150,113 @@ object LearnedCapture {
         java.util.concurrent.ConcurrentHashMap<
             Long, Int
             >()
+    // Evidence counters (1.22.59 P0): every
+    // request counted by kind incl. OTHER, by
+    // road (MAIN/SW) and phase. Counts only —
+    // no URLs, headers, cookies or values.
+    private val counters =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableMap<String, Int>
+            >()
+    private val latestProbe =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, String
+            >()
+    // Two-example diff road: last unsigned API
+    // URLs, memory only, never persisted or
+    // reported. Signed URLs never enter here.
+    private val apiExamples =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableList<String>
+            >()
+
+    private fun count(sourceId: Long, key: String) {
+        val map = counters.getOrPut(sourceId) {
+            java.util.Collections.synchronizedMap(
+                mutableMapOf()
+            )
+        }
+        synchronized(map) {
+            map[key] = (map[key] ?: 0) + 1
+        }
+    }
+
+    fun countersFor(sourceId: Long): Map<String, Int> =
+        counters[sourceId]?.let {
+            synchronized(it) { it.toMap() }
+        }.orEmpty()
+
+    /** Latest DOM probe only: an early no-player
+     *  probe must never poison status while the
+     *  video plays (owner 1.22.58 proof). */
+    fun recordProbe(sourceId: Long, line: String) {
+        val clean = redactLearnedReport(line).take(220)
+        if (clean.isNotBlank()) {
+            latestProbe[sourceId] = clean
+        }
+        recordEvidence(sourceId, line)
+    }
+
+    fun latestProbeFor(sourceId: Long): String =
+        latestProbe[sourceId].orEmpty()
+
+    fun latestProbeSawPlayer(sourceId: Long): Boolean {
+        val line = latestProbeFor(sourceId)
+        if (line.isBlank()) return false
+        fun n(key: String) = Regex("$key=(\\d+)")
+            .find(line)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull() ?: 0
+        return n("video") > 0 || n("iframe") > 0 ||
+            n("playerEls") > 0
+    }
+
+    /** Server labels stated on the page itself
+     *  (DOM probe): plain short names only. */
+    fun recordServerLabels(
+        sourceId: Long,
+        labels: List<String>
+    ) {
+        for (raw in labels) {
+            val name = raw.trim()
+            if (name.length !in 2..24 ||
+                !name.all {
+                    it.isLetterOrDigit() || it in "-_ "
+                }
+            ) {
+                continue
+            }
+            val list = serverNames.getOrPut(sourceId) {
+                java.util.Collections.synchronizedList(
+                    mutableListOf()
+                )
+            }
+            synchronized(list) {
+                val clean = name.replaceFirstChar {
+                    it.uppercase()
+                }
+                if (clean !in list) list += clean
+            }
+        }
+    }
+
+    /** Two-example diff templates from captured
+     *  unsigned API examples (memory only). */
+    fun diffTemplatesFor(sourceId: Long): List<String> {
+        val examples = apiExamples[sourceId]?.let {
+            synchronized(it) { it.toList() }
+        }.orEmpty()
+        val out = mutableListOf<String>()
+        for (i in examples.indices) {
+            for (j in i + 1 until examples.size) {
+                diffCapturedTemplates(
+                    examples[i], examples[j]
+                )?.let {
+                    if (it !in out) out += it
+                }
+            }
+        }
+        return out
+    }
 
     fun record(
         sourceId: Long,
@@ -153,7 +264,11 @@ object LearnedCapture {
         url: String,
         showId: String = "",
         slug: String = "",
-        episode: String = ""
+        episode: String = "",
+        headers: Map<String, String> = emptyMap(),
+        origin: String = "MAIN",
+        phase: LearnedCapturePhase =
+            LearnedCapturePhase.UNKNOWN
     ) {
         // Stated server name in the query (server=
         // yuki): names only, plain token, never a
@@ -190,7 +305,26 @@ object LearnedCapture {
                 }
             }
         }
-        val kind = classifyCapturedRequest(method, url)
+        val kind = classifyCapturedRequest(
+            method, url, headers
+        )
+        count(sourceId, "total")
+        count(sourceId, "kind:" + kind.name)
+        count(sourceId, "road:$origin")
+        count(sourceId, "phase:" + phase.name)
+        if (kind == LearnedCaptureKind.API_GET &&
+            !learnedUrlLooksSigned(url)
+        ) {
+            val list = apiExamples.getOrPut(sourceId) {
+                java.util.Collections.synchronizedList(
+                    mutableListOf()
+                )
+            }
+            synchronized(list) {
+                if (url !in list) list += url
+                while (list.size > 8) list.removeAt(0)
+            }
+        }
         if (kind == LearnedCaptureKind.SEGMENT) {
             segmentEvidence.merge(sourceId, 1) {
                 a, b -> a + b
@@ -235,7 +369,8 @@ object LearnedCapture {
             ) {
                 list += Shape(
                     kind, host, template,
-                    System.currentTimeMillis()
+                    System.currentTimeMillis(),
+                    phase, origin
                 )
                 while (list.size > 40) list.removeAt(0)
             }
@@ -305,8 +440,18 @@ object LearnedCapture {
     fun summaryFor(sourceId: Long): String {
         val all = shapesFor(sourceId)
         val segs = segmentEvidence[sourceId] ?: 0
+        val counts = countersFor(sourceId)
+        val total = counts["total"] ?: 0
+        val other =
+            counts["kind:OTHER"] ?: 0
+        if (total == 0 && all.isEmpty() && segs == 0) {
+            return "Nothing requested yet — " +
+                "play an episode here once"
+        }
         if (all.isEmpty() && segs == 0) {
-            return "Saw no API or media shapes yet"
+            return "$total request(s) seen, " +
+                "$other unrecognised — no API " +
+                "or media shape recognised yet"
         }
         val api = all.count {
             it.kind == LearnedCaptureKind.API_GET
@@ -344,6 +489,16 @@ object LearnedCapture {
                     "the learner cannot read"
             }
             append(parts.joinToString(", "))
+            if (other > 0) {
+                append(
+                    "; $other unrecognised " +
+                        "request(s)"
+                )
+            }
+            val sw = counts["road:SW"] ?: 0
+            if (sw > 0) {
+                append("; $sw via service worker")
+            }
             if (names.isNotEmpty()) {
                 append(
                     "; servers stated: " +
@@ -382,11 +537,68 @@ object LearnedCapture {
             synchronized(it) { it.toList() }
         }.orEmpty()
 
+    /** Copy-report evidence: counters, phases,
+     *  roads, latest probe. Kinds/hosts/counts
+     *  only, never URLs with values or secrets. */
+    fun reportFor(sourceId: Long): String {
+        val counts = countersFor(sourceId)
+        return buildString {
+            appendLine(
+                "Capture: " + summaryFor(sourceId)
+            )
+            appendLine(
+                "Requests: total=" +
+                    (counts["total"] ?: 0) +
+                    " main=" +
+                    (counts["road:MAIN"] ?: 0) +
+                    " serviceWorker=" +
+                    (counts["road:SW"] ?: 0) +
+                    " unrecognised=" +
+                    (counts["kind:OTHER"] ?: 0) +
+                    " segments=" +
+                    (segmentEvidence[sourceId] ?: 0)
+            )
+            val kinds = counts.entries
+                .filter { it.key.startsWith("kind:") }
+                .joinToString(", ") {
+                    it.key.removePrefix("kind:") +
+                        "=" + it.value
+                }
+            if (kinds.isNotBlank()) {
+                appendLine("Kinds: $kinds")
+            }
+            val phases = counts.entries
+                .filter { it.key.startsWith("phase:") }
+                .joinToString(", ") {
+                    it.key.removePrefix("phase:") +
+                        "=" + it.value
+                }
+            if (phases.isNotBlank()) {
+                appendLine("Phases: $phases")
+            }
+            val probe = latestProbeFor(sourceId)
+            if (probe.isNotBlank()) {
+                appendLine("Latest probe: $probe")
+            }
+            shapesFor(sourceId).forEach { shape ->
+                appendLine(
+                    "Shape: " + shape.kind.name +
+                        " " + shape.host +
+                        " phase=" + shape.phase.name +
+                        " road=" + shape.origin
+                )
+            }
+        }.trim()
+    }
+
     fun clear(sourceId: Long) {
         evidence.remove(sourceId)
         shapes.remove(sourceId)
         serverNames.remove(sourceId)
         segmentEvidence.remove(sourceId)
+        counters.remove(sourceId)
+        latestProbe.remove(sourceId)
+        apiExamples.remove(sourceId)
     }
 }
 
@@ -523,7 +735,18 @@ class LearnedSource(
                     this, url, referer
                 )
                 learnedThrowIfBlocked(body, status, url)
-                parseJsonCatalogText(body, baseUrl)
+                // Structural proposal, gates prove:
+                // an episodes/servers answer is
+                // never read as a catalog.
+                val jsonKind = classifyLearnedJson(
+                    body, baseUrl
+                )
+                if (jsonKind ==
+                    LearnedJsonKind.EPISODES ||
+                    jsonKind == LearnedJsonKind.SERVERS
+                ) {
+                    emptyList()
+                } else parseJsonCatalogText(body, baseUrl)
                     .ifEmpty {
                         parseLearnedCatalog(body, baseUrl)
                     }
@@ -593,9 +816,65 @@ class LearnedSource(
 
     override suspend fun getPopularAnime(
         page: Int
-    ): AnimesPage = catalogPage(
-        profile.catalogUrl.ifBlank { baseUrl }
-    )
+    ): AnimesPage {
+        val own = catalogPage(
+            profile.catalogUrl.ifBlank { baseUrl }
+        )
+        if (own.animes.size >= 3 ||
+            profile.portalMode != "ANILIST"
+        ) {
+            return own
+        }
+        // AniList portal (honest): browse AniList,
+        // resolve each title exact through the
+        // learned site search. No match = blank,
+        // never a wrong show. Catalog leg stays
+        // not proven for the site itself.
+        val trending = try {
+            AniListApi.trending(page, 12)
+        } catch (e: kotlinx.coroutines
+                .CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            return own
+        }
+        val out = mutableListOf<SAnime>()
+        for (media in trending.take(6)) {
+            val titles = listOfNotNull(
+                media.title?.english,
+                media.title?.romaji
+            ).map { cleanLearnedTitle(it) }
+                .filter { it.isNotBlank() }
+                .distinct()
+            var resolved: SAnime? = null
+            for (title in titles) {
+                val found = getSearchAnime(
+                    1, title, AnimeFilterList()
+                ).animes
+                resolved = found.firstOrNull { item ->
+                    cleanLearnedTitle(item.title)
+                        .equals(title, true)
+                }
+                if (resolved != null) break
+            }
+            if (resolved != null &&
+                out.none { it.url == resolved.url }
+            ) {
+                if (resolved.thumbnail_url
+                        .isNullOrBlank()
+                ) {
+                    resolved.thumbnail_url =
+                        media.coverImage?.large
+                }
+                out += resolved
+            }
+        }
+        return if (out.isEmpty()) {
+            own
+        } else {
+            AnimesPage(out, false)
+        }
+    }
 
     override suspend fun getLatestUpdates(
         page: Int
@@ -744,7 +1023,12 @@ class LearnedSource(
                     this, url, animeUrl
                 )
                 learnedThrowIfBlocked(body, status, url)
-                parseLearnedEpisodes(body, baseUrl)
+                if (classifyLearnedJson(
+                        body, baseUrl
+                    ) == LearnedJsonKind.CATALOG
+                ) {
+                    emptyList()
+                } else parseLearnedEpisodes(body, baseUrl)
                     .ifEmpty {
                         parseJsonEpisodes(body, animeUrl)
                     }
@@ -1342,7 +1626,13 @@ object SiteLearner {
         stage("Testing stream…")
         var streamOk = false
         var subtitleNote = ""
-        for (hoster in hosters.take(4)) {
+        var probeBlock = ""
+        // One chosen deduped candidate peeked
+        // once; next only on plain failure.
+        // Expired/rate/DRM/login stop honestly,
+        // never retry-hammer (sniffer sift).
+        val probedShapes = mutableSetOf<String>()
+        hosterLoop@ for (hoster in hosters.take(4)) {
             val videos = try {
                 probe.getVideoList(hoster)
             } catch (t: Throwable) {
@@ -1350,21 +1640,57 @@ object SiteLearner {
                 emptyList()
             }
             for (video in videos.take(2)) {
-                if (probeStream(probe, video)) {
-                    streamOk = true
-                    val track = video.subtitleTracks
-                        .firstOrNull()
-                    if (track != null &&
-                        probeSubtitle(probe, track.url)
-                    ) {
-                        subtitleNote = video
-                            .subtitleTracks
-                            .joinToString(", ") { it.lang }
+                val shape = runCatching {
+                    val uri = java.net.URI(video.videoUrl)
+                    (uri.host.orEmpty()) +
+                        (uri.path.orEmpty())
+                }.getOrDefault(video.videoUrl)
+                if (!probedShapes.add(shape)) continue
+                when (probeStreamKind(probe, video)) {
+                    LearnedProbeKind.HLS,
+                    LearnedProbeKind.DASH,
+                    LearnedProbeKind.PROGRESSIVE -> {
+                        streamOk = true
+                        val track = video.subtitleTracks
+                            .firstOrNull()
+                        if (track != null &&
+                            probeSubtitle(
+                                probe, track.url
+                            )
+                        ) {
+                            subtitleNote = video
+                                .subtitleTracks
+                                .joinToString(", ") {
+                                    it.lang
+                                }
+                        }
+                        break@hosterLoop
                     }
-                    break
+                    LearnedProbeKind.EXPIRED -> {
+                        probeBlock =
+                            "stream link expired " +
+                                "or refused (403/410)"
+                        break@hosterLoop
+                    }
+                    LearnedProbeKind.RATE_LIMITED -> {
+                        probeBlock =
+                            "rate limited (429) — wait"
+                        break@hosterLoop
+                    }
+                    LearnedProbeKind.DRM -> {
+                        probeBlock = "DRM protected"
+                        break@hosterLoop
+                    }
+                    LearnedProbeKind.LOGIN -> {
+                        probeBlock = "login required"
+                        break@hosterLoop
+                    }
+                    else -> Unit
                 }
             }
-            if (streamOk) break
+        }
+        if (probeBlock.isNotBlank()) {
+            stage("Stream not proven — $probeBlock")
         }
         leg(
             "stream",
@@ -1387,8 +1713,11 @@ object SiteLearner {
         // Merge observe-only capture shapes earned
         // during Unlock into the recipe (GET only).
         val captureId = learnedSourceId(domain)
-        val apiTemplates = LearnedCapture
-            .apiTemplatesFor(captureId)
+        val apiTemplates = (
+            LearnedCapture.apiTemplatesFor(captureId) +
+                LearnedCapture
+                    .diffTemplatesFor(captureId)
+            ).distinct()
         val embedHosts = LearnedCapture
             .embedHostsFor(captureId)
         val captureNote = LearnedCapture
@@ -1396,10 +1725,31 @@ object SiteLearner {
         if (captureNote.isNotBlank()) {
             stage(captureNote)
         }
-        val label = learnedStatusLabel(legs)
+        // Portal only when the site catalog stays
+        // opaque but search/episodes/servers/
+        // stream are proven. Honest label, the
+        // catalog leg itself stays not proven.
+        val portalMode = if (
+            legs["catalog"] !=
+            LearnedLeg.PROVEN.name &&
+            legs["search"] == LearnedLeg.PROVEN.name &&
+            legs["episodes"] ==
+            LearnedLeg.PROVEN.name &&
+            legs["servers"] == LearnedLeg.PROVEN.name &&
+            legs["stream"] == LearnedLeg.PROVEN.name
+        ) {
+            "ANILIST"
+        } else {
+            ""
+        }
+        val label = learnedStatusLabel(legs, portalMode)
         val verdict = when {
             label == "Working" ->
                 "Working — catalogue to stream proved"
+            label.startsWith("AniList portal") ->
+                "AniList portal — site catalogue " +
+                    "not learned, stream proved " +
+                    "through learned search"
             label.startsWith("Working") ->
                 "$label — stream proved, " +
                     "search not proved"
@@ -1431,7 +1781,25 @@ object SiteLearner {
             embedHosts = embedHosts,
             captureNote = captureNote,
             serverNames = LearnedCapture
+                .serverNamesFor(captureId),
+            portalMode = portalMode,
+            serverPreference = LearnedCapture
                 .serverNamesFor(captureId)
+                .firstOrNull().orEmpty(),
+            subDubPreference = when {
+                hosters.any {
+                    it.hosterName.contains(
+                        "dub", true
+                    )
+                } -> "Dub"
+                hosters.any {
+                    it.hosterName.contains(
+                        "sub", true
+                    )
+                } -> "Sub"
+                else -> ""
+            },
+            uaProfile = "MOBILE"
         )
         return Result(
             profile,
@@ -1447,6 +1815,11 @@ object SiteLearner {
         source: LearnedSource,
         url: String
     ): Boolean = withContext(Dispatchers.IO) {
+        // Signed/single-use links are re-derived
+        // at play, never peeked (probe guard).
+        if (learnedUrlLooksSigned(url)) {
+            return@withContext false
+        }
         try {
             val request = Request.Builder().url(url)
                 .headers(source.headers)
@@ -1470,8 +1843,13 @@ object SiteLearner {
                                 ""
                             }
                         }.orEmpty()
-                    "WEBVTT" in head || "-->" in head ||
-                        "[Script Info]" in head
+                    classifyProbeHead(
+                        response.code,
+                        response.header(
+                            "Content-Type"
+                        ).orEmpty(),
+                        head
+                    ) == LearnedProbeKind.SUBTITLE
                 }
         } catch (e: kotlinx.coroutines
                 .CancellationException) {
@@ -1481,13 +1859,18 @@ object SiteLearner {
         }
     }
 
-    /** Manifest probe: fetch + parse shape only.
-     *  HLS must state #EXTM3U; MP4 must answer with
-     *  a video content type. Never downloads media. */
-    private suspend fun probeStream(
+    /** Manifest probe: bounded Range head,
+     *  magic first, content type second.
+     *  Signed candidates refused inside the
+     *  probe itself. Never downloads media. */
+    private suspend fun probeStreamKind(
         source: LearnedSource,
         video: Video
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): LearnedProbeKind = withContext(Dispatchers.IO) {
+        if (learnedUrlLooksSigned(video.videoUrl)) {
+            return@withContext
+                LearnedProbeKind.UNRECOGNISED
+        }
         try {
             val builder = Request.Builder()
                 .url(video.videoUrl)
@@ -1497,49 +1880,48 @@ object SiteLearner {
                 .header("Range", "bytes=0-8191")
             source.client.newCall(builder.build())
                 .execute().use { response ->
-                    if (!response.isSuccessful) {
-                        return@use false
-                    }
                     val type = response.header(
                         "Content-Type"
                     ).orEmpty().lowercase()
-                    val lowerUrl = video.videoUrl
-                        .lowercase()
-                    if (lowerUrl.contains(".m3u8") ||
-                        lowerUrl.contains(".mpd") ||
-                        lowerUrl.contains("/hls/") ||
-                        lowerUrl.contains("manifest") ||
-                        lowerUrl.contains("playlist")
-                    ) {
-                        val buffer = ByteArray(4096)
-                        val read = response.body
-                            ?.byteStream()
-                            ?.read(buffer) ?: 0
-                        val head = if (read > 0) {
-                            String(
-                                buffer, 0, read,
-                                Charsets.UTF_8
-                            )
-                        } else {
-                            ""
-                        }
-                        (head.contains("#EXTM3U") &&
-                            (head.contains(
-                                "#EXT-X-STREAM-INF"
-                            ) || head.contains(
-                                "#EXTINF"
-                            ))) ||
-                            head.contains("<MPD")
+                    val buffer = ByteArray(4096)
+                    val read = response.body
+                        ?.byteStream()
+                        ?.read(buffer) ?: 0
+                    val head = if (read > 0) {
+                        String(
+                            buffer, 0, read,
+                            Charsets.UTF_8
+                        )
                     } else {
-                        type.startsWith("video/") ||
-                            type.contains("octet-stream")
+                        ""
+                    }
+                    val kind = classifyProbeHead(
+                        response.code, type, head
+                    )
+                    when {
+                        kind !=
+                            LearnedProbeKind
+                                .UNRECOGNISED -> kind
+                        // Progressive file: video
+                        // content type on a media
+                        // extension. Octet-stream
+                        // alone proves nothing.
+                        response.isSuccessful &&
+                            type.startsWith("video/") &&
+                            learnedStreamScore(
+                                video.videoUrl
+                            ) >= 70 ->
+                            LearnedProbeKind.PROGRESSIVE
+                        else ->
+                            LearnedProbeKind
+                                .UNRECOGNISED
                     }
                 }
         } catch (e: kotlinx.coroutines
                 .CancellationException) {
             throw e
         } catch (t: Throwable) {
-            false
+            LearnedProbeKind.UNRECOGNISED
         }
     }
 }

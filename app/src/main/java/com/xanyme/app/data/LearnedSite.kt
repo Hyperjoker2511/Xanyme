@@ -760,7 +760,7 @@ fun classifyLearnedJson(
  *  labels; an HLS key entry alone is not DRM.
  *  Pure. */
 enum class LearnedProbeKind {
-    HLS, DASH, SUBTITLE, JSON, LOGIN, DRM,
+    HLS, DASH, PROGRESSIVE, SUBTITLE, JSON, LOGIN, DRM,
     RATE_LIMITED, EXPIRED, UNRECOGNISED
 }
 
