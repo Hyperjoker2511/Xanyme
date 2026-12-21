@@ -10,8 +10,6 @@ import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.ServiceWorkerClient
-import android.webkit.ServiceWorkerController
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -36,7 +34,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -180,8 +177,8 @@ private fun WebUnlockPanel(
     // recomposed panel never re-clears clearance already
     // earned this session either.
     // Purpose: clearance gate only on proven
-    // challenge; capture-learn has no countdown.
-    // A challenge appearing mid-capture upgrades
+    // challenge; session road has no countdown.
+    // A challenge appearing mid-session upgrades
     // purpose in place (poll loop below).
     var purposeName by rememberSaveable(request.session) {
         mutableStateOf(request.purpose.name)
@@ -190,47 +187,15 @@ private fun WebUnlockPanel(
         SourceWebUnlock.UnlockPurpose
             .valueOf(purposeName)
     }.getOrDefault(request.purpose)
-    val assistedMode = purpose ==
-        SourceWebUnlock.UnlockPurpose.ASSISTED_RESOLVE
-    val captureMode = purpose ==
-        SourceWebUnlock.UnlockPurpose.CAPTURE_LEARN ||
-        assistedMode
+    val sessionMode = purpose ==
+        SourceWebUnlock.UnlockPurpose.SESSION
     val viewMode = purpose ==
         SourceWebUnlock.UnlockPurpose.VIEW
-    var desktopUa by rememberSaveable(request.session) {
-        mutableStateOf(false)
-    }
-    // Fresh capture session (1.22.61): stale
-    // shapes from an older session are cleared
-    // once, so synthesis judges only this run.
-    // Rotation must not re-clear (saveable flag).
-    var captureSessionBegun by rememberSaveable(
-        request.session
-    ) { mutableStateOf(false) }
-    LaunchedEffect(request.session) {
-        if (captureMode && !captureSessionBegun) {
-            captureSessionBegun = true
-            com.xanyme.app.data.LearnedCapture
-                .beginSession(request.sourceId)
-            com.xanyme.app.data.LearnedCapture
-                .recordUaMode(
-                    request.sourceId, "MOBILE"
-                )
-        }
-    }
     var status by rememberSaveable(request.session) {
         mutableStateOf(
             when (request.purpose) {
                 SourceWebUnlock.UnlockPurpose
-                    .ASSISTED_RESOLVE ->
-                    "Playing with help — " +
-                        (request.assistedServer
-                            .ifBlank { "server" }) +
-                        " selected here. Play " +
-                        "it, then tap Done and " +
-                        "Xanyme plays it."
-                SourceWebUnlock.UnlockPurpose
-                    .CAPTURE_LEARN ->
+                    .SESSION ->
                     "Play an episode here once, " +
                         "then tap Done."
                 SourceWebUnlock.UnlockPurpose.VIEW ->
@@ -262,10 +227,6 @@ private fun WebUnlockPanel(
         mutableStateOf<Int?>(null)
     }
     var pageLoading by remember { mutableStateOf(true) }
-    // Capture live pills refresh tick (poll loop).
-    var captureTick by remember {
-        mutableIntStateOf(0)
-    }
     // Watch session saved in the page's own storage
     // (session door): probed by JS below, value never
     // leaves the page — only yes/no reaches Kotlin.
@@ -346,26 +307,7 @@ private fun WebUnlockPanel(
     // unlocks can be set on any hop. Capture probes all.
     // Kept in the session (SourceWebUnlock), so rotation
     // does not forget the hops.
-    // Page URL snapshot for the capture observer
-    // (1.22.60 ROOT CAUSE): shouldInterceptRequest
-    // runs OFF the UI thread, and touching
-    // view.url there throws IllegalStateException
-    // ("WebView methods on wrong thread"). The old
-    // code read view?.url inside runCatching
-    // BEFORE LearnedCapture.record, so every
-    // request died silently and capture stayed at
-    // zero while the page/video played (owner
-    // 1.22.59 Anistream proof; the DOM probe, on
-    // the UI thread, still lit the Player pill).
-    // The observer now reads only this snapshot,
-    // updated on the UI thread.
-    val pageUrlRef = remember(request.session) {
-        java.util.concurrent.atomic.AtomicReference(
-            request.url
-        )
-    }
     fun noteVisited(url: String) {
-        if (url.isNotBlank()) pageUrlRef.set(url)
         SourceWebUnlock.noteVisited(url)
     }
     fun visitedUrls(): Set<String> {
@@ -392,7 +334,7 @@ private fun WebUnlockPanel(
     // mistaken for a fresh pass.
     val gate = remember {
         UnlockGate(
-            // View/capture never destroys existing
+            // View/session never destroys existing
             // clearance (reviewer P0): only a proven
             // clearance door clears stale clearance.
             if (request.purpose ==
@@ -481,161 +423,14 @@ private fun WebUnlockPanel(
         }
     }
 
-    var postPulled by rememberSaveable(
-        request.session
-    ) { mutableStateOf(false) }
-
-    fun finishCapture() {
+    // Done on the session/view road: ordinary
+    // cookies are kept, unverified clearance is
+    // never imported, existing clearance in the
+    // jar stays untouched.
+    fun finishSession() {
         if (finished) return
-        // Pull POST shapes once at Done (guided
-        // capture only), then finish. Raw buffer
-        // is parsed into safe shapes and dropped.
-        if (!postPulled && purpose ==
-            SourceWebUnlock.UnlockPurpose
-                .CAPTURE_LEARN
-        ) {
-            postPulled = true
-            val view = webView
-            if (view != null) {
-                runCatching {
-                    view.evaluateJavascript(
-                        com.xanyme.app.data
-                            .LEARNED_POST_PULL_SCRIPT
-                    ) { pulled ->
-                        runCatching {
-                            val json = runCatching {
-                                com.google.gson
-                                    .JsonParser
-                                    .parseString(
-                                        pulled.orEmpty()
-                                    ).asString
-                            }.getOrDefault("")
-                            val seed = com.xanyme
-                                .app.data
-                                .LearnedCapture
-                                .seedFor(
-                                    request.sourceId
-                                )
-                            val lineage =
-                                mutableMapOf<
-                                    String, String
-                                    >()
-                            if (seed.showId
-                                    .isNotBlank()
-                            ) {
-                                lineage[seed.showId] =
-                                    "{id}"
-                            }
-                            if (seed.slug
-                                    .isNotBlank()
-                            ) {
-                                lineage[seed.slug] =
-                                    "{slug}"
-                                lineage[seed.slug
-                                    .replace(
-                                        '-', ' '
-                                    )] = "{query}"
-                            }
-                            if (seed.episode
-                                    .isNotBlank()
-                            ) {
-                                lineage[seed.episode] =
-                                    "{ep}"
-                            }
-                            if (seed.selectedServer
-                                    .isNotBlank()
-                            ) {
-                                lineage[
-                                    seed.selectedServer
-                                ] = "{server}"
-                                lineage[
-                                    seed.selectedServer
-                                        .lowercase()
-                                ] = "{server}"
-                            }
-                            val shapes = com.xanyme
-                                .app.data
-                                .parseLearnedPostShapes(
-                                    json,
-                                    "https://" +
-                                        request.host,
-                                    lineage
-                                )
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .recordPostShapes(
-                                    request.sourceId,
-                                    shapes.map {
-                                        it.encode()
-                                    }
-                                )
-                            // Zero is evidence too
-                            // (1.22.63): plain reason,
-                            // GraphQL/opaque stays
-                            // assisted/portal, never
-                            // fake native.
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .recordEvidence(
-                                    request.sourceId,
-                                    "post-shapes=" +
-                                        shapes.size +
-                                        " replayable=" +
-                                        shapes.count {
-                                            it.replayable
-                                        } + when {
-                                            shapes.isEmpty() ->
-                                                " reason=" +
-                                                "none-seen-" +
-                                                "or-refused-" +
-                                                "(secret/" +
-                                                "opaque/" +
-                                                "early-POST); " +
-                                                "assisted/" +
-                                                "portal road"
-                                            shapes.none {
-                                                it.replayable
-                                            } ->
-                                                " reason=" +
-                                                "opaque-body-" +
-                                                "(GraphQL/" +
-                                                "long-string) " +
-                                                "unreplayable; " +
-                                                "assisted/" +
-                                                "portal road"
-                                            else -> ""
-                                        }
-                                )
-                        }
-                        finishCapture()
-                    }
-                    return
-                }
-            }
-        }
         finished = true
-        webView?.url?.let {
-            noteVisited(it)
-            // Done hands Learn the played page
-            // seed (shape-safe path only).
-            com.xanyme.app.data.LearnedCapture
-                .recordPageContext(
-                    request.sourceId, it,
-                    webView?.title.orEmpty()
-                )
-        }
-        com.xanyme.app.data.LearnedCapture
-            .recordUaMode(
-                request.sourceId,
-                if (desktopUa) {
-                    "DESKTOP"
-                } else {
-                    "MOBILE"
-                }
-            )
-        // Never import unverified clearance on a
-        // capture Done; existing clearance in the
-        // jar stays untouched.
+        webView?.url?.let { noteVisited(it) }
         val count = SourceWebUnlock.captureCookies(
             visitedUrls(), includeClearance = false
         )
@@ -648,73 +443,17 @@ private fun WebUnlockPanel(
             )
         }
         status = when {
-            viewMode ->
-                "Done viewing."
-            sessionEarned ->
-                "Saved. Finishing…"
-            else ->
-                "Finishing…"
+            viewMode -> "Done viewing."
+            sessionEarned -> "Saved. Finishing…"
+            else -> "Finishing…"
         }
         pendingResultCount = count
     }
 
-    // Explicit teardown BEFORE completion:
-    // Media3 must never run beside the WebView
-    // renderer on a low-RAM TV (Tier-2 rule).
-    fun destroyWebViewNow() {
-        customView?.let { (view, callback) ->
-            runCatching {
-                (view.parent as? ViewGroup)
-                    ?.removeView(view)
-            }
-            runCatching {
-                callback.onCustomViewHidden()
-            }
-        }
-        customView = null
-        webView?.let { view ->
-            runCatching {
-                view.stopLoading()
-                view.onPause()
-                view.webChromeClient =
-                    WebChromeClient()
-                view.webViewClient = WebViewClient()
-                (view.parent as? ViewGroup)
-                    ?.removeView(view)
-                view.removeAllViews()
-                view.clearHistory()
-                view.destroy()
-            }
-        }
-        webView = null
-    }
-
-    fun finishAssisted() {
-        if (finished) return
-        finished = true
-        webView?.url?.let { noteVisited(it) }
-        val count = SourceWebUnlock.captureCookies(
-            visitedUrls(), includeClearance = false
-        )
-        // Teardown first, then complete: the
-        // waiting play call resumes only after
-        // the renderer is gone.
-        destroyWebViewNow()
-        SourceWebUnlock.complete(
-            request, count,
-            SourceWebUnlock.UnlockPurpose
-                .ASSISTED_RESOLVE
-        )
-    }
-
     fun onDoneTapped() {
         if (finished) return
-        if (assistedMode) {
-            finishAssisted()
-            return
-        }
-        if (captureMode || viewMode) {
-            finishCapture()
+        if (sessionMode || viewMode) {
+            finishSession()
             return
         }
         // Timeout already told the viewer this tap tries
@@ -745,11 +484,6 @@ private fun WebUnlockPanel(
     fun closeWithoutUnlock() {
         if (finished) return
         finished = true
-        if (assistedMode) {
-            com.xanyme.app.data.LearnedCapture
-                .disarmAssisted(request.sourceId)
-            destroyWebViewNow()
-        }
         // Cancel keeps ordinary cookies but never imports
         // an unverified clearance as if it were earned.
         SourceWebUnlock.captureCookies(
@@ -811,12 +545,8 @@ private fun WebUnlockPanel(
                 SourceWebUnlock.UnlockPurpose
                     .valueOf(purposeName)
             }.getOrDefault(request.purpose)
-            val assistedMode = livePurpose ==
-                SourceWebUnlock.UnlockPurpose
-                    .ASSISTED_RESOLVE
-            val captureMode = livePurpose ==
-                SourceWebUnlock.UnlockPurpose
-                    .CAPTURE_LEARN || assistedMode
+            val sessionMode = livePurpose ==
+                SourceWebUnlock.UnlockPurpose.SESSION
             val viewMode = livePurpose ==
                 SourceWebUnlock.UnlockPurpose.VIEW
             // Merge EVERY spelling's clearance, per cookie
@@ -855,14 +585,12 @@ private fun WebUnlockPanel(
             val challenge = SourceWebUnlock.isChallengePage(
                 currentUrl, view.title
             )
-            // Capture/view road: no gate, no
+            // Session/view road: no gate, no
             // countdown. Challenge evidence upgrades
-            // to clearance in place; session earned
-            // finishes; otherwise status shows what
-            // capture has learned so far.
-            if (captureMode || viewMode) {
-                if (challenge && !viewMode &&
-                    !assistedMode) {
+            // to clearance in place; an earned watch
+            // session finishes by itself.
+            if (sessionMode || viewMode) {
+                if (challenge && !viewMode) {
                     clearanceOffsetMs = elapsedMs
                     purposeName =
                         SourceWebUnlock.UnlockPurpose
@@ -875,369 +603,21 @@ private fun WebUnlockPanel(
                     if (request.sessionDoor &&
                         sessionEarned && !finished
                     ) {
-                        finishCapture()
+                        finishSession()
                     } else if (pollTicks % 2 == 0) {
-                        captureTick++
-                        // Latest probe only: early
-                        // no-player never sticks
-                        // while video plays.
-                        val capture = com.xanyme.app
-                            .data.LearnedCapture
-                        val noPlayer =
-                            capture.latestProbeFor(
-                                request.sourceId
-                            ).isNotBlank() &&
-                                !capture
-                                    .latestProbeSawPlayer(
-                                        request.sourceId
-                                    )
-                        capture.recordPageContext(
-                            request.sourceId,
-                            currentUrl,
-                            view.title.orEmpty()
-                        )
-                        val guided = com.xanyme.app
-                            .data.learnedGuidedStep(
-                                capture.shapesFor(
-                                    request.sourceId
-                                ).map { it.phase }
-                                    .toSet(),
-                                com.xanyme.app.data
-                                    .learnedPhaseFromUrl(
-                                        currentUrl
-                                    )
-                            )
-                        // Plain user words only:
-                        // technical counts live in
-                        // the copied report, never
-                        // on this page (1.22.64).
-                        status = if (assistedMode) {
-                            "Playing with help — " +
-                                request.assistedServer
-                                    .ifBlank {
-                                        "server"
-                                    } +
-                                ". Play it, then Done."
-                        } else if (viewMode) {
+                        status = if (viewMode) {
                             "Viewing the site."
-                        } else if (noPlayer) {
-                            "No player on this page " +
-                                "yet. Try Desktop " +
-                                "above, or tap a " +
-                                "server on the site. " +
-                                guided
                         } else {
-                            guided
+                            "Play an episode here " +
+                                "once, then tap Done."
                         }
                     }
-                    // POST shape recorder: guided
-                    // capture only, exact origin
-                    // only, visible in status.
-                    // Pull-only at Done, no bridge.
-                    if (livePurpose ==
-                        SourceWebUnlock
-                            .UnlockPurpose
-                            .CAPTURE_LEARN &&
-                        pollTicks % 4 == 1
+                    // The watch-session probe below
+                    // still runs while its session is
+                    // unearned; everything else waits.
+                    if (!(request.sessionDoor &&
+                            !sessionEarned)
                     ) {
-                        val host = runCatching {
-                            android.net.Uri
-                                .parse(currentUrl).host
-                        }.getOrNull().orEmpty()
-                        if (host.equals(
-                                request.host, true
-                            )
-                        ) {
-                            runCatching {
-                                view.evaluateJavascript(
-                                    com.xanyme.app.data
-                                        .learnedPostRecorderScript(
-                                            "https://" +
-                                                request.host
-                                        ),
-                                    null
-                                )
-                            }
-                        }
-                    }
-                    // Assisted: select the stated
-                    // server + Sub/Dub by exact
-                    // label text. Pull/action only,
-                    // no JS bridge; a miss leaves
-                    // the viewer to tap it plainly.
-                    if (assistedMode &&
-                        pollTicks % 4 == 2
-                    ) {
-                        val server = request
-                            .assistedServer
-                        val side = request
-                            .assistedSubDub
-                        if (server.isNotBlank() ||
-                            side.isNotBlank()
-                        ) {
-                            runCatching {
-                                view.evaluateJavascript(
-                                    assistedClickScript(
-                                        server, side
-                                    ),
-                                    null
-                                )
-                            }
-                        }
-                    }
-                    // DOM player probe (counts only)
-                    // every ~6s: evidence for a
-                    // player that never renders.
-                    if (pollTicks % 7 == 0) {
-                        runCatching {
-                            view.evaluateJavascript(
-                                "(function(){try{" +
-                                    "var v=document" +
-                                    ".querySelectorAll" +
-                                    "('video').length;" +
-                                    "var f=document" +
-                                    ".querySelectorAll" +
-                                    "('iframe').length;" +
-                                    "var c=document" +
-                                    ".querySelectorAll" +
-                                    "('canvas').length;" +
-                                    "var p=document" +
-                                    ".querySelectorAll" +
-                                    "('[id*=player i]," +
-                                    "[class*=player i]')" +
-                                    ".length;" +
-                                    "var big=0;" +
-                                    "document" +
-                                    ".querySelectorAll" +
-                                    "('iframe')" +
-                                    ".forEach(function(e){" +
-                                    "var r=e" +
-                                    ".getBoundingClientRect" +
-                                    "();if(r.width>=200&&" +
-                                    "r.height>=120)big++;});" +
-                                    "var labels=[];var selected='';" +
-                                    "var subDub='';" +
-                                    "function txt(e){return" +
-                                    " (e.getAttribute(" +
-                                    "'data-server')||" +
-                                    "e.textContent||'')" +
-                                    ".replace(/\\s+/g,' ')" +
-                                    ".trim();}" +
-                                    "function isSel(e){var c=" +
-                                    "(e.className||'')+' ';" +
-                                    "return /\\b(active|" +
-                                    "selected|current)\\b/i" +
-                                    ".test(c)||e" +
-                                    ".getAttribute(" +
-                                    "'aria-selected')===" +
-                                    "'true'||e.getAttribute(" +
-                                    "'aria-pressed')===" +
-                                    "'true';}" +
-                                    "function addLabel(t,sel){" +
-                                    "if(t.length>=2&&" +
-                                    "t.length<=24&&" +
-                                    "labels.length<24&&" +
-                                    "labels.indexOf(t)<0)" +
-                                    "labels.push(t);" +
-                                    "if(sel&&t.length>=2&&" +
-                                    "t.length<=24)" +
-                                    "selected=t;}" +
-                                    "document" +
-                                    ".querySelectorAll" +
-                                    "('[class*=server i] " +
-                                    "button,[class*=server i] a," +
-                                    "[id*=server i] button," +
-                                    "[id*=server i] a," +
-                                    "[class*=host i] button," +
-                                    "[class*=source i] button," +
-                                    "[data-server],[data-host]," +
-                                    "button[class*=server i]," +
-                                    "a[class*=server i]')" +
-                                    ".forEach(function(e){" +
-                                    "addLabel(txt(e)," +
-                                    "isSel(e));});" +
-                                    // Widened (1.22.61):
-                                    // repeated sibling
-                                    // short plain buttons
-                                    // near a Sub/Dub
-                                    // control or player
-                                    // (Anistream Yuki/
-                                    // Ciro/Amini shape).
-                                    // Nav/header/footer
-                                    // groups refused;
-                                    // Kotlin stopwords
-                                    // still filter.
-                                    "var hasPlayer=v>0||f>0" +
-                                    "||p>0;var hasSubDub=" +
-                                    "false;document" +
-                                    ".querySelectorAll" +
-                                    "('button,a,[role=" +
-                                    "button]')" +
-                                    ".forEach(function(e){" +
-                                    "var t=txt(e);" +
-                                    "if(/^(sub|dub)$/i" +
-                                    ".test(t)){hasSubDub=" +
-                                    "true;if(isSel(e))" +
-                                    "subDub=t;}});" +
-                                    "if(hasPlayer||" +
-                                    "hasSubDub){var groups=" +
-                                    "new Map();document" +
-                                    ".querySelectorAll" +
-                                    "('button,a,[role=" +
-                                    "button]')" +
-                                    ".forEach(function(e){" +
-                                    "var t=txt(e);if(" +
-                                    "t.length<2||" +
-                                    "t.length>24||" +
-                                    "!/^[A-Za-z0-9][A-Za-z" +
-                                    "0-9 _-]*$/.test(t))" +
-                                    "return;if(e.closest(" +
-                                    "'nav,header,footer'))" +
-                                    "return;var par=" +
-                                    "e.parentElement;if(" +
-                                    "!par)return;if(!groups" +
-                                    ".has(par))groups.set" +
-                                    "(par,[]);groups.get" +
-                                    "(par).push(e);});" +
-                                    "groups.forEach(" +
-                                    "function(list){if(" +
-                                    "list.length>=3&&" +
-                                    "list.length<=16)list" +
-                                    ".forEach(function(e){" +
-                                    "addLabel(txt(e)," +
-                                    "isSel(e));});});}" +
-                                    "var vid=document" +
-                                    ".querySelector" +
-                                    "('video');" +
-                                    "function host(u){try{" +
-                                    "return new URL(u)" +
-                                    ".hostname;}catch(e){" +
-                                    "return '';}}" +
-                                    "var mh=vid?host(vid" +
-                                    ".currentSrc||vid.src" +
-                                    "||''):'';" +
-                                    "var eh=[];document" +
-                                    ".querySelectorAll" +
-                                    "('iframe')" +
-                                    ".forEach(function(e){" +
-                                    "var h=host(e.src||'');" +
-                                    "if(h&&eh.length<4&&" +
-                                    "eh.indexOf(h)<0)" +
-                                    "eh.push(h);});" +
-                                    "var tr=document" +
-                                    ".querySelectorAll" +
-                                    "('track').length+" +
-                                    "(vid&&vid.textTracks?" +
-                                    "vid.textTracks.length" +
-                                    ":0);" +
-                                    "return 'player probe: '" +
-                                    "+'video='+v" +
-                                    "+' iframe='+f" +
-                                    "+' canvas='+c" +
-                                    "+' playerEls='+p" +
-                                    "+' playerIframe='+big" +
-                                    "+' servers='" +
-                                    "+labels.join('|')" +
-                                    "+' selected='" +
-                                    "+selected" +
-                                    "+' subDub='+subDub" +
-                                    "+' ready='+" +
-                                    "document.readyState" +
-                                    "+(vid?(' videoReady='" +
-                                    "+vid.readyState" +
-                                    "+' paused='" +
-                                    "+vid.paused):'')" +
-                                    "+' tracks='+tr" +
-                                    "+' mediaHost='+mh" +
-                                    "+' embedHosts='" +
-                                    "+eh.join(',');" +
-                                    "}catch(e){return '';" +
-                                    "}})()"
-                            ) { raw ->
-                                val line = raw?.trim()
-                                    ?.trim('"').orEmpty()
-                                if (line.isNotBlank()) {
-                                    val capture =
-                                        com.xanyme.app
-                                            .data
-                                            .LearnedCapture
-                                    capture.recordProbe(
-                                        request.sourceId,
-                                        line
-                                    )
-                                    // Labels end at
-                                    // " ready=" — the
-                                    // old split glued
-                                    // the last server
-                                    // name to the
-                                    // probe tail and
-                                    // it was rejected.
-                                    val labels = line
-                                        .substringAfter(
-                                            "servers=", ""
-                                        )
-                                        .substringBefore(
-                                            " selected="
-                                        ).split('|')
-                                    fun word(
-                                        key: String
-                                    ) = Regex(
-                                        "$key=([^\\s]*)"
-                                    ).find(line)
-                                        ?.groupValues
-                                        ?.getOrNull(1)
-                                        .orEmpty()
-                                    capture
-                                        .recordServerLabels(
-                                            request
-                                                .sourceId,
-                                            labels,
-                                            selected = word(
-                                                "selected"
-                                            ),
-                                            subDub = word(
-                                                "subDub"
-                                            )
-                                        )
-                                    fun field(
-                                        key: String
-                                    ) = Regex(
-                                        "$key=([^\\s]*)"
-                                    ).find(line)
-                                        ?.groupValues
-                                        ?.getOrNull(1)
-                                        .orEmpty()
-                                    capture
-                                        .recordDomEvidence(
-                                            request
-                                                .sourceId,
-                                            field(
-                                                "mediaHost"
-                                            ),
-                                            field(
-                                                "embedHosts"
-                                            ).split(',')
-                                                .filter {
-                                                    it
-                                                        .isNotBlank()
-                                                },
-                                            field("tracks")
-                                                .toIntOrNull()
-                                                ?: 0
-                                        )
-                                }
-                            }
-                        }
-                    }
-                    // Session probe still runs below
-                    // only on clearance road; capture
-                    // session check:
-                    if (request.sessionDoor &&
-                        !sessionEarned
-                    ) {
-                        // fall through to session
-                        // probe by not continuing
-                    } else {
                         continue
                     }
                 }
@@ -1313,11 +693,11 @@ private fun WebUnlockPanel(
                     }
                 }
             }
-            if (captureMode || viewMode) {
+            if (sessionMode || viewMode) {
                 // Session probe above is the only
-                // gate-adjacent work capture needs.
+                // gate-adjacent work this road needs.
                 if (sessionEarned && !finished) {
-                    finishCapture()
+                    finishSession()
                 }
                 continue
             }
@@ -1485,10 +865,6 @@ private fun WebUnlockPanel(
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching {
-                ServiceWorkerController.getInstance()
-                    .setServiceWorkerClient(null)
-            }
             customView?.let { (view, callback) ->
                 runCatching {
                     (view.parent as? ViewGroup)?.removeView(view)
@@ -1538,13 +914,7 @@ private fun WebUnlockPanel(
                     // viewer tapped; the host under it is
                     // the marker's host, never a hardcoded
                     // site. Catalog road keeps its title.
-                    if (assistedMode) {
-                        "Playing with help · " +
-                            request.assistedServer
-                                .ifBlank { "Server" }
-                    } else if (captureMode) {
-                        "Learn from ${request.sourceName}"
-                    } else if (viewMode) {
+                    if (viewMode) {
                         request.sourceName
                     } else if (request.sessionDoor) {
                         "Unlock ${request.sourceName}"
@@ -1566,91 +936,6 @@ private fun WebUnlockPanel(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            if (captureMode) {
-                TextButton(
-                    shape = RoundedCornerShape(12.dp),
-                    onClick = {
-                        // UA A/B on evidence: some
-                        // players render only for
-                        // desktop. User-visible,
-                        // reloads, lockstep follows
-                        // the captured UA on finish.
-                        desktopUa = !desktopUa
-                        val view = webView
-                        if (view != null) {
-                            view.settings.userAgentString =
-                                if (desktopUa) {
-                                    "Mozilla/5.0 (X11; " +
-                                        "Linux x86_64) " +
-                                        "AppleWebKit/537.36 " +
-                                        "(KHTML, like " +
-                                        "Gecko) Chrome/126.0" +
-                                        " Safari/537.36"
-                                } else {
-                                    runCatching {
-                                        NetworkHelper.get()
-                                            .defaultUserAgentProvider()
-                                    }.getOrNull()
-                                        ?: view.settings
-                                            .userAgentString
-                                }
-                            capturedUserAgent =
-                                view.settings
-                                    .userAgentString
-                            // Kanzen evidence: UA
-                            // mode actually tried,
-                            // in Copy report.
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .recordUaMode(
-                                    request.sourceId,
-                                    if (desktopUa) {
-                                        "DESKTOP"
-                                    } else {
-                                        "MOBILE"
-                                    }
-                                )
-                            com.xanyme.app.data
-                                .LearnedCapture
-                                .recordEvidence(
-                                    request.sourceId,
-                                    "ua=" + if (
-                                        desktopUa
-                                    ) {
-                                        "desktop"
-                                    } else {
-                                        "mobile"
-                                    } + " (toggle)"
-                                )
-                            status =
-                                if (desktopUa) {
-                                    "Desktop view — " +
-                                        "reloading. Play " +
-                                        "an episode once, " +
-                                        "then Done."
-                                } else {
-                                    "Mobile view — " +
-                                        "reloading. Play " +
-                                        "an episode once, " +
-                                        "then Done."
-                                }
-                            view.reload()
-                        }
-                    },
-                    modifier = Modifier.tvFocus(
-                        isTv, RoundedCornerShape(12.dp)
-                    )
-                ) {
-                    Text(
-                        if (desktopUa) {
-                            "Mobile"
-                        } else {
-                            "Desktop"
-                        },
-                        fontSize = 15.sp
-                    )
-                }
             }
             TextButton(shape = RoundedCornerShape(12.dp),
                 onClick = {
@@ -1677,11 +962,7 @@ private fun WebUnlockPanel(
                     .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) {
                 Text(
-                    if (captureMode) {
-                        "Cancel"
-                    } else {
-                        "Close"
-                    },
+                    "Close",
                     maxLines = 1,
                     softWrap = false
                 )
@@ -1706,9 +987,7 @@ private fun WebUnlockPanel(
                 Text(
                     // Same button, same focus: the warn step
                     // relabels it instead of moving focus.
-                    if (assistedMode) {
-                        "Done — play in Xanyme"
-                    } else if (captureMode || viewMode) {
+                    if (sessionMode || viewMode) {
                         "Done"
                     } else if (warned || timedOut) {
                         "Use anyway"
@@ -1727,86 +1006,6 @@ private fun WebUnlockPanel(
             fontSize = 13.5.sp,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
         )
-        if (captureMode) {
-            // Live capture pills: what was seen,
-            // plain words. captureTick refresh.
-            val tick = captureTick
-            val capture = com.xanyme.app.data
-                .LearnedCapture
-            val counts = capture.countersFor(
-                request.sourceId
-            )
-            // Pills light from classified
-            // requests OR real page shapes
-            // (DOM video/iframe/track evidence),
-            // never from a guess.
-            val pills = listOf(
-                "Player" to capture
-                    .latestProbeSawPlayer(
-                        request.sourceId
-                    ),
-                "Servers" to capture
-                    .serverNamesFor(request.sourceId)
-                    .isNotEmpty(),
-                "Stream" to (
-                    (counts["kind:MEDIA"] ?: 0) > 0 ||
-                        (counts["kind:SEGMENT"]
-                            ?: 0) > 0 ||
-                        capture.hasShape(
-                            request.sourceId,
-                            com.xanyme.app.data
-                                .LearnedCaptureKind
-                                .MEDIA
-                        )
-                    ),
-                "Subtitles" to (
-                    (counts["kind:SUBTITLE"]
-                        ?: 0) > 0 ||
-                        (counts["dom:tracks"]
-                            ?: 0) > 0 ||
-                        capture.hasShape(
-                            request.sourceId,
-                            com.xanyme.app.data
-                                .LearnedCaptureKind
-                                .SUBTITLE
-                        )
-                    )
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = 16.dp,
-                        vertical = 4.dp
-                    )
-            ) {
-                pills.forEach { (label, seen) ->
-                    Text(
-                        (if (seen) "● " else "○ ") +
-                            label,
-                        color = if (seen) {
-                            MaterialTheme.colorScheme
-                                .primary
-                        } else {
-                            MaterialTheme.colorScheme
-                                .onSurfaceVariant
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = if (seen) {
-                            FontWeight.Bold
-                        } else {
-                            FontWeight.Normal
-                        },
-                        modifier = Modifier.padding(
-                            end = 14.dp
-                        )
-                    )
-                }
-                if (tick < 0) {
-                    Text("", fontSize = 1.sp)
-                }
-            }
-        }
         if (webViewFailed) {
             Text(
                 "This device can't show the site's page, so " +
@@ -1957,26 +1156,6 @@ private fun WebUnlockPanel(
                                             android.webkit
                                                 .ConsoleMessage?
                                     ): Boolean {
-                                        // Redacted error
-                                        // evidence only.
-                                        if (message?.messageLevel() ==
-                                            android.webkit
-                                                .ConsoleMessage
-                                                .MessageLevel
-                                                .ERROR
-                                        ) {
-                                            com.xanyme.app
-                                                .data
-                                                .LearnedCapture
-                                                .recordEvidence(
-                                                    request
-                                                        .sourceId,
-                                                    "console: " +
-                                                        message
-                                                            .message()
-                                                            .orEmpty()
-                                                )
-                                        }
                                         return true
                                     }
 
@@ -2033,105 +1212,6 @@ private fun WebUnlockPanel(
                                 // no external launch.
                             }
                             webViewClient = object : WebViewClient() {
-                                // Observe-only capture for
-                                // learned sites: shapes
-                                // only, return null so the
-                                // page fetches once. Never
-                                // block, rewrite, or store
-                                // signed URLs/secrets.
-                                override fun shouldInterceptRequest(
-                                    view: WebView?,
-                                    req: WebResourceRequest?
-                                ): WebResourceResponse? {
-                                    // Entry counter FIRST,
-                                    // before anything that
-                                    // can throw (1.22.60).
-                                    // NEVER touch view here:
-                                    // this runs off the UI
-                                    // thread and view.url
-                                    // throws there — that
-                                    // silently zeroed all
-                                    // capture in 1.22.59.
-                                    // Page URL comes from
-                                    // the UI-thread snapshot.
-                                    val capture =
-                                        com.xanyme.app.data
-                                            .LearnedCapture
-                                    capture.noteInterceptEntry(
-                                        request.sourceId,
-                                        "MAIN"
-                                    )
-                                    try {
-                                        val url = req?.url
-                                            ?.toString()
-                                            .orEmpty()
-                                        val pageUrl =
-                                            pageUrlRef.get()
-                                                ?: request.url
-                                        val segs = android.net.Uri
-                                            .parse(pageUrl)
-                                            .pathSegments
-                                            .orEmpty()
-                                        val showId = segs
-                                            .firstOrNull {
-                                                it.all { c ->
-                                                    c.isDigit()
-                                                }
-                                            }.orEmpty()
-                                        val slug = if (
-                                            showId.isBlank()
-                                        ) {
-                                            ""
-                                        } else {
-                                            segs.getOrNull(
-                                                segs.indexOf(
-                                                    showId
-                                                ) + 1
-                                            ).orEmpty()
-                                        }
-                                        val ep = segs
-                                            .lastOrNull {
-                                                it.all { c ->
-                                                    c.isDigit()
-                                                }
-                                            }.orEmpty()
-                                        capture.record(
-                                            request.sourceId,
-                                            req?.method
-                                                .orEmpty(),
-                                            url,
-                                            showId,
-                                            slug,
-                                            ep,
-                                            headers = req
-                                                ?.requestHeaders
-                                                .orEmpty(),
-                                            origin = "MAIN",
-                                            phase = com
-                                                .xanyme.app
-                                                .data
-                                                .learnedPhaseFromUrl(
-                                                    pageUrl
-                                                ),
-                                            pageHost =
-                                                android.net.Uri
-                                                    .parse(
-                                                        pageUrl
-                                                    ).host
-                                                    .orEmpty()
-                                        )
-                                    } catch (t: Throwable) {
-                                        capture
-                                            .noteInterceptError(
-                                                request
-                                                    .sourceId,
-                                                "MAIN",
-                                                t
-                                            )
-                                    }
-                                    return null
-                                }
-
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     req: WebResourceRequest?
@@ -2191,37 +1271,6 @@ private fun WebUnlockPanel(
                                     if (url != null) noteVisited(url)
                                     pageLoading = true
                                     mainFrameHttpStatus = null
-                                    // POST recorder at
-                                    // page start (1.22.63):
-                                    // guided capture only,
-                                    // exact origin only,
-                                    // pull-only at Done,
-                                    // no JS bridge. Early
-                                    // SPA POSTs are seen.
-                                    if (request.purpose ==
-                                        SourceWebUnlock
-                                            .UnlockPurpose
-                                            .CAPTURE_LEARN &&
-                                        url != null &&
-                                        android.net.Uri
-                                            .parse(url).host
-                                            ?.equals(
-                                                request.host,
-                                                true) == true) {
-                                        runCatching {
-                                            view
-                                                ?.evaluateJavascript(
-                                                    com.xanyme
-                                                        .app.data
-                                                        .learnedPostRecorderScript(
-                                                            "https://" +
-                                                                request.host
-                                                        ),
-                                                    null
-                                                )
-                                        }
-                                    }
-
                                 }
 
                                 override fun onReceivedHttpError(
@@ -2240,25 +1289,6 @@ private fun WebUnlockPanel(
                                             errorResponse
                                                 ?.statusCode
                                     }
-                                    // Kanzen evidence:
-                                    // HTTP status + host
-                                    // only, no URL values.
-                                    runCatching {
-                                        com.xanyme.app.data
-                                            .LearnedCapture
-                                            .recordEvidence(
-                                                request
-                                                    .sourceId,
-                                                "http: " +
-                                                    (errorResponse
-                                                        ?.statusCode
-                                                        ?: 0) +
-                                                    " host=" +
-                                                    (req?.url
-                                                        ?.host
-                                                        ?: "")
-                                            )
-                                    }
                                 }
 
                                 override fun onPageFinished(
@@ -2268,38 +1298,7 @@ private fun WebUnlockPanel(
                                     super.onPageFinished(view, url)
                                     if (url != null) noteVisited(url)
                                     pageLoading = false
-                                    // POST recorder at
-                                    // page start (1.22.63):
-                                    // guided capture only,
-                                    // exact origin only,
-                                    // pull-only at Done,
-                                    // no JS bridge. Early
-                                    // SPA POSTs are seen.
-                                    if (request.purpose ==
-                                        SourceWebUnlock
-                                            .UnlockPurpose
-                                            .CAPTURE_LEARN &&
-                                        url != null &&
-                                        android.net.Uri
-                                            .parse(url).host
-                                            ?.equals(
-                                                request.host,
-                                                true) == true) {
-                                        runCatching {
-                                            view
-                                                ?.evaluateJavascript(
-                                                    com.xanyme
-                                                        .app.data
-                                                        .learnedPostRecorderScript(
-                                                            "https://" +
-                                                                request.host
-                                                        ),
-                                                    null
-                                                )
-                                        }
-                                    }
-
-                                    // No capture on landing
+                                    // No cookie capture on landing
                                     // (row 304): cookies are
                                     // captured only after the
                                     // gate's true pass, an
@@ -2314,80 +1313,6 @@ private fun WebUnlockPanel(
                             // clearance never does — it was
                             // cleared above and must be earned
                             // fresh this session (row 304).
-                            // Service-worker gap-fill:
-                            // SW-served requests bypass
-                            // shouldInterceptRequest.
-                            // Observe-only, active
-                            // capture session only.
-                            runCatching {
-                                ServiceWorkerController
-                                    .getInstance()
-                                    .setServiceWorkerClient(
-                                        object :
-                                            ServiceWorkerClient() {
-                                            override fun shouldInterceptRequest(
-                                                req: WebResourceRequest?
-                                            ): WebResourceResponse? {
-                                                val capture =
-                                                    com.xanyme
-                                                        .app.data
-                                                        .LearnedCapture
-                                                capture
-                                                    .noteInterceptEntry(
-                                                        request
-                                                            .sourceId,
-                                                        "SW"
-                                                    )
-                                                try {
-                                                    capture.record(
-                                                        request
-                                                            .sourceId,
-                                                        req?.method
-                                                            .orEmpty(),
-                                                        req?.url
-                                                            ?.toString()
-                                                            .orEmpty(),
-                                                        headers = req
-                                                            ?.requestHeaders
-                                                            .orEmpty(),
-                                                        origin = "SW"
-                                                    )
-                                                } catch (
-                                                    t: Throwable
-                                                ) {
-                                                    capture
-                                                        .noteInterceptError(
-                                                            request
-                                                                .sourceId,
-                                                            "SW",
-                                                            t
-                                                        )
-                                                }
-                                                return null
-                                            }
-                                        }
-                                    )
-                            }
-                            // Kanzen evidence:
-                            // WebView package/version
-                            // + UA mode, counts only.
-                            runCatching {
-                                val pkg = android.webkit
-                                    .WebView
-                                    .getCurrentWebViewPackage()
-                                com.xanyme.app.data
-                                    .LearnedCapture
-                                    .recordEvidence(
-                                        request.sourceId,
-                                        "webview: " +
-                                            (pkg?.packageName
-                                                ?: "unknown") +
-                                            " " +
-                                            (pkg?.versionName
-                                                ?: "") +
-                                            " ua=mobile"
-                                    )
-                            }
                             SourceWebUnlock.seedWebViewCookies(request.url)
                             loadUrl(request.url)
                             webView = this
@@ -2430,35 +1355,3 @@ private fun WebUnlockPanel(
     }
 }
 
-
-/** Exact-label click script for assisted
- *  resolve: buttons/links whose trimmed text
- *  equals the stated server (then Sub/Dub).
- *  No bridge, no return channel, nav/header/
- *  footer refused. Pure string builder. */
-internal fun assistedClickScript(
-    server: String,
-    side: String
-): String {
-    fun esc(v: String) = v.replace("\\", "")
-        .replace("'", "").replace("\n", " ")
-        .take(24)
-    return "(function(){try{" +
-        "function clickExact(t){" +
-        "if(!t)return false;" +
-        "var els=document.querySelectorAll(" +
-        "'button,a,[role=button],li,span,div');" +
-        "for(var i=0;i<els.length;i++){" +
-        "var e=els[i];" +
-        "if(e.closest('header,nav,footer'))" +
-        "continue;" +
-        "var txt=(e.innerText||e.textContent||'')" +
-        ".trim();" +
-        "if(txt.toLowerCase()===t.toLowerCase()){" +
-        "e.click();return true;}}" +
-        "return false;}" +
-        "clickExact('" + esc(side) + "');" +
-        "return clickExact('" + esc(server) +
-        "')?'ok':'miss';" +
-        "}catch(e){return 'err';}})()"
-}
