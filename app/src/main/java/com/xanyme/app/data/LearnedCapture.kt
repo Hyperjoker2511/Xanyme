@@ -115,6 +115,82 @@ object LearnedCapture {
     fun entryFor(sourceId: Long): Int =
         countersFor(sourceId)["entry"] ?: 0
 
+    /** DOM media evidence (1.22.60): the page's
+     *  own <video> host, player iframe hosts and
+     *  subtitle-track count, read by the probe.
+     *  Hosts/counts only — a blob:/MSE stream has
+     *  no host and states nothing here; segment
+     *  requests remain its evidence. This lights
+     *  Stream/Subs pills from what is really on
+     *  the page even when a stream road bypasses
+     *  the request observer. Never proves a leg. */
+    fun recordDomEvidence(
+        sourceId: Long,
+        mediaHost: String,
+        embedHosts: List<String>,
+        trackCount: Int
+    ) {
+        fun shape(
+            kind: LearnedCaptureKind,
+            host: String
+        ) {
+            val clean = host.trim().lowercase()
+            if (clean.isBlank() ||
+                UnlockHostMarker
+                    .isPrivateOrLoopbackHost(clean)
+            ) {
+                return
+            }
+            val list = shapes.getOrPut(sourceId) {
+                java.util.Collections
+                    .synchronizedList(mutableListOf())
+            }
+            synchronized(list) {
+                if (list.none {
+                        it.kind == kind &&
+                            it.host == clean
+                    }
+                ) {
+                    list += Shape(
+                        kind, clean,
+                        kind.name + " https://$clean",
+                        System.currentTimeMillis(),
+                        LearnedCapturePhase.EPISODE,
+                        "DOM"
+                    )
+                    while (list.size > 40) {
+                        list.removeAt(0)
+                    }
+                }
+            }
+        }
+        if (mediaHost.isNotBlank()) {
+            count(sourceId, "dom:media")
+            shape(
+                LearnedCaptureKind.MEDIA, mediaHost
+            )
+        }
+        embedHosts.distinct().take(4).forEach { host ->
+            count(sourceId, "dom:embed")
+            shape(
+                LearnedCaptureKind.EMBED, host
+            )
+        }
+        if (trackCount > 0) {
+            count(sourceId, "dom:tracks")
+        }
+    }
+
+    /** Pill truth from shapes as well as request
+     *  kinds, so DOM evidence lights the same
+     *  pills a classified request would. */
+    fun hasShape(
+        sourceId: Long,
+        kind: LearnedCaptureKind
+    ): Boolean = shapesFor(sourceId).any {
+        it.kind == kind
+    }
+
     /** Latest DOM probe only: an early no-player
      *  probe must never poison status while the
      *  video plays (owner 1.22.58 proof). */

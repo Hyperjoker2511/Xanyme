@@ -564,9 +564,11 @@ private fun WebUnlockPanel(
     LaunchedEffect(Unit) {
         val startedAt = System.currentTimeMillis()
         var clearanceOffsetMs = 0L
+        var pollTicks = 0
         while (!finished) {
             delay(900)
             if (finished) break
+            pollTicks++
             val view = webView ?: continue
             val currentUrl = view.url ?: continue
             noteVisited(currentUrl)
@@ -641,7 +643,7 @@ private fun WebUnlockPanel(
                         sessionEarned && !finished
                     ) {
                         finishCapture()
-                    } else if (elapsedSec % 3 == 0) {
+                    } else if (pollTicks % 2 == 0) {
                         captureTick++
                         val summary =
                             com.xanyme.app.data
@@ -691,9 +693,7 @@ private fun WebUnlockPanel(
                     // DOM player probe (counts only)
                     // every ~6s: evidence for a
                     // player that never renders.
-                    if (elapsedSec > 0 &&
-                        elapsedSec % 6 == 0
-                    ) {
+                    if (pollTicks % 7 == 0) {
                         runCatching {
                             view.evaluateJavascript(
                                 "(function(){try{" +
@@ -726,10 +726,17 @@ private fun WebUnlockPanel(
                                     "('[class*=server i] " +
                                     "button,[class*=server i] a," +
                                     "[id*=server i] button," +
+                                    "[id*=server i] a," +
                                     "[class*=host i] button," +
-                                    "[class*=source i] button')" +
+                                    "[class*=source i] button," +
+                                    "[data-server],[data-host]," +
+                                    "button[class*=server i]," +
+                                    "a[class*=server i]')" +
                                     ".forEach(function(e){" +
-                                    "var t=(e.textContent||'')" +
+                                    "var t=(e.getAttribute" +
+                                    "('data-server')||" +
+                                    "e.textContent||'')" +
+                                    ".replace(/\\s+/g,' ')" +
                                     ".trim();if(t.length>=2&&" +
                                     "t.length<=24&&" +
                                     "labels.length<24&&" +
@@ -738,6 +745,27 @@ private fun WebUnlockPanel(
                                     "var vid=document" +
                                     ".querySelector" +
                                     "('video');" +
+                                    "function host(u){try{" +
+                                    "return new URL(u)" +
+                                    ".hostname;}catch(e){" +
+                                    "return '';}}" +
+                                    "var mh=vid?host(vid" +
+                                    ".currentSrc||vid.src" +
+                                    "||''):'';" +
+                                    "var eh=[];document" +
+                                    ".querySelectorAll" +
+                                    "('iframe')" +
+                                    ".forEach(function(e){" +
+                                    "var h=host(e.src||'');" +
+                                    "if(h&&eh.length<4&&" +
+                                    "eh.indexOf(h)<0)" +
+                                    "eh.push(h);});" +
+                                    "var tr=document" +
+                                    ".querySelectorAll" +
+                                    "('track').length+" +
+                                    "(vid&&vid.textTracks?" +
+                                    "vid.textTracks.length" +
+                                    ":0);" +
                                     "return 'player probe: '" +
                                     "+'video='+v" +
                                     "+' iframe='+f" +
@@ -751,7 +779,11 @@ private fun WebUnlockPanel(
                                     "+(vid?(' videoReady='" +
                                     "+vid.readyState" +
                                     "+' paused='" +
-                                    "+vid.paused):'');" +
+                                    "+vid.paused):'')" +
+                                    "+' tracks='+tr" +
+                                    "+' mediaHost='+mh" +
+                                    "+' embedHosts='" +
+                                    "+eh.join(',');" +
                                     "}catch(e){return '';" +
                                     "}})()"
                             ) { raw ->
@@ -766,15 +798,51 @@ private fun WebUnlockPanel(
                                         request.sourceId,
                                         line
                                     )
+                                    // Labels end at
+                                    // " ready=" — the
+                                    // old split glued
+                                    // the last server
+                                    // name to the
+                                    // probe tail and
+                                    // it was rejected.
                                     val labels = line
                                         .substringAfter(
                                             "servers=", ""
+                                        )
+                                        .substringBefore(
+                                            " ready="
                                         ).split('|')
                                     capture
                                         .recordServerLabels(
                                             request
                                                 .sourceId,
                                             labels
+                                        )
+                                    fun field(
+                                        key: String
+                                    ) = Regex(
+                                        "$key=([^\\s]*)"
+                                    ).find(line)
+                                        ?.groupValues
+                                        ?.getOrNull(1)
+                                        .orEmpty()
+                                    capture
+                                        .recordDomEvidence(
+                                            request
+                                                .sourceId,
+                                            field(
+                                                "mediaHost"
+                                            ),
+                                            field(
+                                                "embedHosts"
+                                            ).split(',')
+                                                .filter {
+                                                    it
+                                                        .isNotBlank()
+                                                },
+                                            field("tracks")
+                                                .toIntOrNull()
+                                                ?: 0
                                         )
                                 }
                             }
@@ -1256,6 +1324,10 @@ private fun WebUnlockPanel(
             val counts = capture.countersFor(
                 request.sourceId
             )
+            // Pills light from classified
+            // requests OR real page shapes
+            // (DOM video/iframe/track evidence),
+            // never from a guess.
             val pills = listOf(
                 "Player" to capture
                     .latestProbeSawPlayer(
@@ -1264,15 +1336,38 @@ private fun WebUnlockPanel(
                 "Servers" to capture
                     .serverNamesFor(request.sourceId)
                     .isNotEmpty(),
-                "API" to ((counts["kind:API_GET"]
-                    ?: 0) > 0),
+                "API" to (
+                    (counts["kind:API_GET"] ?: 0) > 0 ||
+                        capture.hasShape(
+                            request.sourceId,
+                            com.xanyme.app.data
+                                .LearnedCaptureKind
+                                .API_GET
+                        )
+                    ),
                 "Stream" to (
                     (counts["kind:MEDIA"] ?: 0) > 0 ||
                         (counts["kind:SEGMENT"]
-                            ?: 0) > 0
+                            ?: 0) > 0 ||
+                        capture.hasShape(
+                            request.sourceId,
+                            com.xanyme.app.data
+                                .LearnedCaptureKind
+                                .MEDIA
+                        )
                     ),
-                "Subs" to ((counts["kind:SUBTITLE"]
-                    ?: 0) > 0)
+                "Subs" to (
+                    (counts["kind:SUBTITLE"]
+                        ?: 0) > 0 ||
+                        (counts["dom:tracks"]
+                            ?: 0) > 0 ||
+                        capture.hasShape(
+                            request.sourceId,
+                            com.xanyme.app.data
+                                .LearnedCaptureKind
+                                .SUBTITLE
+                        )
+                    )
             )
             Row(
                 modifier = Modifier
@@ -1304,6 +1399,19 @@ private fun WebUnlockPanel(
                         )
                     )
                 }
+                // Live observer count: the owner
+                // sees recording working, or sees
+                // entry stay 0 and knows the
+                // observer never fired.
+                Text(
+                    "seen " + capture.entryFor(
+                        request.sourceId
+                    ),
+                    color = MaterialTheme
+                        .colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 13.sp
+                )
                 if (tick < 0) {
                     Text("", fontSize = 1.sp)
                 }
