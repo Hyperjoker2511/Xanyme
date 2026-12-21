@@ -1763,6 +1763,10 @@ internal fun PlayerCore(
     // Heard-audio retry (1.22.64 AnimeX): merged
     // audio that already played is not false —
     // one same-link retry before any fallback.
+    // Reset with mergeFallbackUsed on every new
+    // link/server/audio pick (1.22.66): a retry
+    // spent on an earlier server must not deny
+    // the next server its heard-audio retry.
     var mergeHeardRetryUsed by remember {
         mutableStateOf(false)
     }
@@ -3402,7 +3406,7 @@ internal fun PlayerCore(
             },
             serverAudioIntent
         )
-        if (audioPick >= 0) mergeFallbackUsed = false
+        if (audioPick >= 0) mergeFallbackUsed = false; mergeHeardRetryUsed = false
     }
 
     fun prepare(
@@ -3846,7 +3850,7 @@ internal fun PlayerCore(
                 softwareRetryUsed = false
                 hlsRetriedIndex = -1
                 untypedRetriedIndex = -1
-                mergeFallbackUsed = false
+                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                 applyServerAudioIntent(ranked[0], prevDubLang)
                 streamError = null
                 showSourceOffer = false
@@ -3923,7 +3927,7 @@ internal fun PlayerCore(
                 val prevDubLang = fromLink.audioUrls
                     .map { it.first }.elementAtOrNull(audioPick)
                 currentIndex = nextIdx
-                mergeFallbackUsed = false
+                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                 applyServerAudioIntent(videos[currentIndex], prevDubLang)
                 val baseNote = failoverNote(
                     fromLink, videos[currentIndex], stall = true,
@@ -3960,7 +3964,7 @@ internal fun PlayerCore(
                 val prevDubLang = fromLink.audioUrls
                     .map { it.first }.elementAtOrNull(audioPick)
                 currentIndex = nextIdx
-                mergeFallbackUsed = false
+                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                 applyServerAudioIntent(videos[currentIndex], prevDubLang)
                 playerNote = failoverNote(
                     fromLink, videos[currentIndex],
@@ -4209,7 +4213,7 @@ internal fun PlayerCore(
                         softwareRetryUsed = false
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
-                        mergeFallbackUsed = false
+                        mergeFallbackUsed = false; mergeHeardRetryUsed = false
                         // Label = playback (fresh-review fix):
                         // the picked source's first server sets
                         // the audio intent — Dub plays its dub
@@ -4832,7 +4836,7 @@ internal fun PlayerCore(
             .map { it.first }.elementAtOrNull(audioPick)
         subtitleServerFallbacks++
         currentIndex = nextIdx
-        mergeFallbackUsed = false
+        mergeFallbackUsed = false; mergeHeardRetryUsed = false
         applyServerAudioIntent(videos[currentIndex], prevDubLang)
         val toType = effectiveTypeForLink(videos[currentIndex])
         showSubtitleNote(
@@ -6628,7 +6632,7 @@ internal fun PlayerCore(
                             val idx = link.audioUrls.indexOfFirst { it.first == lang }
                             if (idx >= 0 && audioPick != idx) {
                                 audioPick = idx
-                                mergeFallbackUsed = false
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                                 memoryApplied = true
                                 memorySelectedLang = lang
@@ -6684,7 +6688,7 @@ internal fun PlayerCore(
                         if (extIdx >= 0) {
                             if (audioPick != extIdx) {
                                 audioPick = extIdx
-                                mergeFallbackUsed = false
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                             }
                             prefApplied = true
@@ -6796,7 +6800,7 @@ internal fun PlayerCore(
                                     if (extIdx >= 0) {
                                         if (audioPick != extIdx) {
                                             audioPick = extIdx
-                                            mergeFallbackUsed = false
+                                            mergeFallbackUsed = false; mergeHeardRetryUsed = false
                                             serverAudioIntent = null
                                             prepare(
                                                 link,
@@ -7235,7 +7239,7 @@ internal fun PlayerCore(
                         // Nearest untried to the show's intent;
                         // failover never overwrites it.
                         currentIndex = nextFailoverIndex()!!
-                        mergeFallbackUsed = false
+                        mergeFallbackUsed = false; mergeHeardRetryUsed = false
                         applyServerAudioIntent(
                             videos[currentIndex], prevDubLang
                         )
@@ -7409,7 +7413,7 @@ internal fun PlayerCore(
             // never ran, so the caller's name still names the
             // previous episode's source.
             loaded.sourceName?.let { activeSourceName = it }
-            mergeFallbackUsed = false
+            mergeFallbackUsed = false; mergeHeardRetryUsed = false
             hlsRetriedIndex = -1
             untypedRetriedIndex = -1
             showSourceOffer = false
@@ -8316,7 +8320,7 @@ internal fun PlayerCore(
                 audioPick = option.externalAudioIndex
                 // A fresh deliberate pick gets its own fall-back
                 // chance if the merged item fails.
-                mergeFallbackUsed = false
+                mergeFallbackUsed = false; mergeHeardRetryUsed = false
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
