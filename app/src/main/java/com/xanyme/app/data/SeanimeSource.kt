@@ -232,21 +232,41 @@ class SeanimeSource(
             }
         val current = java.util.concurrent.atomic
             .AtomicReference<SeanimeSession?>(null)
+        // Provider timeout = remaining walk budget
+        // (1.22.54), never a fixed 75s: the candidate
+        // deadline the bridge registered governs; with
+        // no candidate live (install warm-up, direct
+        // search) a plain 30s cap stands.
+        val remainingMs = eu.kanade.tachiyomi.network
+            .RequestDeadline.remainingMs(id)
+        val manual = eu.kanade.tachiyomi.network
+            .RequestDeadline.isManual(id)
+        val timeoutMs = (remainingMs ?: 30_000L)
+            .coerceIn(1_000L, 60_000L)
         try {
             val future = executor.submit<
                 com.google.gson.JsonElement?> {
                 val session = session()
                 current.set(session)
-                session.call(method, argJson, secondArgJson)
+                session.call(
+                    method, argJson, secondArgJson,
+                    manual = manual,
+                    timeoutMs = timeoutMs
+                )
             }
             return try {
                 future.get(
-                    75, java.util.concurrent.TimeUnit.SECONDS
+                    timeoutMs,
+                    java.util.concurrent.TimeUnit.MILLISECONDS
                 )
             } catch (e: java.util.concurrent
                 .TimeoutException) {
                 val wedged = current.get()
                 wedged?.abandon()
+                // Kill its in-flight fetch too; the next
+                // call builds a fresh isolate.
+                eu.kanade.tachiyomi.network
+                    .RequestDeadline.cancelSource(id)
                 synchronized(this) {
                     if (wedged != null &&
                         session === wedged
@@ -276,30 +296,44 @@ class SeanimeSource(
         }
     }
 
+    /** getSettings, fetched at install/search and
+     *  cached ONLY on a real answer (1.22.54): a
+     *  failure is never cached as empty servers /
+     *  no-dub, so the next call retries honestly
+     *  instead of serving a fake "Default" server. */
     private fun settings(): Pair<List<String>, Boolean> {
         settingsCache?.let { return it }
-        val result = try {
-            val value = callProvider("getSettings", null)
-            val obj = value?.takeIf { it.isJsonObject }
-                ?.asJsonObject
-            val servers = obj?.getAsJsonArray("episodeServers")
-                ?.mapNotNull {
-                    it.takeIf { e -> e.isJsonPrimitive }
-                        ?.asString?.trim()
-                        ?.takeIf { s -> s.isNotBlank() }
-                }?.distinct().orEmpty()
-            val dub = obj?.get("supportsDub")
-                ?.takeIf { it.isJsonPrimitive }
-                ?.asBoolean ?: false
-            servers to dub
-        } catch (t: Throwable) {
-            if (t is SourceCloudflareChallengeException) {
-                throw t
-            }
-            emptyList<String>() to false
-        }
+        val value = callProvider("getSettings", null)
+        val obj = value?.takeIf { it.isJsonObject }
+            ?.asJsonObject
+            ?: throw SeanimeProviderException(
+                "$name did not state its servers — " +
+                    "try again or another source"
+            )
+        val servers = obj.getAsJsonArray("episodeServers")
+            ?.mapNotNull {
+                it.takeIf { e -> e.isJsonPrimitive }
+                    ?.asString?.trim()
+                    ?.takeIf { s -> s.isNotBlank() }
+            }?.distinct().orEmpty()
+        val dub = obj.get("supportsDub")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asBoolean ?: false
+        val result = servers to dub
         settingsCache = result
         return result
+    }
+
+    /** Warm getSettings off the play road (install):
+     *  failure caches nothing and is retried at
+     *  search/play. */
+    fun warmSettings() {
+        Thread {
+            runCatching { settings() }
+        }.apply {
+            isDaemon = true
+            name = "seanime-warm"
+        }.start()
     }
 
     // ---- Catalogue: search only ----
@@ -849,7 +883,13 @@ class SeanimeSource(
                 "$name could not open this episode"
             )
         val servers = settings().first
-            .ifEmpty { listOf("Default") }
+        if (servers.isEmpty()) {
+            // Plain error, never a fake server row.
+            throw SeanimeProviderException(
+                "$name stated no servers for this " +
+                    "episode — try another source"
+            )
+        }
         val side = ref.s("subOrDub").lowercase()
         if (side != "both") {
             return servers.map { server ->
@@ -1355,11 +1395,13 @@ object SeanimeStore {
         writeAtomic(
             File(dir, "meta.json"), Gson().toJson(meta)
         )
+        val installedSource = SeanimeSource(
+            context.applicationContext,
+            manifest, payload
+        )
+        installedSource.warmSettings()
         return Installed(
-            source = SeanimeSource(
-                context.applicationContext,
-                manifest, payload
-            ),
+            source = installedSource,
             manifest = manifest,
             hashChanged = previousHash.isNotBlank() &&
                 previousHash != hash

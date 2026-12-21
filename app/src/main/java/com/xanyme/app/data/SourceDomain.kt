@@ -620,6 +620,23 @@ object SourceDomain {
         }
     }
 
+    /** True when this source has a domain profile that
+     *  can actually move/block a request (main, mirror,
+     *  removed host, confirmed mapping, or a staged
+     *  Test). The scoped client's fast path (1.22.54)
+     *  is a true no-op only when this is false; a
+     *  declared-only profile moves nothing. */
+    fun hasActiveProfile(sourceId: Long): Boolean {
+        if (activeTestProfile(sourceId) != null) {
+            return true
+        }
+        val p = profiles[sourceId] ?: return false
+        return p.mainBase != null ||
+            p.mirrors.isNotEmpty() ||
+            p.removedHosts.isNotEmpty() ||
+            p.hostMappings.isNotEmpty()
+    }
+
     fun activeTestProfile(sourceId: Long): Profile? {
         val p = testProfiles[sourceId] ?: return null
         val expiry = testExpiry[sourceId] ?: 0L

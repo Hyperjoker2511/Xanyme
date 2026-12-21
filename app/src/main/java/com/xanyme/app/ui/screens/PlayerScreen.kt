@@ -2152,6 +2152,28 @@ internal fun preferredHosterLanguage(
  */
 object VideoResolver {
 
+    /** Last-working / health order for failover
+     *  candidates (pure rank in StreamWalkPolicy). */
+    fun healthOrderedPublic(
+        sources: List<eu.kanade.tachiyomi.animesource
+            .AnimeCatalogueSource>
+    ): List<eu.kanade.tachiyomi.animesource
+        .AnimeCatalogueSource> {
+        val order = com.xanyme.app.data.StreamWalkPolicy
+            .failoverOrder(
+                picked = sources.map { false },
+                lastSuccessAtMs = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .lastStreamSuccessAtMs(it.id)
+                },
+                healthRank = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .failoverHealthRank(it.id)
+                }
+            )
+        return order.map { sources[it] }
+    }
+
     suspend fun resolveDetailed(
         mediaId: Int,
         episode: Int,
@@ -2183,6 +2205,11 @@ object VideoResolver {
         // resolver record no door.
         recordDoor: Boolean = false
     ): ResolveOutcome = withContext(Dispatchers.IO) {
+        if (manual) {
+            com.xanyme.app.data.ExtensionBridge
+                .beginManualResolve()
+        }
+        try {
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
                 "Finding the show",
@@ -2240,10 +2267,15 @@ object VideoResolver {
                 }
                 preferred
             } else {
-                preferred + all.filter { it !in preferred }
+                // Picked first, then last-working /
+                // health order (1.22.54) — never
+                // package alphabet, Seanime not last
+                // by construction.
+                val rest = all.filter { it !in preferred }
+                preferred + healthOrderedPublic(rest)
             }
         } else {
-            all
+            healthOrderedPublic(all)
         }
         val stageRank = mapOf("Finding the show" to 0, "Loading episodes" to 1, "Loading videos" to 2)
         var furthestStage = "Finding the show"
@@ -2262,6 +2294,9 @@ object VideoResolver {
         }
         fun resolveRemainingMs(): Long = resolveTotalMs -
             (System.currentTimeMillis() - resolveStartedAt)
+        val policy = com.xanyme.app.data.StreamWalkPolicy
+        var alternativesTried = 0
+        val attemptTimings = mutableListOf<String>()
         for ((sourceIndex, source) in ordered.withIndex()) {
             if (resolveRemainingMs() < 3_000L) {
                 failures += "Stopped after " +
@@ -2269,6 +2304,47 @@ object VideoResolver {
                     "the remaining sources were not tried"
                 break
             }
+            // Bounded failover (1.22.54): the picked/
+            // first source gets the full manual budget;
+            // every alternative (later source, or any
+            // source on the next-source road) gets a
+            // short probe share, max count capped, and
+            // its 429s are background-origin so they
+            // never block a later direct manual Play.
+            val alternative = !exclusive &&
+                (sourceIndex > 0 || exclude.isNotEmpty())
+            if (alternative &&
+                alternativesTried >=
+                policy.FAILOVER_MAX_ALTERNATIVES
+            ) {
+                failures += "Stopped after " +
+                    "${policy.FAILOVER_MAX_ALTERNATIVES} " +
+                    "alternative sources — pick a source " +
+                    "yourself to try another"
+                break
+            }
+            // Breaker-open sources skip instantly, no
+            // title-match burn, no alt slot spent.
+            val breakerWait = if (manual) {
+                com.xanyme.app.data.ExtensionBridge
+                    .manualBreakerWaitSeconds(source)
+            } else {
+                com.xanyme.app.data.ExtensionBridge
+                    .breakerWaitSeconds(source)
+            }
+            if (breakerWait > 0) {
+                failures += "${source.name} — " +
+                    "rate-limited, waiting about " +
+                    "$breakerWait seconds (skipped)"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, "breaker", 0L,
+                    "skipped, ${breakerWait}s wait"
+                )
+                continue
+            }
+            if (alternative) alternativesTried++
+            val attemptStartedAt =
+                System.currentTimeMillis()
             var stage = "Finding the show"
             ExtensionBridge.setResolveStage(
                 "Finding the show on ${source.name}…", manual
@@ -2296,14 +2372,25 @@ object VideoResolver {
                 // past the total).
                 val matchTimeout = com.xanyme.app.data
                     .StreamWalkPolicy.nestedLegMs(
-                        com.xanyme.app.data.StreamWalkPolicy
-                            .TITLE_MATCH_MS,
+                        if (alternative) {
+                            if (manual) {
+                                policy.FAILOVER_ALT_MATCH_MS
+                            } else {
+                                policy
+                                    .FAILOVER_ALT_MATCH_BACKGROUND_MS
+                            }
+                        } else {
+                            policy.TITLE_MATCH_MS
+                        },
                         resolveTotalMs,
                         System.currentTimeMillis() -
                             resolveStartedAt
                     ).coerceAtLeast(1_000L)
                 val match = when (val out = withTimeoutOrNull(matchTimeout) {
-                    com.xanyme.app.data.TitleMatcher.match(source, media, db, manual = manual)
+                    com.xanyme.app.data.TitleMatcher.match(
+                        source, media, db,
+                        manual = manual && !alternative
+                    )
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
                     is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
@@ -2325,9 +2412,16 @@ object VideoResolver {
                         .stageFetchingServers(source.name),
                     manual
                 )
+                val altProbeMs = if (manual) {
+                    policy.FAILOVER_ALT_PROBE_MS
+                } else {
+                    policy.FAILOVER_ALT_PROBE_BACKGROUND_MS
+                }
                 val attemptTimeout = com.xanyme.app.data
                     .StreamWalkPolicy.nestedLegMs(
-                        if (manual) {
+                        if (alternative) {
+                            altProbeMs + 3_000L
+                        } else if (manual) {
                             com.xanyme.app.data
                                 .StreamWalkPolicy
                                 .PLAYER_VIDEO_ATTEMPT_MS
@@ -2360,7 +2454,14 @@ object VideoResolver {
                         // bypasses (1.22.46).
                         autoTypeGate = !exclusive &&
                             (sourceIndex > 0 ||
-                                exclude.isNotEmpty())
+                                exclude.isNotEmpty()),
+                        // Alternative probe road: short
+                        // walk, background lane/strikes.
+                        probeBudgetMs = if (alternative) {
+                            altProbeMs
+                        } else {
+                            null
+                        }
                     )
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
@@ -2429,6 +2530,25 @@ object VideoResolver {
                     LocalProxyServers.releaseForVideos(videos)
                     throw StageException(stage, "No usable video links came back")
                 }
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt,
+                    "ok ${links.size} links"
+                )
+                if (db != null) {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db, source.name,
+                        source.id.toString(),
+                        "Resolve timing",
+                        "Played from ${source.name}",
+                        (attemptTimings +
+                            com.xanyme.app.data
+                                .ExtensionBridge
+                                .drainAttemptTimingNotes())
+                            .joinToString("\n")
+                    )
+                }
                 return@withContext ResolveOutcome.Success(
                     links, source.name, source.id, dropped,
                     episodeUrl = ep.url
@@ -2442,6 +2562,11 @@ object VideoResolver {
                 if ((stageRank[e.stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = e.stage
                 failures += "${source.name} — ${e.stage}: ${e.reason}"
                 failureDetails += "${source.name} — ${e.stage}: ${e.detail}"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, e.stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt, e.reason
+                )
                 if (db != null) {
                     com.xanyme.app.data.Diagnostics.record(
                         db, source.name, source.id.toString(), e.stage, e.reason, e.detail
@@ -2452,6 +2577,12 @@ object VideoResolver {
                 if ((stageRank[stage] ?: 0) > (stageRank[furthestStage] ?: 0)) furthestStage = stage
                 failures += "${source.name} — $stage: ${t.plainUserReason()}"
                 failureDetails += "${source.name} — $stage: ${t.fullReason()}"
+                attemptTimings += policy.attemptTimingLine(
+                    source.name, stage,
+                    System.currentTimeMillis() -
+                        attemptStartedAt,
+                    t.plainUserReason()
+                )
                 if (db != null) {
                     com.xanyme.app.data.Diagnostics.record(
                         db, source.name, source.id.toString(), stage, t
@@ -2460,11 +2591,28 @@ object VideoResolver {
             }
         }
         ExtensionBridge.clearResolveStage(manual)
+        if (db != null && attemptTimings.isNotEmpty()) {
+            com.xanyme.app.data.Diagnostics.record(
+                db, "Resolver", "",
+                "Resolve timing",
+                "No source played",
+                (attemptTimings +
+                    com.xanyme.app.data.ExtensionBridge
+                        .drainAttemptTimingNotes())
+                    .joinToString("\n")
+            )
+        }
         ResolveOutcome.Failure(
             stage = furthestStage,
             reason = failures.joinToString("  •  ").take(300),
             detail = failureDetails.joinToString("\n")
         )
+        } finally {
+            if (manual) {
+                com.xanyme.app.data.ExtensionBridge
+                    .endManualResolve()
+            }
+        }
     }
 }
 
@@ -4051,6 +4199,100 @@ internal fun playerOrientation(
     else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
 
+
+/**
+ * Source-door matcher notes (1.22.54 Patch 1): NEVER
+ * an all-source fan-out during loading. Deferred
+ * until no manual resolve is active (playback stable
+ * / loading done), capped at 3 concurrent, 20s each,
+ * and stops starting new matches the moment a play/
+ * switch resolve begins. Details->Player answers ride
+ * TitleMatcher's cache, so the common road is instant
+ * cache hits after the deferral.
+ */
+private suspend fun refineSourceOptionsDeferred(
+    media: com.xanyme.app.data.Media,
+    db: AppDatabase,
+    apply: (PlayerSourceOption) -> Unit
+) {
+    // Wait out loading (bounded: a wedged resolve must
+    // not queue matcher work forever behind it).
+    var waitedMs = 0L
+    while (com.xanyme.app.data.ExtensionBridge
+            .isManualResolveActive() &&
+        waitedMs < 90_000L
+    ) {
+        kotlinx.coroutines.delay(1_000L)
+        waitedMs += 1_000L
+    }
+    if (com.xanyme.app.data.ExtensionBridge
+            .isManualResolveActive()
+    ) {
+        return
+    }
+    val gate = kotlinx.coroutines.sync.Semaphore(
+        com.xanyme.app.data.StreamWalkPolicy
+            .MATCHER_FANOUT_CONCURRENCY
+    )
+    coroutineScope {
+        LoadedExtensions.enabled().map { source ->
+            async {
+                gate.acquire()
+                try {
+                    // Play/switch started: cancel the
+                    // remaining fan-out plainly.
+                    if (com.xanyme.app.data
+                            .ExtensionBridge
+                            .isManualResolveActive()
+                    ) {
+                        return@async
+                    }
+                    val out = withTimeoutOrNull(
+                        com.xanyme.app.data
+                            .StreamWalkPolicy
+                            .MATCHER_FANOUT_TIMEOUT_MS
+                    ) {
+                        com.xanyme.app.data.TitleMatcher
+                            .match(source, media, db)
+                    }
+                    apply(
+                        when (out) {
+                            is com.xanyme.app.data
+                                .TitleMatcher.Outcome.Found ->
+                                PlayerSourceOption(
+                                    key = source.id
+                                        .toString(),
+                                    name = source.name,
+                                    note = "Has this anime · " +
+                                        "${out.episodes.size} episodes",
+                                    available = true
+                                )
+                            is com.xanyme.app.data
+                                .TitleMatcher.Outcome
+                                .NotFound ->
+                                PlayerSourceOption(
+                                    key = source.id
+                                        .toString(),
+                                    name = source.name,
+                                    note = "Doesn't list this anime",
+                                    available = false
+                                )
+                            else -> PlayerSourceOption(
+                                key = source.id.toString(),
+                                name = source.name,
+                                note = "Couldn't check — tap to try",
+                                available = true
+                            )
+                        }
+                    )
+                } finally {
+                    gate.release()
+                }
+            }
+        }.awaitAll()
+    }
+}
+
 @Composable
 fun PlayerScreen(
     mediaId: Int,
@@ -4109,40 +4351,10 @@ fun PlayerScreen(
     // (instantSourceOptions), never awaitAll-gated.
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId) ?: return@LaunchedEffect
-        coroutineScope {
-            LoadedExtensions.enabled().map { source ->
-                async {
-                    val out = withTimeoutOrNull(45_000L) {
-                        com.xanyme.app.data.TitleMatcher.match(source, m, db)
-                    }
-                    val updated = when (out) {
-                        is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Has this anime · ${out.episodes.size} episodes",
-                                available = true
-                            )
-                        is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Doesn't list this anime",
-                                available = false
-                            )
-                        else ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Couldn't check — tap to try",
-                                available = true
-                            )
-                    }
-                    sourceOptions = sourceOptions.map {
-                        if (it.key == updated.key) updated else it
-                    }
-                }
-            }.awaitAll()
+        refineSourceOptionsDeferred(m, db) { updated ->
+            sourceOptions = sourceOptions.map {
+                if (it.key == updated.key) updated else it
+            }
         }
     }
     val isAutoPick = sourceId == null && (savedPick == null || savedPick == "auto")
@@ -4449,40 +4661,10 @@ fun SessionPlayerScreen(
             ?.let { sessionActiveKey = it }
         val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
         sessionEpisodeDurationMins = m.duration
-        coroutineScope {
-            LoadedExtensions.enabled().map { source ->
-                async {
-                    val out = withTimeoutOrNull(45_000L) {
-                        com.xanyme.app.data.TitleMatcher.match(source, m, db)
-                    }
-                    val updated = when (out) {
-                        is com.xanyme.app.data.TitleMatcher.Outcome.Found ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Has this anime · ${out.episodes.size} episodes",
-                                available = true
-                            )
-                        is com.xanyme.app.data.TitleMatcher.Outcome.NotFound ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Doesn't list this anime",
-                                available = false
-                            )
-                        else ->
-                            PlayerSourceOption(
-                                key = source.id.toString(),
-                                name = source.name,
-                                note = "Couldn't check — tap to try",
-                                available = true
-                            )
-                    }
-                    sessionSourceOptions = sessionSourceOptions.map {
-                        if (it.key == updated.key) updated else it
-                    }
-                }
-            }.awaitAll()
+        refineSourceOptionsDeferred(m, db) { updated ->
+            sessionSourceOptions = sessionSourceOptions.map {
+                if (it.key == updated.key) updated else it
+            }
         }
     }
 
@@ -4502,6 +4684,9 @@ fun SessionPlayerScreen(
         // gate, never the deadline.
         deadlineAtMs: Long = Long.MAX_VALUE,
         autoTypeGate: Boolean = false,
+        // Alternative failover probe (1.22.54): short
+        // shares, background lane/strikes.
+        probe: Boolean = false,
         // Unlock retry: the door's own side, carried
         // through the switch loader (reviewer P1).
         preferredTypeOverride: String? = null
@@ -4518,14 +4703,14 @@ fun SessionPlayerScreen(
             emptyList(), null, failureReason = reason
         )
         val results = try {
-            if (legMs(60_000L) < 1_000L) {
+            if (legMs(if (probe) 6_000L else 60_000L) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
                 )
             }
-            withTimeoutOrNull(legMs(60_000L)) {
+            withTimeoutOrNull(legMs(if (probe) 6_000L else 60_000L)) {
                 ExtensionBridge.search(
-                    source, req.title, manual = true
+                    source, req.title, manual = !probe
                 )
             } ?: return fail(
                 "${source.name} took too long to answer"
@@ -4555,14 +4740,14 @@ fun SessionPlayerScreen(
             return fail("Couldn't find it on ${source.name}")
         }
         val episodes = try {
-            if (legMs(60_000L) < 1_000L) {
+            if (legMs(if (probe) 6_000L else 60_000L) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
                 )
             }
-            withTimeoutOrNull(legMs(60_000L)) {
+            withTimeoutOrNull(legMs(if (probe) 6_000L else 60_000L)) {
                 ExtensionBridge.episodes(
-                    source, anime, manual = true
+                    source, anime, manual = !probe
                 )
             } ?: return fail(
                 "${source.name} took too long to answer"
@@ -4584,8 +4769,13 @@ fun SessionPlayerScreen(
         val videos = try {
             // Manual attempt cap coherent with the
             // bridge/walk budgets (64 > 63 > 60).
-            val attemptMs = com.xanyme.app.data
-                .StreamWalkPolicy.PLAYER_VIDEO_ATTEMPT_MS
+            val attemptMs = if (probe) {
+                com.xanyme.app.data.StreamWalkPolicy
+                    .FAILOVER_ALT_PROBE_MS + 3_000L
+            } else {
+                com.xanyme.app.data.StreamWalkPolicy
+                    .PLAYER_VIDEO_ATTEMPT_MS
+            }
             if (legMs(attemptMs) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
@@ -4599,6 +4789,13 @@ fun SessionPlayerScreen(
                         context, preferredType
                     ).ifBlank { null },
                     autoTypeGate = autoTypeGate,
+                    probeBudgetMs = if (probe) {
+                        com.xanyme.app.data
+                            .StreamWalkPolicy
+                            .FAILOVER_ALT_PROBE_MS
+                    } else {
+                        null
+                    },
                     recordDoor = true,
                     doorMediaId = sessionMediaId
                 )
@@ -4724,12 +4921,14 @@ fun SessionPlayerScreen(
                 episodeUrl = out.episodeUrl
             )
         }
-        val candidates = LoadedExtensions.enabled()
-            .filter { it.id !in exclude }
-            .filter {
-                key == null || key == "auto" ||
-                    it.id.toString() == key
-            }
+        val candidates = VideoResolver.healthOrderedPublic(
+            LoadedExtensions.enabled()
+                .filter { it.id !in exclude }
+                .filter {
+                    key == null || key == "auto" ||
+                        it.id.toString() == key
+                }
+        )
         // One total deadline across the candidate
         // loop (1.22.46), same manual total as the
         // AniList road; auto candidates are type-
@@ -4739,15 +4938,33 @@ fun SessionPlayerScreen(
                 .RESOLVE_TOTAL_MANUAL_MS
         val exclusivePick = key != null && key != "auto"
         var lastFailure: SessionResolve? = null
-        for (candidate in candidates) {
+        var alternativesTried = 0
+        for ((candidateIndex, candidate) in
+            candidates.withIndex()
+        ) {
             if (System.currentTimeMillis() >=
                 deadlineAtMs - 1_000L
             ) {
                 break
             }
+            val alternative = !exclusivePick &&
+                (candidateIndex > 0 || exclude.isNotEmpty())
+            if (alternative && alternativesTried >=
+                com.xanyme.app.data.StreamWalkPolicy
+                    .FAILOVER_MAX_ALTERNATIVES
+            ) {
+                break
+            }
+            if (com.xanyme.app.data.ExtensionBridge
+                    .manualBreakerWaitSeconds(candidate) > 0
+            ) {
+                continue
+            }
+            if (alternative) alternativesTried++
             val resolved = resolveByTitle(
                 candidate, deadlineAtMs,
                 autoTypeGate = !exclusivePick,
+                probe = alternative,
                 preferredTypeOverride = preferredTypeOverride
             )
             if (resolved != null &&
@@ -6207,17 +6424,18 @@ private fun PlayerCore(
                 servingSourceId, servingEpisodeUrl,
                 preferredType =
                     PlaybackSettings.preferredSubType(context),
-                mediaId = mediaId
-            )
-        } else if (servingSourceId != 0L &&
-            servingEpisodeUrl.isNotBlank()
-        ) {
-            // Panel closed: the drain stops instead of
-            // extracting on behind playback (1.22.45).
-            ExtensionBridge.cancelDrain(
-                servingSourceId, servingEpisodeUrl
+                mediaId = mediaId,
+                // Quality-open is the viewer's hand:
+                // a background-origin breaker does not
+                // block this drain (1.22.54).
+                manualOpen = true
             )
         }
+        // Panel closed: the bounded drain CONTINUES
+        // behind playback (1.22.54) so Quality is
+        // complete on next open; it stops on switch/
+        // new resolve (epoch + one-drain rule), never
+        // extracts unbounded.
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
@@ -7304,7 +7522,14 @@ private fun PlayerCore(
         } else {
             val httpFactory = OkHttpDataSource.Factory(
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
-            ).setDefaultRequestProperties(playHeaders)
+            ).setDefaultRequestProperties(
+                // App-road marker (stripped by the
+                // shared interceptor): playback HTTP
+                // is never deadline-cancelled by a
+                // resolving candidate (1.22.54).
+                playHeaders +
+                    ("X-Xanyme-App-Road" to "1")
+            )
             // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
             // CacheDataSource over the shared SimpleCache, so the
@@ -14229,14 +14454,14 @@ private fun PlayerCore(
                     // behind the still-open panel. A failed
                     // pick does not restart it (no hammering
                     // a challenged road).
-                    if (played && settingsOpen &&
-                        settingsSection == "quality"
-                    ) {
+                    if (played) {
                         ExtensionBridge.fetchRemaining(
                             sid, epUrl,
                             preferredType = PlaybackSettings
                                 .preferredSubType(context),
-                            mediaId = mediaId
+                            mediaId = mediaId,
+                            manualOpen = settingsOpen &&
+                                settingsSection == "quality"
                         )
                     }
                 }

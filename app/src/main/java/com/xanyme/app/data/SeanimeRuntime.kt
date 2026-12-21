@@ -15,7 +15,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
 import java.security.MessageDigest
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -73,9 +72,90 @@ private const val SEANIME_FETCH_MAX_BYTES = 8 * 1024 * 1024
 private const val SEANIME_DOC_MAX_ELEMENTS = 500
 private const val SEANIME_SLEEP_MAX_MS = 10_000
 
-/** At most two provider isolates run at once (2 GB
- *  TV budget); further calls wait their turn. */
-private val seanimeRunGate = Semaphore(2, true)
+/**
+ * At most two provider isolates run at once (2 GB TV
+ * budget). Priority gate (1.22.54): a MANUAL call
+ * (the viewer's Play/switch) jumps ahead of queued
+ * background calls instead of waiting behind matcher/
+ * prefetch work; every wait is bounded by the
+ * caller's remaining walk budget, never a fixed 30s.
+ */
+private class SeanimeRunGate(private val permits: Int) {
+    private val lock =
+        java.util.concurrent.locks.ReentrantLock()
+    private var running = 0
+    private val waiters = ArrayDeque<Waiter>()
+
+    private inner class Waiter(val manual: Boolean) {
+        val condition = lock.newCondition()
+        var granted = false
+    }
+
+    fun acquire(manual: Boolean, timeoutMs: Long): Boolean {
+        lock.lock()
+        try {
+            if (running < permits &&
+                waiters.isEmpty()
+            ) {
+                running++
+                return true
+            }
+            val waiter = Waiter(manual)
+            if (manual) {
+                val idx = waiters.indexOfFirst {
+                    !it.manual
+                }
+                if (idx < 0) waiters.addLast(waiter)
+                else waiters.add(idx, waiter)
+            } else {
+                waiters.addLast(waiter)
+            }
+            var leftNanos = java.util.concurrent
+                .TimeUnit.MILLISECONDS.toNanos(
+                    timeoutMs.coerceAtLeast(1L)
+                )
+            while (!waiter.granted) {
+                if (leftNanos <= 0) {
+                    waiters.remove(waiter)
+                    return false
+                }
+                try {
+                    leftNanos = waiter.condition
+                        .awaitNanos(leftNanos)
+                } catch (e: InterruptedException) {
+                    waiters.remove(waiter)
+                    if (waiter.granted) releaseLocked()
+                    Thread.currentThread().interrupt()
+                    throw e
+                }
+            }
+            return true
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    fun release() {
+        lock.lock()
+        try {
+            releaseLocked()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun releaseLocked() {
+        val next = waiters.removeFirstOrNull()
+        if (next != null) {
+            next.granted = true
+            next.condition.signal()
+        } else if (running > 0) {
+            running--
+        }
+    }
+}
+
+private val seanimeRunGate = SeanimeRunGate(2)
 
 class SeanimeSession(
     private val context: Context,
@@ -223,18 +303,17 @@ class SeanimeSession(
     fun call(
         method: String,
         argJson: String?,
-        secondArgJson: String? = null
+        secondArgJson: String? = null,
+        manual: Boolean = false,
+        timeoutMs: Long = 30_000L
     ): JsonElement? {
         check(!closed && quickJs != null) {
             "Seanime session closed"
         }
-        // Bounded acquire (reviewer fix): a wedged
-        // isolate holding both permits must not queue
-        // every later provider call forever.
-        if (!seanimeRunGate.tryAcquire(
-                30, TimeUnit.SECONDS
-            )
-        ) {
+        // Bounded, priority acquire (1.22.54): manual
+        // jumps the background queue; the wait is the
+        // caller's remaining walk budget.
+        if (!seanimeRunGate.acquire(manual, timeoutMs)) {
             throw SeanimeProviderException(
                 manifest.name + " is busy — another " +
                     "provider call is stuck; try again " +
@@ -605,10 +684,19 @@ class SeanimeSession(
                     null
                 }
             )
+            // Fetch dies at the candidate deadline
+            // (1.22.54), never a fixed 30s past it.
+            val fetchTimeoutMs = eu.kanade.tachiyomi
+                .network.RequestDeadline
+                .remainingMs(sourceId)
+                ?.coerceIn(1_000L, 30_000L)
+                ?: 30_000L
             val client = NetworkHelper.get()
                 .scopedSourceClient(sourceId)
                 .newBuilder()
-                .callTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(
+                    fetchTimeoutMs, TimeUnit.MILLISECONDS
+                )
                 .addNetworkInterceptor { chain ->
                     val hopHost = chain.request().url.host
                     if (seanimeHostIsPrivate(hopHost)) {

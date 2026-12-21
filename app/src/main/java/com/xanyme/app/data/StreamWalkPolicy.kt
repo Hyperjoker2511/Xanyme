@@ -137,14 +137,75 @@ object StreamWalkPolicy {
     // closing the panel stops the drain.
     const val DRAIN_TOTAL_MS = 60_000L
     const val DRAIN_MAX_HOSTERS = 8
-    // Whole-resolve deadline across sources (title
-    // match + videos per source used to stack with no
-    // total cap): manual / background. Manual 120s so
-    // title 20 + player attempt 64 still leaves a
-    // failover source real room.
-    const val RESOLVE_TOTAL_MANUAL_MS = 120_000L
+    // Whole-resolve deadline across sources (1.22.54
+    // Patch 1): manual 90s — picked source keeps its
+    // full manual room (title 20 + attempt 64 = 84
+    // nested inside 90), alternatives share only the
+    // short probe below, max count capped, total well
+    // under the old 120s serial burn.
+    const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
     const val TITLE_MATCH_MS = 20_000L
+    // Bounded health-ordered failover: at most this
+    // many ALTERNATIVE sources after the picked/first,
+    // each on a short probe share (match cap + probe
+    // walk), never a near-full manual budget each.
+    const val FAILOVER_MAX_ALTERNATIVES = 3
+    const val FAILOVER_ALT_MATCH_MS = 6_000L
+    const val FAILOVER_ALT_PROBE_MS = 10_000L
+    const val FAILOVER_ALT_MATCH_BACKGROUND_MS = 5_000L
+    const val FAILOVER_ALT_PROBE_BACKGROUND_MS = 8_000L
+    // Matcher fan-out (Source-door notes) never runs
+    // during loading: deferred, capped concurrency,
+    // short per-source cap.
+    const val MATCHER_FANOUT_CONCURRENCY = 3
+    const val MATCHER_FANOUT_TIMEOUT_MS = 20_000L
+    // Pending drain rounds behind playback: each round
+    // keeps the 60s/8 bounds, rounds CONTINUE (the cap
+    // never hides the rest) up to this many rounds.
+    const val DRAIN_MAX_ROUNDS = 4
+    const val DRAIN_AUTO_DELAY_MS = 8_000L
+
+    /** Failover order rank (lower leads): picked first,
+     *  then last-working (most recent stream success),
+     *  then health, then registration order — never
+     *  package alphabet. Pure: caller supplies facts.
+     *  healthRank: 0 ready/working, 1 unknown/testing,
+     *  2 failed/failing, 3 breaker-open. */
+    fun failoverOrder(
+        picked: List<Boolean>,
+        lastSuccessAtMs: List<Long>,
+        healthRank: List<Int>
+    ): List<Int> = picked.indices.sortedWith(
+        compareBy<Int> { if (picked[it]) 0 else 1 }
+            .thenByDescending { lastSuccessAtMs[it] }
+            .thenBy { healthRank[it] }
+            .thenBy { it }
+    )
+
+    /** Mirror fallback may replay a failing read only
+     *  while it cannot double a slow failure past the
+     *  candidate deadline: enough deadline remains and
+     *  the first try did not already burn more than
+     *  what is left. No deadline known: only a fast
+     *  failure may replay. */
+    fun mirrorFallbackAllowed(
+        elapsedMs: Long, remainingMs: Long?
+    ): Boolean = if (remainingMs == null) {
+        elapsedMs < 10_000L
+    } else {
+        remainingMs >= 3_000L && elapsedMs <= remainingMs
+    }
+
+    /** Per-attempt Diagnostics line (source/stage/ms/
+     *  outcome), bounded words, no URLs/secrets. */
+    fun attemptTimingLine(
+        sourceName: String, stage: String,
+        elapsedMs: Long, outcome: String
+    ): String =
+        "${sourceName.take(60)} | ${stage.take(40)} | " +
+            "${elapsedMs.coerceAtLeast(0L)}ms | " +
+            outcome.take(80)
 
     /** Stated stream type of a server/video name, or ""
      *  when the name states none. Ordering + non-crossing
@@ -916,8 +977,8 @@ object StreamWalkPolicy {
     class AbandonCap(
         private val maxAbandoned: Int = 2,
         private val maxTotal: Int = 4,
-        private val manualMaxAbandoned: Int = 3,
-        private val manualMaxTotal: Int = 6
+        private val manualMaxAbandoned: Int = Int.MAX_VALUE,
+        private val manualMaxTotal: Int = 12
     ) {
         private var inFlight = 0
         private var abandoned = 0

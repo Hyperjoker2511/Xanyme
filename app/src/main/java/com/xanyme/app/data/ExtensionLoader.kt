@@ -1934,6 +1934,12 @@ object SourceRateGate {
         // Epoch guard (1.22.46): breaker clear/strike
         // side-effects apply only while live.
         sideEffectGuard: () -> Boolean = { true },
+        // Quality-open drain (1.22.54): the viewer's
+        // hand opened the panel, so a BACKGROUND-origin
+        // breaker does not block the drain (the first
+        // manual try is consumed); a manual-strike
+        // breaker still refuses — no hammering.
+        breakerManualTry: Boolean = false,
         block: suspend () -> T
     ): T {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
@@ -1971,6 +1977,17 @@ object SourceRateGate {
         // quiet after a real 429, never retries. Both
         // road breakers bind background work.
         return gate.bgMutex.withLock {
+            if (breakerManualTry &&
+                road == Road.STREAM
+            ) {
+                // Once, before the wait loop: throws
+                // only when the breaker truly blocks a
+                // manual attempt; consumes the
+                // background strike's first try.
+                throwIfBreakerOpen(
+                    gate, road, manual = true
+                )
+            }
             while (true) {
                 val now = System.currentTimeMillis()
                 val waitMs = synchronized(gate) {
@@ -1980,16 +1997,19 @@ object SourceRateGate {
                         gate.catalogUntil
                     }
                     when {
-                        now < until -> throw SourceRateLimitedException(
+                        now < until && !breakerManualTry ->
+                            throw SourceRateLimitedException(
                             ((until - now) / 1000)
                                 .coerceAtLeast(1),
                             statedBySite = false
                         )
-                        now < gate.serverWaitUntil -> throw SourceRateLimitedException(
+                        now < gate.serverWaitUntil &&
+                            !breakerManualTry -> throw SourceRateLimitedException(
                             ((gate.serverWaitUntil - now) / 1000).coerceAtLeast(1),
                             fromOurGate = true
                         )
-                        now < gate.bgQuietUntil -> throw SourceRateLimitedException(
+                        now < gate.bgQuietUntil &&
+                            !breakerManualTry -> throw SourceRateLimitedException(
                             fromOurGate = true
                         )
                         gate.manualActive > 0 -> YIELD_POLL_MS
@@ -2089,6 +2109,70 @@ object ExtensionBridge {
     private val abandonCaps =
         ConcurrentHashMap<Long, StreamWalkPolicy.AbandonCap>()
 
+    // Manual resolve activity (1.22.54): the Source-
+    // door matcher fan-out defers while this is > 0,
+    // so background matching never competes with the
+    // viewer's loading Play/switch.
+    private val manualResolveActiveCount =
+        java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun isManualResolveActive(): Boolean =
+        manualResolveActiveCount.get() > 0
+
+    /** Hold manual-resolve activity across a whole
+     *  multi-source resolve (probe alternatives ride
+     *  the background lane but are still the viewer's
+     *  loading Play — matcher fan-out stays deferred). */
+    fun beginManualResolve() {
+        manualResolveActiveCount.incrementAndGet()
+    }
+
+    fun endManualResolve() {
+        manualResolveActiveCount.decrementAndGet()
+    }
+
+    /** Breaker wait that blocks a manual attempt
+     *  (background-origin first try reads 0). */
+    fun manualBreakerWaitSeconds(
+        source: AnimeCatalogueSource
+    ): Long = SourceRateGate
+        .manualBreakerRemainingSeconds(source)
+
+    fun breakerWaitSeconds(
+        source: AnimeCatalogueSource
+    ): Long = SourceRateGate
+        .breakerRemainingSeconds(source)
+
+    // Per-attempt timing notes for Diagnostics
+    // (source/stage/ms/outcome), drained by the
+    // resolver into its record. Bounded, no URLs.
+    private val attemptTimingNotes =
+        java.util.Collections.synchronizedList(
+            mutableListOf<String>()
+        )
+
+    fun noteAttemptTiming(
+        sourceName: String, stage: String,
+        elapsedMs: Long, outcome: String
+    ) {
+        synchronized(attemptTimingNotes) {
+            attemptTimingNotes += StreamWalkPolicy
+                .attemptTimingLine(
+                    sourceName, stage, elapsedMs, outcome
+                )
+            while (attemptTimingNotes.size > 48) {
+                attemptTimingNotes.removeAt(0)
+            }
+        }
+    }
+
+    fun drainAttemptTimingNotes(): List<String> =
+        synchronized(attemptTimingNotes) {
+            val out = attemptTimingNotes.toList()
+            attemptTimingNotes.clear()
+            out
+        }
+
     // Resolve epochs (1.22.46 P1-E): keyed by
     // source+episode; a newer resolve or an
     // abandonment supersedes the old epoch and its
@@ -2115,6 +2199,17 @@ object ExtensionBridge {
         if (!cap.tryReserve(manual)) {
             throw AbandonCapRefusalException(what)
         }
+        // One deadline road (1.22.54): register the
+        // candidate deadline so every host client shape
+        // shrinks to it and abandonment cancels the
+        // actual HTTP calls this candidate started.
+        val deadlineEntry = eu.kanade.tachiyomi.network
+            .RequestDeadline.begin(
+                sourceId, budgetMs, manual
+            )
+        if (manual) {
+            manualResolveActiveCount.incrementAndGet()
+        }
         val guard = StreamWalkPolicy.GenerationGuard()
         val generation = guard.begin()
         val abandoned =
@@ -2124,6 +2219,11 @@ object ExtensionBridge {
         ).async { block() }
         child.invokeOnCompletion {
             cap.onComplete(abandoned.get(), manual)
+            eu.kanade.tachiyomi.network.RequestDeadline
+                .end(deadlineEntry)
+            if (manual) {
+                manualResolveActiveCount.decrementAndGet()
+            }
         }
         fun abandon() {
             if (child.isCompleted) return
@@ -2131,6 +2231,11 @@ object ExtensionBridge {
                 return
             }
             guard.invalidate()
+            // Kill this candidate's HTTP now: timeout ->
+            // next server immediately, abandoned calls
+            // never poison siblings.
+            eu.kanade.tachiyomi.network.RequestDeadline
+                .cancel(deadlineEntry)
             // Supersede the resolve epoch BEFORE the
             // child can finish late: its pending
             // store / health / breaker side-effects
@@ -2531,6 +2636,10 @@ object ExtensionBridge {
             StreamWalkPolicy.PendingQueue(hosters)
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
+        // Quality opened while the behind-playback auto
+        // drain was still in its start delay: expedite.
+        @Volatile var drainExpedite: Boolean = false
+        @Volatile var drainManualOpen: Boolean = false
 
         fun pop(): Hoster? = queue.pop()
 
@@ -2649,24 +2758,55 @@ object ExtensionBridge {
         // Show identity for a door this drain records
         // (reviewer P1): the player adopts only its
         // own show's door.
-        mediaId: Int? = null
+        mediaId: Int? = null,
+        // Quality-open drain (viewer's hand): not
+        // blocked by a background-origin breaker.
+        manualOpen: Boolean = false,
+        // Behind-playback auto drain starts after a
+        // short delay so first playback is stable;
+        // opening Quality expedites it.
+        autoDelayMs: Long = 0L
     ) {
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return
+        if (manualOpen) {
+            pending.drainExpedite = true
+            pending.drainManualOpen = true
+        }
         if (!pending.draining.compareAndSet(false, true)) return
         pending.drainJob = fillScope.launch {
             try {
-                // Lane isolation: the drain is automatic
-                // extraction behind the panel, so it rides
-                // the BACKGROUND lane — any open breaker
-                // stops it, its strikes are background
-                // origin, and it never consumes the first
-                // manual try a hand pick/Play is owed.
-                // Pending rows stay tappable either way.
-                if (SourceRateGate.breakerRemainingSeconds(
+                if (autoDelayMs > 0 && !manualOpen) {
+                    var waited = 0L
+                    while (waited < autoDelayMs &&
+                        !pending.drainExpedite
+                    ) {
+                        delay(500L)
+                        waited += 500L
+                    }
+                }
+                // Lane isolation: the automatic drain
+                // rides the BACKGROUND lane — any open
+                // breaker stops it instantly, strikes
+                // are background origin, and it never
+                // consumes the first manual try. The
+                // Quality-open drain is the viewer's
+                // hand: a background-origin breaker does
+                // not block it (manual-strike still
+                // does). Pending rows stay tappable.
+                val breakerBlocks = if (
+                    pending.drainManualOpen
+                ) {
+                    SourceRateGate
+                        .manualBreakerRemainingSeconds(
+                            pending.source
+                        ) > 0
+                } else {
+                    SourceRateGate.breakerRemainingSeconds(
                         pending.source
                     ) > 0
-                ) {
+                }
+                if (breakerBlocks) {
                     return@launch
                 }
                 // Drain bounds: 60s total, at most 8
@@ -2680,7 +2820,9 @@ object ExtensionBridge {
                 // other-side rows still arrive for a hand
                 // pick, after same-side — no auto road
                 // plays them.
-                val startedAt = System.currentTimeMillis()
+                var roundStartedAt =
+                    System.currentTimeMillis()
+                var drainRound = 1
                 // Epoch at drain start (1.22.46): a
                 // newer resolve for this episode
                 // supersedes this drain — its late
@@ -2697,7 +2839,8 @@ object ExtensionBridge {
                 while (true) {
                     if (!live()) break
                     val elapsed =
-                        System.currentTimeMillis() - startedAt
+                        System.currentTimeMillis() -
+                            roundStartedAt
                     val ordered = pending.snapshot()
                         .withIndex()
                         .sortedWith(
@@ -2715,7 +2858,36 @@ object ExtensionBridge {
                             domainKeyOf(pending.source, hoster),
                             retainedDomains, elapsed, extracted
                         ) == StreamWalkPolicy.DrainDecision.TRY
-                    } ?: break
+                    }
+                    if (next == null) {
+                        // The 8-hoster / 60s cap CONTINUES
+                        // into another bounded round, it
+                        // never hides the rest (1.22.54):
+                        // Gotaku's several servers all
+                        // arrive behind playback. Retained
+                        // challenge/429 siblings and an
+                        // empty queue still stop plainly.
+                        val capHit = extracted >=
+                            StreamWalkPolicy.DRAIN_MAX_HOSTERS ||
+                            elapsed >=
+                            StreamWalkPolicy.DRAIN_TOTAL_MS
+                        if (capHit && ordered.isNotEmpty() &&
+                            drainRound <
+                            StreamWalkPolicy.DRAIN_MAX_ROUNDS &&
+                            ordered.any { hoster ->
+                                domainKeyOf(
+                                    pending.source, hoster
+                                ) !in retainedDomains
+                            }
+                        ) {
+                            drainRound++
+                            extracted = 0
+                            roundStartedAt =
+                                System.currentTimeMillis()
+                            continue
+                        }
+                        break
+                    }
                     if (!pending.remove(next)) continue
                     val budget = minOf(
                         REMAINING_HOSTER_BUDGET_MS,
@@ -2730,12 +2902,16 @@ object ExtensionBridge {
                     // shape lost it for good. An
                     // outcome (extracted or dropped
                     // for cause) consumes it.
+                    val drainAttemptStartedAt =
+                        System.currentTimeMillis()
                     val outcome = try {
                         SourceRateGate.run(
                             pending.source, manual = false,
                             road = SourceRateGate.Road.STREAM,
                             clearOnSuccess = false,
-                            sideEffectGuard = { live() }
+                            sideEffectGuard = { live() },
+                            breakerManualTry =
+                                pending.drainManualOpen
                         ) {
                             fetchHosterGuarded(
                                 pending.source, next, budget,
@@ -2756,6 +2932,17 @@ object ExtensionBridge {
                         break
                     }
                     extracted++
+                    noteAttemptTiming(
+                        pending.source.name,
+                        "Quality drain ${next.hosterName}",
+                        System.currentTimeMillis() -
+                            drainAttemptStartedAt,
+                        if (outcome.videos.isNotEmpty()) {
+                            "ok ${outcome.videos.size} videos"
+                        } else {
+                            "no videos"
+                        }
+                    )
                     if (outcome.videos.isNotEmpty()) {
                         // Success beside a 429 video never
                         // strikes and never retains siblings.
@@ -3444,6 +3631,27 @@ object ExtensionBridge {
                 SourceRateGate.noteStreamSuccess(source) {
                     live()
                 }
+                SourceHealth.markStreamReady(source.id)
+                // Pending servers drain automatically
+                // behind playback (1.22.54), serial and
+                // bounded, same-side first — Quality is
+                // complete without waiting in the panel.
+                // Other episodes' auto drains stop: one
+                // drain road at a time.
+                if (recordDoor) {
+                    for ((otherKey, other) in pendingByKey) {
+                        if (otherKey != key) {
+                            other.drainJob?.cancel()
+                        }
+                    }
+                    fetchRemaining(
+                    source.id, episode.url,
+                    preferredType = preferredType,
+                    mediaId = doorMediaId,
+                        autoDelayMs = StreamWalkPolicy
+                            .DRAIN_AUTO_DELAY_MS
+                    )
+                }
             }
             rewritten
         }
@@ -3752,6 +3960,8 @@ object ExtensionBridge {
             StreamWalkPolicy.stageFetchingServers(source.name),
             manual
         )
+        val hosterListStartedAt =
+            System.currentTimeMillis()
         val hosters = try {
             abandonable(
                 source.id,
@@ -3795,6 +4005,12 @@ object ExtensionBridge {
                 doorHosterType = preferredType.orEmpty()
             )
         }
+        noteAttemptTiming(
+            source.name, "server list",
+            System.currentTimeMillis() -
+                hosterListStartedAt,
+            "${hosters.size} servers"
+        )
         if (hosters.isEmpty()) {
             if (live()) {
                 pendingByKey.remove(
@@ -3915,6 +4131,8 @@ object ExtensionBridge {
                 StreamWalkPolicy.stageResolving(hoster.hosterName),
                 manual
             )
+            val attemptStartedAt =
+                System.currentTimeMillis()
             val outcome = fetchHosterGuarded(
                 source, hoster, budgetFor(triedCount, hoster),
                 // Probe road: short share + background
@@ -3924,6 +4142,19 @@ object ExtensionBridge {
             triedCount++
             triedHosters += hoster
             outcomes += outcome
+            noteAttemptTiming(
+                source.name,
+                "server ${hoster.hosterName}",
+                System.currentTimeMillis() -
+                    attemptStartedAt,
+                if (outcome.videos.isNotEmpty()) {
+                    "ok ${outcome.videos.size} videos"
+                } else {
+                    outcome.errors.firstOrNull()
+                        ?.let { plainReason(it) }
+                        ?: "no videos"
+                }
+            )
             if (outcome.videos.isNotEmpty()) {
                 untried = ordered.drop(index + 1) +
                     skipped.map { it.first }
@@ -4696,12 +4927,13 @@ object ExtensionBridge {
     ): List<Video>? {
         if (video.resolution != null) return null
         val title = video.videoTitle.trim()
-        if (title.isNotBlank() &&
-            !Regex("""\bauto\b""", RegexOption.IGNORE_CASE)
-                .containsMatchIn(title)
-        ) {
-            return null
-        }
+        // 1.22.54: any master with NO stated resolution
+        // expands in the drain (Gotaku's single 360p /
+        // unstated master shape), not only "Auto"-titled
+        // ones. Drain-only road: playback never waits
+        // for this fetch, and a master carrying separate
+        // audio/subtitle renditions still never expands
+        // (below).
         if (Regex("""\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE)
             .containsMatchIn(title)
         ) {
@@ -4801,11 +5033,19 @@ object ExtensionBridge {
             .groupBy { it.height }
             .mapValues { (_, same) -> same.maxByOrNull { it.bandwidth }!! }
             .values.sortedByDescending { it.height }
-        val baseName = hosterName.trim()
-            .takeIf { it.isNotBlank() && it != Hoster.NO_HOSTER_LIST }
-            ?: title.replace(
-                Regex("""\bauto\b""", RegexOption.IGNORE_CASE), " "
-            ).replace(Regex("""\s+"""), " ").trim()
+        val cleanTitle = title.replace(
+            Regex("""\bauto\b""", RegexOption.IGNORE_CASE), " "
+        ).replace(Regex("""\s+"""), " ").trim()
+        val hosterPart = hosterName.trim()
+            .takeIf {
+                it.isNotBlank() &&
+                    it != Hoster.NO_HOSTER_LIST
+            }.orEmpty()
+        val baseName = listOf(hosterPart, cleanTitle)
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .joinToString(" ")
+            .ifBlank { "Server" }
         val best = byHeight.first().height
         val rows = byHeight.map { rendition ->
             video.copy(

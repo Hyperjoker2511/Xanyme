@@ -244,6 +244,147 @@ class FallbackDns(private val primary: Dns) : Dns {
         }
 }
 
+
+/**
+ * One deadline road for every host client shape
+ * (1.22.54 Patch 1): super.client (scoped),
+ * network.client and cloudflareClient (shared
+ * interceptor), and Seanime fetch (scoped) all read
+ * the candidate deadline the bridge registered for
+ * the source, shrink their per-request timeouts to
+ * what remains, and register their OkHttp call so
+ * abandoning the candidate CANCELS the actual HTTP
+ * call — extension HTTP dies at the candidate
+ * deadline instead of lingering and poisoning
+ * siblings. Honest limit: a source that builds a
+ * brand-new OkHttpClient with none of the host
+ * interceptors cannot be cancelled from here; the
+ * walk still moves on at the deadline and the manual
+ * lane is never cap-refused behind it.
+ */
+object RequestDeadline {
+    class Entry internal constructor(
+        val token: Long,
+        val sourceId: Long,
+        val deadlineAtMs: Long,
+        val manual: Boolean
+    )
+
+    private val seq =
+        java.util.concurrent.atomic.AtomicLong(0L)
+    private val entries =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, Entry>()
+    private val calls =
+        java.util.concurrent.ConcurrentHashMap<
+            Long, MutableSet<okhttp3.Call>>()
+
+    fun begin(
+        sourceId: Long, budgetMs: Long, manual: Boolean
+    ): Entry {
+        val entry = Entry(
+            seq.incrementAndGet(), sourceId,
+            System.currentTimeMillis() +
+                budgetMs.coerceAtLeast(1L),
+            manual
+        )
+        entries[entry.token] = entry
+        return entry
+    }
+
+    fun end(entry: Entry) {
+        entries.remove(entry.token)
+        calls.remove(entry.token)
+    }
+
+    /** The governing entry for a source: the earliest
+     *  deadline among its live candidates (nested
+     *  bridge > walk > hoster, innermost wins). */
+    fun governing(sourceId: Long): Entry? =
+        entries.values
+            .filter { it.sourceId == sourceId }
+            .minByOrNull { it.deadlineAtMs }
+
+    /** Governing entry when the client shape does not
+     *  know its source (network.client /
+     *  cloudflareClient): only when exactly one
+     *  source's candidates are live — the serial walk
+     *  shape. Playback/download app-road calls carry
+     *  a marker and are never attributed. */
+    fun governingUnknownSource(): Entry? {
+        val sources = entries.values
+            .map { it.sourceId }.distinct()
+        return if (sources.size == 1) {
+            entries.values.minByOrNull { it.deadlineAtMs }
+        } else {
+            null
+        }
+    }
+
+    fun remainingMs(sourceId: Long): Long? =
+        governing(sourceId)?.let {
+            it.deadlineAtMs - System.currentTimeMillis()
+        }
+
+    fun isManual(sourceId: Long): Boolean =
+        governing(sourceId)?.manual ?: false
+
+    fun registerCall(entry: Entry?, call: okhttp3.Call) {
+        if (entry == null) return
+        calls.computeIfAbsent(entry.token) {
+            java.util.Collections.newSetFromMap(
+                java.util.concurrent.ConcurrentHashMap()
+            )
+        } += call
+    }
+
+    fun unregisterCall(entry: Entry?, call: okhttp3.Call) {
+        if (entry == null) return
+        calls[entry.token]?.remove(call)
+    }
+
+    /** Cancel every HTTP call this candidate started. */
+    fun cancel(entry: Entry) {
+        calls[entry.token]?.toList()?.forEach { call ->
+            runCatching { call.cancel() }
+        }
+    }
+
+    fun cancelSource(sourceId: Long) {
+        entries.values
+            .filter { it.sourceId == sourceId }
+            .forEach { cancel(it) }
+    }
+
+    /** Shrink a chain's timeouts to the deadline that
+     *  remains (never lengthen past the client's own). */
+    fun applyToChain(
+        chain: Interceptor.Chain, entry: Entry?
+    ): Interceptor.Chain {
+        if (entry == null) return chain
+        val remaining = (entry.deadlineAtMs -
+            System.currentTimeMillis())
+            .coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        var out = chain
+        if (remaining < chain.connectTimeoutMillis()) {
+            out = out.withConnectTimeout(
+                remaining, TimeUnit.MILLISECONDS
+            )
+        }
+        if (remaining < chain.readTimeoutMillis()) {
+            out = out.withReadTimeout(
+                remaining, TimeUnit.MILLISECONDS
+            )
+        }
+        if (remaining < chain.writeTimeoutMillis()) {
+            out = out.withWriteTimeout(
+                remaining, TimeUnit.MILLISECONDS
+            )
+        }
+        return out
+    }
+}
+
 class NetworkHelper(context: Context) {
 
     private val appContext: Context = context.applicationContext
@@ -420,7 +561,36 @@ class NetworkHelper(context: Context) {
             com.xanyme.app.data.SourceDomain
                 .recordAuditHost(0L, request.url.host)
         }
-        val response = chain.proceed(builder.build())
+        // One deadline road (1.22.54): shrink timeouts
+        // to the live candidate deadline and register
+        // the call so abandoning the candidate cancels
+        // this HTTP call too. App-road calls (playback
+        // stream, downloads) carry a marker header —
+        // stripped here, never sent — so a candidate
+        // abandon can never cancel the playing video
+        // that shares this client.
+        val appRoad = builder.build().header(
+            "X-Xanyme-App-Road"
+        ) != null
+        if (appRoad) {
+            builder.removeHeader("X-Xanyme-App-Road")
+        }
+        val deadlineEntry = if (appRoad) {
+            null
+        } else {
+            RequestDeadline.governingUnknownSource()
+        }
+        RequestDeadline.registerCall(
+            deadlineEntry, chain.call()
+        )
+        val response = try {
+            RequestDeadline.applyToChain(chain, deadlineEntry)
+                .proceed(builder.build())
+        } finally {
+            RequestDeadline.unregisterCall(
+                deadlineEntry, chain.call()
+            )
+        }
         // Proven check only, GET only, never 429.
         // Final hop is the challenged page when a
         // redirect landed on the check.
@@ -615,6 +785,54 @@ class NetworkHelper(context: Context) {
         builder.addInterceptor { chain ->
             val original = chain.request()
             val domain = com.xanyme.app.data.SourceDomain
+            // True no-op fast path (1.22.54): no domain
+            // profile for this source = no candidate
+            // computation, no audit, no profile prefs
+            // read per request. UA, post-Unlock force-
+            // network, challenged-page record, cookies
+            // (jar on the client) and the candidate
+            // deadline all still apply exactly.
+            if (!runCatching {
+                    domain.hasActiveProfile(sourceId)
+                }.getOrDefault(true)
+            ) {
+                val rb = original.newBuilder()
+                if (original.header("User-Agent") == null) {
+                    rb.header(
+                        "User-Agent",
+                        defaultUserAgentProvider()
+                    )
+                }
+                if (consumeForceNetwork(original.url.host)) {
+                    rb.cacheControl(
+                        okhttp3.CacheControl.FORCE_NETWORK
+                    )
+                }
+                val entry = RequestDeadline
+                    .governing(sourceId)
+                RequestDeadline.registerCall(
+                    entry, chain.call()
+                )
+                val resp = try {
+                    RequestDeadline
+                        .applyToChain(chain, entry)
+                        .proceed(rb.build())
+                } finally {
+                    RequestDeadline.unregisterCall(
+                        entry, chain.call()
+                    )
+                }
+                recordChallengedIfProven(
+                    original.method,
+                    resp.request.url.toString(),
+                    resp.request.url.host,
+                    resp.code,
+                    resp.header("cf-mitigated")
+                )
+                return@addInterceptor resp
+            }
+            val scopedStartedAt =
+                System.currentTimeMillis()
             val candidates = runCatching {
                 domain.rewriteCandidatesForSource(
                     sourceId, original.url.toString()
@@ -709,8 +927,15 @@ class NetworkHelper(context: Context) {
                         sourceId, request.url.host
                     )
                 }
+                val deadlineEntry = RequestDeadline
+                    .governing(sourceId)
+                RequestDeadline.registerCall(
+                    deadlineEntry, chain.call()
+                )
                 try {
-                    val resp = chain.proceed(rb.build())
+                    val resp = RequestDeadline
+                        .applyToChain(chain, deadlineEntry)
+                        .proceed(rb.build())
                     // Fallback where appropriate
                     // (re-review P1): a 403 from the OLD
                     // declared/removed host, or a
@@ -753,6 +978,24 @@ class NetworkHelper(context: Context) {
                             domain.hostOf(profile.mainBase)
                         )
                     if (index < candidates.lastIndex &&
+                        // Never double a slow failing GET
+                        // past the candidate deadline
+                        // (1.22.54): replay only while
+                        // the mirror can still answer
+                        // inside what remains. Candidates
+                        // themselves only ever name the
+                        // declared/mapped host with a
+                        // saved mirror — third-party
+                        // embed/API hosts are single-
+                        // candidate upstream.
+                        com.xanyme.app.data
+                            .StreamWalkPolicy
+                            .mirrorFallbackAllowed(
+                                System.currentTimeMillis() -
+                                    scopedStartedAt,
+                                RequestDeadline
+                                    .remainingMs(sourceId)
+                            ) &&
                         original.method in setOf(
                             "GET", "HEAD"
                         ) && ((resp.code in setOf(
@@ -801,6 +1044,24 @@ class NetworkHelper(context: Context) {
                     response = resp
                     break
                 } catch (e: java.io.IOException) {
+                    RequestDeadline.unregisterCall(
+                        deadlineEntry, chain.call()
+                    )
+                    // A slow network failure does not
+                    // replay to the mirror past the
+                    // candidate deadline either.
+                    if (index < candidates.lastIndex &&
+                        !com.xanyme.app.data
+                            .StreamWalkPolicy
+                            .mirrorFallbackAllowed(
+                                System.currentTimeMillis() -
+                                    scopedStartedAt,
+                                RequestDeadline
+                                    .remainingMs(sourceId)
+                            )
+                    ) {
+                        throw e
+                    }
                     lastError = e
                     // Fallback only on network failure,
                     // and only for idempotent reads: a
@@ -814,6 +1075,10 @@ class NetworkHelper(context: Context) {
                     }
                 }
             }
+            RequestDeadline.unregisterCall(
+                RequestDeadline.governing(sourceId),
+                chain.call()
+            )
             val resp = response ?: throw (lastError
                 ?: java.io.IOException("Request failed"))
             // Exact challenged page (final hop), so

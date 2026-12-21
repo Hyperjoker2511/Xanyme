@@ -1013,15 +1013,15 @@ class StreamWalkPolicyTest {
         // ...but manual foreground still has headroom.
         assertTrue(cap.tryReserve(manual = true))
         cap.onComplete(wasAbandoned = false, manual = true)
-        // Manual tolerance: 3 manual lingering / 6 total.
+        // Manual lane (1.22.54): lingering abandoned
+        // calls NEVER refuse a manual pick/sibling;
+        // only the high total bound caps pile-up.
         repeat(3) {
             assertTrue(cap.tryReserve(manual = true))
             cap.onAbandon(manual = true)
         }
-        assertTrue(!cap.tryReserve(manual = true))
-        // A manual lingering call dying frees the lane.
-        cap.onComplete(wasAbandoned = true, manual = true)
         assertTrue(cap.tryReserve(manual = true))
+        cap.onComplete(wasAbandoned = false, manual = true)
     }
 
     @Test

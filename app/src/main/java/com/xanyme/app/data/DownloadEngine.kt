@@ -1187,6 +1187,10 @@ object DownloadEngine {
     private fun buildRequest(url: String, headers: List<Pair<String, String>>): Request {
         val builder = Request.Builder().url(url)
         for ((name, value) in headers) builder.header(name, value)
+        // App-road marker (stripped by the shared
+        // interceptor): downloads are never
+        // deadline-cancelled by a resolving candidate.
+        builder.header("X-Xanyme-App-Road", "1")
         return builder.build()
     }
 

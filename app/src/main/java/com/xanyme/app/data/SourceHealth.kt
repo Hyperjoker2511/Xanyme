@@ -164,10 +164,32 @@ object SourceHealth {
     fun streamStatusOf(sourceId: Long): StreamStatus =
         _streamStatuses.value[sourceId] ?: StreamStatus.Unknown
 
+    // Last stream success per source (1.22.54 Patch 1):
+    // failover order is pick / last-working / health,
+    // never package alphabet. In-memory (a restart
+    // falls back to health rank, honestly).
+    private val lastStreamSuccessAt =
+        java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    fun lastStreamSuccessAtMs(sourceId: Long): Long =
+        lastStreamSuccessAt[sourceId] ?: 0L
+
+    /** Health rank for failover order: 0 ready/working,
+     *  1 unknown/testing, 2 failed/failing. Breaker-open
+     *  (3) is judged by the caller at attempt time. */
+    fun failoverHealthRank(sourceId: Long): Int = when {
+        streamStatusOf(sourceId) is StreamStatus.Ready -> 0
+        streamStatusOf(sourceId) is StreamStatus.Failing -> 2
+        statusOf(sourceId) is SourceStatus.Working -> 0
+        statusOf(sourceId) is SourceStatus.Failed -> 2
+        else -> 1
+    }
+
     /** The stream road failed (extraction gave nothing
      *  playable). Catalog status is untouched. */
     fun markStreamFailing(sourceId: Long, reason: String) {
         if (sourceId == 0L) return
+        lastStreamSuccessAt.remove(sourceId)
         _streamStatuses.update {
             it + (sourceId to StreamStatus.Failing(reason))
         }
@@ -177,6 +199,8 @@ object SourceHealth {
     /** A stream actually played: the only clear. */
     fun markStreamReady(sourceId: Long) {
         if (sourceId == 0L) return
+        lastStreamSuccessAt[sourceId] =
+            System.currentTimeMillis()
         _streamStatuses.update {
             it + (sourceId to StreamStatus.Ready)
         }
