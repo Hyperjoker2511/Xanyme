@@ -1059,8 +1059,8 @@ private fun SourceDomainSection(
         }
         note = "This source has not stated its " +
             "site address yet. Open the source " +
-            once, or Check the new address first, " +
-            "then try again."
+            "once, or Check the new address " +
+            "first, then try again."
         return true
     }
 
@@ -1473,7 +1473,8 @@ private fun SourceDomainSection(
                     if (carriedMappings(mirror)
                             .isNotEmpty()
                     ) {
-                         Website/API hosts from the check " +
+                        " Website/API hosts from " +
+                            "the check " +
                             "move with it: " +
                             carriedMappings(mirror)
                                 .entries.joinToString {
