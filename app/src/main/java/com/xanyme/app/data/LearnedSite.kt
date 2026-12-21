@@ -161,7 +161,7 @@ data class LearnedProfile(
         }
     /** Plain provenance: Learned site · domain. */
     val provenance: String
-        get() = "Learned site · $domain"
+        get() = "Your site · $domain"
 }
 
 
@@ -179,17 +179,17 @@ fun learnedStatusLabel(
         legs[name] == LearnedLeg.PROVEN.name
     if (!proven("stream")) {
         return if (assistedStream) {
-            "Assisted · play to prove"
+            "Plays with help"
         } else {
-            "Stream not proven"
+            "Not ready to play yet"
         }
     }
     // Assisted is honest help, never plain Working.
     if (assistedStream) {
         return if (portalMode == "ANILIST") {
-            "AniList portal · assisted stream"
+            "AniList portal · plays with help"
         } else {
-            "Assisted · stream proven"
+            "Plays with help"
         }
     }
     val core = listOf(
@@ -203,24 +203,24 @@ fun learnedStatusLabel(
             proven("search") && proven("episodes") &&
             proven("servers")
         ) {
-            "AniList portal · stream proven"
+            "AniList portal · plays"
         } else {
-            "Stream proven · repair needed"
+            "Can play · repair needed"
         }
     }
     return if (proven("search")) {
         "Working"
     } else {
-        "Working · search not proven"
+        "Working · search may not work"
     }
 }
 
 /** Subtitle honesty words, separate from Working. */
 fun learnedSubtitleLabel(legs: Map<String, String>): String =
     when (legs["subtitles"]) {
-        LearnedLeg.PROVEN.name -> "Subtitles proven"
-        "HARD_SUB" -> "Hard sub stated"
-        else -> "Subtitles not proven"
+        LearnedLeg.PROVEN.name -> "Subtitles ready"
+        "HARD_SUB" -> "Hard sub"
+        else -> "Subtitles unknown"
     }
 
 private val TITLE_BADGE_RX = listOf(

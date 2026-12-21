@@ -911,7 +911,7 @@ fun InstalledSourcesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Add site · Beta",
+                            "Add site",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = if (isTv) 17.sp else ad.sp(17f),
                             fontWeight = FontWeight.SemiBold

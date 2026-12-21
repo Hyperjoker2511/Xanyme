@@ -94,9 +94,9 @@ fun learnedLegPills(
     val proven = legs[leg] == LearnedLeg.PROVEN.name ||
         legs[leg] == "HARD_SUB"
     val tierWord = when (tiers[leg]) {
-        LearnedTier.NATIVE -> "Native"
-        LearnedTier.ASSISTED -> "Assisted"
-        LearnedTier.PORTAL -> "Portal"
+        LearnedTier.NATIVE -> "Ready"
+        LearnedTier.ASSISTED -> "With help"
+        LearnedTier.PORTAL -> "AniList"
         else -> "Not yet"
     }
     LearnedLegPill(
@@ -130,36 +130,34 @@ fun learnedTierVerdict(
     }
     return when {
         coreNative && proven("search") ->
-            "$name is working — catalogue to stream proved."
+            "$name is working."
         coreNative ->
-            "$name is working — search not proved yet."
+            "$name is working — search may not work."
         tiers["stream"] == LearnedTier.ASSISTED &&
             proven("stream") &&
             portalMode == "ANILIST" ->
-            "$name plays with help — browse from " +
-                "AniList, stream resolves assisted."
+            "$name plays with help — browse " +
+                "from AniList."
         tiers["stream"] == LearnedTier.ASSISTED &&
             proven("stream") ->
-            "$name plays with help — assisted " +
-                "stream proved, not plain Working."
+            "$name plays with help."
         tiers["stream"] == LearnedTier.ASSISTED ->
-            "$name can play with help — open an " +
-                "episode and Xanyme resolves it assisted."
+            "$name can play with help — open " +
+                "an episode to play."
         portalMode == "ANILIST" && proven("stream") ->
-            "$name plays through the AniList " +
-                "portal — site catalogue not learned."
+            "$name plays with help — browse " +
+                "from AniList."
         proven("stream") ->
-            "$name stream proved — some legs " +
+            "$name can play — some parts " +
                 "still need repair."
         proven("episodes") ->
-            "$name episodes learned — stream " +
-                "not proved yet."
+            "$name episodes are ready — " +
+                "playing is not ready yet."
         proven("catalog") ->
-            "$name catalogue learned — stream " +
-                "not proved yet."
+            "$name catalogue is ready — " +
+                "playing is not ready yet."
         else ->
-            "$name is not learned yet — see " +
-                "the legs below for what is missing."
+            "$name is not ready yet."
     }
 }
 

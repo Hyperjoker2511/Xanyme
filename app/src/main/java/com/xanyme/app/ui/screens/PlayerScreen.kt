@@ -1376,7 +1376,7 @@ internal fun PlayerErrorView(
                     OutlinedButton(
                         onClick = onOpenDiagnostics,
                         modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                    ) { Text("See Diagnostics", color = Color.White) }
+                    ) { Text("See problem history", color = Color.White) }
                 }
             }
         }
@@ -9148,7 +9148,7 @@ internal fun PlayerCore(
                     OutlinedButton(
                         onClick = onOpenDiagnostics,
                         modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                    ) { Text("See Diagnostics", color = Color.White) }
+                    ) { Text("See problem history", color = Color.White) }
                 }
             }
         } else {

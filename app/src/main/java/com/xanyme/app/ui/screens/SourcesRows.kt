@@ -383,7 +383,7 @@ fun InstalledSourceRow(
             healthColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
         is SourceStatus.Testing -> {
-            healthText = "Testing…"
+            healthText = "Checking…"
             healthColor = MaterialTheme.colorScheme.primary
         }
         is SourceStatus.Failed -> {
@@ -680,7 +680,7 @@ fun InstalledSourceRow(
                     )
                     !isActiveCopy -> guardedNote(
                         "Use this copy first, then " +
-                            "Test again."
+                            "Check again."
                     )
                     else -> guardedNote(
                         "This source isn't loaded — " +
@@ -705,7 +705,7 @@ fun InstalledSourceRow(
                 .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
         ) {
             Text(
-                if (testing) "Testing…" else "Test again",
+                if (testing) "Checking…" else "Check again",
                 fontSize = if (isTv) 12.sp else ad.sp(13f),
                 maxLines = 1,
                 softWrap = false
@@ -1023,14 +1023,14 @@ fun InstalledSourceRow(
                     }
                     actionRow(
                         when {
-                            testing -> "Testing…"
+                            testing -> "Checking…"
                             !isActiveCopy ->
-                                "Test again — use this " +
+                                Check again — use this " +
                                     "copy first"
                             !loaded ->
-                                "Test again — reopen " +
+                                Check again — reopen " +
                                     "the app first"
-                            else -> "Test again"
+                            else -> "Check again"
                         },
                         MaterialTheme.colorScheme
                             .onBackground,

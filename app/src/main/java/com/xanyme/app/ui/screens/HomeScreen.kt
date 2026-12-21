@@ -2788,7 +2788,7 @@ private fun TvHomeScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "See Diagnostics",
+                                            "See problem history",
                                             color = TvColors.Text,
                                             fontSize = su(15f),
                                             fontWeight = FontWeight.Bold
@@ -5865,7 +5865,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                         .height(48.dp)
                         .tvFocus(false, RoundedCornerShape(12.dp))
                 ) {
-                    Text("See Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("See problem history", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

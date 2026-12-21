@@ -1911,7 +1911,7 @@ object SiteLearner {
         )
         if (seed.hasPlayedPage) {
             stage(
-                "Played episode seed: " +
+                Played episode: " +
                     seed.slug.ifBlank { seed.showId } +
                     if (seed.episode.isNotBlank()) {
                         " ep " + seed.episode
@@ -1925,7 +1925,7 @@ object SiteLearner {
                     } else {
                         ""
                     } +
-                    " — testing each leg from it"
+                    " — checking from it"
             )
         }
         val probe = LearnedSource(
@@ -2000,16 +2000,15 @@ object SiteLearner {
             } else if (
                 kind == LearnedPageKind.SPA_SHELL
             ) {
-                "Catalogue not learned yet — " +
-                    "site loads it with scripts; " +
-                    "other legs still test from " +
-                    "capture shapes and the seed"
+                "Catalogue not ready yet — " +
+                    "checking the rest from the " +
+                    "played episode"
             } else {
                 "Catalogue not learned yet"
             }
         )
 
-        stage("Testing search…")
+        stage("Checking search…")
         var searchTemplate = ""
         // Probe show must be a real show, never the
         // site name itself (shell contains it).
@@ -2109,7 +2108,7 @@ object SiteLearner {
             }
         )
 
-        stage("Testing one episode…")
+        stage("Checking one episode…")
         var episodes: List<SEpisode> = emptyList()
         var detailsOk = false
         // Independent details/episodes legs: seed
@@ -2171,7 +2170,7 @@ object SiteLearner {
             }
         )
 
-        stage("Testing servers…")
+        stage("Checking servers…")
         var hosters: List<Hoster> = emptyList()
         // Independent servers/stream legs: episode
         // list first, else the played seed episode
@@ -2215,7 +2214,7 @@ object SiteLearner {
             }
         )
 
-        stage("Testing stream…")
+        stage("Checking playing…")
         var streamOk = false
         var subtitleNote = ""
         var probeBlock = ""
@@ -2283,7 +2282,7 @@ object SiteLearner {
             }
         }
         if (probeBlock.isNotBlank()) {
-            stage("Stream not proven — $probeBlock")
+            stage("Playing not ready yet — $probeBlock")
         }
         leg(
             "stream",
@@ -2313,9 +2312,8 @@ object SiteLearner {
         val embedHosts = draft.embedHosts
         val captureNote = LearnedCapture
             .noteFor(captureId)
-        if (captureNote.isNotBlank()) {
-            stage(captureNote)
-        }
+        // Capture detail is report-only, never
+        // a user stage line (1.22.64).
         val postRoads = draft.postRoads
         learnedPostLegLines(postRoads).forEach {
             stage(it)
@@ -2407,26 +2405,25 @@ object SiteLearner {
                     displayName
                 )
             label == "Working" ->
-                "Working — catalogue to stream proved"
+                "Working"
             antiLoop.verdict.isNotBlank() &&
                 realShows == 0 ->
                 antiLoop.verdict
             label.startsWith("Working") ->
-                "$label — stream proved, " +
-                    "search not proved"
+                "$label"
             legs["stream"] ==
                 LearnedLeg.PROVEN.name ->
-                "Added, stream proven — repair " +
-                    "needed for the missing legs"
+                "Added — can play, some " +
+                    "parts need repair"
             hosters.isNotEmpty() ->
-                "Added, stream not proven — servers " +
-                    "answer, playable stream not proved"
+                "Added — servers answer, " +
+                    "playing not ready yet"
             episodes.isNotEmpty() ->
-                "Added, stream not proven — episodes " +
-                    "learned, servers not proved"
+                "Added — episodes ready, " +
+                    "servers not ready yet"
             else ->
-                "Added, stream not proven — catalogue " +
-                    "learned only"
+                "Added — catalogue only, " +
+                    "playing not ready yet"
         } + " · " + learnedSubtitleLabel(legs)
         stage(verdict)
         val legsChanged = legs.entries

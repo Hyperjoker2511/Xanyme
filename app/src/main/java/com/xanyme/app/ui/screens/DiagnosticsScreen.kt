@@ -100,13 +100,13 @@ fun DiagnosticsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Diagnostics",
+                        "Problem history",
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = if (isTv) 32.sp else 28.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "Saved details of source and playback problems — newest first",
+                        "Source and playback problems — newest first",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)

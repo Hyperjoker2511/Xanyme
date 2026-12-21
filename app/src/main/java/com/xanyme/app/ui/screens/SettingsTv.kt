@@ -750,7 +750,7 @@ internal fun TvSettingsHub(
                         TvSettingRow(
                             icon = Icons.Filled.Tune,
                             title = "Advanced",
-                            subtitle = "DNS-over-HTTPS, diagnostics and the install self-test",
+                            subtitle = "DNS-over-HTTPS, problem history and source checks",
                             modifier = hubStop(
                                 advancedGate,
                                 Modifier.tvHubLink(
@@ -1579,7 +1579,7 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.FactCheck,
-                                        title = "Install self-test",
+                                        title = "Check sources",
                                         subtitle = "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
                                         value = selfTestStatus ?: "Run",
                                         showChevron = false
@@ -1756,7 +1756,7 @@ internal fun tvBufferLabel(presetName: String): String = when (presetName) {
 internal fun tvHealthWords(status: SourceStatus): Pair<String, String> = when (status) {
     is SourceStatus.Working -> (if (status.proof.startsWith("Working ·")) status.proof else "Working") to status.proof
     is SourceStatus.NotProven ->
-        status.reason to "Browse works, stream not proven yet"
+        status.reason to "Browse works, playing not ready yet"
     is SourceStatus.Failed -> "Down" to status.reason
     SourceStatus.Testing -> "Checking" to "Its check is running"
     SourceStatus.Unknown -> "Not checked" to "No check has run yet — select to run one"

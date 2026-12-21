@@ -1343,8 +1343,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("help diagnostics self-test install sources") && sectionVisible("about")) item { SettingGroup("Help") }
         if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
             SettingRow(
-                "Diagnostics",
-                "Newest 200 records, kept 30 days",
+                "Problem history",
+                "Recent source and playback problems",
                 "View",
                 isTv = isTv,
                 trailingButton = "View"
@@ -1352,8 +1352,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         if (settingsMatches("install self-test sources help") && sectionVisible("about")) item {
             SettingRow(
-                "Install self-test",
-                "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
+                "Check sources",
+                "Checks search, episodes and playing on every switched-on source",
                 phoneSelfTestStatus ?: "Run",
                 isTv = isTv,
                 trailingButton = "Run"

@@ -270,9 +270,8 @@ object DownloadEngine {
                 ) {
                     insertFailed(
                         base, source.name,
-                        "This learned site stream is " +
-                            "not proven plain yet, so " +
-                            "it can't be downloaded. " +
+                        "This site's video can't be " +
+                            "downloaded yet. " +
                             "Play it inside Xanyme.",
                         "Learned download gate"
                     )

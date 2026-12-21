@@ -1119,22 +1119,11 @@ private fun SourceDomainSection(
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold
         )
-        Text(
-            "Beta",
-            color = MaterialTheme.colorScheme.onPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .padding(start = 8.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.primary)
-                .padding(horizontal = 7.dp, vertical = 2.dp)
-        )
     }
     Text(
-        "Beta — new feature. If this site moved, put " +
-            "its new address here and Test it. It may " +
-            "not fix every site yet.",
+        "If this site moved, put its new " +
+            "address here and check it. It may " +
+            "not fix every site.",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 13.sp,
         modifier = Modifier.padding(bottom = 6.dp)
@@ -1284,7 +1273,7 @@ private fun SourceDomainSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton(
-            if (testing) "Testing…" else "Test"
+            if (testing) "Checking…" else "Check"
         ) {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
@@ -1300,7 +1289,7 @@ private fun SourceDomainSection(
                 return@DomainButton
             }
             testing = true
-            note = "Testing through the actual source…"
+            note = "Checking through the actual source…"
             scope.launch {
                 val verdict = withContext(Dispatchers.IO) {
                     stagedDomainTest(
@@ -1357,7 +1346,7 @@ private fun SourceDomainSection(
             } else {
                 note = "Opening the site — play an " +
                     "episode once if it asks, then " +
-                    "Test again."
+                    "Check again."
             }
         }
         DomainButton(

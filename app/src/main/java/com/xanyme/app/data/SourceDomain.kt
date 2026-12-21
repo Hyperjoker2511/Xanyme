@@ -2469,7 +2469,7 @@ object SourceDomain {
         !catalogOk && catalogCloudflare ->
             "Catalog is blocked by the new site's " +
                 "browser check (403) — Unlock new " +
-                "site, pass its check, then Test again."
+                "site, pass its check, then Check again."
         !catalogOk && stillCallsOldApi ->
             "Site answers, but this source still calls " +
                 "its old API — a domain change alone " +
@@ -2486,7 +2486,7 @@ object SourceDomain {
                 "calls its old domain or old API — " +
                 "that is not proof the new domain " +
                 "works. Update the source, or confirm " +
-                "the API host mapping, then Test again."
+                "the API host mapping, then Check again."
         // Unknown old host (final review P1): catalog
         // answered, but with no stated old domain we
         // cannot tell new-domain answers from old-API
@@ -2495,7 +2495,7 @@ object SourceDomain {
             "Catalog answered, but old domain not " +
                 "stated — cannot prove new domain " +
                 "alone works. Open the source once so " +
-                "it states its site, then Test again."
+                "it states its site, then Check again."
         serversError != null && (
             serversError.contains("session", true) ||
                 serversError.contains("WebView", true) ||
@@ -2519,14 +2519,14 @@ object SourceDomain {
                 "confirm the API host mapping."
         serversOk == false ->
             "Catalog and episodes work, servers did " +
-                "not answer. Stream is not proved."
+                "not answer. Playing is not ready yet."
         serversOk == true ->
             "Works through the new domain: catalog, " +
                 "episodes and servers answered. Play " +
-                "one episode to prove the stream."
+                "one episode to check playing."
         else ->
             "Catalog works through the new domain. " +
-                "Servers were not tested."
+                "Servers were not checked."
     }
 
 }

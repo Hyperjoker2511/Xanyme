@@ -721,10 +721,10 @@ fun sourceProvenanceLabel(
     val url = repoUrl.orEmpty()
     return when {
         isLearnedRepoUrl(url) ->
-            "Learned site · " +
+            "Your site · " +
                 url.removePrefix(REPO_LEARNED_PREFIX)
         origin == SourceOrigin.LEARNED ||
-            isLearnedPkg(pkg) -> "Learned site"
+            isLearnedPkg(pkg) -> "Your site"
         url == REPO_SEANIME || isSeanimePkg(pkg) ->
             "Seanime"
         origin == SourceOrigin.FILE ||

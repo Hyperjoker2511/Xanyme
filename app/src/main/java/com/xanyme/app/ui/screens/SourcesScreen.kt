@@ -2339,7 +2339,7 @@ internal fun SourcesScreenBody(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Add site \u00b7 Beta",
+                            "Add site",
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = if (isTv) 15.sp else ad.sp(15f),
                             fontWeight = FontWeight.Bold,
@@ -3338,7 +3338,7 @@ internal fun SourcesScreenBody(
                             com.xanyme.app.data.LearnedSource &&
                         !loadedSource.profile.streamProven
                     ) {
-                        "Stream not proven"
+                        "Not ready to play yet"
                     } else {
                         storedTest?.summaryLine()
                     },

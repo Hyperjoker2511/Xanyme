@@ -715,46 +715,6 @@ fun SourceBrowseScreen(
     val clipboard = androidx.compose.ui.platform
         .LocalClipboardManager.current
 
-    // Copyable per-call report on the empty/failed
-    // state (Patch 3): hosts actually called, so a
-    // bug report carries evidence, not a guess.
-    @Composable
-    fun CopyReportButton() {
-        val report = ledgerReport ?: return
-        Spacer(modifier = Modifier.height(12.dp))
-        OutlinedButton(
-            shape = RoundedCornerShape(12.dp),
-            onClick = {
-                clipboard.setText(
-                    androidx.compose.ui.text
-                        .AnnotatedString(report)
-                )
-                reportCopied = true
-            },
-            modifier = Modifier.tvFocus(
-                isTv, RoundedCornerShape(12.dp)
-            )
-        ) {
-            Text(
-                if (reportCopied) {
-                    "Report copied"
-                } else {
-                    "Copy report"
-                }
-            )
-        }
-        if (reportCopied) {
-            Text(
-                "Paste it with your bug report — " +
-                    "hosts only, no secrets.",
-                color = MaterialTheme
-                    .colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-    }
-
     Column(
         modifier = Modifier.fillMaxSize()
             .background(com.xanyme.app.ui.theme.BackgroundDark)
@@ -832,7 +792,6 @@ fun SourceBrowseScreen(
                             ) { Text("Unlock site") }
                         }
                     }
-                    CopyReportButton()
                 }
             }
             items.isEmpty() -> {
@@ -868,8 +827,7 @@ fun SourceBrowseScreen(
                     if (!(isSeanime &&
                             activeQuery.isBlank())
                     ) {
-                        CopyReportButton()
-                    }
+                        }
                 }
             }
             else -> {

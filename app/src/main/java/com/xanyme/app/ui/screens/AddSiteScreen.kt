@@ -212,7 +212,7 @@ fun AddSiteScreen(
                             ).toString(),
                             name = learned.displayName,
                             language = "multi",
-                            version = "Beta",
+                            version = "",
                             repoUrl = learnedRepoUrl(
                                 learned.domain
                             ),
@@ -284,7 +284,7 @@ fun AddSiteScreen(
                             learned.nextRoad ==
                             "GUIDED_PHASES"
                         ) {
-                            "Guided capture: home, " +
+                            "Open the site: home, " +
                                 "then search, open " +
                                 "an anime, play an " +
                                 "episode, then Done."
@@ -372,31 +372,18 @@ fun AddSiteScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                "Beta",
-                color = MaterialTheme.colorScheme.onPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        MaterialTheme.colorScheme.primary
-                    )
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            )
         }
         Text(
-            "Paste an anime site. Xanyme learns it " +
-                "and tests catalogue to stream. " +
-                "If a check appears, Unlock site " +
-                "will open it.",
+            "Paste an anime site and Xanyme adds " +
+                "it as a source. If the site asks " +
+                "for a check, Unlock site opens it.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp,
             modifier = Modifier.padding(vertical = 8.dp)
         )
         if (saved.isNotEmpty()) {
             Text(
-                "Your learned sites",
+                "Your sites",
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
@@ -445,7 +432,7 @@ fun AddSiteScreen(
                             deleteArmedDomain =
                                 item.domain
                             note = "Delete this " +
-                                "learned site? " +
+                                "site? " +
                                 "Library, history " +
                                 "and downloads stay."
                             return@AddSiteButton
@@ -516,9 +503,9 @@ fun AddSiteScreen(
                 isTv, busy,
                 if (removeAllArmed) {
                     "Tap again to remove ALL " +
-                        "learned sites — library kept"
+                        "your sites — library kept"
                 } else {
-                    "Remove all learned sites"
+                    "Remove all your sites"
                 }
             ) {
                 if (busy) {
@@ -527,8 +514,8 @@ fun AddSiteScreen(
                 }
                 if (!removeAllArmed) {
                     removeAllArmed = true
-                    note = "Remove every learned " +
-                        "site? Library, history " +
+                    note = "Remove every site you " +
+                        "added? Library, history " +
                         "and downloads stay."
                     return@AddSiteButton
                 }
@@ -562,7 +549,7 @@ fun AddSiteScreen(
                                         domain))
                         }
                         profile = null
-                        note = "All learned sites " +
+                        note = "All your sites " +
                             "removed. Library kept."
                         refreshSaved(null)
                     } catch (t: Throwable) {
@@ -607,7 +594,7 @@ fun AddSiteScreen(
             } else if (profile == null) {
                 "Learn site"
             } else {
-                "Repair / relearn"
+                "Repair"
             },
             primary = true
         ) { learn() }
@@ -728,14 +715,14 @@ fun AddSiteScreen(
                                 "Use this source"
                             LearnedPrimaryRoad
                                 .GUIDED_CAPTURE ->
-                                "Guided capture — play once"
+                                "Open site — play once"
                             LearnedPrimaryRoad
                                 .COPY_REPORT ->
-                                "Copy report"
+                                "More details"
                             LearnedPrimaryRoad.LEARN ->
                                 "Learn site"
                             else ->
-                                "Unlock site — learn / pass check"
+                                "Unlock site"
                         },
                         primary = true
                     ) {
@@ -748,47 +735,8 @@ fun AddSiteScreen(
                                     )
                                 )
                             LearnedPrimaryRoad
-                                .COPY_REPORT -> {
-                                val report =
-                                    "Xanyme Add " +
-                                        "site report\n" +
-                                        "Source: " +
-                                        learned
-                                            .displayName +
-                                        "\nDomain: " +
-                                        learned.domain +
-                                        "\nVerdict: " +
-                                        learned.verdict +
-                                        "\nLegs: " +
-                                        learned.legs +
-                                        "\nTiers: " +
-                                        tiers.entries
-                                            .joinToString(
-                                                ", "
-                                            ) {
-                                                (leg, t) ->
-                                                leg + "=" +
-                                                    t.name
-                                            } + "\n" +
-                                        com.xanyme.app
-                                            .data
-                                            .LearnedCapture
-                                            .reportFor(
-                                                learnedSourceId(
-                                                    learned
-                                                        .domain
-                                                )
-                                            )
-                                clipboard.setText(
-                                    AnnotatedString(
-                                        redactLearnedReport(
-                                            report
-                                        )
-                                    )
-                                )
+                                .COPY_REPORT ->
                                 showTechnical = true
-                                note = "Report copied"
-                            }
                             LearnedPrimaryRoad.LEARN ->
                                 learn()
                             else -> {
@@ -836,7 +784,7 @@ fun AddSiteScreen(
                     }
                     Box(Modifier.weight(1f)) {
                         AddSiteButton(
-                            isTv, busy, "Test again"
+                            isTv, busy, "Check again"
                         ) { learn() }
                     }
                 }
@@ -844,9 +792,9 @@ fun AddSiteScreen(
                 AddSiteButton(
                     isTv, false,
                     if (showTechnical) {
-                        "Hide technical report"
+                        "Hide details"
                     } else {
-                        "Technical report"
+                        "More details"
                     }
                 ) { showTechnical = !showTechnical }
                 if (showTechnical) {
@@ -902,7 +850,7 @@ fun AddSiteScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Box(Modifier.weight(1f)) {
-                AddSiteButton(isTv, busy, "Unlock site — learn / pass check") {
+                AddSiteButton(isTv, busy, "Unlock site") {
                     if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                     val source = currentSource()
                     val opened = when {
@@ -1011,6 +959,7 @@ fun AddSiteScreen(
                 }
             }
             Box(Modifier.weight(1f)) {
+                if (showTechnical) {
                 AddSiteButton(isTv, false, "Copy report") {
                     val report = buildString {
                         appendLine("Xanyme Add site report")
@@ -1122,6 +1071,7 @@ fun AddSiteScreen(
                     )
                     note = "Report copied"
                 }
+                }
             }
         }
 
@@ -1144,7 +1094,7 @@ fun AddSiteScreen(
                     showAdvanced = true
                 }
                 else -> note =
-                    "No learned site yet — paste a " +
+                    "No site added yet — paste a " +
                     "site above and tap Learn site. " +
                     "Domain, mirror and clone live " +
                     "here after."
@@ -1173,7 +1123,7 @@ fun AddSiteScreen(
                 if (busy) { note = "Learning is running — wait for it to finish"; return@AddSiteButton }
                 if (!removeArmed) {
                     removeArmed = true
-                    note = "Remove this learned source? " +
+                    note = "Remove this source? " +
                         "Library, history and downloads " +
                         "stay. Tap Remove again."
                     return@AddSiteButton
@@ -1200,7 +1150,7 @@ fun AddSiteScreen(
                     }
                     profile = null
                     showAdvanced = false
-                    note = "Learned source removed. " +
+                    note = "Source removed. " +
                         "Library, history and downloads " +
                         "were kept."
                     com.xanyme.app.data.LearnedCapture

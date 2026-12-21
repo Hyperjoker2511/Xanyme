@@ -487,27 +487,18 @@ fun learnedPostLegLines(
     return legs.map { leg ->
         when (leg) {
             "catalog" ->
-                "Site uses a POST road for " +
-                    "catalogue — learner cannot " +
-                    "read it; AniList portal is " +
-                    "the honest browse road"
+                "Catalogue comes from AniList " +
+                    "for this site"
             "search" ->
-                "Site uses a POST road for " +
-                    "search — learner cannot read it"
+                "Search is not ready for this site"
             "details" ->
-                "Site uses a POST road for " +
-                    "details — learner cannot read it"
+                "Details are not ready for this site"
             "episodes" ->
-                "Site uses a POST road for " +
-                    "episodes — learner cannot " +
-                    "read it"
+                "Episodes are not ready for this site"
             "resolve" ->
-                "Site uses a POST road to " +
-                    "resolve servers/stream — " +
-                    "learner cannot read it"
+                "Servers play with help for this site"
             else ->
-                "Site uses a POST road the " +
-                    "learner cannot read"
+                "Some parts are not ready for this site"
         }
     }
 }
@@ -521,17 +512,17 @@ fun learnedGuidedStep(
 ): String = when {
     LearnedCapturePhase.EPISODE in phasesSeen ||
         current == LearnedCapturePhase.EPISODE ->
-        "Step 4 of 4: play the episode, switch " +
-            "server once if you can, then Done"
+        "Play the episode, switch server " +
+            "once if you can, then Done"
     LearnedCapturePhase.DETAILS in phasesSeen ||
         current == LearnedCapturePhase.DETAILS ->
-        "Step 3 of 4: open an episode and play it"
+        "Open an episode and play it"
     LearnedCapturePhase.SEARCH in phasesSeen ||
         current == LearnedCapturePhase.SEARCH ->
-        "Step 2 of 4: open one anime from the results"
+        "Open one anime from the results"
     else ->
-        "Step 1 of 4: search for an anime, or " +
-            "open one from the home page"
+        "Search for an anime, or open " +
+            "one from the home page"
 }
 
 /** Anti-loop verdict: names what capture saw and
@@ -562,50 +553,18 @@ fun learnedAntiLoopVerdict(
     val postLegs = postRoads.map {
         it.substringBefore(' ')
     }.toSet()
-    val saw = buildString {
-        if (captureRan) {
-            append("Capture saw ")
-            val parts = mutableListOf<String>()
-            if (apiShapes > 0) {
-                parts += "$apiShapes API shape(s)"
-            }
-            if (mediaHosts.isNotEmpty()) {
-                parts += "media host " +
-                    mediaHosts.joinToString(", ")
-            }
-            if (postRoads.isNotEmpty()) {
-                parts += postRoads.size.toString() +
-                    " POST road(s)"
-            }
-            if (parts.isEmpty()) {
-                parts += "no API or media shape"
-            }
-            append(parts.joinToString(", "))
-            append(". ")
-        }
-    }
+    val saw = ""
     return when {
         proven("stream") && portalMode == "ANILIST" ->
             AntiLoopVerdict(
-                saw + "AniList portal — site " +
-                    "catalogue not learned" +
-                    if ("catalog" in postLegs) {
-                        " (POST road)"
-                    } else {
-                        ""
-                    } +
-                    ", stream proved through " +
-                    "learned search, exact " +
-                    "matches only",
+                "Browse from AniList — " +
+                    "playing is ready",
                 "PORTAL"
             )
         proven("stream") && realShows == 0 ->
             AntiLoopVerdict(
-                saw + "Stream proved from the " +
-                    "played episode — catalogue " +
-                    "not learned yet, so browse " +
-                    "stays empty until search " +
-                    "proves for the portal",
+                "The played episode can play — " +
+                    "browse is not ready yet",
                 "GUIDED_PHASES"
             )
         realShows == 0 && !captureRan ->
@@ -619,45 +578,35 @@ fun learnedAntiLoopVerdict(
             "catalog" in postLegs &&
             !proven("stream") ->
             AntiLoopVerdict(
-                saw + "Site uses a POST road " +
-                    "for catalogue — learner " +
-                    "cannot read it, and Unlock " +
-                    "again will not change that. " +
-                    "Stream must prove from the " +
-                    "played episode before the " +
-                    "AniList portal can open",
+                "Catalogue is not ready for " +
+                    "this site yet — play an " +
+                    "episode once so it can play " +
+                    "with help",
                 "POST_CATALOG_TERMINAL"
             )
         realShows == 0 && captureRan &&
             attemptShapes.isNotBlank() &&
             attemptShapes == previousShapes ->
             AntiLoopVerdict(
-                saw + "Same shapes, same result " +
-                    "as last time — Xanyme cannot " +
-                    "learn this site yet. Copy " +
-                    "report names exactly what " +
-                    "was seen; repeating Unlock " +
-                    "or Repair will not help",
+                "Xanyme cannot add this site " +
+                    "yet. Repeating Unlock or " +
+                    "Repair will not help",
                 "TERMINAL"
             )
         realShows == 0 && captureRan &&
             LearnedCapturePhase.HOME !in phasesSeen &&
             LearnedCapturePhase.SEARCH !in phasesSeen ->
             AntiLoopVerdict(
-                saw + "No catalogue or search " +
-                    "shape was seen — next road " +
-                    "is guided capture: home, " +
-                    "then search, then open an " +
-                    "anime, then play",
+                "Open the site: home, then " +
+                    "search, open an anime, " +
+                    "then play an episode",
                 "GUIDED_PHASES"
             )
         realShows == 0 && captureRan ->
             AntiLoopVerdict(
-                saw + "Catalogue still not " +
-                    "learned from those shapes — " +
-                    "next road is guided capture " +
-                    "from the home page, not " +
-                    "repeating the same play",
+                "Catalogue is not ready yet — " +
+                    "open the site from its home " +
+                    "page and play an episode",
                 "GUIDED_PHASES"
             )
         else -> AntiLoopVerdict("", "NONE")

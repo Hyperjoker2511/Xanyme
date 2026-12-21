@@ -236,7 +236,7 @@ object SourceHealth {
         }
         if (!learned.profile.streamProven) {
             return SourceStatus.NotProven(
-                "Stream not proven"
+                "Not ready to play yet"
             )
         }
         val label = learned.profile.statusLabel
@@ -548,7 +548,7 @@ object SourceHealth {
                 set(
                     sourceId,
                     SourceStatus.NotProven(
-                        "Stream not proven"
+                        "Not ready to play yet"
                     )
                 )
             }

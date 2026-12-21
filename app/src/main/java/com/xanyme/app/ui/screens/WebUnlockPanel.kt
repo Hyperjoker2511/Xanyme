@@ -917,35 +917,27 @@ private fun WebUnlockPanel(
                                         currentUrl
                                     )
                             )
+                        // Plain user words only:
+                        // technical counts live in
+                        // the copied report, never
+                        // on this page (1.22.64).
                         status = if (assistedMode) {
-                            "Assisted play — " +
+                            "Playing with help — " +
                                 request.assistedServer
                                     .ifBlank {
                                         "server"
                                     } +
-                                " on this exact " +
-                                "episode. Play it, " +
-                                "then Done. $summary"
+                                ". Play it, then Done."
                         } else if (viewMode) {
-                            "Viewing the site — this " +
-                                "does not unlock " +
-                                "playback. $summary"
-                        } else if (capture
-                                .latestProbeSawPlayer(
-                                    request.sourceId
-                                )
-                        ) {
-                            "Player seen. $guided. " +
-                                "$summary"
+                            "Viewing the site."
                         } else if (noPlayer) {
-                            "No player found on this " +
-                                "page yet. Try the " +
-                                "Desktop button above, " +
-                                "or tap a server on " +
-                                "the site. $guided. " +
-                                "$summary"
+                            "No player on this page " +
+                                "yet. Try Desktop " +
+                                "above, or tap a " +
+                                "server on the site. " +
+                                guided
                         } else {
-                            "$guided. $summary"
+                            guided
                         }
                     }
                     // POST shape recorder: guided
@@ -1766,15 +1758,6 @@ private fun WebUnlockPanel(
                 "Servers" to capture
                     .serverNamesFor(request.sourceId)
                     .isNotEmpty(),
-                "API" to (
-                    (counts["kind:API_GET"] ?: 0) > 0 ||
-                        capture.hasShape(
-                            request.sourceId,
-                            com.xanyme.app.data
-                                .LearnedCaptureKind
-                                .API_GET
-                        )
-                    ),
                 "Stream" to (
                     (counts["kind:MEDIA"] ?: 0) > 0 ||
                         (counts["kind:SEGMENT"]
@@ -1786,7 +1769,7 @@ private fun WebUnlockPanel(
                                 .MEDIA
                         )
                     ),
-                "Subs" to (
+                "Subtitles" to (
                     (counts["kind:SUBTITLE"]
                         ?: 0) > 0 ||
                         (counts["dom:tracks"]
@@ -1829,19 +1812,6 @@ private fun WebUnlockPanel(
                         )
                     )
                 }
-                // Live observer count: the owner
-                // sees recording working, or sees
-                // entry stay 0 and knows the
-                // observer never fired.
-                Text(
-                    "seen " + capture.entryFor(
-                        request.sourceId
-                    ),
-                    color = MaterialTheme
-                        .colorScheme
-                        .onSurfaceVariant,
-                    fontSize = 13.sp
-                )
                 if (tick < 0) {
                     Text("", fontSize = 1.sp)
                 }
