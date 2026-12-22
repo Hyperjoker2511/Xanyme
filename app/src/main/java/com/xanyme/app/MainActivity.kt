@@ -53,6 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -104,8 +105,8 @@ private fun Modifier.androidxClickable(onClick: () -> Unit): Modifier =
 private fun Modifier.androidxScale(scale: Float): Modifier =
     this.then(scale(scale))
 
-private fun Modifier.androidxAlpha(alpha: Float): Modifier =
-    this.then(androidx.compose.ui.draw.alpha(alpha))
+private fun Modifier.androidxAlpha(value: Float): Modifier =
+    this.alpha(value)
 
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
