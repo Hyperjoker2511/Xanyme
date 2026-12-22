@@ -147,6 +147,8 @@ class PhoneSettingsDoorContractTest {
         composeRule.onNodeWithText(
             "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring"
         ).assertIsDisplayed()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("‹ All settings"))
         composeRule.onNodeWithText("‹ All settings").performClick()
         composeRule.waitForIdle()
 
@@ -164,6 +166,8 @@ class PhoneSettingsDoorContractTest {
         composeRule.onNode(hasScrollAction())
             .performScrollToNode(hasText("Restore from backup"))
         composeRule.onNodeWithText("Restore from backup").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("‹ All settings"))
         composeRule.onNodeWithText("‹ All settings").performClick()
         composeRule.waitForIdle()
 

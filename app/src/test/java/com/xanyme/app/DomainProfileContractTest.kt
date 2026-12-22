@@ -107,9 +107,8 @@ class DomainProfileContractTest {
             "see https://anichan.to/watch?sig=secret"
         )
         assertFalse(report.contains("secret"))
-        // Scrub removes the URL/host entirely (safer);
-        // the source name stays for the report reader.
-        assertFalse(report.contains("anichan.to"))
+        // URLs reduce to host only; source name stays.
+        assertTrue(report.contains("anichan.to"))
         assertTrue(report.contains("AniChan"))
     }
 

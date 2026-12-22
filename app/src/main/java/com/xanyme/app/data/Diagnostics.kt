@@ -151,7 +151,7 @@ object Diagnostics {
         // Header-shaped secrets.
         out = out.replace(
             Regex(
-                """(?i)\b(authorization|cookie|set-cookie|x-api-key|x-auth-token|accessToken|id_token|client_secret|api[-_ ]?key)\s*[:=]\s*[^\s;,]+(?:\s+[^\s;,]+)?"""
+                """(?i)\b(authorization|cookie|set-cookie|x-api-key|x-auth-token|accessToken|id_token|client_secret|api[-_ ]?key)\s*[:=]\s*[^\s;,]+(?:\s+(?!https?://)[^\s;,]+)?"""
             ),
             "$1: …"
         )

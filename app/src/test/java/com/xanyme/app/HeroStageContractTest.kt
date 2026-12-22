@@ -149,7 +149,7 @@ class HeroStageContractTest {
                 WatchProgress(key = "2:3", mediaId = 2, episode = 3, positionMs = 300_000, durationMs = 1_440_000, updatedAt = 2_000)
             )
             db.library().upsert(
-                LibraryEntry(mediaId = 2, title = "Trending Bravo Show", coverUrl = "fake://cover2", status = "PLANNING", totalEpisodes = 12, lastWatched = 2_000)
+                LibraryEntry(mediaId = 2, title = "Trending Bravo Show", coverUrl = "fake://cover2", status = "WATCHING", totalEpisodes = 12, lastWatched = 2_000)
             )
         }
     }
@@ -422,14 +422,21 @@ class HeroStageContractTest {
         val tvStart = home.indexOf("private fun TvHomeScreen(")
         val region = home.substring(tvStart)
         val cwItem = region.indexOf("item(key = \"row-cw\")")
-        val rowLoop = region.indexOf("for ((key, title, items) in orderedRows)")
-        val upcoming = region.indexOf("HomeLoads.KEY_UPCOMING, \"Upcoming\"")
-        val action = region.indexOf("HomeLoads.genreRowKey(HOME_GENRES[0])")
-        val popular = region.indexOf("\"Popular\"")
-        val recommend = region.indexOf("HomeLoads.KEY_RECOMMEND, \"Recommend\"")
-        val airing = region.indexOf("\"Top Airing\"")
-        val trending = region.indexOf("\"Trending\"")
-        val restGenres = region.indexOf("HOME_GENRES.drop(1)")
+        val rowLoop = region.indexOf("for ((key, title, items) in shownRows)")
+        // Row order is measured inside the orderedRows
+        // definition only (genre keys appear earlier in
+        // the loader's wanted-rows set).
+        val defStart = region.indexOf("val orderedRows")
+        val def = region.substring(
+            defStart, region.indexOf("val shownRows", defStart)
+        )
+        val upcoming = def.indexOf("HomeLoads.KEY_UPCOMING, \"Upcoming\"")
+        val action = def.indexOf("HomeLoads.genreRowKey(HOME_GENRES[0])")
+        val popular = def.indexOf("\"Popular\"")
+        val recommend = def.indexOf("HomeLoads.KEY_RECOMMEND, \"Recommend\"")
+        val airing = def.indexOf("\"Top Airing\"")
+        val trending = def.indexOf("\"Trending\"")
+        val restGenres = def.indexOf("HOME_GENRES.drop(1)")
         assertTrue(
             "all rows present",
             cwItem >= 0 && rowLoop >= 0 && upcoming >= 0 && action >= 0 && popular >= 0 &&
@@ -437,7 +444,7 @@ class HeroStageContractTest {
         )
         assertTrue(
             "row order is CW, Upcoming, Action, Popular, Recommend, Top Airing, Trending, rest genres",
-            cwItem < rowLoop &&
+            cwItem >= 0 && rowLoop > cwItem &&
                 upcoming < action && action < popular &&
                 popular < recommend && recommend < airing && airing < trending &&
                 trending < restGenres

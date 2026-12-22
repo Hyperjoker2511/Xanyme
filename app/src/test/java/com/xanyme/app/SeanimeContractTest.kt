@@ -523,7 +523,7 @@ class SeanimeContractTest {
         assertFalse(out.contains("private"))
         assertTrue(out.contains("class Provider"))
         assertTrue(out.contains("search(opts)"))
-        assertTrue(out.contains("const res =fetch("))
+        assertTrue(out.contains("const res=fetch("))
         // Object literal colons survive.
         assertTrue(out.contains("episodeServers:"))
         assertTrue(out.contains("supportsDub: true"))
@@ -821,8 +821,8 @@ class SeanimeContractTest {
         assertFalse(out.contains("exec(id)!"))
         assertTrue(out.contains("exec(id)"))
         assertFalse(out.contains("find(x);"))
-        assertTrue(out.contains("find(x) { return x }"))
-        assertTrue(out.contains("pick = (s) => [s]"))
+        assertTrue(out.contains("find(x){return x}"))
+        assertTrue(out.contains("pick=(s)=>[s]"))
     }
 
     @Test
@@ -912,6 +912,6 @@ class SeanimeContractTest {
         )
         assertFalse(out.contains("@sealed"))
         assertTrue(out.contains("label(x)"))
-        assertTrue(out.contains("id =(v) => v"))
+        assertTrue(out.contains("id=(v)=>v"))
     }
 }

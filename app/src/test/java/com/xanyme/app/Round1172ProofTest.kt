@@ -224,7 +224,11 @@ class Round1172ProofTest {
     private fun posterRects(): List<Rect> =
         composeRule.onAllNodes(hasClickAction()).fetchSemanticsNodes()
             .map { it.boundsInRoot }
-            .filter { it.width in 250f..300f && it.height > 350f }
+            // At rest the first row's posters run past the
+            // window's bottom edge, so semantics bounds are
+            // viewport-clipped (~192px tall); width + a
+            // substantial visible height identifies them.
+            .filter { it.width in 250f..300f && it.height > 150f }
 
     @Test
     fun homeHeroAndScrolledGeometry_withScreenshots() {

@@ -379,7 +379,7 @@ class HeroProductionProbeTest {
                 WatchProgress(key = "101:3", mediaId = 101, episode = 3, positionMs = 300_000, durationMs = 1_440_000, updatedAt = 2_000)
             )
             db.library().upsert(
-                LibraryEntry(mediaId = 101, title = "Airing 1", coverUrl = "fake://cover101", status = "PLANNING", totalEpisodes = 12, lastWatched = 2_000)
+                LibraryEntry(mediaId = 101, title = "Airing 1", coverUrl = "fake://cover101", status = "WATCHING", totalEpisodes = 12, lastWatched = 2_000)
             )
         }
         composeRule.setContent {
