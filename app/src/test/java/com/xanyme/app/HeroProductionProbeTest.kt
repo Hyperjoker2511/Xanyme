@@ -168,7 +168,9 @@ class HeroProductionProbeTest {
     fun tearDown() {
         HomeStateCache.clear()
         TvFocusMemory.lastDetailsId = null
-        if (::db.isInitialized) db.close()
+        // In-memory db left to the sandbox: closing
+        // it races Home's flow collectors still active
+        // at teardown (connection-pool-closed flake).
     }
 
     private fun settle() {
@@ -333,6 +335,10 @@ class HeroProductionProbeTest {
             XanymeTheme(darkTheme = true) { ProductionHome() }
         }
         awaitLoaded()
+        composeRule.waitUntil(15_000) {
+            clickNodesOfSize(274, 412).size >= 6
+        }
+        settle()
         // Posters: 137x206dp = 274x412px clickable cards
         // (1.17.2 — the hero-fix mockup's size; the owner's
         // "poster should be big" ruling).

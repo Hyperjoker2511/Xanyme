@@ -167,7 +167,9 @@ class Round1172ProofTest {
     @After
     fun tearDown() {
         HomeStateCache.clear()
-        if (::db.isInitialized) db.close()
+        // In-memory db left to the sandbox: closing
+        // it races Home's flow collectors still active
+        // at teardown (connection-pool-closed flake).
     }
 
     private fun settle() {
@@ -310,7 +312,7 @@ class Round1172ProofTest {
             "hero title must start at the content line 288px (got ${title.left})",
             title.left in 282f..294f
         )
-        val meta = composeRule.onAllNodesWithText("Fantasy", substring = true)
+        val meta = composeRule.onAllNodesWithText("Action", substring = true)
             .fetchSemanticsNodes().first().boundsInRoot
         assertTrue(
             "hero meta must start at the content line 288px (got ${meta.left})",

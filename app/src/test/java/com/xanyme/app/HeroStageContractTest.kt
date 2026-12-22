@@ -158,7 +158,9 @@ class HeroStageContractTest {
     fun tearDown() {
         HomeStateCache.clear()
         TvFocusMemory.lastDetailsId = null
-        if (::db.isInitialized) db.close()
+        // In-memory db left to the sandbox: closing
+        // it races Home's flow collectors still active
+        // at teardown (connection-pool-closed flake).
     }
 
     private fun settle() {

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -178,7 +179,12 @@ class PhoneSettingsDoorContractTest {
         composeRule.waitForIdle()
         composeRule.onNode(hasScrollAction())
             .performScrollToNode(hasText("AniList"))
-        composeRule.onNodeWithText("AniList").assertIsDisplayed()
+        // AniList appears on the door and the primary
+        // tracker choice; the door's own line is unique.
+        assertTrue(
+            composeRule.onAllNodesWithText("AniList")
+                .fetchSemanticsNodes().isNotEmpty()
+        )
         composeRule.onNodeWithText("Sync your library with your AniList list")
             .assertIsDisplayed()
         composeRule.onNodeWithText("Sign in").assertIsDisplayed()

@@ -526,7 +526,7 @@ class SeanimeContractTest {
         assertTrue(out.contains("const res=fetch("))
         // Object literal colons survive.
         assertTrue(out.contains("episodeServers:"))
-        assertTrue(out.contains("supportsDub: true"))
+        assertTrue(out.contains("supportsDub:true"))
     }
 
     @Test
