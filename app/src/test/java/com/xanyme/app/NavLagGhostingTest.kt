@@ -181,7 +181,7 @@ class NavLagGhostingTest {
         // every surface delegates, never re-invents them.
         val motion = mainSource("ui/theme/Motion.kt")
         assertTrue(
-            motion.contains("spring(dampingRatio = 1f, stiffness = 420f)")
+            motion.contains("spring(dampingRatio = 1f, stiffness = 520f)")
         )
         assertTrue(
             motion.contains("spring(dampingRatio = 0.75f, stiffness = 420f)")

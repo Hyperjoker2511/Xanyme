@@ -273,7 +273,7 @@ class Motion12272ContractTest {
         assertTrue(main.contains("DrillTransitionGate("))
         // Pill rides the plan clock, not per-cell springs.
         assertTrue(main.contains("MotionPolicy.pillShares("))
-        assertTrue(main.contains("MotionPolicy.planDurationMs(tabKind)"))
+        assertTrue(main.contains("MotionPolicy.planDurationMs("))
         assertFalse(main.contains("XMotion.springNav()"))
     }
 

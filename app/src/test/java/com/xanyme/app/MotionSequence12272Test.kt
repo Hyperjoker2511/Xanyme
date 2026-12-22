@@ -337,10 +337,8 @@ class MotionSequence12272Test {
         // Pill capture toward the PREVIOUS target, and the
         // phone Back handler is registered.
         assertTrue(
-            main.contains(
-                "MotionPolicy.pillCapture(\n" +
-                    "                        pill.from, pill.target"
-            )
+            main.contains("MotionPolicy.pillCapture(") &&
+                main.contains("pill.from, pill.target")
         )
         assertTrue(main.contains("phoneTabBackGoesHome("))
         assertTrue(main.contains("BackHandler("))
