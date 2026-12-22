@@ -312,7 +312,7 @@ class Round1172ProofTest {
             "hero title must start at the content line 288px (got ${title.left})",
             title.left in 282f..294f
         )
-        val meta = composeRule.onAllNodesWithText("Action", substring = true)
+        val meta = composeRule.onAllNodesWithText("2026", substring = true)
             .fetchSemanticsNodes().first().boundsInRoot
         assertTrue(
             "hero meta must start at the content line 288px (got ${meta.left})",

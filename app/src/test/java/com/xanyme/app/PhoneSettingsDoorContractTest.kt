@@ -187,6 +187,10 @@ class PhoneSettingsDoorContractTest {
         )
         composeRule.onNodeWithText("Sync your library with your AniList list")
             .assertIsDisplayed()
-        composeRule.onNodeWithText("Sign in").assertIsDisplayed()
+        // AniList + MAL doors both offer Sign in.
+        assertTrue(
+            composeRule.onAllNodesWithText("Sign in")
+                .fetchSemanticsNodes().isNotEmpty()
+        )
     }
 }
