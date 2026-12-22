@@ -177,10 +177,19 @@ class PatchDMotionContractTest {
             7 * MotionPolicy.STAGGER_STEP_MS,
             MotionPolicy.staggerDelayMs(MotionMode.On, 7, false)
         )
-        // Stagger delay + card fade still inside the cap.
+        // Stagger delay + card fade still inside the cap:
+        // the raw 168 + 220 would finish at 388 ms, so
+        // the effective fade is clamped by the cap.
+        assertEquals(
+            MotionPolicy.MAX_MS -
+                MotionPolicy.staggerDelayMs(MotionMode.On, 7, false),
+            MotionPolicy.staggerDurationMs(MotionMode.On, 7, false)
+        )
         assertTrue(
             MotionPolicy.staggerDelayMs(MotionMode.On, 7, false) +
-                MotionPolicy.SKELETON_MS <= MotionPolicy.MAX_MS
+                MotionPolicy.staggerDurationMs(
+                    MotionMode.On, 7, false
+                ) <= MotionPolicy.MAX_MS
         )
         assertEquals(
             0, MotionPolicy.staggerDelayMs(MotionMode.Reduced, 3, false)

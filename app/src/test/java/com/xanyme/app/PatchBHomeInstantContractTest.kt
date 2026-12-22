@@ -211,14 +211,12 @@ class PatchBHomeInstantContractTest {
         )
         // Entering tab fades; exit stays None so the old
         // page never prints through (Sources -> any).
-        assertTrue(main.contains("val tvTabEnterSpec"))
-        assertTrue(
-            main.contains("if (isTv) tvTabEnterSpec")
-        )
-        assertTrue(
-            main.contains(
-                "if (isTv) ({ ExitTransition.None })"
-            )
-        )
+        // Patch D shape: the fade is the incoming wrapper
+        // keyed by back-stack entry (TV fade, no rise),
+        // the NavHost itself cuts both ways.
+        assertTrue(main.contains("{ EnterTransition.None }"))
+        assertTrue(main.contains("{ ExitTransition.None }"))
+        assertTrue(main.contains(".motionIncoming("))
+        assertTrue(main.contains("backStack?.id"))
     }
 }

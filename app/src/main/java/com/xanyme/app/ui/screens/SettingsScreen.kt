@@ -1064,7 +1064,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("skip intro outro mode button auto once off") && sectionVisible("playback")) item {
             SettingChoiceRow(
                 "Skip Intro/Outro",
-                "Button, Auto, Auto once or Off for intro/outro",
+                "Off shows no button. The two switches above choose openings/endings.",
                 options = PlayerPrefs.SKIP_MODE_CHOICES
                     .mapIndexed { i, mode ->
                         mode to PlayerPrefs.SKIP_MODE_LABELS[i]

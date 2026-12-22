@@ -194,6 +194,14 @@ object MotionPolicy {
     fun staggerAllowed(mode: MotionMode, index: Int, isTv: Boolean): Boolean =
         mode == MotionMode.On && index in 0 until staggerCap(isTv)
 
+    /** Card fade length after the cap: delay + fade never
+     *  runs past [MAX_MS] (the last phone card would
+     *  otherwise finish at 168 + 220 = 388 ms). */
+    fun staggerDurationMs(mode: MotionMode, index: Int, isTv: Boolean): Int =
+        durationFor(
+            mode, SKELETON_MS, staggerDelayMs(mode, index, isTv)
+        )
+
     /** Shimmer / pulse / spinner loops: On only. */
     fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On
 
@@ -525,7 +533,9 @@ fun Modifier.motionStagger(
             progress.animateTo(
                 1f,
                 tween(
-                    MotionPolicy.SKELETON_MS,
+                    MotionPolicy.staggerDurationMs(
+                        MotionMode.On, index, isTv
+                    ),
                     delayMillis = MotionPolicy.staggerDelayMs(
                         MotionMode.On, index, isTv
                     ),

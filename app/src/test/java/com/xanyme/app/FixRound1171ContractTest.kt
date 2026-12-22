@@ -131,9 +131,14 @@ class FixRound1171ContractTest {
             "the old TV gate wording must survive nowhere",
             details.contains("Pick a source to see its episodes")
         )
+        // Patch A: Auto / no pick prefers the source that
+        // actually played last, and falls back to the Auto
+        // resolution — still never gated behind a pick.
         assertTrue(
             "no pick must resolve through Auto",
-            details.contains("pickChoice == \"auto\" || pickChoice == null -> autoResolvedMatch")
+            details.contains(
+                "pickChoice == \"auto\" || pickChoice == null ->"
+            ) && details.contains("} ?: autoResolvedMatch")
         )
         assertTrue(
             "unavailable episodes must be handled, not dropped",

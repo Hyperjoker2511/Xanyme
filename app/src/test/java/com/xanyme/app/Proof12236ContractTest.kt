@@ -10,11 +10,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Proof12236ContractTest {
-    @Test fun homeTapStaysOnNav() {
+    @Test fun homeTapEntersHome() {
+        // Patch B supersedes the 1.22.36 Stay: OK on the
+        // showing Home door enters Home at the same place
+        // (Stay was a dead press, nav stuck on Home).
         val action = tvRailAction(
             listOf("home", "search"), "home", 0, TvRailKey.CENTRE
         )
-        assertEquals(TvRailAction.Stay, action)
+        assertEquals(
+            TvRailAction.EnterPage("home", TvEnterIntent.RESTORE),
+            action
+        )
     }
 
     @Test fun externalMasterCarriesAllTracks() {

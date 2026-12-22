@@ -142,12 +142,15 @@ class PatchCSettingsContractTest {
                     "                \"Double-tap seek\""
             )
         )
+        // Anchor on the page BODIES ("-> {"): the first
+        // bare "PLAYBACK ->" is the focus-gate label map,
+        // whose slice holds no rows at all.
         val tvPlayback = tv.substringAfter(
-            "TvSettingsPage.PLAYBACK ->"
-        ).substringBefore("TvSettingsPage.INTERFACE ->")
+            "TvSettingsPage.PLAYBACK -> {"
+        ).substringBefore("TvSettingsPage.INTERFACE -> {")
         val tvAppearance = tv.substringAfter(
-            "TvSettingsPage.INTERFACE ->"
-        ).substringBefore("TvSettingsPage.ADVANCED ->")
+            "TvSettingsPage.INTERFACE -> {"
+        ).substringBefore("TvSettingsPage.ADVANCED -> {")
         assertTrue(tvPlayback.contains("\"Left/Right seek\""))
         assertFalse(tvAppearance.contains("\"Left/Right seek\""))
     }

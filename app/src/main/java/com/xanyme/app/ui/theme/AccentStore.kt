@@ -168,6 +168,13 @@ object AccentStore {
         }
         set(value) {
             picked = value
+            // A new pick must not keep reporting the old
+            // preset's animated colour under the new name
+            // until the theme's next frame publishes the
+            // crossfade (CI round 2: Teal name, Blue colour).
+            // The theme still animates from its own held
+            // value and republishes intermediates.
+            animatedColor = null
         }
 
     /** Readable text/icon colour on the current accent
@@ -189,6 +196,7 @@ object AccentStore {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val name = prefs.getString(KEY, null)
         picked = presets.firstOrNull { it.name == name } ?: defaultPreset
+        animatedColor = null
     }
 
     /** Persist + publish a new choice; the app recomposes
@@ -200,6 +208,7 @@ object AccentStore {
             AppearanceStore.setMaterialYou(context, false)
         }
         picked = preset
+        animatedColor = null
         @Suppress("DEPRECATION")
         PreferenceManager.getDefaultSharedPreferences(context)
             .edit().putString(KEY, preset.name).apply()

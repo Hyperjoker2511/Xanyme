@@ -77,9 +77,10 @@ class Row184ContractTest {
 
     @Test fun navHomeCentreFreshRightRestore() {
         val routes = listOf("home", "search", "installed", "library")
-        // 1.22.36 owner rule: Centre on showing Home stays.
+        // Patch B supersedes 1.22.36: Centre on showing
+        // Home enters Home RESTORE, never a dead Stay.
         assertEquals(
-            TvRailAction.Stay,
+            TvRailAction.EnterPage("home", TvEnterIntent.RESTORE),
             tvRailAction(routes, "home", 0, TvRailKey.CENTRE)
         )
         assertEquals(

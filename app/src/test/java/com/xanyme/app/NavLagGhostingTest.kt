@@ -155,11 +155,13 @@ class NavLagGhostingTest {
         assertTrue(glass.contains("!frozen"))
 
         val main = mainSource("MainActivity.kt")
-        // Shorter fade-through, enter delay == exit length.
-        assertTrue(main.contains("durationMillis = 110, delayMillis = 50"))
-        assertTrue(
-            main.contains("durationMillis = if (springy) 50 else 40")
-        )
+        // Patch D incoming-only: NavHost cuts both ways
+        // (one tree, no fade-through ghost), the wrapper
+        // fades the incoming page over the opaque root.
+        assertTrue(main.contains("{ EnterTransition.None }"))
+        assertTrue(main.contains("{ ExitTransition.None }"))
+        assertTrue(main.contains(".motionIncoming("))
+        assertFalse(main.contains("durationMillis = 110, delayMillis = 50"))
         assertFalse(main.contains("durationMillis = 140, delayMillis = 70"))
         // Haze frozen during the phone transition; route
         // changes reported to pacing; startup 1-wide.
@@ -173,17 +175,26 @@ class NavLagGhostingTest {
 
         // Focus critically damped (row 330: no overshoot
         // catch-frame), press 0.75 — bounce kept there.
+        // Patch D: the springs live once in XMotion and
+        // every surface delegates, never re-invents them.
+        val motion = mainSource("ui/theme/Motion.kt")
+        assertTrue(
+            motion.contains("spring(dampingRatio = 1f, stiffness = 420f)")
+        )
+        assertTrue(
+            motion.contains("spring(dampingRatio = 0.75f, stiffness = 420f)")
+        )
         assertTrue(
             mainSource("ui/components/Common.kt")
-                .contains("spring(dampingRatio = 1f, stiffness = 420f)")
+                .contains("XMotion.springFocus()")
         )
         assertTrue(
             mainSource("ui/tv/TvMotion.kt")
-                .contains("spring(dampingRatio = 1f, stiffness = 420f)")
+                .contains("XMotion.springFocus()")
         )
         assertTrue(
             mainSource("ui/components/MobileDesign.kt")
-                .contains("spring(dampingRatio = 0.75f, stiffness = 420f)")
+                .contains(".springPress()")
         )
     }
 
@@ -374,8 +385,11 @@ class NavLagGhostingTest {
             assertFalse(banned, motion.contains(banned))
         }
         val main = mainSource("MainActivity.kt")
-        assertTrue(main.contains("if (isTv) ({ EnterTransition.None })"))
-        assertTrue(main.contains("if (isTv) ({ ExitTransition.None })"))
+        // Patch D: the NavHost cut is unconditional now;
+        // TV's fade rides the incoming wrapper, no rise.
+        assertTrue(main.contains("{ EnterTransition.None }"))
+        assertTrue(main.contains("{ ExitTransition.None }"))
+        assertTrue(main.contains(".motionIncoming("))
         // Blur source only while its bar/rail composes.
         assertTrue(main.contains("!isPlayer && !isDetails"))
         val shell = mainSource("ui/tv/TvShell.kt")

@@ -407,7 +407,13 @@ class HeroStageContractTest {
         )
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
         assertTrue(home.contains("Modifier.tvImageReveal(loaded)"))
-        assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
+        // Per-item replay key: a recycled slot for a new
+        // title replays, the same title does not.
+        assertTrue(
+            home.contains(
+                ".tvEnterStagger(index, \"\$replayKey:\${media.id}\")"
+            )
+        )
         // Rows in the 1.17.0 order (Home v2 spec §1): the CW
         // item is emitted first, then the orderedRows loop
         // renders its list in definition order — Upcoming →
