@@ -3702,7 +3702,7 @@ fun DetailsScreen(
             0.18f
         ).copy(alpha = 1f)
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor)
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
         // the WHOLE poster, ContentScale.Fit in a 2:3 frame
