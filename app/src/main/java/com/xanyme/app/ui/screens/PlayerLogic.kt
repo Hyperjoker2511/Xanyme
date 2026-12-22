@@ -1048,7 +1048,10 @@ internal fun rankLinkIndices(
         }
         // Server identity, then the serving source.
         if (intent.server.isNotBlank()) {
-            val server = videoLinkServerName(link, type)
+            // Language-preserving identity (P2-1): an
+            // "Abyss Hindi" intent scores the Japanese
+            // Abyss as a different server, not a match.
+            val server = intentServerName(link, type)
             total += when {
                 server.equals(intent.server, ignoreCase = true) -> 0
                 server.contains(intent.server, ignoreCase = true) ||
@@ -1162,7 +1165,7 @@ internal fun playbackIntentDivergenceNote(
     chosenType: String = effectiveSubType(chosen)
 ): String? {
     intent ?: return null
-    val server = videoLinkServerName(chosen, chosenType)
+    val server = intentServerName(chosen, chosenType)
     val typeDiff = intent.type.isNotEmpty() &&
         intent.type != chosenType
     val serverDiff = intent.server.isNotBlank() &&
@@ -1495,6 +1498,35 @@ internal fun videoLinkServerName(
         if (stripped.isNotBlank()) server = stripped
     }
     return server.trim(' ', '-', '·', '|')
+}
+
+/**
+ * Server name as the per-show intent stores/compares it
+ * (fresh-review P2-1): the display server name PLUS the
+ * title language it was picked under — "Abyss Hindi",
+ * not bare "Abyss". The Quality header still carries
+ * the language for display (videoLinkServerName strips
+ * it there), but the intent identity must keep it, or
+ * a Hindi pick matches the Japanese Abyss in the
+ * extraction walk (chosenServerRank) and in link
+ * ranking. A server whose whole name IS the language
+ * ("Hindi") keeps it once, never doubled.
+ */
+internal fun intentServerName(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val server = videoLinkServerName(link, effectiveType)
+    val lang = titleLanguageOf(link) ?: return server
+    return when {
+        server.isBlank() -> lang
+        server.equals(lang, ignoreCase = true) -> server
+        Regex(
+            "\\b" + Regex.escape(lang) + "\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(server) -> server
+        else -> "$server $lang"
+    }
 }
 
 /**
@@ -3566,6 +3598,37 @@ internal fun playerTimeDisplayLabel(
     else -> playerTimeLabel(positionMs) + " / " +
         playerTimeLabel(durationMs)
 }
+
+/**
+ * Phone bottom chrome on a narrow portrait screen
+ * (fresh-review P2-2): the one-row bar (full time +
+ * Episodes/Audio/CC/Quality/External/Next at 48dp
+ * doors) needs ~410dp and overflowed a 360dp portrait
+ * phone, pushing essential doors off the edge.
+ * Portrait narrower than 440dp is the narrow rule;
+ * landscape is never narrow here, so the landscape
+ * bar is byte-for-byte the old layout. Inside the
+ * rule: the time reads compact (elapsed or remaining
+ * only, and it ellipsizes before any door shrinks),
+ * the optional Episodes door leaves the bottom row
+ * under 400dp (it stays in the player Settings
+ * panel), the External preparing words drop to the
+ * spinner, and text doors tighten their padding.
+ * Audio/CC/Quality/External/Next — the essentials —
+ * stay visible at full 48dp hit areas at every
+ * width.
+ */
+internal fun phoneChromeNarrowPortrait(
+    widthDp: Int,
+    heightDp: Int
+): Boolean = heightDp > widthDp && widthDp < 440
+
+internal fun phoneChromeShowEpisodesDoor(
+    widthDp: Int,
+    heightDp: Int
+): Boolean =
+    !phoneChromeNarrowPortrait(widthDp, heightDp) ||
+        widthDp >= 400
 
 /** 1.22.6: which panel sections compose. Null = the gear's full
  *  Option A list; a quick door ("audio"/"subs"/"quality") shows

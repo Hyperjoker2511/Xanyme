@@ -1149,17 +1149,63 @@ internal fun PlayerSettingsPanel(
                                                 .lowercase()
                                         }
                                         .thenBy {
-                                            if (qualityPreferredServer
-                                                    .isNotBlank() &&
-                                                serverOf(it).equals(
-                                                    qualityPreferredServer,
+                                            // The stored intent
+                                            // name keeps its
+                                            // language (P2-1:
+                                            // "Abyss Hindi");
+                                            // the row's server
+                                            // name is the bare
+                                            // "Abyss" and its
+                                            // group header
+                                            // carries the
+                                            // language — both
+                                            // must agree, so
+                                            // the Hindi Abyss
+                                            // leads only in
+                                            // its own group,
+                                            // never the
+                                            // Japanese one.
+                                            val preferred =
+                                                qualityPreferredServer
+                                                    .trim()
+                                            val server = serverOf(it)
+                                            val langPart = if (
+                                                preferred.startsWith(
+                                                    server,
                                                     ignoreCase = true
                                                 )
                                             ) {
-                                                0
+                                                preferred
+                                                    .substring(
+                                                        server.length
+                                                    ).trim()
                                             } else {
-                                                1
+                                                ""
                                             }
+                                            val preferredHere =
+                                                preferred.isNotBlank() &&
+                                                    (
+                                                        server.equals(
+                                                            preferred,
+                                                            ignoreCase = true
+                                                        ) || (
+                                                            preferred
+                                                                .startsWith(
+                                                                    server,
+                                                                    ignoreCase = true
+                                                                ) &&
+                                                                langPart
+                                                                    .isNotBlank() &&
+                                                                (qualityGroups
+                                                                    .getOrNull(it)
+                                                                    ?: "")
+                                                                    .contains(
+                                                                        langPart,
+                                                                        ignoreCase = true
+                                                                    )
+                                                            )
+                                                        )
+                                            if (preferredHere) 0 else 1
                                         }
                                         .thenBy {
                                             serverOf(it).lowercase()

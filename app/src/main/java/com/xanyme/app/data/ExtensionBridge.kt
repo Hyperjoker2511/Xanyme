@@ -2590,25 +2590,73 @@ object ExtensionBridge {
             out
         }
 
-    /** Shared playlist cache (Patch B): host+path ->
-     *  (fetched-at, text). Track recovery, the audio
-     *  strip and auto-rendition expansion all read the
-     *  same master — one fetch serves all three, never
-     *  a duplicate master fetch inside (or near) one
-     *  post-processing window. Short life (2 min):
-     *  signed variant URIs inside a master rotate, so
-     *  this dedupes nearby resolves, it is not a
-     *  long-lived copy. Only successful fetches cache;
-     *  a failure may retry on the next road. */
+    /** Shared playlist cache (Patch B): full playlist
+     *  identity -> (fetched-at, text). Track recovery,
+     *  the audio strip and auto-rendition expansion all
+     *  read the same master — one fetch serves all
+     *  three, never a duplicate master fetch inside
+     *  (or near) one post-processing window. Short
+     *  life (2 min): signed variant URIs inside a
+     *  master rotate, so this dedupes nearby resolves,
+     *  it is not a long-lived copy. Only successful
+     *  fetches cache; a failure may retry on the next
+     *  road.
+     *
+     *  Identity is the FULL url (query included) plus
+     *  the exact request headers (fresh-review P1):
+     *  the old host+path key served one query's /
+     *  one Referer's playlist to a different query /
+     *  Referer on the same path — a different signed
+     *  playlist, or another language's master. The
+     *  playlist-derived caches below (verified
+     *  in-stream audio, recovered master tracks, the
+     *  recovery negative cache) key by the same
+     *  identity, so the flaw cannot re-enter through
+     *  them. */
     private val playlistTextCache =
         ConcurrentHashMap<String, Pair<Long, String>>()
+
+    /** UA a playlist fetch sends when the video states
+     *  none — one value for the fetch and its cache
+     *  identity, so the two can never drift. */
+    private const val PLAYLIST_DEFAULT_UA =
+        "Mozilla/5.0 (Linux; Android 10; K) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/135.0.0.0 Mobile Safari/537.36"
+
+    /** The header identity a playlist fetch for [video]
+     *  actually sends: the video's own headers, plus
+     *  the default User-Agent fetchPlaylistTextUncached
+     *  adds when the video states none — so a video
+     *  stating that same UA and one stating none share
+     *  one identity, and any other UA does not. */
+    private fun playlistHeaderIdentity(
+        video: Video
+    ): List<Pair<String, String>> {
+        val headers = video.headers?.toList().orEmpty()
+        return if (headers.any {
+                it.first.equals("User-Agent", true)
+            }
+        ) {
+            headers
+        } else {
+            headers + ("User-Agent" to PLAYLIST_DEFAULT_UA)
+        }
+    }
+
+    private fun playlistIdentity(
+        fullUrl: String,
+        video: Video
+    ): String = StreamWalkPolicy.playlistCacheKey(
+        fullUrl, playlistHeaderIdentity(video)
+    )
 
     private fun fetchPlaylistText(
         url: okhttp3.HttpUrl,
         video: Video,
         timeoutMs: Long
     ): String? {
-        val cacheKey = url.host + url.encodedPath
+        val cacheKey = playlistIdentity(url.toString(), video)
         playlistTextCache[cacheKey]?.let { (atMs, text) ->
             if (System.currentTimeMillis() - atMs <
                 120_000L
@@ -2647,7 +2695,7 @@ object ExtensionBridge {
                 header(n, v)
                 if (n.equals("User-Agent", true)) hasUa = true
             }
-            if (!hasUa) header("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36")
+            if (!hasUa) header("User-Agent", PLAYLIST_DEFAULT_UA)
         }.build()
         client.newCall(request).execute().use { res ->
             if (!res.isSuccessful) return@use null
@@ -2664,7 +2712,8 @@ object ExtensionBridge {
     }
 
     /** Verified in-stream audio cache: handed master
-     *  host+path -> (checked-at, rendition host+paths).
+     *  full identity (url+headers, P1) -> (checked-at,
+     *  rendition host+paths).
      *  Only a successful fetch is cached (10 min); a
      *  failed check keeps the separate track and may
      *  retry next load. */
@@ -2704,7 +2753,7 @@ object ExtensionBridge {
         }
         if (candidates.isEmpty()) return videos
         val groups = candidates.groupBy { v ->
-            TrackRecovery.hostPath(v.videoUrl) ?: v.videoUrl
+            playlistIdentity(v.videoUrl.trim(), v)
         }.values.take(3)
         // Patch B: the caller's shared post-processing
         // deadline IS the budget — no fresh 3.5s here.
@@ -2713,8 +2762,9 @@ object ExtensionBridge {
         for (group in groups) {
             try {
                 val probe = group.first()
-                val key = TrackRecovery.hostPath(probe.videoUrl)
-                    ?: continue
+                val key = playlistIdentity(
+                    probe.videoUrl.trim(), probe
+                )
                 val cached = inStreamAudioCache[key]
                 val hostPaths = if (cached != null &&
                     System.currentTimeMillis() - cached.first <
@@ -2744,8 +2794,9 @@ object ExtensionBridge {
                 if (hostPaths.isEmpty()) continue
                 var stripped = 0
                 result = result.map { video ->
-                    if (TrackRecovery.hostPath(video.videoUrl) !=
-                        key
+                    if (playlistIdentity(
+                            video.videoUrl.trim(), video
+                        ) != key
                     ) {
                         video
                     } else {
@@ -2826,8 +2877,9 @@ object ExtensionBridge {
         for (group in groups) {
           try {
             val probe = group.first()
-            val negKey = probe.videoUrl.trim()
-                .toHttpUrlOrNull()?.let { it.host + it.encodedPath } ?: ""
+            val negKey = playlistIdentity(
+                probe.videoUrl.trim(), probe
+            )
             val negAt = recoveryNegativeCache[negKey]
             if (negAt != null &&
                 System.currentTimeMillis() - negAt < 600_000L
@@ -2840,7 +2892,10 @@ object ExtensionBridge {
             val isDash = probe.videoUrl.trim().toHttpUrlOrNull()
                 ?.encodedPath?.endsWith(".mpd", true) == true
             if (isDash) {
-                val cached = masterTrackCache[probe.videoUrl]
+                val dashKey = playlistIdentity(
+                    probe.videoUrl.trim(), probe
+                )
+                val cached = masterTrackCache[dashKey]
                 if (cached != null) {
                     found = cached; note = cached.result + " (cached)"
                 } else {
@@ -2860,14 +2915,17 @@ object ExtensionBridge {
                     ) {
                         found = parsed; note = parsed.result
                         if (masterTrackCache.size > 64) masterTrackCache.clear()
-                        masterTrackCache[probe.videoUrl] = parsed
+                        masterTrackCache[dashKey] = parsed
                     } else if (parsed != null) {
                         note = parsed.result
                     }
                 }
             } else {
                 for (candidate in TrackRecovery.masterCandidates(probe.videoUrl)) {
-                    val cached = masterTrackCache[candidate]
+                    val candidateKey = playlistIdentity(
+                        candidate, probe
+                    )
+                    val cached = masterTrackCache[candidateKey]
                     if (cached != null) {
                         // Cached positive still must verify
                         // against THIS variant before donating.
@@ -2926,7 +2984,7 @@ object ExtensionBridge {
                         if (masterTrackCache.size > 64) {
                             masterTrackCache.clear()
                         }
-                        masterTrackCache[candidate] = parsed
+                        masterTrackCache[candidateKey] = parsed
                         break
                     }
                     // Verified but empty: keep looking at

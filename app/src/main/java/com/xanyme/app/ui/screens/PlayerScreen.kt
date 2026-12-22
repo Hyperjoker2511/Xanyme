@@ -2906,7 +2906,11 @@ internal fun PlayerCore(
             PlaybackIntent(
                 sourceName = activeSourceName ?: sourceName ?: "",
                 type = type,
-                server = videoLinkServerName(link, type),
+                // Language preserved (P2-1): "Abyss
+                // Hindi" is the stored identity, so the
+                // next episode leads that Abyss, not
+                // the Japanese one.
+                server = intentServerName(link, type),
                 resolution = videoLinkResolution(link),
                 audioLang = audioLang,
                 subtitleMode = subMode,
@@ -8587,7 +8591,7 @@ internal fun PlayerCore(
             intent.type.isEmpty() &&
                 intent.server.isNotBlank() &&
                 intent.server.equals(
-                    videoLinkServerName(link, type),
+                    intentServerName(link, type),
                     ignoreCase = true
                 ) &&
                 intent.resolution == videoLinkResolution(link)
@@ -10372,6 +10376,22 @@ internal fun PlayerCore(
             // with the icon at its old visual size and a
             // small (20dp radius) ripple, so nothing
             // looks bigger — fingers just land easier.
+            // Narrow portrait (fresh-review P2-2): the
+            // bottom row's full shape overflowed a
+            // 360dp portrait phone and pushed essential
+            // doors off the edge. The narrow rule (pure
+            // helpers in PlayerLogic) compacts the time,
+            // drops the optional Episodes door under
+            // 400dp (Settings panel keeps it), and
+            // tightens text doors — essentials stay
+            // visible at 48dp. Landscape is never
+            // narrow, so its bar is unchanged.
+            val chromeConfig = androidx.compose.ui
+                .platform.LocalConfiguration.current
+            val narrowPortrait = phoneChromeNarrowPortrait(
+                chromeConfig.screenWidthDp,
+                chromeConfig.screenHeightDp
+            )
             val iconDoor: @Composable (
                 androidx.compose.ui.graphics.vector.ImageVector,
                 String, Modifier, () -> Unit
@@ -10429,7 +10449,13 @@ internal fun PlayerCore(
                                     .semantics.Role.Button,
                                 onClickLabel = desc
                             ) { onClick() }
-                            .padding(horizontal = 8.dp),
+                            .padding(
+                                horizontal = if (narrowPortrait) {
+                                    4.dp
+                                } else {
+                                    8.dp
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -10733,27 +10759,64 @@ internal fun PlayerCore(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val shownPositionMs = if (seekScrubbing) {
+                        (seekFraction * durationMs).toLong()
+                    } else {
+                        positionMs
+                    }
                     Text(
                         // Time display (Patch F3): elapsed +
-                        // total, or remaining.
-                        playerTimeDisplayLabel(
-                            if (seekScrubbing) {
-                                (seekFraction * durationMs)
-                                    .toLong()
+                        // total, or remaining. Narrow
+                        // portrait (P2-2) reads compact —
+                        // elapsed (or remaining) alone —
+                        // and ellipsizes inside its weight
+                        // before any essential door is
+                        // pushed off the row.
+                        if (narrowPortrait) {
+                            if (timeDisplay ==
+                                PlayerPrefs.TIME_REMAINING &&
+                                durationMs > 0
+                            ) {
+                                "-" + playerTimeLabel(
+                                    (durationMs -
+                                        shownPositionMs)
+                                        .coerceAtLeast(0L)
+                                )
                             } else {
-                                positionMs
-                            },
-                            durationMs,
-                            timeDisplay ==
-                                PlayerPrefs.TIME_REMAINING
-                        ),
+                                playerTimeLabel(shownPositionMs)
+                            }
+                        } else {
+                            playerTimeDisplayLabel(
+                                shownPositionMs,
+                                durationMs,
+                                timeDisplay ==
+                                    PlayerPrefs.TIME_REMAINING
+                            )
+                        },
                         color = Color.White, fontSize = 13.sp,
-                        maxLines = 1, softWrap = false
+                        maxLines = 1, softWrap = false,
+                        overflow = androidx.compose.ui.text
+                            .style.TextOverflow.Ellipsis,
+                        modifier = if (narrowPortrait) {
+                            Modifier.weight(1f)
+                        } else {
+                            Modifier
+                        }
                     )
-                    Spacer(modifier = Modifier.weight(1f))
+                    if (!narrowPortrait) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                     if (episodeNumbers.isNotEmpty() &&
                         onSelectEpisode != null &&
-                        // Optional button (Patch F3).
+                        // Optional button (Patch F3); on
+                        // narrow portrait under 400dp it
+                        // leaves the bottom row (P2-2) —
+                        // the Settings panel's episode
+                        // list row keeps the door.
+                        phoneChromeShowEpisodesDoor(
+                            chromeConfig.screenWidthDp,
+                            chromeConfig.screenHeightDp
+                        ) &&
                         com.xanyme.app.ui.theme.AppearanceStore
                             .showEpisodesButton
                     ) {
@@ -10807,6 +10870,11 @@ internal fun PlayerCore(
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
                             )
+                            // Narrow portrait (P2-2):
+                            // spinner alone in the door's
+                            // slot — the words would push
+                            // Next off the row.
+                            if (!narrowPortrait) {
                             Spacer(
                                 modifier = Modifier.width(6.dp)
                             )
@@ -10819,6 +10887,7 @@ internal fun PlayerCore(
                                     .SemiBold,
                                 maxLines = 1, softWrap = false
                             )
+                            }
                         }
                     } else if (androidx.compose.ui.platform
                             .LocalConfiguration.current
@@ -11442,7 +11511,7 @@ internal fun PlayerCore(
                                     forAudio = true
                                 )) &&
                             intent.server.equals(
-                                videoLinkServerName(
+                                intentServerName(
                                     videos[idx], rowType
                                 ),
                                 ignoreCase = true

@@ -396,15 +396,55 @@ object StreamWalkPolicy {
         }
     }
 
+    /** Identity of one playlist fetch for the shared
+     *  playlist cache (fresh-review P1): the FULL url —
+     *  query included, a signed/tokenised query is part
+     *  of which playlist answers — plus the exact
+     *  request-header identity (names case-folded,
+     *  order-free, values byte-exact). Same host+path
+     *  with a different query or different Referer /
+     *  Origin / User-Agent is a DIFFERENT playlist and
+     *  must never hit. Hashed, so signed queries and
+     *  header values are not kept as plain map keys. */
+    fun playlistCacheKey(
+        fullUrl: String,
+        headers: Iterable<Pair<String, String>>? = null
+    ): String {
+        val canonical = buildString {
+            append(fullUrl.trim())
+            headers.orEmpty()
+                .map { (name, value) ->
+                    name.trim().lowercase() to value
+                }
+                .filter { it.first.isNotBlank() }
+                .sortedWith(
+                    compareBy<Pair<String, String>> { it.first }
+                        .thenBy { it.second }
+                )
+                .forEach { (name, value) ->
+                    append('\n').append(name)
+                        .append(':').append(value)
+                }
+        }
+        val digest = java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     /** Whole-name key of a server name for the viewer's
-     *  chosen-server match (Patch B): type, quality and
-     *  language words go (the stored intent server name
-     *  already lost them in the Quality panel — "Yuki"
-     *  for the "Yuki Sub 1080p" hoster), every other
-     *  token stays, copy indexes included ("Server 1"
-     *  is not "Server 2"). Matching is exact on this
-     *  key — never substring/fuzzy, so "Yuki" cannot
-     *  claim "Yukihime". */
+     *  chosen-server match (Patch B + fresh-review
+     *  P2-1): type and quality words go ("Yuki" for the
+     *  "Yuki Sub 1080p" hoster), every other token stays,
+     *  copy indexes included ("Server 1" is not
+     *  "Server 2") — and LANGUAGE stays, canonicalised
+     *  ("hin" reads "hindi"): "Abyss Hindi" and "Abyss
+     *  Japanese" are different servers, and stripping
+     *  the language made a Hindi pick lead the Japanese
+     *  hoster. The stored intent name preserves its
+     *  title language to match (intentServerName).
+     *  Matching is exact on this key — never substring/
+     *  fuzzy, so "Yuki" cannot claim "Yukihime". */
     fun serverNameKey(name: String): String {
         val drop = setOf(
             "hard", "soft", "sub", "subs", "subbed",
@@ -414,10 +454,19 @@ object StreamWalkPolicy {
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotBlank() }
             .filter { it !in drop }
-            .filter { it !in LANGUAGE_TOKENS }
+            .map { LANGUAGE_TOKENS[it] ?: it }
             .filter { !Regex("""\d{3,4}p?""").matches(it) }
             .joinToString(" ")
     }
+
+    /** Server-name key with the language tokens taken
+     *  back out — the base two language variants of one
+     *  server share ("abyss" for both Abyss rows). */
+    private fun serverBaseKey(name: String): String =
+        serverNameKey(name).split(" ")
+            .filter { it.isNotBlank() }
+            .filter { it !in LANGUAGE_TOKENS.values }
+            .joinToString(" ")
 
     /** Chosen-server rank (Patch B, lower leads): 0
      *  only for an exact whole-name match with the
@@ -428,7 +477,21 @@ object StreamWalkPolicy {
      *  gate (it stays pending for a manual Quality
      *  pick, which never consults this rank). An
      *  unstated-type chosen server may lead; no
-     *  chosen server, no promotion. */
+     *  chosen server, no promotion.
+     *
+     *  Language is part of the match (P2-1): the base
+     *  name must match AND the stated languages must
+     *  agree — a chosen "Abyss Hindi" leads only a
+     *  hoster stating Hindi (a multi-language hoster
+     *  stating Hindi among others counts), never the
+     *  Japanese or language-unstated Abyss. A legacy
+     *  chosen name with NO language ("Abyss", stored
+     *  before the language was preserved) leads only
+     *  a language-unstated hoster: promoting it over
+     *  either language variant would be guessing the
+     *  viewer's language, so type/language ordering
+     *  decides instead until the next manual pick
+     *  stores the language. */
     fun chosenServerRank(
         hosterName: String,
         statedType: String,
@@ -436,9 +499,21 @@ object StreamWalkPolicy {
         preferredType: String?
     ): Int {
         val chosen = chosenServer
-            ?.let { serverNameKey(it) }
-            ?.takeIf { it.isNotBlank() } ?: return 1
-        if (serverNameKey(hosterName) != chosen) return 1
+            ?.takeIf { serverNameKey(it).isNotBlank() }
+            ?: return 1
+        if (serverBaseKey(hosterName) !=
+            serverBaseKey(chosen)
+        ) {
+            return 1
+        }
+        val chosenLangs = statedLanguages(chosen)
+        val hosterLangs = statedLanguages(hosterName)
+        val languageAgrees = if (chosenLangs.isEmpty()) {
+            hosterLangs.isEmpty()
+        } else {
+            hosterLangs.containsAll(chosenLangs)
+        }
+        if (!languageAgrees) return 1
         val wantSide = sideOf(
             preferredType?.lowercase().orEmpty()
         )

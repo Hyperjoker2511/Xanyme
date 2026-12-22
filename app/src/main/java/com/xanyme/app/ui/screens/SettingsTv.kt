@@ -1061,7 +1061,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.SkipNext,
                                         title = "Skip Intro/Outro",
-                                        subtitle = "Button shows the Skip button; Auto skips every time; Auto once skips the first time each episode; Off shows no button",
+                                        subtitle = "Button shows the Skip button; Auto skips every time; Auto once skips the first time each episode; Off shows no button. The two switches above choose openings/endings.",
                                         value = PlayerPrefs.SKIP_MODE_LABELS.getOrElse(
                                             PlayerPrefs.SKIP_MODE_CHOICES.indexOf(tvSkipMode)
                                         ) { "Button" }
