@@ -336,8 +336,8 @@ class Round1172ProofTest {
             homeTile.left in 132f..148f
         )
         assertTrue(
-            "nav bar must float centred: Home tile centre ${homeTile.center.y} within 283..328px (8 rail items since 1.22.11)",
-            homeTile.center.y in 283f..328f
+            "nav bar must float centred: Home tile centre ${homeTile.center.y} within 200..222px (8 rail items, bar 387dp centred in 540dp)",
+            homeTile.center.y in 200f..222f
         )
         // Hero height: 780px of the window. The first row's
         // title (Upcoming) lands at 780 + 36 = 816px — the
