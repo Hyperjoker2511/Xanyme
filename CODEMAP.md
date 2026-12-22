@@ -1,10 +1,12 @@
 # Xanyme code map
 
-One page to find anything. Xanyme is an Android TV + phone anime app
-(Kotlin, Jetpack Compose, Media3). It ships **zero built-in sources**:
-episodes come from sources the user installs (repositories, a sources
-pack, or a single-source file). AniList/MyAnimeList provide catalogue
-and tracking; sources provide episodes and streams.
+This page should help you find anything in the code. Xanyme is an
+anime app for Android TV and phone, written in Kotlin with Jetpack
+Compose and Media3. It ships **zero built-in sources**. Episodes
+come from sources the user installs, whether from repositories, a
+sources pack, or a single-source file. AniList and MyAnimeList
+provide the catalogue and tracking; sources provide episodes and
+streams.
 
 ## Where things live
 
@@ -48,31 +50,36 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | Seanime files (`Seanime*.kt`) | Seanime JS source runtime (QuickJS), TypeScript stripper, posters |
 
 ### Extension host API — `eu/kanade/tachiyomi/…`, `keiyoushi/…`
-The Aniyomi extensions-lib v17 host contract. Installed extensions link
-against these classes and against pinned library versions (Kotlin
-stdlib, coroutines, OkHttp, jsoup, Media3). **Do not upgrade those
-libraries past the contract without a dedicated spike** — every source
-can break at once. See `CONTRIBUTING.md`.
+This is the Aniyomi extensions-lib v17 host contract. Installed
+extensions link against these classes and against pinned library
+versions: Kotlin stdlib, coroutines, OkHttp, jsoup and Media3. **Do
+not upgrade those libraries past the contract without a dedicated
+spike**, because every source can break at once. See
+`CONTRIBUTING.md`.
 
 ### Other
-- `ui/components/` shared Compose pieces, `ui/tv/` TV focus helpers,
-  `ui/theme/` colours and appearance.
-- `MainActivity.kt` navigation doors and startup migrations.
-- Tests: `app/src/test/` (pure JVM contract tests).
+- `ui/components/` holds shared Compose pieces, `ui/tv/` the TV
+  focus helpers, and `ui/theme/` colours and appearance.
+- `MainActivity.kt` has the navigation doors and startup migrations.
+- Tests live in `app/src/test/` and are pure JVM contract tests.
 
 ## Rules that protect users
 
-1. **Playback first.** Previous fast, direct playback is the invariant.
-   No change may make all sources slow or broken because of the app.
-2. **No dead buttons.** Every row/button works or says plainly why not.
+1. **Playback first.** Fast, direct playback, the way it worked
+   before, is the thing we protect. No change should make all
+   sources slow or broken because of the app.
+2. **No dead buttons.** Every row and button works, or says plainly
+   why it does not.
 3. **Phone and TV both.** A fix covers both faces unless it is named
-   for one. TV is D-pad only; focus order is part of the feature.
+   for one. TV is D-pad only, so focus order is part of the feature.
 4. **Easy to understand and beautiful.** Labelled doors, big visible
-   buttons, plain words, no clutter. Compact never means small.
-5. **Honest states.** Never claim a source/domain/stream works when it
-   was not proved. HTTP 429 is rate limiting, never "Unlock".
-6. **No R8/minification, ARM only** (arm64-v8a + armeabi-v7a), minSdk 26.
-7. **Zero built-in sources** in every build; never commit keystores,
+   buttons, plain words and no clutter. Compact never means small.
+5. **Honest states.** Never claim a source, domain or stream works
+   when it was not proved. HTTP 429 is rate limiting, never
+   "Unlock".
+6. **No R8/minification, ARM only** (arm64-v8a and armeabi-v7a),
+   minSdk 26.
+7. **Zero built-in sources** in every build. Never commit keystores,
    passwords, tokens, or private source APKs.
 
 ## Build
@@ -83,7 +90,15 @@ can break at once. See `CONTRIBUTING.md`.
 ./gradlew assembleRelease -Pxanyme.proofBuild=true
 ```
 
-Requirements: JDK 17, Android SDK platform 36 / build-tools 36.1.0.
-See `CONTRIBUTING.md` for the full developer guide.
+You need JDK 17 and Android SDK platform 36 with build-tools 36.1.0.
+`CONTRIBUTING.md` has the full developer guide.
 
-Proof build 1.22.67 (code 121): borrowed-subtitle headers ride subtitle files only, never the stream (Anistream Nero/Yuki referer fix). Previous proof 1.22.66 (code 120): the Add-site feature is removed (owner: extensions are the future road); domain changer (Test/Save mirror/Set main/Clone/Restore) and Unlock site / Unlock video server stay. Rows from the removed feature are dropped on upgrade; library/history/downloads stay. Proof only, no release; stable 1.22.18 untouched.
+Proof build 1.22.67 (code 121) puts borrowed-subtitle headers on
+subtitle files only, never on the stream. That was the Anistream
+Nero/Yuki referer fix. In the previous proof, 1.22.66 (code 120),
+the Add-site feature was removed, since extensions are the future
+road. The domain changer (Test, Save mirror, Set main, Clone,
+Restore) and Unlock site / Unlock video server stayed. Rows from
+the removed feature are dropped on upgrade, while library, history
+and downloads stay. Both were proof builds only, with no release.
+Stable 1.22.18 is untouched.

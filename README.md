@@ -104,26 +104,29 @@ you like.
 
 ## Support and community
 
-💬 Telegram group: https://t.me/xreader_xanyme — updates, help and
-suggestions for Xanyme and Xreader.
+💬 Telegram group: https://t.me/xreader_xanyme. That is where
+updates, help and suggestions for Xanyme and Xreader happen.
 
-🐛 Found a bug, or a source that stopped working? Open a
-[GitHub issue](https://github.com/Hyperjoker2511/Xanyme/issues) with
-the app version, the source name and where it came from, the anime and
-episode, and what happened. A short screen recording helps a lot.
+🐛 Found a bug, or a source that stopped working? Please open a
+[GitHub issue](https://github.com/Hyperjoker2511/Xanyme/issues) and
+include the app version, the source name and where it came from, the
+anime and episode, and what happened. A short screen recording
+helps a lot.
 
 ## For developers: fork and contribute
 
-Xanyme is open source (MIT) and built to be easy to fork:
+Xanyme is open source (MIT), and we try to keep it easy to fork.
 
-- [`CODEMAP.md`](CODEMAP.md) — one page: where playback, the resolver,
-  sources, Details and Settings live.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — requirements, building from
-  source, project structure, how to add a feature or a source,
-  testing/proof expectations and pull-request rules.
+[`CODEMAP.md`](CODEMAP.md) is one page showing where playback, the
+resolver, sources, Details and Settings live.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) covers the requirements,
+building from source, the project structure, how to add a feature or
+a source, what testing and proof we expect, and the pull-request
+rules.
 
-Quick start: JDK 17 + Android SDK 36, then `./gradlew assembleDebug`.
-One warning before you upgrade libraries: Xanyme hosts Aniyomi-style
-extensions, so Kotlin/coroutines/OkHttp/jsoup/Media3 versions are
-pinned to the extension contract — see `CONTRIBUTING.md` before
-bumping them, or every source can break at once.
+To get started, install JDK 17 and Android SDK 36, then run
+`./gradlew assembleDebug`. One warning before you upgrade any
+libraries: Xanyme hosts Aniyomi-style extensions, so the Kotlin,
+coroutines, OkHttp, jsoup and Media3 versions are pinned to the
+extension contract. Read `CONTRIBUTING.md` before bumping them, or
+every source can break at once.
