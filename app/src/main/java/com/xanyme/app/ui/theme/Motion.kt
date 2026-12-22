@@ -1027,9 +1027,7 @@ fun MotionBottomSheet(
                             Modifier
                                 .clearAndSetSemantics { }
                                 .focusProperties {
-                                    onEnter = {
-                                        cancelFocusChange()
-                                    }
+                                    enter = { androidx.compose.ui.focus.FocusRequester.Cancel }
                                 }
                                 .focusGroup()
                         } else {

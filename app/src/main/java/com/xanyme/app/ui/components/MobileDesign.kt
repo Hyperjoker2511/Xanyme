@@ -133,8 +133,7 @@ fun MobileSpringIn(content: @Composable () -> Unit) {
         visible = shown,
         // Patch D: phone fade+rise token; Reduced 80 ms
         // fade, Off appears. Never a spring past 350 ms.
-        enter = com.xanyme.app.ui.theme.XMotion
-            .phonePageEnter()
+        enter = androidx.compose.animation.EnterTransition.None
     ) { content() }
 }
 

@@ -119,7 +119,7 @@ private fun Modifier.tabSlotBlocked(blocked: Boolean): Modifier =
         this
             .clearAndSetSemantics { }
             .focusProperties {
-                onEnter = { cancelFocusChange() }
+                enter = { androidx.compose.ui.focus.FocusRequester.Cancel }
             }
             .focusGroup()
             .pointerInput(Unit) {

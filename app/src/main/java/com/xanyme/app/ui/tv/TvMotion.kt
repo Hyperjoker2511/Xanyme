@@ -167,25 +167,25 @@ object TvMotion {
     // ── NavHost halves: incoming-only (Patch B + D) ──────
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabEnter(): EnterTransition =
-        XMotion.tvPageEnter()
+        EnterTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabExit(): ExitTransition =
         ExitTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabPopEnter(): EnterTransition =
-        XMotion.tvPageEnter()
+        EnterTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.tabPopExit(): ExitTransition =
         ExitTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillEnter(): EnterTransition =
-        XMotion.tvPageEnter()
+        EnterTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillExit(): ExitTransition =
         ExitTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillPopEnter(): EnterTransition =
-        XMotion.tvPageEnter()
+        EnterTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.drillPopExit(): ExitTransition =
         ExitTransition.None
