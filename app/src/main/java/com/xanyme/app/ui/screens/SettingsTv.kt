@@ -1812,13 +1812,13 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Animations",
-                                        subtitle = "On, Reduced or Off — calmer and lighter",
-                                        value = AppearanceStore.ANIMATION_LABELS.getOrElse(AppearanceStore.animationMode) { "On" }
+                                        subtitle = "Auto lowers itself on weaker devices",
+                                        value = AppearanceStore.animationLabel(AppearanceStore.animationMode)
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
                                                 title = "Animations",
-                                                options = AppearanceStore.ANIMATION_LABELS.mapIndexed { i, label -> i.toString() to label },
+                                                options = AppearanceStore.ANIMATION_OPTIONS,
                                                 current = AppearanceStore.animationMode.toString(),
                                                 onPick = { AppearanceStore.setAnimationMode(context, it.toInt()) }
                                             )

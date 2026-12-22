@@ -180,7 +180,16 @@ object AppearanceStore {
     const val ANIMATIONS_ON = 0
     const val ANIMATIONS_REDUCED = 1
     const val ANIMATIONS_OFF = 2
-    val ANIMATION_LABELS = listOf("On", "Reduced", "Off")
+    const val ANIMATIONS_AUTO = 3
+    val ANIMATION_LABELS = listOf("On", "Reduced", "Off", "Auto")
+    val ANIMATION_OPTIONS = listOf(
+        ANIMATIONS_AUTO.toString() to "Auto",
+        ANIMATIONS_ON.toString() to "On",
+        ANIMATIONS_REDUCED.toString() to "Reduced",
+        ANIMATIONS_OFF.toString() to "Off"
+    )
+    fun animationLabel(mode: Int): String =
+        ANIMATION_LABELS.getOrElse(mode) { "Auto" }
 
     /** Home hero (Patch F2): 0 big card (shipped) /
      *  1 portrait posters (phone) / 2 no hero. */
@@ -289,13 +298,13 @@ object AppearanceStore {
         resolveDarkActive(systemIsDark)
     }
     /** Animations mode (Patch F1); see ANIMATION_*. */
-    var animationMode by mutableStateOf(ANIMATIONS_ON)
+    var animationMode by mutableStateOf(ANIMATIONS_AUTO)
         private set
 
     /** Reduced or Off — every pre-F consumer reads this
      *  exactly as it read the old toggle. */
     val reduceAnimations: Boolean
-        get() = animationMode != ANIMATIONS_ON
+        get() = animationMode == ANIMATIONS_REDUCED || animationMode == ANIMATIONS_OFF || (animationMode == ANIMATIONS_AUTO && DeviceTier.weak)
 
     /** Off only: no focus/press scaling anywhere. */
     val animationsOff: Boolean
@@ -368,7 +377,7 @@ object AppearanceStore {
      *  the shadow needs it, and on TV the ring's focused
      *  scale needs the same headroom. Both off = the
      *  shipped layout pixel-identical. */
-    val glowRoom: Boolean get() = cardGlow || cardGlowRing
+    val glowRoom: Boolean get() = cardGlowRing || (cardGlow && !DeviceTier.weak)
     /** Hero accent from the poster's AniList colour (default off). */
     var dynamicPosterColor by mutableStateOf(false)
         private set
@@ -521,11 +530,13 @@ object AppearanceStore {
         // without one the old Reduce toggle seeds Reduced,
         // so an existing pick survives the update exactly.
         animationMode = if (p.contains(KEY_ANIMATION_MODE)) {
-            p.getInt(KEY_ANIMATION_MODE, ANIMATIONS_ON).coerceIn(0, 2)
+            p.getInt(KEY_ANIMATION_MODE, ANIMATIONS_AUTO).coerceIn(0, 3)
         } else if (p.getBoolean(KEY_REDUCE_ANIM, false)) {
             ANIMATIONS_REDUCED
         } else {
-            ANIMATIONS_ON
+            // New default: Auto lowers itself on weak
+            // devices, full motion on strong ones.
+            ANIMATIONS_AUTO
         }
         cardRoundnessDp = p.getInt(KEY_CARD_ROUNDNESS, 18)
             .takeIf { it in listOf(8, 18, 28) } ?: 18
@@ -638,7 +649,7 @@ object AppearanceStore {
     }
 
     fun setAnimationMode(context: Context, value: Int) {
-        animationMode = value.coerceIn(0, 2)
+        animationMode = value.coerceIn(0, 3)
         // Mirror the legacy toggle so a downgrade keeps
         // the calmer behaviour instead of full springs.
         prefs(context).edit()

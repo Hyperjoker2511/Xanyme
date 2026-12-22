@@ -485,6 +485,8 @@ internal object HomeStateCache {
     var recommendations: List<Media> = emptyList()
     var genreRows: List<Pair<String, List<Media>>> = emptyList()
     var continueItems: List<Pair<Media, CwEntry>> = emptyList()
+    var progressRows: List<com.xanyme.app.data.WatchProgress>? = null
+    var libraryRows: List<com.xanyme.app.data.LibraryEntry>? = null
     var cwLoaded: Boolean = false
     var primariesLoaded: Boolean = false
     var deferredComplete: Boolean = false
@@ -1257,8 +1259,14 @@ fun HomeScreen(
     // cache so a table emission rebuilds from what is already
     // known instead of re-fetching every card.
     val cwMediaCache = remember { mutableStateMapOf<Int, Media>() }
-    val progressRows by db.progress().recentFlow().collectAsState(initial = null)
-    val libraryRows by db.library().all().collectAsState(initial = null)
+    val progressRows by remember(db) { db.progress().recentFlow() }
+        .collectAsState(initial = HomeStateCache.progressRows)
+    val libraryRows by remember(db) { db.library().all() }
+        .collectAsState(initial = HomeStateCache.libraryRows)
+    androidx.compose.runtime.SideEffect {
+        if (progressRows != null) HomeStateCache.progressRows = progressRows
+        if (libraryRows != null) HomeStateCache.libraryRows = libraryRows
+    }
     LaunchedEffect(progressRows, libraryRows, reloadKey, cwWanted) {
         if (!cwWanted) {
             // Hidden: no per-card lookups, and the settled
@@ -1630,7 +1638,8 @@ fun HomeScreen(
                         val pageMedia = trending[safeIndex]
                         val heroVisible = listState.firstVisibleItemIndex == 0
                         val reduceHero =
-                            !com.xanyme.app.ui.theme.XMotion.isOn
+                            !com.xanyme.app.ui.theme.XMotion.isOn ||
+                                com.xanyme.app.ui.theme.DeviceTier.weak
                         LaunchedEffect(
                             safeIndex, trending.size, heroVisible, reduceHero
                         ) {
@@ -2629,12 +2638,9 @@ private fun TvHomeScreen(
     // crossfade reveals a readable hero + focus ring
     // from its first frame.
     val contentAlpha by animateFloatAsState(
-        targetValue = if (!showFace || faceFading) {
-            1f
-        } else {
-            com.xanyme.app.ui.theme.MotionPolicy
-                .ENTRANCE_ALPHA_FLOOR_TV
-        },
+        // Sequenced: content rests opaque under the opaque
+        // face; only the face fades. No dual-alpha reveal.
+        targetValue = 1f,
         animationSpec = com.xanyme.app.ui.theme.XMotion
             .enter(com.xanyme.app.ui.theme.MotionPolicy.HERO_MS),
         label = "homeContentAlpha"
@@ -4513,7 +4519,7 @@ internal fun TvPosterRow(
                 )
             )
         ) {
-            itemsIndexed(items, key = { i, it -> "home-${it.id}-$i" }) { index, media ->
+            itemsIndexed(items.distinctBy { it.id }, key = { _, it -> "home-${it.id}" }, contentType = { _, _ -> "poster" }) { index, media ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 // 1.22.15 (row 129): if this poster is the
@@ -4940,7 +4946,7 @@ private fun TvContinueWatchingRow(
                 )
             )
         ) {
-            itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { index, (media, cwEntry) ->
+            itemsIndexed(items.distinctBy { it.first.id }, key = { _, it -> "cw-${it.first.id}" }, contentType = { _, _ -> "poster" }) { index, (media, cwEntry) ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 // 1.22.15 (row 129): column scroll + row
@@ -6211,7 +6217,7 @@ fun ContinueWatchingRow(
                 bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
-            itemsIndexed(items, key = { i, it -> "cw2-${it.first.id}-$i" }) { _, (m, p) ->
+            itemsIndexed(items.distinctBy { it.first.id }, key = { _, it -> "cw2-${it.first.id}" }, contentType = { _, _ -> "poster" }) { _, (m, p) ->
                 val cwScale = PosterSizeSetting.scaleFactor(
                     PosterSizeSetting.current(
                         androidx.compose.ui.platform.LocalContext.current
@@ -6415,7 +6421,7 @@ fun HomeRow(
                 bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
-            itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { index, m ->
+            itemsIndexed(items.distinctBy { it.id }, key = { _, it -> "row-${it.id}" }, contentType = { _, _ -> "poster" }) { index, m ->
                 PosterCard(
                     media = m,
                     width = cardW,

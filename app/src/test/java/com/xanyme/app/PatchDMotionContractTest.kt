@@ -68,6 +68,22 @@ class PatchDMotionContractTest {
                 AppearanceStore.ANIMATIONS_OFF, false
             )
         )
+        assertEquals(
+            MotionMode.Reduced,
+            MotionPolicy.resolveMode(
+                AppearanceStore.ANIMATIONS_AUTO, false, weakDevice = true
+            )
+        )
+        assertEquals(
+            MotionMode.On,
+            MotionPolicy.resolveMode(
+                AppearanceStore.ANIMATIONS_AUTO, false, weakDevice = false
+            )
+        )
+        assertEquals(
+            0f to 0.5f,
+            MotionPolicy.sequencedAlphas(0.5f)
+        )
         // System animator scale 0 wins over the toggle.
         assertEquals(
             MotionMode.Off,
@@ -95,7 +111,7 @@ class PatchDMotionContractTest {
         )
         assertTrue(tokens.all { it in 1..MotionPolicy.MAX_MS })
         assertEquals(350, MotionPolicy.MAX_MS)
-        assertEquals(260, MotionPolicy.PAGE_PHONE_MS)
+        assertEquals(220, MotionPolicy.PAGE_PHONE_MS)
         assertEquals(120, MotionPolicy.PAGE_TV_MS)
         assertEquals(250, MotionPolicy.ACCENT_MS)
         assertEquals(80, MotionPolicy.REDUCED_FADE_MS)
@@ -138,7 +154,7 @@ class PatchDMotionContractTest {
             120, MotionPolicy.pageDurationMs(MotionMode.On, true)
         )
         assertEquals(
-            260,
+            220,
             MotionPolicy.pageDurationMs(MotionMode.On, false)
         )
         assertEquals(
@@ -163,9 +179,9 @@ class PatchDMotionContractTest {
 
     @Test
     fun staggerFirstScreenfulOnly() {
-        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 7, false))
+        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 7, false))
         assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 8, false))
-        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 5, true))
+        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 5, true))
         assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 6, true))
         assertFalse(
             MotionPolicy.staggerAllowed(MotionMode.Reduced, 0, false)

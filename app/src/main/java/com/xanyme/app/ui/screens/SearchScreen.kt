@@ -717,7 +717,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(recent) { r ->
+                    items(recent, key = { it }, contentType = { "recent" }) { r ->
                         FilterChip(shape = RoundedCornerShape(12.dp), selected = false, onClick = { query = r }, label = { Text(r, fontSize = 15.sp) })
                     }
                     item {
@@ -732,7 +732,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(popular) { p ->
+                    items(popular, key = { it }, contentType = { "popular" }) { p ->
                         FilterChip(shape = RoundedCornerShape(12.dp), 
                             selected = false,
                             onClick = { query = p },
@@ -747,7 +747,7 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(GENRE_LINKS) { g ->
+                items(GENRE_LINKS, key = { it }, contentType = { "genre" }) { g ->
                     FilterChip(shape = RoundedCornerShape(12.dp), 
                         selected = false,
                         onClick = { query = g },
@@ -852,7 +852,7 @@ fun SearchScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { _, (m, num, ep) ->
+                    itemsIndexed(episodeHits, key = { _, it -> "ephit-${it.first.id}-${it.second}" }, contentType = { _, _ -> "episode-hit" }) { _, (m, num, ep) ->
                         androidx.compose.foundation.layout.Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -878,7 +878,7 @@ fun SearchScreen(
                                 if (thumb != null) {
                                     AsyncImage(
                                         model = ImageRequest.Builder(LocalContext.current)
-                                            .data(thumb).size(360, 202)
+                                            .data(thumb).size(if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360, if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202)
                                             .precision(Precision.EXACT)
                                             .memoryCacheKey("$thumb@360x202")
                                             .crossfade(false).build(),
@@ -1059,7 +1059,7 @@ fun SearchScreen(
                                     if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
                                 )
                             ) {
-                                items(shows) { anime ->
+                                items(shows.distinctBy { it.url + "|" + it.title }, key = { it.url + "|" + it.title }, contentType = { "source-show" }) { anime ->
                                     SourceHitCard(
                                         anime = anime,
                                         width = cardW,
@@ -1591,7 +1591,7 @@ private fun TvSearchContent(
                                 contentPadding = PaddingValues(vertical = du(12f)),
                                 verticalArrangement = Arrangement.spacedBy(du(10f))
                             ) {
-                                itemsIndexed(episodeHits, key = { i, it -> "ephit-${it.first.id}-${it.second}-$i" }) { idx, (m, num, ep) ->
+                                itemsIndexed(episodeHits, key = { _, it -> "ephit-${it.first.id}-${it.second}" }, contentType = { _, _ -> "episode-hit" }) { idx, (m, num, ep) ->
                                     Row(
                                         modifier = Modifier
                                             .then(
@@ -1623,7 +1623,7 @@ private fun TvSearchContent(
                                             if (thumb != null) {
                                                 AsyncImage(
                                                     model = ImageRequest.Builder(LocalContext.current)
-                                                        .data(thumb).size(360, 202)
+                                                        .data(thumb).size(if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360, if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202)
                                                         .precision(Precision.EXACT)
                                                         .memoryCacheKey("$thumb@360x202")
                                                         .crossfade(false).build(),
@@ -1791,7 +1791,7 @@ private fun TvSearchContent(
                                                     )
                                                 )
                                             ) {
-                                                items(shows) { anime ->
+                                                items(shows.distinctBy { it.url + "|" + it.title }, key = { it.url + "|" + it.title }, contentType = { "source-show" }) { anime ->
                                                     SourceHitCard(
                                                         anime = anime,
                                                         width = du(cellWidthU),

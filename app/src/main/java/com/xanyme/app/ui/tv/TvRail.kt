@@ -222,7 +222,7 @@ fun TvRail(
         seenRoute[0] = currentRoute
         glassFrozen = true
         try {
-            kotlinx.coroutines.delay(160L)
+            kotlinx.coroutines.delay(com.xanyme.app.ui.theme.MotionPolicy.pageDurationMs(com.xanyme.app.ui.theme.XMotion.mode, isTv = true).toLong())
         } finally {
             glassFrozen = false
         }
@@ -331,7 +331,7 @@ fun TvRail(
             // brighter border, top highlight. The selected
             // (current-route) pill rests on the accent over
             // the glass; focus adds ring + label (below).
-            .navGlass(glassTier, hazeState, barShape, frozen = glassFrozen),
+            .navGlass(glassTier, hazeState, barShape, frozen = false),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -359,7 +359,10 @@ fun TvRail(
             // same picture. Focused+selected keeps the
             // accent and gains the ring and label.
             TV_RAIL_ITEMS.forEachIndexed { index, item ->
-                val selected = item.route == currentRoute
+                val selected = item.route == currentRoute ||
+                    (item.route == "installed" &&
+                        (currentRoute == "sources" ||
+                            currentRoute == "repositories"))
                 var focused by remember(item.route) {
                     mutableStateOf(false)
                 }

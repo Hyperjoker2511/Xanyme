@@ -110,7 +110,7 @@ class PatchFCustomizationTest {
             AppearanceStore.detailsBlur
         )
         assertEquals(
-            AppearanceStore.ANIMATIONS_ON,
+            AppearanceStore.ANIMATIONS_AUTO,
             AppearanceStore.animationMode
         )
         assertFalse(AppearanceStore.reduceAnimations)

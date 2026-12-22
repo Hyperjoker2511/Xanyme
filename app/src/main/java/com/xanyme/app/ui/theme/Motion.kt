@@ -1,5 +1,8 @@
 package com.xanyme.app.ui.theme
 
+import android.os.Build
+import android.content.Context
+import android.app.ActivityManager
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -105,6 +108,51 @@ import kotlinx.coroutines.delay
  */
 enum class MotionMode { On, Reduced, Off }
 
+enum class DeviceTierKind { Strong, Weak }
+
+/**
+ * Automatic device tier: strong phone gets full motion;
+ * Jio box / 2 GB / low-RAM / pre-Android-12 gets reduced
+ * caps automatically. Explicit On/Reduced/Off still wins
+ * for taste, but hard memory caps (stagger, shimmer,
+ * glow shadow, poster prefetch/decode, liquid glass)
+ * stay capped on Weak either way. 4K video is hardware
+ * decode; UI motion spends CPU/GPU/RAM.
+ */
+object DeviceTier {
+    var kind: DeviceTierKind by mutableStateOf(DeviceTierKind.Strong)
+        private set
+    val weak: Boolean get() = kind == DeviceTierKind.Weak
+
+    fun resolve(
+        totalMemBytes: Long,
+        lowRam: Boolean,
+        sdkInt: Int,
+        isTv: Boolean
+    ): DeviceTierKind = when {
+        lowRam -> DeviceTierKind.Weak
+        totalMemBytes < 3_500_000_000L -> DeviceTierKind.Weak
+        sdkInt < Build.VERSION_CODES.S -> DeviceTierKind.Weak
+        // TV focus must stay instant; only a genuinely
+        // large-memory TV earns Strong.
+        isTv && totalMemBytes < 5_000_000_000L -> DeviceTierKind.Weak
+        else -> DeviceTierKind.Strong
+    }
+
+    fun init(context: Context, isTv: Boolean) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE)
+            as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        kind = resolve(
+            totalMemBytes = info.totalMem,
+            lowRam = am?.isLowRamDevice == true,
+            sdkInt = Build.VERSION.SDK_INT,
+            isTv = isTv
+        )
+    }
+}
+
 /** Pure motion policy — driven directly by contract tests. */
 object MotionPolicy {
     const val MAX_MS = 350
@@ -114,7 +162,7 @@ object MotionPolicy {
     const val FOCUS_MS = 160
     const val SHORT_MS = 180
     const val MEDIUM_MS = 240
-    const val PAGE_PHONE_MS = 260
+    const val PAGE_PHONE_MS = 220
     const val PAGE_TV_MS = 120
     const val SHEET_MS = 280
     const val ACCENT_MS = 250
@@ -153,14 +201,24 @@ object MotionPolicy {
         STAGGER_ALPHA_FLOOR + (1f - STAGGER_ALPHA_FLOOR) *
             progress.coerceIn(0f, 1f)
 
-    fun resolveMode(animationMode: Int, systemOff: Boolean): MotionMode =
-        when {
-            systemOff || animationMode == AppearanceStore.ANIMATIONS_OFF ->
-                MotionMode.Off
-            animationMode == AppearanceStore.ANIMATIONS_REDUCED ->
-                MotionMode.Reduced
-            else -> MotionMode.On
-        }
+    fun resolveMode(
+        animationMode: Int,
+        systemOff: Boolean,
+        weakDevice: Boolean = DeviceTier.weak
+    ): MotionMode = when {
+        systemOff || animationMode == AppearanceStore.ANIMATIONS_OFF ->
+            MotionMode.Off
+        animationMode == AppearanceStore.ANIMATIONS_REDUCED ->
+            MotionMode.Reduced
+        animationMode == AppearanceStore.ANIMATIONS_AUTO && weakDevice ->
+            MotionMode.Reduced
+        else -> MotionMode.On
+    }
+
+    /** Sequenced alpha invariant: old page is gone before
+     *  the new page starts, so old*new is always 0. */
+    fun sequencedAlphas(progress: Float): Pair<Float, Float> =
+        0f to progress.coerceIn(0f, 1f)
 
     /** Duration after the mode + 350 ms cap, delay included. */
     fun durationFor(mode: MotionMode, requestedMs: Int, delayMs: Int = 0): Int =
@@ -192,7 +250,9 @@ object MotionPolicy {
         }
 
     fun staggerAllowed(mode: MotionMode, index: Int, isTv: Boolean): Boolean =
-        mode == MotionMode.On && index in 0 until staggerCap(isTv)
+        // Hard cap: nested card entrances are deleted —
+        // the page owner is the only entrance clock.
+        false
 
     /** Card fade length after the cap: delay + fade never
      *  runs past [MAX_MS] (the last phone card would
@@ -203,10 +263,10 @@ object MotionPolicy {
         )
 
     /** Shimmer / pulse / spinner loops: On only. */
-    fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On
+    fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
 
     /** Rise/scale travel: On only (Reduced is fade-only). */
-    fun travelAllowed(mode: MotionMode): Boolean = mode == MotionMode.On
+    fun travelAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
 }
 
 object XMotion {
@@ -263,8 +323,8 @@ object XMotion {
     fun <T> move(
         durationMs: Int = MotionPolicy.MEDIUM_MS,
         delayMs: Int = 0
-    ): FiniteAnimationSpec<T> = when (mode) {
-        MotionMode.On -> tween(
+    ): FiniteAnimationSpec<T> = when {
+        mode == MotionMode.On && !DeviceTier.weak -> tween(
             MotionPolicy.durationFor(mode, durationMs, delayMs),
             MotionPolicy.delayFor(mode, delayMs),
             Standard
@@ -282,7 +342,7 @@ object XMotion {
     /** Focus grow: critically damped, no overshoot catch-frame
      *  at dropped TV fps; retargets from current value. */
     fun <T> springFocus(): FiniteAnimationSpec<T> =
-        if (isOn) spring(dampingRatio = 1f, stiffness = 420f) else snap()
+        if (isOn && !DeviceTier.weak) spring(dampingRatio = 1f, stiffness = 420f) else snap()
 
     fun <T> springFocusOut(): FiniteAnimationSpec<T> =
         if (isOn) {
@@ -293,20 +353,20 @@ object XMotion {
 
     /** Press scale: a whisper of bounce, never past rest. */
     fun <T> springPress(): FiniteAnimationSpec<T> =
-        if (isOn) spring(dampingRatio = 0.75f, stiffness = 420f) else snap()
+        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.75f, stiffness = 420f) else snap()
 
     /** Nav pill morph — spring on EVERY tier (Patch D);
      *  Reduced/Off snap the weight (no travel). */
     fun <T> springNav(): FiniteAnimationSpec<T> =
-        if (isOn) spring(dampingRatio = 0.68f, stiffness = 320f) else snap()
+        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.91f, stiffness = 380f) else snap()
 
     fun <T> springPill(): FiniteAnimationSpec<T> =
-        if (isOn) spring(dampingRatio = 0.85f, stiffness = 380f) else snap()
+        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.85f, stiffness = 380f) else snap()
 
     /** Pill/segment colour: spring in On, 80 ms fade in
      *  Reduced (colour is fade-class), snap in Off. */
     fun <T> colorSpring(): FiniteAnimationSpec<T> = when (mode) {
-        MotionMode.On -> spring(dampingRatio = 0.85f, stiffness = 380f)
+        MotionMode.On -> if (DeviceTier.weak) tween(MotionPolicy.REDUCED_FADE_MS) else spring(dampingRatio = 0.85f, stiffness = 380f)
         MotionMode.Reduced -> tween(MotionPolicy.REDUCED_FADE_MS)
         MotionMode.Off -> snap()
     }
@@ -324,15 +384,12 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = 1f
+            initialAlpha = 0f
         )
         MotionMode.On -> fadeIn(
             enter(MotionPolicy.PAGE_PHONE_MS),
-            initialAlpha = 1f
-        ) +
-            slideInVertically(move(MotionPolicy.PAGE_PHONE_MS)) {
-                minOf(it / 40, 48)
-            }
+            initialAlpha = 0f
+        )
     }
 
     /** TV page (Patch B refined): 120 ms fade only — no
@@ -341,7 +398,7 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         else -> fadeIn(
             enter(MotionPolicy.PAGE_TV_MS),
-            initialAlpha = 1f
+            initialAlpha = 0f
         )
     }
 
@@ -365,17 +422,17 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = 1f
+            initialAlpha = 0f
         )
         MotionMode.On -> if (isTv) {
             fadeIn(
                 enter(MotionPolicy.MEDIUM_MS),
-                initialAlpha = 1f
+                initialAlpha = 0f
             )
         } else {
             fadeIn(
                 enter(MotionPolicy.SHEET_MS),
-                initialAlpha = 1f
+                initialAlpha = 0f
             ) +
                 slideInVertically(move(MotionPolicy.SHEET_MS)) { it / 3 }
         }
@@ -399,11 +456,11 @@ object XMotion {
         // the focused control + ring readable at once.
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = 1f
+            initialAlpha = 0f
         )
         MotionMode.On -> fadeIn(
             enter(MotionPolicy.MEDIUM_MS),
-            initialAlpha = 1f
+            initialAlpha = 0f
         )
     }
 
@@ -434,7 +491,8 @@ fun Modifier.motionIncoming(
     key: Any?,
     isTv: Boolean,
     riseDp: Dp = 12.dp,
-    animateFirst: Boolean = true
+    animateFirst: Boolean = false,
+    instant: Boolean = false
 ): Modifier {
     val mode = XMotion.mode
     // animateFirst=false: the first key rests (the page
@@ -443,7 +501,7 @@ fun Modifier.motionIncoming(
     val firstHolder = remember { booleanArrayOf(true) }
     val progress = remember(key) {
         Animatable(
-            if (mode == MotionMode.Off ||
+            if (mode == MotionMode.Off || isTv || instant ||
                 (!animateFirst && firstHolder[0])
             ) {
                 1f
@@ -477,21 +535,15 @@ fun Modifier.motionIncoming(
             }
         }
     }
-    val risePx = with(LocalDensity.current) { riseDp.toPx() }
     return graphicsLayer {
-        // 1.22.70 owner video: alpha fades ghosted — the
-        // old page printed through the incoming one on
-        // phone and TV. Incoming content is fully OPAQUE
-        // from frame one; motion is a small rise only
-        // (TV: a shorter rise, D-pad live throughout).
-        alpha = 1f
-        // TV never translates (focus bounds = drawn bounds);
-        // phone keeps a small opaque rise.
-        translationY = if (mode != MotionMode.On || isTv) {
-            0f
-        } else {
-            (1f - progress.value) * risePx
-        }
+        // Xreader sequenced alpha, ONE page-motion owner:
+        // NavHost cuts the old tree first, only then does
+        // this alpha rise over the opaque root. Old and
+        // new are never visible together (old*new = 0),
+        // and nothing translates, so text cannot smear.
+        alpha = if (isTv || instant) 1f else
+            MotionPolicy.sequencedAlphas(progress.value).second
+        translationY = 0f
     }
 }
 
@@ -523,39 +575,10 @@ fun Modifier.motionStagger(
     key: String,
     isTv: Boolean
 ): Modifier {
-    val mode = XMotion.mode
-    val allowed = MotionPolicy.staggerAllowed(mode, index, isTv)
-    val animate = remember(key) { allowed && MotionSeen.claim(key) }
-    val progress = remember(key) {
-        Animatable(if (animate) 0f else 1f)
-    }
-    LaunchedEffect(key, mode) {
-        if (mode == MotionMode.Off && progress.value < 1f) {
-            progress.snapTo(1f)
-        } else if (animate && progress.value < 1f) {
-            progress.animateTo(
-                1f,
-                tween(
-                    MotionPolicy.staggerDurationMs(
-                        MotionMode.On, index, isTv
-                    ),
-                    delayMillis = MotionPolicy.staggerDelayMs(
-                        MotionMode.On, index, isTv
-                    ),
-                    easing = XMotion.Decelerate
-                )
-            )
-        }
-    }
-    val risePx = with(LocalDensity.current) { 8.dp.toPx() }
-    return graphicsLayer {
-        // Opaque stagger (1.22.70 ghosting cure): cards
-        // rise into place, never fade through what is
-        // beneath them. Focus ring readable frame one.
-        alpha = 1f
-        translationY = if (isTv) 0f
-            else (1f - progress.value) * risePx
-    }
+    // Nested entrances deleted: page alpha is the only
+    // entrance clock. Cards rest exactly in place, so
+    // text never smears over the page beneath.
+    return this
 }
 
 /** Skeleton shimmer: On only. Reduced/Off rest at a steady

@@ -32,6 +32,7 @@ import dev.chrisbanes.haze.hazeEffect
 enum class NavGlassTier { Liquid, Frosted }
 
 fun Context.navGlassTier(): NavGlassTier {
+    if (com.xanyme.app.ui.theme.DeviceTier.weak) return NavGlassTier.Frosted
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return NavGlassTier.Frosted
     val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         ?: return NavGlassTier.Frosted

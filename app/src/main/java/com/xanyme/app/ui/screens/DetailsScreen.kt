@@ -655,6 +655,7 @@ fun DetailsScreen(
     // from the database at once.
     var watchedEp by remember { mutableStateOf(0) }
     var expanded by remember(mediaId) { mutableStateOf(false) }
+    var overviewOverflowing by remember(mediaId) { mutableStateOf(false) }
     // Saved per-episode positions, for the "Left at mm:ss" rows.
     var epProgress by remember {
         mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(
@@ -3102,7 +3103,7 @@ fun DetailsScreen(
                                         onClick = { setPick("auto") }
                                     )
                                 }
-                                itemsIndexed(displayMatches, key = { _, it -> "match-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
+                                itemsIndexed(displayMatches, key = { i, it -> "match-$i-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
                                     val line: String
                                     val good: Boolean
                                     val dim: Boolean
@@ -4179,9 +4180,15 @@ fun DetailsScreen(
                             lineHeight = 26.sp,
                             maxLines = if (expanded) Int.MAX_VALUE else 4,
                             overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { result ->
+                                if (!expanded) {
+                                    overviewOverflowing =
+                                        result.hasVisualOverflow
+                                }
+                            },
                             modifier = Modifier.padding(top = 8.dp)
                         )
-                        if (clean.length > 300) {
+                        if (overviewOverflowing || expanded) {
                             OutlinedButton(
                                 onClick = { expanded = !expanded },
                                 shape = RoundedCornerShape(12.dp),
@@ -4334,7 +4341,7 @@ fun DetailsScreen(
                     }
                 }
             }
-            itemsIndexed(displayMatches, key = { _, it -> "phone-match-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
+            itemsIndexed(displayMatches, key = { i, it -> "phone-match-$i-${it.source.id}-${it::class.simpleName}-${(it as? SourceMatch.Has)?.anime?.url ?: ""}" }) { _, match ->
                 val isSelected = pickChoice == match.source.id.toString()
                 // Card = a Column (1.2.0 sweep): the pick area is
                 // its own clickable Row and the pairing buttons
@@ -6393,7 +6400,11 @@ internal fun EpisodeSynopsis(
     focused: Boolean = false
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
-    val longEnough = text.length > 90
+    // More by REAL overflow, not a length guess: a short
+    // synopsis can still wrap past two lines on a narrow
+    // phone (owner: ep3+ cut with no More).
+    var overflowing by remember(text) { mutableStateOf(false) }
+    val longEnough = overflowing || expanded
     // Ghosting fix: NO animateContentSize and NO font/maxLines
     // change on TV focus — the row growing under the D-pad
     // printed its text over the rows below. TV synopsis is a
@@ -6407,8 +6418,13 @@ internal fun EpisodeSynopsis(
             lineHeight = if (isTv) 16.sp else 18.sp,
             maxLines = when {
                 !isTv && expanded -> Int.MAX_VALUE
-                isTv -> 2
+                isTv -> 3
                 else -> 2
+            },
+            onTextLayout = { result ->
+                if (!expanded) {
+                    overflowing = result.hasVisualOverflow
+                }
             },
             minLines = if (isTv) 2 else 1,
             overflow = TextOverflow.Ellipsis,

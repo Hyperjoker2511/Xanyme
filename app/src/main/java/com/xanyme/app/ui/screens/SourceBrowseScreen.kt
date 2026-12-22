@@ -1526,7 +1526,7 @@ internal fun SourceResultsGrid(
             .motionIncoming("source-grid-$sourceName", isTv)
             .testTag("source_grid")
     ) {
-        gridItemsIndexed(items, key = { i, anime -> "srcbrowse-${anime.url}-$i" }) { index, anime ->
+        gridItemsIndexed(items, key = { _, anime -> "srcbrowse-${anime.url}" }, contentType = { _, _ -> "poster" }) { index, anime ->
             // Pagination, composed-side trigger (investigation
             // #4): when the LAST cell composes — which is what
             // D-pad scrolling to the end of the list produces —

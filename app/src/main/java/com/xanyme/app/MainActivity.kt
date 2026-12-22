@@ -104,6 +104,11 @@ private fun Modifier.androidxClickable(onClick: () -> Unit): Modifier =
 private fun Modifier.androidxScale(scale: Float): Modifier =
     this.then(scale(scale))
 
+private fun Modifier.androidxAlpha(alpha: Float): Modifier =
+    this.then(androidx.compose.ui.graphics.graphicsLayer {
+        this.alpha = alpha
+    })
+
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
     return uiMode == Configuration.UI_MODE_TYPE_TELEVISION
@@ -884,6 +889,10 @@ fun XanymeApp(db: AppDatabase) {
     // rail on TV, tiered by device (NavGlass.kt). The
     // phone's Haze source is the content box; TV's shell
     // owns its own.
+    remember(context, isTv) {
+        com.xanyme.app.ui.theme.DeviceTier.init(context, isTv)
+        true
+    }
     val glassTier = remember(context) { context.navGlassTier() }
     val hazeState = remember { dev.chrisbanes.haze.HazeState() }
     val navController = rememberNavController()
@@ -982,44 +991,6 @@ fun XanymeApp(db: AppDatabase) {
     // frame one (phone keeps a 90 ms invisible-tap guard
     // while alpha is still low; the nav stays tappable).
     val motionMode = com.xanyme.app.ui.theme.XMotion.mode
-    var phoneTransitionBlock by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf(false)
-    }
-    val phoneSeenEntry = androidx.compose.runtime.remember {
-        arrayOf<String?>(null)
-    }
-    androidx.compose.runtime.LaunchedEffect(
-        isTv, motionMode, backStack?.id
-    ) {
-        val entryId = backStack?.id
-        if (isTv || entryId == null) {
-            phoneTransitionBlock = false
-            return@LaunchedEffect
-        }
-        if (phoneSeenEntry[0] == null) {
-            phoneSeenEntry[0] = entryId
-            return@LaunchedEffect
-        }
-        if (phoneSeenEntry[0] == entryId) {
-            return@LaunchedEffect
-        }
-        phoneSeenEntry[0] = entryId
-        val blockMs = when (motionMode) {
-            com.xanyme.app.ui.theme.MotionMode.On -> 90L
-            com.xanyme.app.ui.theme.MotionMode.Reduced -> 80L
-            com.xanyme.app.ui.theme.MotionMode.Off -> 0L
-        }
-        if (blockMs == 0L) {
-            phoneTransitionBlock = false
-            return@LaunchedEffect
-        }
-        phoneTransitionBlock = true
-        try {
-            kotlinx.coroutines.delay(blockMs)
-        } finally {
-            phoneTransitionBlock = false
-        }
-    }
     val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
         { EnterTransition.None }
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition) =
@@ -1044,11 +1015,30 @@ fun XanymeApp(db: AppDatabase) {
     // single-tops the held Home entry, so Home is always
     // reachable from every door.
     fun navigateTab(route: String) {
+        // Sources door routing: Manage/Repositories are
+        // pushed over the Installed door. Tapping Sources
+        // there returns to Installed, never stacks a
+        // second tab copy over the pushed page.
+        if (route == "installed" &&
+            (currentRouteBase == "sources" ||
+                currentRouteBase == "repositories")
+        ) {
+            if (!navController.popBackStack("installed", false)) {
+                navController.navigate("installed") {
+                    popUpTo("home") { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+            return
+        }
         if (currentRouteBase == route) return
         navController.navigate(route) {
             popUpTo("home") { saveState = true }
             launchSingleTop = true
-            restoreState = true
+            // Sources door always lands Installed; other
+            // doors keep their saved place.
+            restoreState = route != "installed"
         }
     }
 
@@ -1235,7 +1225,9 @@ fun XanymeApp(db: AppDatabase) {
                     // the NavHost cut keeps one tree.
                     .motionIncoming(
                         backStack?.id ?: currentRouteBase,
-                        isTv
+                        isTv,
+                        animateFirst = true,
+                        instant = isDetails || isPlayer
                     )
             ) {
             NavHost(navController = navController, startDestination = "home") {
@@ -1700,29 +1692,6 @@ fun XanymeApp(db: AppDatabase) {
                     )
                 }
             }
-            if (!isTv && phoneTransitionBlock) {
-                // Invisible scrim over the NavHost only:
-                // consumes every pointer change (tap, drag,
-                // scroll) while either page is fading, so
-                // nothing invisible is interactive. Removed
-                // the moment the enter fade completes.
-                Box(
-                    modifier = Modifier.fillMaxSize()
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    awaitPointerEvent(
-                                        androidx.compose.ui.input
-                                            .pointer.PointerEventPass
-                                            .Initial
-                                    ).changes.forEach {
-                                        it.consume()
-                                    }
-                                }
-                            }
-                        }
-                )
-            }
             } // 1.22.18 TV route-enter Box
             }
             }
@@ -1778,8 +1747,12 @@ fun XanymeApp(db: AppDatabase) {
             // -1 on pushed non-door routes (search/browse/
             // source page): no door falsely selected, every
             // door tappable (re-check H1).
+            val selectedRoute = when (currentRouteBase) {
+                "sources", "repositories" -> "installed"
+                else -> currentRouteBase
+            }
             val selectedIndex = BOTTOM_NAV.indexOfFirst {
-                it.route == currentRouteBase
+                it.route == selectedRoute
             }
             Box(
                 modifier = Modifier
@@ -1822,7 +1795,7 @@ fun XanymeApp(db: AppDatabase) {
                         } else {
                             Modifier.navGlass(
                                 glassTier, hazeState, barShape,
-                                frozen = phoneTransitionBlock
+                                frozen = false
                             )
                         }
                     )
@@ -1848,6 +1821,33 @@ fun XanymeApp(db: AppDatabase) {
                                 .XMotion.springNav(),
                             label = "navCell"
                         )
+                        // Pill coverage law: label alpha is
+                        // driven by the same weight clock, so
+                        // it only appears once the cell is
+                        // wide enough — never full-size text
+                        // clipped inside a growing cell.
+                        val labelAlpha = ((cellWeight - 2.02f) / 0.28f)
+                            .coerceIn(0f, 1f)
+                        val pillColor by androidx.compose.animation.animateColorAsState(
+                            targetValue = if (selected) {
+                                com.xanyme.app.ui.theme.AccentStore.current.color
+                            } else {
+                                androidx.compose.ui.graphics.Color.Transparent
+                            },
+                            animationSpec = com.xanyme.app.ui.theme
+                                .XMotion.colorSpring(),
+                            label = "navPillColor"
+                        )
+                        val pillTextColor by androidx.compose.animation.animateColorAsState(
+                            targetValue = if (selected) {
+                                com.xanyme.app.ui.theme.AccentStore.onColor
+                            } else {
+                                com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.78f)
+                            },
+                            animationSpec = com.xanyme.app.ui.theme
+                                .XMotion.colorSpring(),
+                            label = "navPillText"
+                        )
                         val iconScale by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected &&
                                 com.xanyme.app.ui.theme
@@ -1863,20 +1863,12 @@ fun XanymeApp(db: AppDatabase) {
                         )
                         Row(
                             modifier = Modifier
-                                .weight(cellWeight)
+                                .weight(cellWeight.coerceIn(1f, 2.3f))
                                 .fillMaxSize()
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(
                                     if (ad.compact) 21.dp else 24.dp
                                 ))
-                                .then(
-                                    if (selected) {
-                                        Modifier.background(
-                                            com.xanyme.app.ui.theme.AccentStore.current.color
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                                .background(pillColor)
                                 .androidxClickable {
                                     navigateTab(item.route)
                                 },
@@ -1886,25 +1878,23 @@ fun XanymeApp(db: AppDatabase) {
                             Icon(
                                 item.icon,
                                 contentDescription = item.label,
-                                tint = if (selected) {
-                                    com.xanyme.app.ui.theme.AccentStore.onColor
-                                } else {
-                                    com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.78f)
-                                },
+                                tint = pillTextColor,
                                 modifier = Modifier
                                     .size(if (ad.compact) 20.dp else 22.dp)
                                     .androidxScale(iconScale)
                             )
-                            if (selected) {
+                            if (labelAlpha > 0.01f) {
                                 Text(
                                     item.label,
                                     fontSize = navLabelSp.sp,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
                                     fontWeight = FontWeight.Bold,
-                                    color = com.xanyme.app.ui.theme.AccentStore.onColor,
-                                    modifier = Modifier.padding(start = 6.dp)
+                                    color = pillTextColor,
+                                    modifier = Modifier
+                                        .padding(start = 6.dp)
+                                        .androidxAlpha(labelAlpha)
                                 )
                             }
                         }

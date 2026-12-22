@@ -142,6 +142,11 @@ internal fun libraryQuickPlay(
     )
 }
 
+internal object LibraryStateCache {
+    var library: List<LibraryEntry>? = null
+    var history: List<com.xanyme.app.data.HistoryEntry>? = null
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun sortLibraryEntries(
     entries: List<LibraryEntry>,
@@ -168,8 +173,16 @@ fun LibraryScreen(
     onOpenSchedule: () -> Unit = {},
     onPlay: (Int, Int) -> Unit = { _, _ -> }
 ) {
-    val libraryFlow by db.library().all().collectAsState(initial = null)
-    val historyFlow by db.history().all().collectAsState(initial = null)
+    // Hoisted replay: returning to Library paints the
+    // last known rows at once; loading is cold-only.
+    val libraryFlow by remember(db) { db.library().all() }
+        .collectAsState(initial = LibraryStateCache.library)
+    val historyFlow by remember(db) { db.history().all() }
+        .collectAsState(initial = LibraryStateCache.history)
+    androidx.compose.runtime.SideEffect {
+        if (libraryFlow != null) LibraryStateCache.library = libraryFlow
+        if (historyFlow != null) LibraryStateCache.history = historyFlow
+    }
     // Flicker fix (1.22.1): never show empty state before first DB emission.
     val libraryLoaded = libraryFlow != null && historyFlow != null
     val library = libraryFlow.orEmpty()
@@ -646,7 +659,7 @@ fun LibraryScreen(
             }
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filters.size) { i ->
+                    items(filters.size, key = { filters[it] }, contentType = { "library-filter" }) { i ->
                         val (key, label) = filters[i]
                         com.xanyme.app.ui.components.MobileChip(
                             label = label,

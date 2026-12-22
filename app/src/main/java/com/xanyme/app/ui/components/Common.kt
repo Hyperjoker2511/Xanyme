@@ -306,7 +306,10 @@ object TvEntryMotionFreeze {
     fun frozen(): Boolean =
         routeChangedAtMs != 0L &&
             android.os.SystemClock.uptimeMillis() -
-                routeChangedAtMs < 300L
+                routeChangedAtMs <
+                com.xanyme.app.ui.theme.MotionPolicy.pageDurationMs(
+                    com.xanyme.app.ui.theme.XMotion.mode, isTv = true
+                )
 }
 
 /**
@@ -373,7 +376,7 @@ fun Modifier.cardGlowShadow(
     forceGlow: Boolean = false
 ): Modifier {
     var result: Modifier = this
-    if (active && (AppearanceStore.cardGlow || forceGlow)) {
+    if (active && !com.xanyme.app.ui.theme.DeviceTier.weak && (AppearanceStore.cardGlow || forceGlow)) {
         result = result.shadow(
             // Patch B cheap glow: a capped elevation keeps
             // the coloured halo while every phone poster
@@ -797,11 +800,19 @@ fun resolvePosterPlaceholderKey(
  * source (the 1.22.13 EXACT full-slot requests did exactly
  * that on the hero — ~6 MB bitmaps against a 24 MB cache).
  */
-internal fun posterDecodeBucket(slotWidthPx: Int): Pair<Int, Int> = when {
-    slotWidthPx <= 240 -> 240 to 360
-    slotWidthPx <= 320 -> 320 to 480
-    else -> 460 to 690
-}
+internal fun posterDecodeBucket(slotWidthPx: Int): Pair<Int, Int> =
+    if (com.xanyme.app.ui.theme.DeviceTier.weak) {
+        // Weak decode cap: smaller bitmaps, GPU scales.
+        when {
+            slotWidthPx <= 240 -> 200 to 300
+            slotWidthPx <= 320 -> 260 to 390
+            else -> 340 to 510
+        }
+    } else when {
+        slotWidthPx <= 240 -> 240 to 360
+        slotWidthPx <= 320 -> 320 to 480
+        else -> 460 to 690
+    }
 
 /**
  * Warm the poster cache for a row's first screenful-plus
@@ -829,6 +840,11 @@ fun prefetchPosterArt(
     // can never starve the posters already on screen.
     skip: Int = 0
 ): List<coil.request.Disposable> {
+    if (com.xanyme.app.ui.theme.DeviceTier.weak) {
+        // Weak prefetch cap: visible posters only, no
+        // speculative decode competing for RAM/bandwidth.
+        return emptyList()
+    }
     val loader = Coil.imageLoader(context)
     val disposables = mutableListOf<coil.request.Disposable>()
     val candidates = urls.asSequence().drop(skip)

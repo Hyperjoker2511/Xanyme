@@ -1526,9 +1526,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("animations on reduced off motion reduce") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Animations",
-                "On, Reduced or Off — calmer and lighter",
-                options = AppearanceStore.ANIMATION_LABELS
-                    .mapIndexed { i, label -> i.toString() to label },
+                "Auto lowers itself on weaker devices",
+                options = AppearanceStore.ANIMATION_OPTIONS,
                 selected = AppearanceStore.animationMode.toString()
             ) { AppearanceStore.setAnimationMode(context, it.toInt()) }
         }
