@@ -1554,7 +1554,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("amoled black oled theme") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "AMOLED pure black",
-                "True-black backgrounds in Dark theme (no effect in Light)"
+                "True-black backgrounds in Dark theme (no effect in Light)",
                 AppearanceStore.amoled,
                 isTv = isTv
             ) { AppearanceStore.setAmoled(context, it) }

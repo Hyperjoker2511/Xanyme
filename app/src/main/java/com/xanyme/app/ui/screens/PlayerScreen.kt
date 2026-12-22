@@ -10378,7 +10378,7 @@ internal fun PlayerCore(
                         .clickable(
                             interactionSource = interaction,
                             indication =
-                                androidx.compose.foundation
+                                androidx.compose.material3
                                     .ripple(
                                         bounded = false,
                                         radius = 20.dp
@@ -10412,7 +10412,7 @@ internal fun PlayerCore(
                             .clickable(
                                 interactionSource = interaction,
                                 indication =
-                                    androidx.compose.foundation
+                                    androidx.compose.material3
                                         .ripple(
                                             bounded = false,
                                             radius = 20.dp
@@ -10465,7 +10465,7 @@ internal fun PlayerCore(
                         .clickable(
                             interactionSource = backInteraction,
                             indication =
-                                androidx.compose.foundation
+                                androidx.compose.material3
                                     .ripple(
                                         bounded = false,
                                         radius = 20.dp
@@ -10872,7 +10872,7 @@ internal fun PlayerCore(
                             interactionSource =
                                 backSkipInteraction,
                             indication =
-                                androidx.compose.foundation
+                                androidx.compose.material3
                                     .ripple(
                                         bounded = false,
                                         radius = 24.dp
@@ -10958,7 +10958,7 @@ internal fun PlayerCore(
                             interactionSource =
                                 fwdSkipInteraction,
                             indication =
-                                androidx.compose.foundation
+                                androidx.compose.material3
                                     .ripple(
                                         bounded = false,
                                         radius = 24.dp
@@ -11922,7 +11922,7 @@ internal fun PlayerCore(
                                         interaction,
                                     indication =
                                         androidx.compose
-                                            .foundation.ripple(
+                                            .material3.ripple(
                                                 bounded = false,
                                                 radius = 20.dp
                                             ),

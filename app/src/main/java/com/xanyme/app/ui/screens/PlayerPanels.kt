@@ -4748,6 +4748,30 @@ internal fun PlayerGestureOverlay(
     val onSeekCommitNow by rememberUpdatedState(onSeekSwipeCommit)
 
     var boosting by remember { mutableStateOf(false) }
+    // Hold-2x timer lives OUTSIDE the pointer loop:
+    // awaitPointerEventScope is a restricted-suspension
+    // scope, so withTimeoutOrNull cannot race the next
+    // event inside it (compile error, 1.22.68 CI). The
+    // loop arms this timer on a still press and disarms
+    // it on slop/release; the timer firing boosts, and
+    // the loop reads holdFired on the next event/release
+    // to enter hold mode and restore on the way out.
+    var holdArmed by remember { mutableStateOf(false) }
+    var holdFired by remember { mutableStateOf(false) }
+    var holdArmTick by remember { mutableStateOf(0) }
+    val holdTimeoutMs = androidx.compose.ui.platform
+        .LocalViewConfiguration.current
+        .longPressTimeoutMillis
+    LaunchedEffect(holdArmTick) {
+        if (holdArmTick > 0) {
+            kotlinx.coroutines.delay(holdTimeoutMs)
+            if (holdArmed) {
+                holdFired = true
+                boosting = true
+                boostNow(true)
+            }
+        }
+    }
     // Ripple pill: zone + label ("+20s" / centre icon).
     var rippleZone by remember {
         mutableStateOf<PlayerTapZone?>(null)
@@ -4823,6 +4847,9 @@ internal fun PlayerGestureOverlay(
                         }
                         val downPos = down.position
                         val downMs = down.uptimeMillis
+                        holdFired = false
+                        holdArmed = true
+                        holdArmTick++
                         var mode = 0 // 0 undecided, 1 bright,
                         // 2 volume, 3 seek, 4 ignored drag,
                         // 5 hold-boost
@@ -4839,32 +4866,13 @@ internal fun PlayerGestureOverlay(
                         var lastEventMs = downMs
                         try {
                             while (!released && !cancelled) {
-                                val event = if (mode == 0 &&
-                                    !movedBeyondSlop
-                                ) {
-                                    // Race the next event
-                                    // against the long-press
-                                    // deadline for hold-2x.
-                                    val waitMs = longPressMs -
-                                        (lastEventMs - downMs)
-                                    if (waitMs <= 0) {
-                                        null
-                                    } else {
-                                        kotlinx.coroutines
-                                            .withTimeoutOrNull(
-                                                waitMs
-                                            ) { awaitPointerEvent() }
-                                    }
-                                } else {
-                                    awaitPointerEvent()
-                                }
-                                if (event == null) {
+                                val event = awaitPointerEvent()
+                                if (mode == 0 && holdFired) {
                                     // Held still past the
-                                    // long-press deadline.
+                                    // long-press deadline;
+                                    // the timer above has
+                                    // already boosted.
                                     mode = 5
-                                    boosting = true
-                                    boostNow(true)
-                                    continue
                                 }
                                 val change = event.changes
                                     .firstOrNull {
@@ -4887,6 +4895,9 @@ internal fun PlayerGestureOverlay(
                                 ).toFloat()
                                 if (dist > touchSlop) {
                                     movedBeyondSlop = true
+                                    if (mode == 0) {
+                                        holdArmed = false
+                                    }
                                 }
                                 if (mode == 0 &&
                                     dist > swipeThresholdPx
@@ -4983,12 +4994,24 @@ internal fun PlayerGestureOverlay(
                                 .CancellationException
                         ) {
                             cancelled = true
-                            if (mode == 5) {
+                            holdArmed = false
+                            if (mode == 5 || holdFired) {
                                 boosting = false
                                 boostNow(false)
                             }
+                            holdFired = false
                             throw e
                         }
+                        holdArmed = false
+                        if (mode == 0 && holdFired) {
+                            // Released after the hold
+                            // deadline with no event in
+                            // between: still a hold, and
+                            // the mode-5 arm below
+                            // restores the speed.
+                            mode = 5
+                        }
+                        holdFired = false
                         if (mode != 0) {
                             // A drag/hold between taps
                             // breaks any double-tap chain.
