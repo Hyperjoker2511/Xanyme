@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.components
 
+import com.xanyme.app.ui.theme.motionIncoming
 import com.xanyme.app.ui.theme.AppearanceStore
 import com.xanyme.app.ui.theme.XMotion
 import com.xanyme.app.ui.theme.motionShimmer
@@ -181,7 +182,9 @@ fun SectionTitle(text: String, isTv: Boolean, modifier: Modifier = Modifier) {
             color = com.xanyme.app.ui.tv.TvColors.Text,
             fontSize = 26.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            modifier = modifier
+            modifier = modifier.motionIncoming(
+                "tv-section-$text", isTv = true, riseDp = 10.dp
+            )
         )
     } else {
         // Phone redesign (1.21.0): accent-bar section title.
@@ -309,11 +312,15 @@ object TvEntryMotionFreeze {
                 routeChangedAtMs <
                 // 1.22.72: freeze spans the whole tab
                 // curtain/veil, not the old page fade.
+                // Plan + claim landing window: focus
+                // claims start AFTER settle, so freeze
+                // must outlast settle or the first item
+                // springs 1.0 -> 1.05 as a zoom pop.
                 com.xanyme.app.ui.theme.MotionPolicy
                     .planDurationMs(
                         com.xanyme.app.ui.theme.XMotion
                             .tabKind(isTv = true)
-                    )
+                    ) + 260
 }
 
 /**

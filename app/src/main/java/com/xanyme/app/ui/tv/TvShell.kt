@@ -116,6 +116,11 @@ fun TvShell(
     // flipped at settle (settled route) and jumped the
     // arrived page (fresh review).
     stageActive: Boolean = false,
+    // Selected door + travelling flag for the rail:
+    // pill syncs at the tap, claims still answer to
+    // the settled [currentRoute] (TV audit P0-1).
+    selectedRoute: String = currentRoute,
+    transitioning: Boolean = false,
     onNavigate: (String) -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -453,7 +458,8 @@ fun TvShell(
                             )
                     ) {
                         TvRail(
-                            currentRoute = currentRoute,
+                            currentRoute = selectedRoute,
+                            transitioning = transitioning,
                             coordinator = coordinator,
                             onNavigate = onNavigate,
                             glassTier = glassTier,

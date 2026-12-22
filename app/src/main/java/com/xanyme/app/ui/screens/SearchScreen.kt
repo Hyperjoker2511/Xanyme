@@ -174,8 +174,14 @@ private fun SourceHitCard(
             } else {
                 1f
             },
-            animationSpec = com.xanyme.app.ui.theme.XMotion
-                .springFocus(),
+            animationSpec = if (com.xanyme.app.ui.components
+                        .TvEntryMotionFreeze.frozen()
+                ) {
+                    androidx.compose.animation.core.snap()
+                } else {
+                    com.xanyme.app.ui.theme.XMotion
+                        .springFocus()
+                },
             label = "sourceHitFocusScale"
         )
     Column(
@@ -951,9 +957,6 @@ fun SearchScreen(
                 if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
             ),
             modifier = Modifier.fillMaxSize()
-                .motionIncoming(
-                    "search-results-$completedQuery", isTv
-                )
         ) {
             // The primary tracker's own section, named — its
             // results are the search; sources below are not.

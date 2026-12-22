@@ -2147,10 +2147,6 @@ fun DetailsScreen(
                 LazyColumn(
                     state = tvListState,
                     modifier = Modifier.fillMaxSize()
-                        .motionIncoming(
-                            tab, isTv = true,
-                            animateFirst = false
-                        )
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
                         },
@@ -3707,9 +3703,6 @@ fun DetailsScreen(
         ).copy(alpha = 1f)
     }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor)
-            // Patch D Details tabs (phone): incoming tab
-            // fades+rises; entry rests (page wrapper).
-            .motionIncoming(tab, isTv = false, animateFirst = false),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
         // the WHOLE poster, ContentScale.Fit in a 2:3 frame

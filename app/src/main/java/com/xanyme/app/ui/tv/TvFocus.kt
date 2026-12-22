@@ -154,7 +154,16 @@ fun Modifier.tvFloatFocus(
         } else {
             1f
         },
-        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
+        animationSpec = if (
+            com.xanyme.app.ui.components
+                .TvEntryMotionFreeze.frozen()
+        ) {
+            snap()
+        } else if (focused) {
+            TvMotion.FocusIn
+        } else {
+            TvMotion.FocusOut
+        },
         label = "tvFloatScale"
     )
     val ringAlpha = animateFloatAsState(
@@ -271,7 +280,16 @@ fun Modifier.tvPillFocus(
     val scale = animateFloatAsState(
         // Patch D: Reduced/Off never scale (fade-only/static).
         targetValue = if (focused && !TvMotion.reduced) 1.05f else 1f,
-        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
+        animationSpec = if (
+            com.xanyme.app.ui.components
+                .TvEntryMotionFreeze.frozen()
+        ) {
+            snap()
+        } else if (focused) {
+            TvMotion.FocusIn
+        } else {
+            TvMotion.FocusOut
+        },
         label = "tvPillScale"
     )
     // Fill fades with the scale — it used to snap white
@@ -333,7 +351,16 @@ fun Modifier.tvBoxFocus(
         } else {
             1f
         },
-        animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
+        animationSpec = if (
+            com.xanyme.app.ui.components
+                .TvEntryMotionFreeze.frozen()
+        ) {
+            snap()
+        } else if (focused) {
+            TvMotion.FocusIn
+        } else {
+            TvMotion.FocusOut
+        },
         label = "tvBoxScale"
     )
     // Ring, wash and shadow fade/grow on the focus clock

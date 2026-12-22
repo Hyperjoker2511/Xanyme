@@ -484,6 +484,13 @@ class TvShellFocusCoordinator {
         ) {
             return
         }
+        if (pendingSuppressRoute == route) {
+            // The viewer kept driving the rail during
+            // the switch: this arrival token is born
+            // user-cancelled, focus stays on the rail.
+            userRailToken = entryToken + 1
+            pendingSuppressRoute = null
+        }
         entryIntent = if (pendingFreshRoute == route) {
             TvEnterIntent.FRESH_TOP
         } else {
@@ -525,6 +532,24 @@ class TvShellFocusCoordinator {
     /** Any D-pad press on the rail cancels the current token's pending claim. */
     fun markUserRailInput() {
         userRailToken = entryToken
+    }
+
+    // Pending-cancel (1.22.73, TV audit P0-1): rail
+    // Up/Down/Left DURING a tab curtain/veil means
+    // "keep driving the rail" — but the arrival token
+    // is only minted at settle, after that press, so
+    // cancelling the current token missed it and the
+    // claim yanked focus off the rail mid-drive.
+    private var pendingSuppressRoute: String? = null
+
+    fun suppressNextArrival(route: String) {
+        pendingSuppressRoute = route
+    }
+
+    fun clearSuppressArrival(route: String) {
+        if (pendingSuppressRoute == route) {
+            pendingSuppressRoute = null
+        }
     }
 
     fun wasCancelledByUserRailInput(token: Int): Boolean =
@@ -893,6 +918,10 @@ fun TvPageFocusHost(
     val intent = coordinator.intentFor(route)
     val externalFocusHeldNow by rememberUpdatedState(externalFocusHeld)
     val overlayOpenNow by rememberUpdatedState(overlayOpen)
+    // False while a tab/drill transition blocks focus
+    // entry: claim pauses, rung clock starts at reveal.
+    val stageInteractive =
+        com.xanyme.app.ui.theme.LocalTabStageInteractive.current
     val onFreshTopEnterNow by rememberUpdatedState(onFreshTopEnter)
     // Registration generation (see coordinator): captured
     // once, every witness/unregister is generation-guarded.
@@ -968,8 +997,10 @@ fun TvPageFocusHost(
     LaunchedEffect(
         route, token, intent, windowInfo.isWindowFocused,
         preferredTargetGate, fallbackAnchorGate, freshTopTargetGate,
-        claimEnabled, overlayOpen, isActiveHost
+        claimEnabled, overlayOpen, isActiveHost,
+        stageInteractive
     ) {
+        if (!stageInteractive) return@LaunchedEffect
         if (!claimEnabled) return@LaunchedEffect
         if (overlayOpen) return@LaunchedEffect
         if (!windowInfo.isWindowFocused) return@LaunchedEffect

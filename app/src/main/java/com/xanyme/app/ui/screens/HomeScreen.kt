@@ -3,6 +3,7 @@ package com.xanyme.app.ui.screens
 import com.xanyme.app.ui.theme.motionScrollToItem
 
 import com.xanyme.app.ui.theme.motionIncoming
+import com.xanyme.app.ui.theme.motionStagger
 import com.xanyme.app.ui.theme.motionShimmer
 
 // HomeScreen.kt — owns: Home hero, rows, browse/search entry, Continue Watching.
@@ -1564,10 +1565,10 @@ fun HomeScreen(
                 // Patch D skeleton crossfade: content fades
                 // in over the opaque page when loading ends
                 // (one tree; the skeleton is already gone).
-                modifier = Modifier.fillMaxSize()
-                    .motionIncoming(
-                        "home-phone-content", isTv = false
-                    ),
+                // Premium Spring: hero + headers + cards
+                // rise on the tab clock; the whole list
+                // itself stays put (no double motion).
+                modifier = Modifier.fillMaxSize(),
                 // Clearance so the last row scrolls clear of
                 // the floating nav bar (1.18.3 audit).
                 contentPadding = androidx.compose.foundation.layout
@@ -3787,6 +3788,11 @@ fun TvHero(
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight)
+            // Premium Spring TV hero rise (veil tiny on
+            // Auto weak, curtain rise on manual On).
+            .motionIncoming(
+                "tv-hero", isTv = true, riseDp = 18.dp
+            )
             .background(TvColors.Surface2)
             .testTag("tvHero")
             .onFocusChanged { state -> onFocusChanged(state.hasFocus) }
@@ -5742,6 +5748,10 @@ fun HeroBanner(
         modifier = Modifier
             .fillMaxWidth()
             .height(560.dp)
+            // Premium Spring hero rise on the tab clock.
+            .motionIncoming(
+                "home-hero", isTv = false, riseDp = 26.dp
+            )
             .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
             .clickable { onMoreInfo() }
@@ -6217,7 +6227,7 @@ fun ContinueWatchingRow(
                 bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
-            itemsIndexed(items.distinctBy { it.first.id }, key = { _, it -> "cw2-${it.first.id}" }, contentType = { _, _ -> "poster" }) { _, (m, p) ->
+            itemsIndexed(items.distinctBy { it.first.id }, key = { _, it -> "cw2-${it.first.id}" }, contentType = { _, _ -> "poster" }) { cwIndex, (m, p) ->
                 val cwScale = PosterSizeSetting.scaleFactor(
                     PosterSizeSetting.current(
                         androidx.compose.ui.platform.LocalContext.current
@@ -6227,7 +6237,13 @@ fun ContinueWatchingRow(
                     com.xanyme.app.ui.theme.AppearanceStore
                         .cardRoundnessDp.dp
                 )
-                Column(modifier = Modifier.width(232.dp * cwScale)) {
+                Column(
+                    modifier = Modifier
+                        .motionStagger(
+                            cwIndex, "cw:${m.id}", isTv = false
+                        )
+                        .width(232.dp * cwScale)
+                ) {
                     Box(
                         modifier = Modifier
                             .width(232.dp * cwScale)

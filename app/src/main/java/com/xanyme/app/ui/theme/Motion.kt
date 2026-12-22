@@ -179,8 +179,16 @@ object DeviceTier {
 object MotionPolicy {
     const val MAX_MS = 350
     const val REDUCED_FADE_MS = 80
-    const val CURTAIN_MS = 270
-    const val VEIL_MS = 140
+    const val CURTAIN_MS = 320
+    const val VEIL_MS = 160
+    // Premium Spring (1.22.73): inner life runs on the
+    // curtain's own clock, transform only, alpha never
+    // drops — old/new text can never blend.
+    const val RISE_HERO_DP = 26f
+    const val RISE_HEADER_DP = 14f
+    const val RISE_CARD_DP = 18f
+    const val RISE_REDUCED_DP = 8f
+    const val STAGGER_STEP_FRACTION = 0.045f
     const val VEIL_HALF_MS = VEIL_MS / 2
     const val PRESS_MS = 90
     const val EXIT_MS = 120
@@ -241,8 +249,11 @@ object MotionPolicy {
         isTv: Boolean
     ): TabTransitionKind = when {
         mode == MotionMode.Off -> TabTransitionKind.Instant
-        isTv && animationMode == AppearanceStore.ANIMATIONS_AUTO ->
-            TabTransitionKind.Instant
+        // TV Auto is smooth too (owner 1.22.73): a weak
+        // box resolves Reduced -> calm opaque veil; a
+        // strong TV resolves On -> curtain. Focus still
+        // publishes only at settle, D-pad never waits on
+        // the page (rail stays live for retargeting).
         mode == MotionMode.Reduced -> TabTransitionKind.Veil
         else -> TabTransitionKind.Curtain
     }
@@ -409,7 +420,7 @@ object MotionPolicy {
         shares.map { 1f + 1.3f * it.coerceIn(0f, 1f) }
 
     fun pillLabelAlpha(share: Float): Float =
-        ((share - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        ((share - 0.82f) / 0.18f).coerceIn(0f, 1f)
 
     fun resolveMode(
         animationMode: Int,
@@ -460,9 +471,76 @@ object MotionPolicy {
         }
 
     fun staggerAllowed(mode: MotionMode, index: Int, isTv: Boolean): Boolean =
-        // Hard cap: nested card entrances are deleted —
-        // the page owner is the only entrance clock.
-        false
+        // Premium Spring: stagger is back, but ONLY as a
+        // transform offset derived from the one entrance
+        // clock (no per-card clocks, no alpha). Weak
+        // devices keep the hard cap even on manual On:
+        // stagger cap halved there, never full.
+        mode == MotionMode.On &&
+            index in 0 until staggerCap(isTv)
+
+    /** Effective stagger cap: halved on weak devices. */
+    fun staggerCapEffective(isTv: Boolean, weak: Boolean): Int =
+        if (weak) (staggerCap(isTv) / 2).coerceAtLeast(2)
+        else staggerCap(isTv)
+
+    /** One card's local progress from the shared entrance
+     *  clock: later cards start a fraction later, all end
+     *  together with the curtain. Pure. */
+    fun staggerLocalProgress(
+        clock: Float,
+        index: Int,
+        isTv: Boolean,
+        weak: Boolean = false
+    ): Float {
+        val cap = staggerCapEffective(isTv, weak)
+        if (index !in 0 until cap) return 1f
+        val start = index * STAGGER_STEP_FRACTION
+        val span = (1f - cap * STAGGER_STEP_FRACTION)
+            .coerceAtLeast(0.4f)
+        return ((clock.coerceIn(0f, 1f) - start) / span)
+            .coerceIn(0f, 1f)
+    }
+
+    /** Card rise offset (dp) at a clock value. Transform
+     *  only; 0 at rest and past the cap. Pure. */
+    fun staggerRiseDp(
+        clock: Float,
+        index: Int,
+        isTv: Boolean,
+        weak: Boolean = false
+    ): Float {
+        val local = staggerLocalProgress(clock, index, isTv, weak)
+        val eased = 1f - (1f - local) * (1f - local)
+        return RISE_CARD_DP * (1f - eased)
+    }
+
+    /** Inner rise (dp) for hero/header at a clock value,
+     *  by kind: Full hero rise, Reduced tiny rise, Off 0. */
+    fun innerRiseDp(
+        clock: Float,
+        kind: TabTransitionKind,
+        hero: Boolean
+    ): Float = innerRiseDp(
+        clock, kind,
+        if (hero) RISE_HERO_DP else RISE_HEADER_DP
+    )
+
+    fun innerRiseDp(
+        clock: Float,
+        kind: TabTransitionKind,
+        fullRiseDp: Float
+    ): Float {
+        val full = when (kind) {
+            TabTransitionKind.Curtain -> fullRiseDp
+            TabTransitionKind.Veil ->
+                minOf(fullRiseDp, RISE_REDUCED_DP)
+            TabTransitionKind.Instant -> 0f
+        }
+        val p = clock.coerceIn(0f, 1f)
+        val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+        return full * (1f - eased)
+    }
 
     /** Card fade length after the cap: delay + fade never
      *  runs past [MAX_MS] (the last phone card would
@@ -475,8 +553,10 @@ object MotionPolicy {
     /** Shimmer / pulse / spinner loops: On only. */
     fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
 
-    /** Rise/scale travel: On only (Reduced is fade-only). */
-    fun travelAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
+    /** Rise/scale travel: On only. Weak manual On still
+     *  gets the feeling (owner choice wins); memory caps
+     *  (shimmer/glow/prefetch/stagger cap) stay capped. */
+    fun travelAllowed(mode: MotionMode): Boolean = mode == MotionMode.On
 }
 
 object XMotion {
@@ -534,7 +614,7 @@ object XMotion {
         durationMs: Int = MotionPolicy.MEDIUM_MS,
         delayMs: Int = 0
     ): FiniteAnimationSpec<T> = when {
-        mode == MotionMode.On && !DeviceTier.weak -> tween(
+        mode == MotionMode.On -> tween(
             MotionPolicy.durationFor(mode, durationMs, delayMs),
             MotionPolicy.delayFor(mode, delayMs),
             Standard
@@ -551,8 +631,14 @@ object XMotion {
 
     /** Focus grow: critically damped, no overshoot catch-frame
      *  at dropped TV fps; retargets from current value. */
-    fun <T> springFocus(): FiniteAnimationSpec<T> =
-        if (isOn && !DeviceTier.weak) spring(dampingRatio = 1f, stiffness = 420f) else snap()
+    fun <T> springFocus(): FiniteAnimationSpec<T> = when (mode) {
+        // Smooth TV (1.22.73): focus grow springs even on
+        // the weak box (critically damped, no overshoot,
+        // no zoom snap); Reduced short tween; Off snap.
+        MotionMode.On -> spring(dampingRatio = 1f, stiffness = 520f)
+        MotionMode.Reduced -> tween(120, easing = Decelerate)
+        MotionMode.Off -> snap()
+    }
 
     fun <T> springFocusOut(): FiniteAnimationSpec<T> =
         if (isOn) {
@@ -563,20 +649,20 @@ object XMotion {
 
     /** Press scale: a whisper of bounce, never past rest. */
     fun <T> springPress(): FiniteAnimationSpec<T> =
-        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.75f, stiffness = 420f) else snap()
+        if (isOn) spring(dampingRatio = 0.75f, stiffness = 420f) else snap()
 
     /** Nav pill morph — spring on EVERY tier (Patch D);
      *  Reduced/Off snap the weight (no travel). */
     fun <T> springNav(): FiniteAnimationSpec<T> =
-        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.91f, stiffness = 380f) else snap()
+        if (isOn) spring(dampingRatio = 0.88f, stiffness = 420f) else snap()
 
     fun <T> springPill(): FiniteAnimationSpec<T> =
-        if (isOn && !DeviceTier.weak) spring(dampingRatio = 0.85f, stiffness = 380f) else snap()
+        if (isOn) spring(dampingRatio = 0.82f, stiffness = 420f) else snap()
 
     /** Pill/segment colour: spring in On, 80 ms fade in
      *  Reduced (colour is fade-class), snap in Off. */
     fun <T> colorSpring(): FiniteAnimationSpec<T> = when (mode) {
-        MotionMode.On -> if (DeviceTier.weak) tween(MotionPolicy.REDUCED_FADE_MS) else spring(dampingRatio = 0.85f, stiffness = 380f)
+        MotionMode.On -> spring(dampingRatio = 0.85f, stiffness = 420f)
         MotionMode.Reduced -> tween(MotionPolicy.REDUCED_FADE_MS)
         MotionMode.Off -> snap()
     }
@@ -685,22 +771,121 @@ object XMotion {
 }
 
 /**
+ * The ONE entrance clock (Premium Spring, 1.22.73).
+ * TabStage provides it per slot: the incoming slot's
+ * clock runs 0 -> 1 with the curtain/veil, the settled
+ * base sits at 1. Hero/header/card modifiers read it
+ * inside graphicsLayer (draw phase only — no per-frame
+ * recomposition) and derive transform-only offsets.
+ * No second clock, no alpha: text can never blend.
+ * Null outside the stage (drills) — those surfaces run
+ * their own single keyed rise in [motionIncoming].
+ */
+class EntranceClock(
+    val progress: Animatable<Float, *>,
+    val kind: TabTransitionKind,
+    val generation: Int = 0,
+    // Plain field (no snapshot read): async content
+    // composing long after the switch must stagger on
+    // its own once-per-key spring, not rest dead.
+    val bornAtMs: Long = android.os.SystemClock.uptimeMillis()
+)
+
+val LocalEntranceClock =
+    compositionLocalOf<EntranceClock?> { null }
+
+/**
  * In-place content swaps (Settings subpages, Details tab
- * body, skeleton → content): 1.22.72 keeps these OPAQUE
- * and stationary — the old alpha ramp is what printed as
- * ghost/black-flash, and the page-level curtain/veil is
- * the one switch clock. The swap itself is instant; the
- * surrounding surface never shows through the new
- * content. Signature kept for every existing caller.
+ * body, skeleton -> content) + hero/header arrival:
+ * transform-only rise on the shared entrance clock when
+ * inside TabStage; otherwise one keyed spring rise when
+ * [key] changes (drills). Alpha stays 1 always, so the
+ * 1.22.69 smear / 1.22.71 black flash cannot return.
+ * Reduced = tiny rise, Off = nothing. Player panels
+ * never move (playback chrome is instant).
  */
 @Composable
 fun Modifier.motionIncoming(
     key: Any?,
     isTv: Boolean,
-    riseDp: Dp = 12.dp,
+    riseDp: Dp = 14.dp,
     animateFirst: Boolean = false,
     instant: Boolean = false
-): Modifier = this
+): Modifier {
+    if (instant) return this
+    val keyText = key?.toString().orEmpty()
+    if (keyText.contains("player") ||
+        keyText.contains("external")
+    ) {
+        return this
+    }
+    val clock = LocalEntranceClock.current
+    val density = LocalDensity.current
+    // Same key as first composition = page arrival: ride
+    // the shared clock. Key changed later (Settings
+    // section, Details tab, search results) while the
+    // clock rests at 1: run the own keyed spring below.
+    val initialKey = remember { key }
+    if (clock != null && key == initialKey) {
+        if (clock.kind == TabTransitionKind.Instant) {
+            return this
+        }
+        return this.graphicsLayer {
+            val rise = MotionPolicy.innerRiseDp(
+                clock.progress.value, clock.kind, riseDp.value
+            )
+            // Rise only, NO scale: nested page x header x
+            // card scale read as zoom (TV audit P0-3).
+            // Focus grow is the one scale in the app.
+            translationY = with(density) { rise.dp.toPx() }
+        }
+    }
+    // Drill / in-place swap: one keyed spring, transform
+    // only. First composition rests unless animateFirst.
+    val mode = XMotion.mode
+    if (mode == MotionMode.Off) return this
+    val progress = remember {
+        Animatable(if (animateFirst) 0f else 1f)
+    }
+    var firstKey by remember { mutableStateOf(initialKey) }
+    LaunchedEffect(key) {
+        if (key == firstKey && !animateFirst) {
+            progress.snapTo(1f)
+        } else {
+            firstKey = key
+            progress.snapTo(0f)
+            when (mode) {
+                MotionMode.On -> progress.animateTo(
+                    1f,
+                    spring(
+                        dampingRatio = 0.86f,
+                        stiffness = 380f
+                    )
+                )
+                MotionMode.Reduced -> progress.animateTo(
+                    1f,
+                    tween(
+                        MotionPolicy.VEIL_MS,
+                        easing = XMotion.Decelerate
+                    )
+                )
+                MotionMode.Off -> progress.snapTo(1f)
+            }
+        }
+    }
+    val fullRise = if (mode == MotionMode.Reduced) {
+        MotionPolicy.RISE_REDUCED_DP
+    } else {
+        riseDp.value
+    }
+    return this.graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1f)
+        val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+        translationY = with(density) {
+            (fullRise * (1f - eased)).dp.toPx()
+        }
+    }
+}
 
 /**
  * False while this tab slot is the outgoing (or not yet
@@ -728,10 +913,14 @@ private object MotionSeen {
 }
 
 /**
- * First-screenful card stagger: fade (+ 8 dp rise on phone,
- * fade only on TV), 24 ms apart, capped at 8 phone / 6 TV
- * cards. Past the cap, in Reduced, and in Off the card is
- * simply there. Each [key] animates once per process.
+ * First-screenful card stagger (Premium Spring):
+ * transform-only rise derived from the ONE entrance
+ * clock — later cards start a fraction later, all end
+ * with the curtain. Alpha stays 1, past the cap cards
+ * rest exactly in place, scroll-back never replays
+ * (clock already at 1). Outside the stage (Details
+ * rows) a single keyed spring runs once per key.
+ * Reduced/Off: no stagger. Weak: cap halved.
  */
 @Composable
 fun Modifier.motionStagger(
@@ -739,10 +928,50 @@ fun Modifier.motionStagger(
     key: String,
     isTv: Boolean
 ): Modifier {
-    // Nested entrances deleted: page alpha is the only
-    // entrance clock. Cards rest exactly in place, so
-    // text never smears over the page beneath.
-    return this
+    val mode = XMotion.mode
+    if (!MotionPolicy.staggerAllowed(mode, index, isTv)) {
+        return this
+    }
+    val clock = LocalEntranceClock.current
+    val density = LocalDensity.current
+    val weak = DeviceTier.weak
+    val asyncArrival = remember(key) {
+        clock != null &&
+            android.os.SystemClock.uptimeMillis() -
+            clock.bornAtMs > 700L
+    }
+    if (clock != null && !asyncArrival) {
+        if (clock.kind != TabTransitionKind.Curtain) {
+            return this
+        }
+        return this.graphicsLayer {
+            val rise = MotionPolicy.staggerRiseDp(
+                clock.progress.value, index, isTv, weak
+            )
+            translationY = with(density) { rise.dp.toPx() }
+        }
+    }
+    // Drill rows: once per key, capped, transform only.
+    val claim = remember(key) { MotionSeen.claim(key) }
+    if (!claim) return this
+    val progress = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) {
+        val delay = MotionPolicy.staggerDelayMs(mode, index, isTv)
+        if (delay > 0) {
+            kotlinx.coroutines.delay(delay.toLong())
+        }
+        progress.animateTo(
+            1f,
+            spring(dampingRatio = 0.86f, stiffness = 380f)
+        )
+    }
+    return this.graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1f)
+        val eased = 1f - (1f - p) * (1f - p)
+        translationY = with(density) {
+            (MotionPolicy.RISE_CARD_DP * (1f - eased)).dp.toPx()
+        }
+    }
 }
 
 /** Skeleton shimmer: On only. Reduced/Off rest at a steady

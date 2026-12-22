@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.components
 
+import com.xanyme.app.ui.theme.motionIncoming
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -127,13 +128,13 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
 
 @Composable
 fun MobileSpringIn(content: @Composable () -> Unit) {
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-    AnimatedVisibility(
-        visible = shown,
-        // Patch D: phone fade+rise token; Reduced 80 ms
-        // fade, Off appears. Never a spring past 350 ms.
-        enter = androidx.compose.animation.EnterTransition.None
+    // Premium Spring header rise on the tab entrance
+    // clock (transform only, alpha 1). Covers Library /
+    // History / Downloads / Settings headers in one place.
+    Box(
+        modifier = Modifier.motionIncoming(
+            "mobile-header", isTv = false, riseDp = 14.dp
+        )
     ) { content() }
 }
 
@@ -265,7 +266,11 @@ fun MobileSectionTitle(
 ) {
     val ad = rememberPhoneAdaptive()
     Row(
-        modifier = modifier.fillMaxWidth().padding(bottom = ad.dp(12f)),
+        modifier = modifier.fillMaxWidth()
+            .motionIncoming(
+                "section-$text", isTv = false, riseDp = 10.dp
+            )
+            .padding(bottom = ad.dp(12f)),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(

@@ -2,6 +2,7 @@ package com.xanyme.app.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
@@ -31,11 +32,15 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.xanyme.app.ui.theme.CurtainRetarget
+import com.xanyme.app.ui.theme.EntranceClock
+import com.xanyme.app.ui.theme.LocalEntranceClock
 import com.xanyme.app.ui.theme.LocalTabStageInteractive
 import com.xanyme.app.ui.theme.MotionPolicy
 import com.xanyme.app.ui.theme.TabTransitionKind
@@ -90,8 +95,14 @@ private class TabStageState(initial: String) {
     var transitionId by mutableStateOf(0)
     var progress by mutableStateOf(Animatable(0f))
     var veil by mutableStateOf(Animatable(0f))
+    // Premium Spring inner-life clock: 0 at switch start,
+    // 1 at settle. Incoming slot reads it; base rests 1.
+    var entrance by mutableStateOf(Animatable(1f))
     var begun by mutableStateOf(false)
 }
+
+/** Shared at-rest entrance clock (progress 1). */
+private val REST_CLOCK = Animatable(1f)
 
 private class CurtainShape(
     private val progress: Float,
@@ -182,6 +193,7 @@ fun TabStage(
         state.transitioning = false
         state.progress = Animatable(0f)
         state.veil = Animatable(0f)
+        state.entrance = Animatable(1f)
         state.transitionId++
     }
 
@@ -245,6 +257,16 @@ fun TabStage(
                     CurtainRetarget.SwapIncomingUnderClip -> {
                         if (state.incoming == null) {
                             state.progress = Animatable(0f)
+                        } else if (state.progress.value > 0.85f) {
+                            // Near-fully revealed: promote
+                            // incoming to base (invisible)
+                            // and curtain fresh to the third
+                            // tab — swapping under the clip
+                            // here popped the whole page.
+                            state.base = state.incoming!!
+                            state.settled = state.base
+                            state.progress = Animatable(0f)
+                            state.entrance = Animatable(0f)
                         }
                         // Direction is decided only at
                         // progress 0; mid-flight the running
@@ -291,32 +313,27 @@ fun TabStage(
             TabTransitionKind.Instant -> Unit
             TabTransitionKind.Curtain -> {
                 val anim = state.progress
+                val entrance = state.entrance
                 if (state.reversing) {
-                    val distance = anim.value
-                    if (distance > 0f) {
-                        anim.animateTo(
-                            0f,
-                            tween(
-                                (MotionPolicy.CURTAIN_MS * distance)
-                                    .toInt().coerceAtLeast(1),
-                                easing = XMotion.Decelerate
-                            )
+                    // Spring back on the same edge; inner
+                    // life reverses with it, nothing snaps.
+                    anim.animateTo(
+                        0f,
+                        spring(
+                            dampingRatio = 0.95f,
+                            stiffness = 460f
                         )
-                    }
+                    )
                     state.incoming = null
                     state.reversing = false
                 } else {
-                    val distance = 1f - anim.value
-                    if (distance > 0f) {
-                        anim.animateTo(
-                            1f,
-                            tween(
-                                (MotionPolicy.CURTAIN_MS * distance)
-                                    .toInt().coerceAtLeast(1),
-                                easing = XMotion.Decelerate
-                            )
+                    anim.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = 0.92f,
+                            stiffness = 420f
                         )
-                    }
+                    )
                     state.incoming?.let { state.base = it }
                     state.incoming = null
                 }
@@ -340,12 +357,18 @@ fun TabStage(
                 }
                 state.veilPending?.let { state.base = it }
                 state.veilPending = null
+                // Entrance snap AT the atomic swap, under
+                // full cover — a parallel fixed delay
+                // landed after reveal on rapid retargets
+                // and the header jumped (fresh review).
+                state.entrance.snapTo(0f)
                 if (anim.value > 0f) {
                     anim.animateTo(
                         0f,
                         tween(
-                            (MotionPolicy.VEIL_HALF_MS * anim.value)
-                                .toInt().coerceAtLeast(1),
+                            (MotionPolicy.VEIL_HALF_MS *
+                                anim.value).toInt()
+                                .coerceAtLeast(1),
                             easing = XMotion.Standard
                         )
                     )
@@ -358,7 +381,63 @@ fun TabStage(
         }
     }
 
-    LaunchedEffect(state.settled) {
+    // Inner life runs PARALLEL to the switch and may
+    // finish after settle: D-pad/touch never wait on
+    // decoration (TV audit). Retarget cancels and
+    // re-aims from the current value, never snaps.
+    LaunchedEffect(state.transitionId) {
+        if (state.transitionId == 0 || !state.transitioning) {
+            return@LaunchedEffect
+        }
+        when (state.kind) {
+            TabTransitionKind.Curtain -> {
+                if (state.reversing) {
+                    state.entrance.animateTo(
+                        0f,
+                        spring(
+                            dampingRatio = 0.95f,
+                            stiffness = 460f
+                        )
+                    )
+                    state.entrance.snapTo(1f)
+                } else {
+                    if (state.progress.value == 0f &&
+                        state.entrance.value >= 1f
+                    ) {
+                        state.entrance.snapTo(0f)
+                    }
+                    state.entrance.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 380f
+                        )
+                    )
+                }
+            }
+            TabTransitionKind.Veil -> {
+                // Wait for the driver to snap entrance at
+                // the atomic swap, then rise with reveal.
+                while (state.entrance.value > 0f &&
+                    state.transitioning
+                ) {
+                    kotlinx.coroutines.delay(8L)
+                }
+                state.entrance.animateTo(
+                    1f,
+                    tween(
+                        MotionPolicy.VEIL_MS,
+                        easing = XMotion.Decelerate
+                    )
+                )
+            }
+            TabTransitionKind.Instant -> Unit
+        }
+    }
+
+    // Publish settle synchronously after composition:
+    // focus timing starts a frame earlier than an effect.
+    androidx.compose.runtime.SideEffect {
         onSettledRoute(state.settled)
     }
 
@@ -412,7 +491,22 @@ fun TabStage(
                 ) {
                     holder.SaveableStateProvider(route) {
                         CompositionLocalProvider(
-                            LocalTabStageInteractive provides !blocked
+                            LocalTabStageInteractive provides !blocked,
+                            LocalEntranceClock provides EntranceClock(
+                                progress = if (
+                                    isIncoming ||
+                                    state.kind ==
+                                    TabTransitionKind.Veil
+                                ) {
+                                    state.entrance
+                                } else {
+                                    // Settled base rests at 1:
+                                    // no replay on scroll-back.
+                                    REST_CLOCK
+                                },
+                                kind = state.kind,
+                                generation = state.transitionId
+                            )
                         ) {
                             content(route)
                         }
@@ -536,6 +630,9 @@ fun DrillTransitionGate(
                 state.gateId++
             } else {
                 state.active = false
+                // Player / back-to-stage: clock rests at 1
+                // so nothing inside inherits a stale 0.
+                state.progress = Animatable(1f)
             }
             state.prevKey = routeKey
             state.prevRoute = route
@@ -547,12 +644,23 @@ fun DrillTransitionGate(
         if (state.gateId == 0 || !state.active) {
             return@LaunchedEffect
         }
-        val duration = MotionPolicy.planDurationMs(state.gateKind)
-        if (duration > 0) {
-            state.progress.animateTo(
+        when (state.gateKind) {
+            TabTransitionKind.Curtain ->
+                state.progress.animateTo(
+                    1f,
+                    spring(
+                        dampingRatio = 0.9f,
+                        stiffness = 400f
+                    )
+                )
+            TabTransitionKind.Veil -> state.progress.animateTo(
                 1f,
-                tween(duration, easing = XMotion.Decelerate)
+                tween(
+                    MotionPolicy.VEIL_MS,
+                    easing = XMotion.Decelerate
+                )
             )
+            TabTransitionKind.Instant -> Unit
         }
         state.active = false
     }
@@ -560,14 +668,52 @@ fun DrillTransitionGate(
     val progressAnim = state.progress
     val gateKind = state.gateKind
     val direction = state.direction
+    val density = LocalDensity.current
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    // B Depth Push (Premium Spring, drills):
+                    // the opaque incoming page settles in
+                    // spatially under the travelling cover —
+                    // small travel + tiny scale, alpha 1,
+                    // never a displaced-page band (cover
+                    // hides the trailing edge). Reduced:
+                    // tiny travel only. Player never gated.
+                    if (blocked) {
+                        val p = progressAnim.value
+                            .coerceIn(0f, 1f)
+                        val travelDp = when (gateKind) {
+                            TabTransitionKind.Curtain -> 44f
+                            TabTransitionKind.Veil -> 10f
+                            TabTransitionKind.Instant -> 0f
+                        }
+                        translationX = direction *
+                            with(density) {
+                                (travelDp * (1f - p)).dp.toPx()
+                            }
+                        // No page scale: rise/travel only,
+                        // focus grow is the one scale.
+                    }
+                }
                 .switchKeyBlock(blocked)
                 .tabSlotBlocked(blocked)
         ) {
-            content()
+            CompositionLocalProvider(
+                LocalEntranceClock provides EntranceClock(
+                    progress = progressAnim,
+                    kind = gateKind,
+                    generation = state.gateId
+                ),
+                // Claim pause (TV audit P0-2): while the
+                // gate blocks focus entry, the page host
+                // claim must not burn its rung budget or
+                // clear place memory against the block.
+                LocalTabStageInteractive provides !blocked
+            ) {
+                content()
+            }
         }
         if (blocked) {
             Box(

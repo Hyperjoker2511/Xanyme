@@ -1,5 +1,6 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -518,7 +519,12 @@ fun InstalledSourcesScreen(
                 ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f)
+                        .motionIncoming(
+                            "sources-title", isTv, riseDp = 12.dp
+                        )
+                ) {
                     Text(
                         "Sources",
                         color = MaterialTheme.colorScheme.onBackground,

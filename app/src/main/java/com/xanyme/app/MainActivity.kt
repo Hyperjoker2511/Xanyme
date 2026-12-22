@@ -147,6 +147,14 @@ val TOP_NAV = BOTTOM_NAV
  *  pages, players — is a drill pushed over the stage. */
 val TAB_ROUTES: List<String> = BOTTOM_NAV.map { it.route }
 
+/** TV curtain direction follows RAIL order (Sources is
+ *  the third door), not phone order — Sources->Library
+ *  is one door down and must travel down (TV audit). */
+val TV_TAB_ORDER: List<String> = listOf(
+    "home", "installed", "library",
+    "history", "downloads", "settings"
+)
+
 /**
  * The route bases the phone top bar covers (1.11.0): the
  * phone's tab screens. Before 1.11.0 the phone had NO way to
@@ -1241,6 +1249,13 @@ fun XanymeApp(db: AppDatabase) {
                 // route-dependent one that flips at settle
                 // and jumps the arrived page.
                 stageActive = onTabs,
+                selectedRoute = if (onTabs) {
+                    selectedTab
+                } else {
+                    shellRoute
+                },
+                transitioning = onTabs &&
+                    selectedTab != settledTab,
                 onNavigate = { route -> navigateTab(route) }
             ) {
             // Opaque root (1.22.72): no whole-page fade
@@ -1280,7 +1295,11 @@ fun XanymeApp(db: AppDatabase) {
                 ) {
                     TabStage(
                         selectedRoute = selectedTab,
-                        order = TAB_ROUTES,
+                        order = if (isTv) {
+                            TV_TAB_ORDER
+                        } else {
+                            TAB_ROUTES
+                        },
                         kind = tabKind,
                         background = if (isTv) {
                             com.xanyme.app.ui.tv.TvColors.Bg
@@ -1794,31 +1813,6 @@ fun XanymeApp(db: AppDatabase) {
             // bar; the pill morphs between doors on the spring
             // (animated cell weight), frosted tier a short
             // tween. TV rail unchanged.
-            val ad = rememberPhoneAdaptive()
-            // Nav style (Patch F4): Floating glass is the
-            // shipped detached bar; Solid bar attaches to
-            // the bottom edge, full width, opaque surface,
-            // same six doors and selected pill.
-            val solidNav =
-                com.xanyme.app.ui.theme.AppearanceStore.navStyle ==
-                    com.xanyme.app.ui.theme.AppearanceStore.NAV_SOLID
-            val barShape = if (solidNav) {
-                androidx.compose.foundation.shape.RoundedCornerShape(
-                    topStart = 18.dp, topEnd = 18.dp
-                )
-            } else {
-                androidx.compose.foundation.shape.RoundedCornerShape(
-                    if (ad.compact) 26.dp else 30.dp
-                )
-            }
-            // Label font capped like the adaptive screens
-            // (the bar sits outside their scope): a huge
-            // system font must not burst the pill.
-            val navLabelSp = (if (ad.compact) 11f else 12f) *
-                ad.cappedFontScale / ad.fontScale.coerceAtLeast(0.01f)
-            // -1 on pushed non-door routes (search/browse/
-            // source page): no door falsely selected, every
-            // door tappable (re-check H1).
             val selectedRoute = when {
                 onTabs -> selectedTab
                 currentRouteBase == "sources" ||
@@ -1828,211 +1822,19 @@ fun XanymeApp(db: AppDatabase) {
             val selectedIndex = BOTTOM_NAV.indexOfFirst {
                 it.route == selectedRoute
             }
-            // Pill on the SAME clock as the page switch
-            // (1.22.72): one Animatable drives a share
-            // vector between selections on the curtain/
-            // veil duration; weights are solved from the
-            // shares so their sum is conserved tab-to-tab
-            // (the old per-cell springs wandered and
-            // squeezed labels). Interruption captures the
-            // current shares and retargets from them — no
-            // snap. Off is instant; Reduced rides the veil
-            // clock so the mode is felt in the bar too.
-            // Pill morph state in a plain holder, retargeted
-            // SYNCHRONOUSLY in composition (the TabStage
-            // pattern): capture + clock restart must land in
-            // the tap's own frame. Doing it in an effect
-            // painted one frame at the destination (clock
-            // still 1, new index) and then snapped back.
-            // Capture interpolates toward the tab the pill
-            // was ALREADY heading to (pill.target), never
-            // toward the new tap — at rest that returned
-            // the destination itself and the morph was dead
-            // (fresh-review P0).
-            val pill = remember {
-                object {
-                    var from: List<Float> =
-                        BOTTOM_NAV.mapIndexed { i, _ ->
-                            if (i == selectedIndex) 1f else 0f
-                        }
-                    var target: Int = selectedIndex
-                    var clock =
-                        androidx.compose.animation.core
-                            .Animatable(1f)
-                    var begun: Boolean = false
-                }
-            }
-            remember(selectedIndex, tabKind) {
-                if (!pill.begun) {
-                    pill.begun = true
-                } else {
-                    pill.from = MotionPolicy.pillCapture(
-                        pill.from, pill.target, pill.clock.value
-                    )
-                    pill.target = selectedIndex
-                    pill.clock =
-                        androidx.compose.animation.core.Animatable(
-                            if (MotionPolicy.planDurationMs(
-                                    tabKind
-                                ) == 0
-                            ) {
-                                1f
-                            } else {
-                                0f
-                            }
-                        )
-                }
-                selectedIndex to tabKind
-            }
-            androidx.compose.runtime.LaunchedEffect(
-                selectedIndex, tabKind
-            ) {
-                val duration = MotionPolicy.planDurationMs(tabKind)
-                if (duration > 0) {
-                    pill.clock.animateTo(
-                        1f,
-                        androidx.compose.animation.core.tween(
-                            duration,
-                            easing = com.xanyme.app.ui.theme
-                                .XMotion.Decelerate
-                        )
-                    )
-                }
-            }
-            val pillShares = MotionPolicy.pillShares(
-                pill.from, pill.target, pill.clock.value
+            // Pill clock scoped to the bar composable:
+            // reading it here recomposed the WHOLE app
+            // every spring frame (fresh review P0).
+            PhoneNavPillBar(
+                modifier = Modifier.align(
+                    Alignment.BottomCenter
+                ),
+                selectedIndex = selectedIndex,
+                tabKind = tabKind,
+                glassTier = glassTier,
+                hazeState = hazeState,
+                onNavigate = { navigateTab(it) }
             )
-            val pillWeights = MotionPolicy.pillWeights(pillShares)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .then(
-                        if (solidNav) {
-                            Modifier
-                        } else {
-                            Modifier.padding(
-                                horizontal = ad.navSideMargin
-                            )
-                        }
-                    )
-                    .navigationBarsPadding()
-                    .then(
-                        if (solidNav) {
-                            Modifier
-                        } else {
-                            Modifier.padding(
-                                bottom = ad.navBottomMargin
-                            )
-                        }
-                    )
-                    .shadow(18.dp, barShape)
-                    .then(
-                        if (solidNav) {
-                            Modifier
-                                .clip(barShape)
-                                .background(
-                                    com.xanyme.app.ui.theme
-                                        .SurfaceDark
-                                )
-                                .border(
-                                    1.dp,
-                                    com.xanyme.app.ui.theme
-                                        .DividerDark,
-                                    barShape
-                                )
-                        } else {
-                            // No glass freeze during a switch:
-                            // swapping blur -> flat fill at tap
-                            // and back at settle popped at both
-                            // ends (fresh review). Liquid tier
-                            // is strong-device only; it blurs
-                            // the curtain backdrop live.
-                            Modifier.navGlass(
-                                glassTier, hazeState, barShape
-                            )
-                        }
-                    )
-                    .height(ad.navHeight)
-                    .padding(
-                        horizontal = if (ad.compact) 5.dp else 6.dp,
-                        vertical = if (ad.compact) 5.dp else 6.dp
-                    )
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    for ((index, item) in BOTTOM_NAV.withIndex()) {
-                        val selected = index == selectedIndex
-                        // Patch D nav pill: spring on EVERY
-                        // Weight, label, colour and icon
-                        // scale all read the one pill share
-                        // (same clock as the curtain/veil).
-                        // Label alpha only rises once the
-                        // cell is wide enough — softWrap off,
-                        // clip, never an ellipsis.
-                        val share = pillShares.getOrElse(index) { 0f }
-                        val cellWeight = pillWeights.getOrElse(index) { 1f }
-                        val labelAlpha = MotionPolicy.pillLabelAlpha(share)
-                        val pillColor = com.xanyme.app.ui.theme
-                            .AccentStore.current.color
-                            .copy(alpha = share)
-                        val pillTextColor =
-                            androidx.compose.ui.graphics.lerp(
-                                com.xanyme.app.ui.theme.TextPrimary
-                                    .copy(alpha = 0.78f),
-                                com.xanyme.app.ui.theme
-                                    .AccentStore.onColor,
-                                share
-                            )
-                        val iconScale = if (
-                            com.xanyme.app.ui.theme.XMotion.isOn
-                        ) {
-                            1f + 0.08f * share
-                        } else {
-                            1f
-                        }
-                        Row(
-                            modifier = Modifier
-                                .weight(cellWeight)
-                                .fillMaxSize()
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(
-                                    if (ad.compact) 21.dp else 24.dp
-                                ))
-                                .background(pillColor)
-                                .androidxClickable {
-                                    navigateTab(item.route)
-                                },
-                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                item.icon,
-                                contentDescription = item.label,
-                                tint = pillTextColor,
-                                modifier = Modifier
-                                    .size(if (ad.compact) 20.dp else 22.dp)
-                                    .androidxScale(iconScale)
-                            )
-                            if (labelAlpha > 0.01f) {
-                                Text(
-                                    item.label,
-                                    fontSize = navLabelSp.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
-                                    fontWeight = FontWeight.Bold,
-                                    color = pillTextColor,
-                                    modifier = Modifier
-                                        .padding(start = 6.dp)
-                                        .androidxAlpha(labelAlpha)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -2107,6 +1909,8 @@ private fun TvShellOrPlain(
     isTv: Boolean,
     currentRoute: String,
     stageActive: Boolean = false,
+    selectedRoute: String = currentRoute,
+    transitioning: Boolean = false,
     onNavigate: (String) -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -2114,10 +1918,272 @@ private fun TvShellOrPlain(
         com.xanyme.app.ui.tv.TvShell(
             currentRoute = currentRoute,
             stageActive = stageActive,
+            selectedRoute = selectedRoute,
+            transitioning = transitioning,
             onNavigate = onNavigate,
             content = content
         )
     } else {
         content()
     }
+}
+
+/**
+ * Phone floating nav pill bar, extracted so the pill
+ * spring clock recomposes only this bar — never the
+ * whole app composition (1.22.73 fresh review P0).
+ */
+@Composable
+private fun PhoneNavPillBar(
+    modifier: Modifier,
+    selectedIndex: Int,
+    tabKind: com.xanyme.app.ui.theme.TabTransitionKind,
+    glassTier: com.xanyme.app.ui.components.NavGlassTier,
+    hazeState: dev.chrisbanes.haze.HazeState?,
+    onNavigate: (String) -> Unit
+) {
+    val ad = rememberPhoneAdaptive()
+    // Nav style (Patch F4): Floating glass is the
+    // shipped detached bar; Solid bar attaches to
+    // the bottom edge, full width, opaque surface,
+    // same six doors and selected pill.
+    val solidNav =
+        com.xanyme.app.ui.theme.AppearanceStore.navStyle ==
+            com.xanyme.app.ui.theme.AppearanceStore.NAV_SOLID
+    val barShape = if (solidNav) {
+        androidx.compose.foundation.shape.RoundedCornerShape(
+            topStart = 18.dp, topEnd = 18.dp
+        )
+    } else {
+        androidx.compose.foundation.shape.RoundedCornerShape(
+            if (ad.compact) 26.dp else 30.dp
+        )
+    }
+    // Label font capped like the adaptive screens
+    // (the bar sits outside their scope): a huge
+    // system font must not burst the pill.
+    val navLabelSp = (if (ad.compact) 11f else 12f) *
+        ad.cappedFontScale / ad.fontScale.coerceAtLeast(0.01f)
+    // Pill on the SAME clock as the page switch
+    // (1.22.72): one Animatable drives a share
+    // vector between selections on the curtain/
+    // veil duration; weights are solved from the
+    // shares so their sum is conserved tab-to-tab
+    // (the old per-cell springs wandered and
+    // squeezed labels). Interruption captures the
+    // current shares and retargets from them — no
+    // snap. Off is instant; Reduced rides the veil
+    // clock so the mode is felt in the bar too.
+    // Pill morph state in a plain holder, retargeted
+    // SYNCHRONOUSLY in composition (the TabStage
+    // pattern): capture + clock restart must land in
+    // the tap's own frame. Doing it in an effect
+    // painted one frame at the destination (clock
+    // still 1, new index) and then snapped back.
+    // Capture interpolates toward the tab the pill
+    // was ALREADY heading to (pill.target), never
+    // toward the new tap — at rest that returned
+    // the destination itself and the morph was dead
+    // (fresh-review P0).
+    val pill = remember {
+        object {
+            var from: List<Float> =
+                BOTTOM_NAV.mapIndexed { i, _ ->
+                    if (i == selectedIndex) 1f else 0f
+                }
+            var target: Int = selectedIndex
+            var clock =
+                androidx.compose.animation.core
+                    .Animatable(1f)
+            var begun: Boolean = false
+        }
+    }
+    remember(selectedIndex, tabKind) {
+        if (!pill.begun) {
+            pill.begun = true
+        } else {
+            pill.from = MotionPolicy.pillCapture(
+                pill.from, pill.target, pill.clock.value
+            )
+            pill.target = selectedIndex
+            pill.clock =
+                androidx.compose.animation.core.Animatable(
+                    if (MotionPolicy.planDurationMs(
+                            tabKind
+                        ) == 0
+                    ) {
+                        1f
+                    } else {
+                        0f
+                    }
+                )
+        }
+        selectedIndex to tabKind
+    }
+    androidx.compose.runtime.LaunchedEffect(
+        selectedIndex, tabKind
+    ) {
+        // Premium Spring: pill rides a spring on
+        // the curtain clock family (stretch +
+        // settle, label gated by share as before);
+        // Reduced rides the veil tween; Off instant.
+        when (tabKind) {
+            com.xanyme.app.ui.theme
+                .TabTransitionKind.Curtain ->
+                pill.clock.animateTo(
+                    1f,
+                    androidx.compose.animation.core
+                        .spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 400f
+                        )
+                )
+            com.xanyme.app.ui.theme
+                .TabTransitionKind.Veil ->
+                pill.clock.animateTo(
+                    1f,
+                    androidx.compose.animation.core
+                        .tween(
+                            MotionPolicy.VEIL_MS,
+                            easing = com.xanyme.app
+                                .ui.theme.XMotion
+                                .Decelerate
+                        )
+                )
+            com.xanyme.app.ui.theme
+                .TabTransitionKind.Instant -> Unit
+        }
+    }
+    val pillShares = MotionPolicy.pillShares(
+        pill.from, pill.target, pill.clock.value
+    )
+    val pillWeights = MotionPolicy.pillWeights(pillShares)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (solidNav) {
+                    Modifier
+                } else {
+                    Modifier.padding(
+                        horizontal = ad.navSideMargin
+                    )
+                }
+            )
+            .navigationBarsPadding()
+            .then(
+                if (solidNav) {
+                    Modifier
+                } else {
+                    Modifier.padding(
+                        bottom = ad.navBottomMargin
+                    )
+                }
+            )
+            .shadow(18.dp, barShape)
+            .then(
+                if (solidNav) {
+                    Modifier
+                        .clip(barShape)
+                        .background(
+                            com.xanyme.app.ui.theme
+                                .SurfaceDark
+                        )
+                        .border(
+                            1.dp,
+                            com.xanyme.app.ui.theme
+                                .DividerDark,
+                            barShape
+                        )
+                } else {
+                    // No glass freeze during a switch:
+                    // swapping blur -> flat fill at tap
+                    // and back at settle popped at both
+                    // ends (fresh review). Liquid tier
+                    // is strong-device only; it blurs
+                    // the curtain backdrop live.
+                    Modifier.navGlass(
+                        glassTier, hazeState, barShape
+                    )
+                }
+            )
+            .height(ad.navHeight)
+            .padding(
+                horizontal = if (ad.compact) 5.dp else 6.dp,
+                vertical = if (ad.compact) 5.dp else 6.dp
+            )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for ((index, item) in BOTTOM_NAV.withIndex()) {
+                val selected = index == selectedIndex
+                // Patch D nav pill: spring on EVERY
+                // Weight, label, colour and icon
+                // scale all read the one pill share
+                // (same clock as the curtain/veil).
+                // Label alpha only rises once the
+                // cell is wide enough — softWrap off,
+                // clip, never an ellipsis.
+                val share = pillShares.getOrElse(index) { 0f }
+                val cellWeight = pillWeights.getOrElse(index) { 1f }
+                val labelAlpha = MotionPolicy.pillLabelAlpha(share)
+                val pillColor = com.xanyme.app.ui.theme
+                    .AccentStore.current.color
+                    .copy(alpha = share)
+                val pillTextColor =
+                    androidx.compose.ui.graphics.lerp(
+                        com.xanyme.app.ui.theme.TextPrimary
+                            .copy(alpha = 0.78f),
+                        com.xanyme.app.ui.theme
+                            .AccentStore.onColor,
+                        share
+                    )
+                val iconScale = if (
+                    com.xanyme.app.ui.theme.XMotion.isOn
+                ) {
+                    1f + 0.12f * share
+                } else {
+                    1f
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(cellWeight)
+                        .fillMaxSize()
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(
+                            if (ad.compact) 21.dp else 24.dp
+                        ))
+                        .background(pillColor)
+                        .androidxClickable {
+                            onNavigate(item.route)
+                        },
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        item.icon,
+                        contentDescription = item.label,
+                        tint = pillTextColor,
+                        modifier = Modifier
+                            .size(if (ad.compact) 20.dp else 22.dp)
+                            .androidxScale(iconScale)
+                    )
+                    if (labelAlpha > 0.01f) {
+                        Text(
+                            item.label,
+                            fontSize = navLabelSp.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+                            fontWeight = FontWeight.Bold,
+                            color = pillTextColor,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .androidxAlpha(labelAlpha)
+                        )
+                    }
+                }
+            }
+        }
 }

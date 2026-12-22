@@ -203,7 +203,12 @@ fun TvRail(
     modifier: Modifier = Modifier,
     glassTier: com.xanyme.app.ui.components.NavGlassTier =
         com.xanyme.app.ui.components.NavGlassTier.Frosted,
-    hazeState: dev.chrisbanes.haze.HazeState? = null
+    hazeState: dev.chrisbanes.haze.HazeState? = null,
+    // True while a tab curtain/veil is travelling to
+    // [currentRoute] (the SELECTED door): rail keys
+    // decide against the destination, never the page
+    // being left (TV audit P0-1).
+    transitioning: Boolean = false
 ) {
     val barShape = RoundedCornerShape(du(TvRailSpec.BAR_RADIUS))
     // Row 307: freeze the rail's Liquid blur briefly on a
@@ -222,7 +227,7 @@ fun TvRail(
         seenRoute[0] = currentRoute
         glassFrozen = true
         try {
-            kotlinx.coroutines.delay(com.xanyme.app.ui.theme.MotionPolicy.pageDurationMs(com.xanyme.app.ui.theme.XMotion.mode, isTv = true).toLong())
+            kotlinx.coroutines.delay(com.xanyme.app.ui.theme.MotionPolicy.planDurationMs(com.xanyme.app.ui.theme.XMotion.tabKind(isTv = true)).toLong() + 80L)
         } finally {
             glassFrozen = false
         }
@@ -252,6 +257,34 @@ fun TvRail(
         doorClaimJob[0]?.cancel()
         doorClaimJob[0] = null
         val item = TV_RAIL_ITEMS[index]
+        if (transitioning) {
+            when (key) {
+                TvRailKey.UP, TvRailKey.DOWN,
+                TvRailKey.LEFT ->
+                    // Keep driving the rail: arrival
+                    // claim must not steal at settle.
+                    coordinator.suppressNextArrival(
+                        currentRoute
+                    )
+                TvRailKey.RIGHT -> {
+                    // Enter destination at settle via
+                    // arrival claim; never the page
+                    // being left mid-curtain.
+                    coordinator.clearSuppressArrival(
+                        currentRoute
+                    )
+                    return
+                }
+                TvRailKey.CENTRE -> {
+                    if (item.route == currentRoute) {
+                        coordinator.clearSuppressArrival(
+                            currentRoute
+                        )
+                        return
+                    }
+                }
+            }
+        }
         when (val action = tvRailAction(
             routes = TV_RAIL_ITEMS.map { it.route },
             currentRoute = currentRoute,
@@ -331,7 +364,7 @@ fun TvRail(
             // brighter border, top highlight. The selected
             // (current-route) pill rests on the accent over
             // the glass; focus adds ring + label (below).
-            .navGlass(glassTier, hazeState, barShape, frozen = false),
+            .navGlass(glassTier, hazeState, barShape, frozen = glassFrozen),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(

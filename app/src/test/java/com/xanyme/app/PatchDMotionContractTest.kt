@@ -179,9 +179,13 @@ class PatchDMotionContractTest {
 
     @Test
     fun staggerFirstScreenfulOnly() {
-        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 7, false))
+        // Premium Spring (1.22.73): stagger back as a
+        // transform offset on the one entrance clock,
+        // first screenful only.
+        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 0, false))
+        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 7, false))
         assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 8, false))
-        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 5, true))
+        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 5, true))
         assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 6, true))
         assertFalse(
             MotionPolicy.staggerAllowed(MotionMode.Reduced, 0, false)
@@ -286,7 +290,8 @@ class PatchDMotionContractTest {
         val tvSettings = src("ui/screens/SettingsTv.kt")
         assertTrue(tvSettings.contains("motionIncoming"))
         val details = src("ui/screens/DetailsScreen.kt")
-        assertTrue(details.contains("motionIncoming(tab"))
+        assertTrue(details.contains("details-poster-"))
+        assertTrue(details.contains(".motionIncoming("))
         assertTrue(details.contains("colorSpring()"))
         assertTrue(details.contains("details-poster-"))
         // No shared-element flight claim anywhere.

@@ -51,7 +51,8 @@ class Motion12272ContractTest {
                 MotionMode.On, AppearanceStore.ANIMATIONS_AUTO, false
             )
         )
-        // Manual On on TV still curtains; TV Auto cuts.
+        // 1.22.73: TV Auto is smooth too — strong TV
+        // (On) curtains, weak box (Reduced) veils.
         assertEquals(
             TabTransitionKind.Curtain,
             MotionPolicy.tabPlan(
@@ -59,13 +60,13 @@ class Motion12272ContractTest {
             )
         )
         assertEquals(
-            TabTransitionKind.Instant,
+            TabTransitionKind.Curtain,
             MotionPolicy.tabPlan(
                 MotionMode.On, AppearanceStore.ANIMATIONS_AUTO, true
             )
         )
         assertEquals(
-            TabTransitionKind.Instant,
+            TabTransitionKind.Veil,
             MotionPolicy.tabPlan(
                 MotionMode.Reduced, AppearanceStore.ANIMATIONS_AUTO, true
             )
@@ -92,14 +93,14 @@ class Motion12272ContractTest {
             )
         )
         // Distinct clocks, inside the 350 ms cap.
-        assertEquals(270, MotionPolicy.CURTAIN_MS)
-        assertEquals(140, MotionPolicy.VEIL_MS)
+        assertEquals(320, MotionPolicy.CURTAIN_MS)
+        assertEquals(160, MotionPolicy.VEIL_MS)
         assertEquals(
-            270,
+            320,
             MotionPolicy.planDurationMs(TabTransitionKind.Curtain)
         )
         assertEquals(
-            140,
+            160,
             MotionPolicy.planDurationMs(TabTransitionKind.Veil)
         )
         assertEquals(
@@ -231,7 +232,7 @@ class Motion12272ContractTest {
         }
         // Label only once the cell is wide enough.
         assertEquals(0f, MotionPolicy.pillLabelAlpha(0.5f), 0.0001f)
-        assertEquals(0f, MotionPolicy.pillLabelAlpha(0.72f), 0.0001f)
+        assertEquals(0f, MotionPolicy.pillLabelAlpha(0.82f), 0.0001f)
         assertEquals(1f, MotionPolicy.pillLabelAlpha(1f), 0.0001f)
     }
 

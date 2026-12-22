@@ -153,8 +153,14 @@ fun SourcePosterCard(
             } else {
                 1f
             },
-            animationSpec = com.xanyme.app.ui.theme.XMotion
-                .springFocus(),
+            animationSpec = if (com.xanyme.app.ui.components
+                        .TvEntryMotionFreeze.frozen()
+                ) {
+                    androidx.compose.animation.core.snap()
+                } else {
+                    com.xanyme.app.ui.theme.XMotion
+                        .springFocus()
+                },
             label = "sourcePosterFocusScale"
         )
     Column(
@@ -1523,7 +1529,6 @@ internal fun SourceResultsGrid(
             }
         ),
         modifier = Modifier.fillMaxSize()
-            .motionIncoming("source-grid-$sourceName", isTv)
             .testTag("source_grid")
     ) {
         gridItemsIndexed(items, key = { _, anime -> "srcbrowse-${anime.url}" }, contentType = { _, _ -> "poster" }) { index, anime ->
