@@ -25,7 +25,7 @@ class Patch4ReviewerContractTest {
         name: String,
         pkg: String,
         repoUrl: String,
-        origin: SourceOrigin = SourceOrigin.REPO
+        origin: String = SourceOrigin.REPO
     ) = InstalledSource(
         id = name + pkg,
         name = name,

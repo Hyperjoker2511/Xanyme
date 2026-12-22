@@ -122,7 +122,7 @@ class SafeFrameProofTest {
                             ) {
                                 TvRail(
                                     currentRoute = "home",
-                                    itemRequesters = TV_RAIL_ITEMS.map { FocusRequester() },
+                                    coordinator = com.xanyme.app.ui.tv.TvShellFocusCoordinator(),
                                     onNavigate = {}
                                 )
                             }

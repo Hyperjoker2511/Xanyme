@@ -8,11 +8,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
+import com.xanyme.app.ui.components.FocusGate
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.screens.PlayerRootBox
 import com.xanyme.app.ui.theme.XanymeTheme
@@ -80,11 +80,11 @@ class PlayerFocusDeliveryTest {
     fun hiddenControls_anchorCatchesFocusAndOkToggles() {
         var controlsShown by mutableStateOf(true)
         var toggles by mutableStateOf(0)
-        val anchorRequester = FocusRequester()
+        val anchorGate = FocusGate()
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 PlayerRootBox(
-                    anchorRequester = anchorRequester,
+                    anchorGate = anchorGate,
                     anchorParked = !controlsShown,
                     onToggleControls = { toggles++ },
                     onAnyKeyDown = {}

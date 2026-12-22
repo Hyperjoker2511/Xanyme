@@ -126,7 +126,7 @@ class HeroProductionProbeTest {
     // own bounds, captured on its wrapper; and the count
     // of the card's onFocusChanged focus gains
     // (onFocusGain), the landing's second witness.
-    private var capturedEntryRequester: FocusRequester? = null
+    private var capturedEntryRequester: com.xanyme.app.ui.components.FocusGate? = null
     private var capturedRowBounds: androidx.compose.ui.geometry.Rect? = null
     private var focusGainCount = 0
 
@@ -319,7 +319,7 @@ class HeroProductionProbeTest {
                 play.positionInRoot.y + play.size.height <= 780 + 2
         )
         println(
-            "PROBE pill right=$groupRightPx titleY=${title.positionInRoot.y} " +
+            "PROBE titleY=${title.positionInRoot.y} " +
                 "titleH=${title.size.height} playH=${play.size.height}"
         )
     }
@@ -573,7 +573,7 @@ class HeroProductionProbeTest {
         capturedEntryRequester = null
         capturedRowBounds = null
         focusGainCount = 0
-        val dummyUpTarget = FocusRequester()
+        val dummyUpTarget = com.xanyme.app.ui.components.FocusGate()
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
                 Box(modifier = Modifier.fillMaxSize().background(BackgroundDark)) {

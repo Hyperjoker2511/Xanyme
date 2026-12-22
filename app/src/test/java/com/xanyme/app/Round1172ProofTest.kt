@@ -264,7 +264,7 @@ class Round1172ProofTest {
                             ) {
                                 TvRail(
                                     currentRoute = "home",
-                                    itemRequesters = TV_RAIL_ITEMS.map { FocusRequester() },
+                                    coordinator = com.xanyme.app.ui.tv.TvShellFocusCoordinator(),
                                     onNavigate = {}
                                 )
                             }
@@ -356,7 +356,7 @@ class Round1172ProofTest {
             )
         }
         println(
-            "ROUND1172 hero title=$title meta=$meta pill=$pill " +
+            "ROUND1172 hero title=$title meta=$meta " +
                 "homeTile=$homeTile firstTitle=$firstTitle posters=${restPosters.size}"
         )
         savePng(heroBmp, "home-hero-1920x1080.png")
