@@ -250,7 +250,7 @@ class Motion12272ContractTest {
         val main = src("MainActivity.kt")
         assertTrue(main.contains("startDestination = \"tabs\""))
         assertTrue(main.contains("TabStage("))
-        assertTrue(main.contains("order = TAB_ROUTES"))
+        assertTrue(main.contains("TV_TAB_ORDER"))
         // No tab destination remains in NavHost.
         for (route in listOf(
             "home", "library", "history",

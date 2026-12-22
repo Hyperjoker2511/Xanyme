@@ -192,8 +192,11 @@ class FreshReviewNoGoContractTest {
         // surface, over video/page, not a page entrance.)
         val motion = src("ui/theme/Motion.kt")
         assertTrue(motion.contains("fun Modifier.motionIncoming("))
-        assertTrue(motion.contains("): Modifier = this"))
-        assertTrue(motion.contains("Nested entrances deleted"))
+        // 1.22.73 Premium Spring: inner life back as
+        // transform-only rise on one entrance clock,
+        // alpha never touched (opaque from frame one).
+        assertTrue(motion.contains("alpha never"))
+        assertTrue(motion.contains("LocalEntranceClock"))
         // Home face: OK consumed only while fully covered,
         // content rests opaque under the face (only the
         // face fades), so the reveal is readable at once.
