@@ -10346,6 +10346,14 @@ internal fun PlayerCore(
                 }
             }
         } else if (chromeMounted) {
+            // Method-size split (1.22.68): the phone chrome
+            // is a local composable so its bytecode leaves
+            // PlayerCore's content lambda (JVM 64k method
+            // limit, hit when patches C/D/F grew the chrome).
+            // Same composition, same captures, same order —
+            // only the method boundary is new.
+            @Composable
+            fun androidx.compose.foundation.layout.BoxScope.PhoneChrome() {
             // Phone chrome (1.22.13, owner pick A — YouTube
             // style, icons only; mock
             // proactivity/youtube-player-options/options.png):
@@ -11027,6 +11035,8 @@ internal fun PlayerCore(
                     Text(note, color = Color.White, fontSize = 15.sp)
                 }
             }
+            }
+            PhoneChrome()
         }
         // Second-domain Unlock door beside playback: when
         // the first source died on its video server's
