@@ -533,11 +533,19 @@ private fun PhoneHistory(
                 .format(Date(ts))
         }
     }
+    // Mark-watched pick (Patch F3) rules Finished here
+    // too — one threshold everywhere.
+    val finishedFraction = PlayerPrefs.markWatchedFraction(
+        android.preference.PreferenceManager
+            .getDefaultSharedPreferences(
+                androidx.compose.ui.platform.LocalContext.current
+            )
+    )
     val shown = history.filter { e ->
         val prog = progressByMedia[e.mediaId]
             ?.firstOrNull { it.episode == e.episode }
         val finished = prog != null && prog.durationMs > 0 &&
-            prog.positionMs >= prog.durationMs * 0.92
+            prog.positionMs >= prog.durationMs * finishedFraction
         when (filter) {
             "progress" -> !finished
             "done" -> finished
@@ -717,7 +725,7 @@ private fun PhoneHistory(
                             modifier = Modifier.padding(top = 2.dp))
                         Text(
                             when {
-                                fraction >= 0.92f -> "Finished"
+                                fraction >= finishedFraction.toFloat() -> "Finished"
                                 fraction > 0f ->
                                     "${(fraction * 100).toInt()}% watched"
                                 else -> "Watched"

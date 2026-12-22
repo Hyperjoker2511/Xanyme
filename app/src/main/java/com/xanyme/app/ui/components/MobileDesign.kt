@@ -107,7 +107,14 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.955f else 1f,
+        // Animations Off (Patch F1): no press scaling.
+        targetValue = if (pressed &&
+            !com.xanyme.app.ui.theme.AppearanceStore.animationsOff
+        ) {
+            0.955f
+        } else {
+            1f
+        },
         animationSpec = if (
             com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
         ) {

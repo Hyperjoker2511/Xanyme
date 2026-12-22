@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 
 /**
  * The frame's focus language (spec §3.4, 1.15.0), as modifiers
@@ -108,17 +109,64 @@ fun Modifier.tvFloatFocus(
     // on-accent ink here, so the focus ring contrasts with
     // the fill instead of vanishing into it. Every other
     // caller keeps the accent ring exactly.
-    ringColor: Color = AccentStore.current.color
+    ringColor: Color = AccentStore.current.color,
+    // Card glow ring (Patch E): poster-card callers opt in;
+    // chips/buttons never do, so the ring toggle rings
+    // cards only. When the toggle is on, the focused ring
+    // is the glow colour at 4dp instead of the accent at
+    // 3dp — unmistakable, and still drawn inside the tile
+    // so the viewport can never clip it.
+    glowRing: Boolean = false
 ): Modifier {
-    val glow = com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+    // Patch F5 TV focus style: Border + glow (default)
+    // is the shipped ring + gentle grow, glowing in the
+    // glow colour when the Card glow row is on (forcing
+    // glow here would break Patch E's glow-off geometry
+    // and today's Clean look); Border only keeps the
+    // ring and drops the grow and coloured glow; Scale
+    // up grows more and drops the ring. Patch F1
+    // animations Off never scales. Rows/pills use their
+    // own modifiers below and keep the proven ring.
+    val focusStyle =
+        com.xanyme.app.ui.theme.AppearanceStore.tvFocusStyle
+    val glow = com.xanyme.app.ui.theme.AppearanceStore.cardGlow &&
+        focusStyle !=
+        com.xanyme.app.ui.theme.AppearanceStore
+            .TV_FOCUS_BORDER_ONLY
+    val ring = glowRing &&
+        com.xanyme.app.ui.theme.AppearanceStore.cardGlowRing &&
+        focusStyle !=
+        com.xanyme.app.ui.theme.AppearanceStore.TV_FOCUS_SCALE_UP
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) targetScale else 1f,
+        targetValue = if (focused) {
+            when {
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .animationsOff -> 1f
+                focusStyle ==
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .TV_FOCUS_BORDER_ONLY -> 1f
+                focusStyle ==
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .TV_FOCUS_SCALE_UP ->
+                    maxOf(targetScale, 1.10f)
+                else -> targetScale
+            }
+        } else {
+            1f
+        },
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvFloatScale"
     )
     val ringAlpha = animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
+        targetValue = if (focused && focusStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .TV_FOCUS_SCALE_UP
+        ) {
+            1f
+        } else {
+            0f
+        },
         animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
         label = "tvFloatRing"
     )
@@ -129,6 +177,10 @@ fun Modifier.tvFloatFocus(
     )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
+        // Patch E: the focused tile draws over its
+        // neighbours, so its scale/glow spill is never
+        // painted over by the next card in the row/grid.
+        .zIndex(if (focused) 1f else 0f)
         .shadow(
             elevation = elevation.value,
             shape = shape,
@@ -148,7 +200,7 @@ fun Modifier.tvFloatFocus(
             drawContent()
             val a = ringAlpha.value
             if (a > 0.01f) {
-                val stroke = 3.dp.toPx()
+                val stroke = (if (ring) 4.dp else 3.dp).toPx()
                 val inset = stroke / 2f
                 // The outline is built at the size shrunk by the
                 // full stroke and then shifted in by half of it,
@@ -170,7 +222,12 @@ fun Modifier.tvFloatFocus(
                     }
                 }
                 translate(inset, inset) {
-                    drawPath(path, color = ringColor, alpha = a, style = Stroke(stroke))
+                    drawPath(
+                        path,
+                        color = if (ring) glowColor else ringColor,
+                        alpha = a,
+                        style = Stroke(stroke)
+                    )
                 }
             }
         }

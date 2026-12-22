@@ -86,7 +86,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -145,6 +144,7 @@ import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.LoadingRow
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
@@ -942,7 +942,13 @@ fun HomeScreen(
         val picks = deriveContinueWatching(
             library = library,
             progressRows = rows,
-            dismissed = CwDismissals.load(context)
+            dismissed = CwDismissals.load(context),
+            // Mark-watched pick (Patch F3).
+            finishedFraction = PlayerPrefs
+                .markWatchedFraction(
+                    android.preference.PreferenceManager
+                        .getDefaultSharedPreferences(context)
+                )
         )
         fun localMedia(pick: CwEntry): Media? =
             cwMediaCache[pick.mediaId] ?: pick.libraryEntry?.let { entry ->
@@ -1103,6 +1109,33 @@ fun HomeScreen(
     // phone branch would be a conditional hook call.
     val listState = rememberLazyListState()
 
+    // Hide watched recommendations (Patch F2, on by
+    // default): completed/rewatching/watching-started
+    // library rows and anything with saved progress
+    // leave the Recommended row on both faces. Planning
+    // stays. Off shows the row exactly as shipped.
+    val visibleRecommendations =
+        if (com.xanyme.app.ui.theme.AppearanceStore
+                .hideWatchedRecommendations
+        ) {
+            val watchedIds = HashSet<Int>()
+            libraryRows.orEmpty().forEach { entry ->
+                if (com.xanyme.app.ui.theme
+                        .isWatchedForRecommendations(
+                            entry.status, entry.watchedEpisode
+                        )
+                ) {
+                    watchedIds += entry.mediaId
+                }
+            }
+            progressRows.orEmpty().forEach {
+                watchedIds += it.mediaId
+            }
+            recommendations.filter { it.id !in watchedIds }
+        } else {
+            recommendations
+        }
+
     val scope = rememberCoroutineScope()
     Box(modifier = Modifier.fillMaxSize()) {
         // No backdrop here since 1.2.0 — it lives at the app root
@@ -1126,7 +1159,7 @@ fun HomeScreen(
                 topAiring = topAiring,
                 popularSeason = popularSeason,
                 upcoming = upcoming,
-                recommendations = recommendations,
+                recommendations = visibleRecommendations,
                 genreRows = genreRows,
                 pendingRows = pendingRows,
                 failedRows = failedRows,
@@ -1197,7 +1230,44 @@ fun HomeScreen(
                 // (brand row INSIDE the hero, pack Hero.tsx),
                 // then the owner's search pill below it — no
                 // global XANYME overlay, nothing overlaps.
-                if (phoneHeroEnabled && trending.isNotEmpty()) {
+                if (phoneHeroEnabled && trending.isNotEmpty() &&
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .heroStyle ==
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .HERO_PORTRAIT
+                ) {
+                    // Portrait posters hero (Patch F2,
+                    // phone): the featured set as a big
+                    // portrait row instead of the banner.
+                    // Same shows, same tap/long-press doors;
+                    // no auto-advance to fight the scroll.
+                    item(key = "home-hero-portrait") {
+                        Column(
+                            modifier = Modifier
+                                .padding(top = 52.dp)
+                        ) {
+                            HomeRow(
+                                title = "Featured",
+                                items = trending,
+                                cardW = cardW * 1.35f,
+                                cardH = cardH * 1.35f,
+                                sidePad = sidePad,
+                                onOpenDetails = onOpenDetails,
+                                onPosterLongClick = { m ->
+                                    openPosterActions(m, false) {
+                                        actionFromCw = it
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                if (phoneHeroEnabled && trending.isNotEmpty() &&
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .heroStyle !=
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .HERO_PORTRAIT
+                ) {
                     item(key = "home-hero") {
                         // TV hero behaviour on mobile (1.22.1):
                         // index state + stage crossfade inside
@@ -1309,7 +1379,7 @@ fun HomeScreen(
                     topAiring = topAiring,
                     popularSeason = popularSeason,
                     upcoming = upcoming,
-                    recommendations = recommendations,
+                    recommendations = visibleRecommendations,
                     genreRows = genreRows,
                     pendingRows = pendingRows,
                     failedRows = failedRows,
@@ -1902,7 +1972,12 @@ private fun TvHomeScreen(
         val picks = deriveContinueWatching(
             library = library,
             progressRows = recent,
-            dismissed = CwDismissals.load(context)
+            dismissed = CwDismissals.load(context),
+            finishedFraction = PlayerPrefs
+                .markWatchedFraction(
+                    android.preference.PreferenceManager
+                        .getDefaultSharedPreferences(context)
+                )
         )
         localContinueItems = picks.mapNotNull { pick ->
             pick.libraryEntry?.let { entry ->
@@ -2762,7 +2837,7 @@ private fun TvHomeScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        "Every installed source failed its last check. You can see what each one said in Diagnostics.",
+                                        "Every installed source failed its last check. You can see what each one said in Report a problem.",
                                         color = TvColors.Secondary,
                                         fontSize = su(15f),
                                         modifier = Modifier.padding(top = du(6f))
@@ -2802,7 +2877,7 @@ private fun TvHomeScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "See problem history",
+                                            "Report a problem",
                                             color = TvColors.Text,
                                             fontSize = su(15f),
                                             fontWeight = FontWeight.Bold
@@ -3996,9 +4071,31 @@ internal fun TvPosterRow(
     // full-bleed hero (the mockup's 36px); every later row
     // keeps ROW_TOP_PAD (see TvHomeSpec).
     val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
+    // Glow room (Patch E, Library pattern): the focused
+    // card's scale + coloured shadow/ring was clipped by
+    // the LazyRow viewport on the top and left (zero
+    // content padding, viewport at the content-start
+    // line) and painted over by neighbours at the shipped
+    // gap. Glow/ring on: the title gap becomes the row's
+    // top content padding (poster and title keep their
+    // exact places, section height unchanged — no jump
+    // when toggling), the container start widens by the
+    // same room the content padding gives back (first
+    // poster keeps its place under the title; the
+    // widened viewport still ends well clear of the
+    // floating rail), the end pad lets the last card
+    // glow whole, and the gap widens. Both off is the
+    // shipped geometry exactly.
+    val glowRoom =
+        com.xanyme.app.ui.theme.AppearanceStore.glowRoom
+    val glowPadU = if (glowRoom) 14f else 0f
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
-        Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
+        Spacer(
+            modifier = Modifier.height(
+                du(TvHomeSpec.SECTION_TITLE_GAP - glowPadU)
+            )
+        )
         LazyRow(
             state = rowState,
             modifier = Modifier
@@ -4010,11 +4107,22 @@ internal fun TvPosterRow(
                 // run off the right rim; only the left
                 // start is framed).
                 .padding(
-                    start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH
+                    start = du(
+                        TvHomeSpec.SECTION_TITLE_PAD_L - glowPadU
+                    ) + safeH
                 )
                 .onSizeChanged { viewportW = it.width },
-            contentPadding = PaddingValues(0.dp),
-            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.POSTER_GAP))
+            contentPadding = PaddingValues(
+                start = du(glowPadU),
+                top = du(glowPadU),
+                end = du(glowPadU)
+            ),
+            horizontalArrangement = Arrangement.spacedBy(
+                du(
+                    TvHomeSpec.POSTER_GAP +
+                        if (glowRoom) 6f else 0f
+                )
+            )
         ) {
             itemsIndexed(items, key = { i, it -> "home-${it.id}-$i" }) { index, media ->
                 val cardTarget = remember(media.id) { FocusGate() }
@@ -4170,7 +4278,8 @@ private fun TvPosterCard(
                 .tvFloatFocus(
                     1.05f, artShape,
                     glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color)
+                        .heroAccentColor(media.coverImage?.color),
+                    glowRing = true
                 )
                 .clip(artShape)
                 .background(TvColors.Surface2)
@@ -4245,6 +4354,29 @@ private fun TvPosterCard(
                     )
                 }
             }
+            // Title on poster (Patch F1): same words/size
+            // as the row below, over the art.
+            if (com.xanyme.app.ui.theme.AppearanceStore
+                    .cardStyle ==
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .CARD_STYLE_ON_POSTER &&
+                com.xanyme.app.ui.theme.AppearanceStore.cardTitle
+            ) {
+                com.xanyme.app.ui.components.CardTitleOverlay(
+                    title = media.titleText(),
+                    meta = if (com.xanyme.app.ui.theme
+                            .AppearanceStore.cardEpisodes &&
+                        media.episodes != null
+                    ) {
+                        "${media.episodes} Ep"
+                    } else {
+                        null
+                    },
+                    titleFontSize = su(TvHomeSpec.POSTER_TITLE),
+                    metaFontSize = su(TvHomeSpec.POSTER_TITLE),
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
             val format = media.format
             if (!format.isNullOrBlank()) {
                 Box(
@@ -4269,11 +4401,30 @@ private fun TvPosterCard(
         // toggles reach Home's TV cards, mirroring
         // TvMediaPosterCell — title left, "n Ep" right,
         // the row gone entirely when both are off.
-        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .CARD_STYLE_ON_POSTER &&
+            (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
             (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
-                media.episodes != null)
+                media.episodes != null))
         ) {
-            Spacer(modifier = Modifier.height(du(TvHomeSpec.POSTER_TITLE_GAP)))
+            Spacer(
+                modifier = Modifier.height(
+                    du(
+                        // Compact rows (Patch F1): tighter
+                        // gap, same text size.
+                        if (com.xanyme.app.ui.theme.AppearanceStore
+                                .cardStyle ==
+                            com.xanyme.app.ui.theme.AppearanceStore
+                                .CARD_STYLE_COMPACT
+                        ) {
+                            TvHomeSpec.POSTER_TITLE_GAP / 2f
+                        } else {
+                            TvHomeSpec.POSTER_TITLE_GAP
+                        }
+                    )
+                )
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
@@ -4360,9 +4511,21 @@ private fun TvContinueWatchingRow(
     // TvHomeSpec): FIRST_ROW_TOP_PAD under the hero when
     // Continue Watching leads the list.
     val topPad = if (isFirstRow) TvHomeSpec.FIRST_ROW_TOP_PAD else TvHomeSpec.ROW_TOP_PAD
+    // Glow room (Patch E): as TvPosterRow — title gap
+    // becomes top content padding, container start
+    // widens by the room given back, gap widens; poster,
+    // title and section height keep their places. Both
+    // toggles off is the shipped geometry exactly.
+    val glowRoom =
+        com.xanyme.app.ui.theme.AppearanceStore.glowRoom
+    val glowPadU = if (glowRoom) 14f else 0f
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle("Continue Watching")
-        Spacer(modifier = Modifier.height(du(TvHomeSpec.SECTION_TITLE_GAP)))
+        Spacer(
+            modifier = Modifier.height(
+                du(TvHomeSpec.SECTION_TITLE_GAP - glowPadU)
+            )
+        )
         LazyRow(
             state = rowState,
             modifier = Modifier
@@ -4371,11 +4534,22 @@ private fun TvContinueWatchingRow(
                 // the window's rim, as in the mockup (see
                 // TvPosterRow).
                 .padding(
-                    start = du(TvHomeSpec.SECTION_TITLE_PAD_L) + safeH
+                    start = du(
+                        TvHomeSpec.SECTION_TITLE_PAD_L - glowPadU
+                    ) + safeH
                 )
                 .onSizeChanged { viewportW = it.width },
-            contentPadding = PaddingValues(0.dp),
-            horizontalArrangement = Arrangement.spacedBy(du(TvHomeSpec.CW_GAP))
+            contentPadding = PaddingValues(
+                start = du(glowPadU),
+                top = du(glowPadU),
+                end = du(glowPadU)
+            ),
+            horizontalArrangement = Arrangement.spacedBy(
+                du(
+                    TvHomeSpec.CW_GAP +
+                        if (glowRoom) 7f else 0f
+                )
+            )
         ) {
             itemsIndexed(items, key = { i, it -> "cw-${it.first.id}-$i" }) { index, (media, cwEntry) ->
                 val cardTarget = remember(media.id) { FocusGate() }
@@ -4505,7 +4679,8 @@ private fun TvContinueWatchingCard(
                 .tvFloatFocus(
                     1.05f, artShape,
                     glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color)
+                        .heroAccentColor(media.coverImage?.color),
+                    glowRing = true
                 )
                 .clip(artShape)
                 .background(TvColors.Surface2)
@@ -5574,12 +5749,23 @@ fun ContinueWatchingRow(
             modifier = Modifier.padding(start = sidePad, end = sidePad)
         )
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        // Glow room (Patch E, Library pattern): wider gap
+        // and top/bottom padding so every card's glow
+        // shows whole; the spacer after the row gives the
+        // extra height back (homeRowsItems), so the
+        // section height does not jump when toggling.
+        // Both toggles off is the shipped geometry.
+        val glowRoom =
+            com.xanyme.app.ui.theme.AppearanceStore.glowRoom
         androidx.compose.foundation.lazy.LazyRow(
             state = rowState,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (glowRoom) 18.dp else 12.dp
+            ),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = sidePad, end = sidePad,
-                top = 16.dp, bottom = 16.dp
+                top = if (glowRoom) 22.dp else 16.dp,
+                bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
             itemsIndexed(items, key = { i, it -> "cw2-${it.first.id}-$i" }) { _, (m, p) ->
@@ -5597,19 +5783,14 @@ fun ContinueWatchingRow(
                         modifier = Modifier
                             .width(232.dp * cwScale)
                             .height(130.dp * cwScale)
-                            .then(
-                                if (com.xanyme.app.ui.theme
-                                        .AppearanceStore.cardGlow
-                                ) {
-                                    val glow = com.xanyme.app.ui.theme
-                                        .heroAccentColor(m.coverImage?.color)
-                                    Modifier.shadow(
-                                        elevation = 20.dp, shape = cwShape,
-                                        clip = false,
-                                        ambientColor = glow.copy(alpha = 0.75f),
-                                        spotColor = glow.copy(alpha = 0.75f)
-                                    )
-                                } else Modifier
+                            // Card glow + ring (Patch E),
+                            // outside the clip below.
+                            .cardGlowShadow(
+                                cwShape,
+                                color = com.xanyme.app.ui.theme
+                                    .heroAccentColor(m.coverImage?.color),
+                                elevation = 20.dp,
+                                alpha = 0.75f
                             )
                             .clip(cwShape)
                             .background(com.xanyme.app.ui.theme.SurfaceFill)
@@ -5774,12 +5955,20 @@ fun HomeRow(
             modifier = Modifier.padding(start = sidePad, end = sidePad)
         )
         val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+        // Glow room (Patch E): as ContinueWatchingRow —
+        // wider gap/top/bottom, spacer after the row
+        // compensates, both off is shipped exactly.
+        val glowRoom =
+            com.xanyme.app.ui.theme.AppearanceStore.glowRoom
         androidx.compose.foundation.lazy.LazyRow(
             state = rowState,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (glowRoom) 22.dp else 16.dp
+            ),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = sidePad, end = sidePad,
-                top = 16.dp, bottom = 16.dp
+                top = if (glowRoom) 22.dp else 16.dp,
+                bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
             itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { _, m ->
@@ -5862,7 +6051,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    "Every installed source failed its last check. You can see what each one said in Diagnostics.",
+                    "Every installed source failed its last check. You can see what each one said in Report a problem.",
                     color = com.xanyme.app.ui.theme.TextSecondary,
                     fontSize = 15.sp,
                     modifier = Modifier.padding(top = 6.dp)
@@ -5879,7 +6068,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                         .height(48.dp)
                         .tvFocus(false, RoundedCornerShape(12.dp))
                 ) {
-                    Text("See problem history", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text("Report a problem", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -5935,7 +6124,22 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                 onPosterLongClick = { onPosterLongClick(it, true) }
             )
         }
-        item { Spacer(modifier = Modifier.height(28.dp)) }
+        // Patch E: the row's glow padding adds 12dp;
+        // this spacer gives it back (28 -> 16) so the
+        // section height is the same glow on or off.
+        item {
+            Spacer(
+                modifier = Modifier.height(
+                    if (com.xanyme.app.ui.theme
+                            .AppearanceStore.glowRoom
+                    ) {
+                        16.dp
+                    } else {
+                        28.dp
+                    }
+                )
+            )
+        }
     }
     // Rows: keyed, per-row honest (fresh review) — a
     // failed row shows its own Retry on phone too; an
@@ -5949,7 +6153,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
                     onPosterLongClick = { onPosterLongClick(it, false) }
                 )
             }
-            item(key = "row-$key-gap") { Spacer(modifier = Modifier.height(28.dp)) }
+            // Patch E spacer compensation, as above.
+            item(key = "row-$key-gap") {
+                Spacer(
+                    modifier = Modifier.height(
+                        if (com.xanyme.app.ui.theme
+                                .AppearanceStore.glowRoom
+                        ) {
+                            16.dp
+                        } else {
+                            28.dp
+                        }
+                    )
+                )
+            }
         } else if (key in failedRows && key !in pendingRows) {
             item(key = "row-$key-error") {
                 Column(

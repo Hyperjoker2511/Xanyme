@@ -52,13 +52,13 @@ import java.lang.reflect.Modifier
 object ExtensionBridge {
 
     /**
-     * Stage message while a stream resolves (1.22.44):
-     * what it is waiting on — fetching servers, resolving
-     * a named server, verifying security, rate-limited
-     * wait — so Loading never sits silent. One line,
-     * latest wins; the player shows it only while its
-     * own loading state is up, so a stale line after a
-     * finished resolve is never displayed.
+     * Stage message while a stream resolves (1.22.44;
+     * Patch A clean loading): plain words only — never
+     * a server/source/resolving name in player UI
+     * (names live in Diagnostics / Copy report). One
+     * line, latest wins; the player shows spinner +
+     * title/episode and only surfaces the rate-limited
+     * wait or, after ~9s, "Still loading…".
      */
     private val _resolveStage = MutableStateFlow<String?>(null)
     val resolveStage: StateFlow<String?> =
@@ -1329,6 +1329,14 @@ object ExtensionBridge {
         // server is tried first in the serial walk.
         preferredType: String? = null,
         preferredLanguage: String? = null,
+        // Patch B: the viewer's chosen server for this
+        // show (per-show playback intent) leads the
+        // extraction walk on an exact whole-name match.
+        // The Sub/Dub type gate still wins — a chosen
+        // server on the other side is never promoted
+        // across it and stays pending for a manual
+        // Quality pick, which never consults this.
+        preferredServer: String? = null,
         // Self-test probe: a short total budget for the
         // first walk; untried servers stay pending for
         // fetchNextPending's one-at-a-time continuation.
@@ -1411,7 +1419,7 @@ object ExtensionBridge {
                     source, episode, manual, extendedBudget,
                     preferredType, preferredLanguage,
                     probeBudgetMs, epochKey, epoch,
-                    autoTypeGate
+                    autoTypeGate, preferredServer
                 )
             }
             val key = epochKey
@@ -1863,7 +1871,8 @@ object ExtensionBridge {
     private fun orderHosters(
         hosters: List<Hoster>,
         preferredType: String?,
-        preferredLanguage: String?
+        preferredLanguage: String?,
+        preferredServer: String? = null
     ): List<Hoster> {
         // Extraction walks the SOURCE's own order, first
         // server first — the stable shape. Two narrow,
@@ -1900,12 +1909,30 @@ object ExtensionBridge {
             ).isNotBlank() &&
                 langRanks.any { it == 0 } &&
                 langRanks.any { it != 0 }
-        if (!typeSeparates && !languageSeparates) {
+        // Patch B: the viewer's chosen server leads on
+        // an exact whole-name match — but the type gate
+        // wins inside chosenServerRank, so a chosen
+        // server on the other Sub/Dub side is never
+        // promoted across it (manual Quality pick
+        // bypasses ordering entirely, never blocked).
+        val chosenRanks = hosters.mapIndexed { index, hoster ->
+            StreamWalkPolicy.chosenServerRank(
+                hoster.hosterName, types[index],
+                preferredServer, preferredType
+            )
+        }
+        val chosenSeparates = chosenRanks.any { it == 0 } &&
+            chosenRanks.any { it != 0 }
+        if (!typeSeparates && !languageSeparates &&
+            !chosenSeparates
+        ) {
             return hosters
         }
         return hosters.withIndex()
             .sortedWith(
                 compareBy<IndexedValue<Hoster>> {
+                    chosenRanks[it.index]
+                }.thenBy {
                     if (typeSeparates) {
                         StreamWalkPolicy.typeRank(
                             types[it.index], pref
@@ -1967,7 +1994,8 @@ object ExtensionBridge {
         probeBudgetMs: Long? = null,
         epochKey: String = "",
         epoch: Long = 0L,
-        autoTypeGate: Boolean = false
+        autoTypeGate: Boolean = false,
+        preferredServer: String? = null
     ): VideosResult {
         fun live(): Boolean =
             epoch == 0L || epochLive(epochKey, epoch)
@@ -2057,7 +2085,8 @@ object ExtensionBridge {
             )
         }
         val ordered = orderHosters(
-            hosters, preferredType, preferredLanguage
+            hosters, preferredType, preferredLanguage,
+            preferredServer
         )
         // Pre-extraction failover type gate (1.22.46
         // P1-C): type known from HOSTER NAMES (not
@@ -2493,9 +2522,19 @@ object ExtensionBridge {
                 )
             )
         }
-        // Post-processing inside the candidate budget:
-        // one shared deadline, skipped when spent.
-        val postDeadline = startedAt + budgetMs
+        // Post-processing inside the candidate budget
+        // (Patch B): ONE shared 3.5s total for expansion
+        // + track recovery + audio strip together —
+        // never 3.5s each serially — bounded outside by
+        // the candidate deadline, skipped when spent.
+        // The shared playlist cache below means the
+        // three legs never fetch the same master twice
+        // inside that window either.
+        val postDeadline = StreamWalkPolicy
+            .postProcessDeadlineMs(
+                System.currentTimeMillis(),
+                startedAt + budgetMs
+            )
         return HosterOutcome(
             hoster.hosterName,
             stripVerifiedInStreamAudio(
@@ -2551,7 +2590,47 @@ object ExtensionBridge {
             out
         }
 
+    /** Shared playlist cache (Patch B): host+path ->
+     *  (fetched-at, text). Track recovery, the audio
+     *  strip and auto-rendition expansion all read the
+     *  same master — one fetch serves all three, never
+     *  a duplicate master fetch inside (or near) one
+     *  post-processing window. Short life (2 min):
+     *  signed variant URIs inside a master rotate, so
+     *  this dedupes nearby resolves, it is not a
+     *  long-lived copy. Only successful fetches cache;
+     *  a failure may retry on the next road. */
+    private val playlistTextCache =
+        ConcurrentHashMap<String, Pair<Long, String>>()
+
     private fun fetchPlaylistText(
+        url: okhttp3.HttpUrl,
+        video: Video,
+        timeoutMs: Long
+    ): String? {
+        val cacheKey = url.host + url.encodedPath
+        playlistTextCache[cacheKey]?.let { (atMs, text) ->
+            if (System.currentTimeMillis() - atMs <
+                120_000L
+            ) {
+                return text
+            }
+            playlistTextCache.remove(cacheKey)
+        }
+        val fetched = fetchPlaylistTextUncached(
+            url, video, timeoutMs
+        )
+        if (fetched != null) {
+            if (playlistTextCache.size > 64) {
+                playlistTextCache.clear()
+            }
+            playlistTextCache[cacheKey] =
+                System.currentTimeMillis() to fetched
+        }
+        return fetched
+    }
+
+    private fun fetchPlaylistTextUncached(
         url: okhttp3.HttpUrl,
         video: Video,
         timeoutMs: Long
@@ -2627,9 +2706,9 @@ object ExtensionBridge {
         val groups = candidates.groupBy { v ->
             TrackRecovery.hostPath(v.videoUrl) ?: v.videoUrl
         }.values.take(3)
-        val deadline = minOf(
-            System.currentTimeMillis() + 3_500L, deadlineMs
-        )
+        // Patch B: the caller's shared post-processing
+        // deadline IS the budget — no fresh 3.5s here.
+        val deadline = deadlineMs
         var result = videos
         for (group in groups) {
             try {
@@ -2740,9 +2819,9 @@ object ExtensionBridge {
             (u?.host ?: "") + "|" +
                 (u?.pathSegments?.dropLast(1)?.joinToString("/") ?: "")
         }.values.take(3)
-        val deadline = minOf(
-            System.currentTimeMillis() + 3_500L, deadlineMs
-        )
+        // Patch B: the caller's shared post-processing
+        // deadline IS the budget — no fresh 3.5s here.
+        val deadline = deadlineMs
         var result = videos
         for (group in groups) {
           try {
@@ -2976,47 +3055,18 @@ object ExtensionBridge {
         if (!masterUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
             return null
         }
-        // DoH client (same resolver as extension HTTP),
-        // never a bare system-DNS client.
-        val expandTimeoutMs = minOf(
-            6_000L,
+        // Patch B: the shared playlist cache/fetch —
+        // the same master recovery/strip read, fetched
+        // once, inside the shared post-processing
+        // deadline. DoH client inside fetchPlaylistText
+        // (same resolver as extension HTTP), never a
+        // bare system-DNS client.
+        val expandTimeoutMs = (
             deadlineMs - System.currentTimeMillis()
-        ).coerceAtLeast(400L)
-        val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
-            .client.newBuilder()
-            .callTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .connectTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .readTimeout(expandTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .build()
-        val request = Request.Builder().url(masterUrl).apply {
-            var hasUa = false
-            video.headers?.forEach { (name, value) ->
-                header(name, value)
-                if (name.equals("User-Agent", ignoreCase = true)) {
-                    hasUa = true
-                }
-            }
-            if (!hasUa) {
-                header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 10; K) " +
-                        "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                        "Chrome/135.0.0.0 Mobile Safari/537.36"
-                )
-            }
-        }.build()
-        val text = client.newCall(request).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val stream = res.body?.byteStream() ?: return null
-            val buf = ByteArray(262_144)
-            var read = 0
-            while (read < buf.size) {
-                val n = stream.read(buf, read, buf.size - read)
-                if (n < 0) break
-                read += n
-            }
-            String(buf, 0, read, Charsets.UTF_8)
-        }
+            ).coerceAtLeast(400L)
+        val text = fetchPlaylistText(
+            masterUrl, video, expandTimeoutMs
+        ) ?: return null
         if ("#EXT-X-STREAM-INF" !in text) return null
         // Separate audio/subtitle renditions live only in
         // the master; a bare variant would lose them.

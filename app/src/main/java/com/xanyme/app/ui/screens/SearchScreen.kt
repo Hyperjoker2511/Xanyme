@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -56,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -92,6 +92,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.xanyme.app.ui.components.PosterActionsDialog
 import com.xanyme.app.ui.components.PosterCard
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.components.tvFocus
@@ -179,25 +180,55 @@ private fun SourceHitCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    if (isTv && focused) {
-                        scaleX = 1.05f
-                        scaleY = 1.05f
+                    // Patch F5 focus style + F1 animations
+                    // Off, as PosterCard.
+                    if (isTv && focused &&
+                        !com.xanyme.app.ui.theme
+                            .AppearanceStore.animationsOff
+                    ) {
+                        val focusScale = when (
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore.tvFocusStyle
+                        ) {
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .TV_FOCUS_BORDER_ONLY -> 1f
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .TV_FOCUS_SCALE_UP -> 1.10f
+                            else -> 1.05f
+                        }
+                        scaleX = focusScale
+                        scaleY = focusScale
                     }
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
-                )
-                .then(
-                    if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow &&
-                        (!isTv || focused)
+                    // Patch E ring replaces the plain focus
+                    // border (no double outline).
+                    if (isTv && focused &&
+                        !com.xanyme.app.ui.theme
+                            .AppearanceStore.cardGlowRing &&
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .tvFocusStyle !=
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .TV_FOCUS_SCALE_UP
                     ) {
-                        val glow = com.xanyme.app.ui.theme.AccentStore.current.color
-                        Modifier.shadow(
-                            elevation = 20.dp, shape = cardShape, clip = false,
-                            ambientColor = glow.copy(alpha = 0.75f),
-                            spotColor = glow.copy(alpha = 0.75f)
+                        Modifier.border(
+                            3.dp,
+                            MaterialTheme.colorScheme.primary,
+                            cardShape
                         )
-                    } else Modifier
+                    } else {
+                        Modifier
+                    }
+                )
+                // Card glow + ring (Patch E): every card on
+                // phone, the focused one on TV.
+                .cardGlowShadow(
+                    cardShape,
+                    active = !isTv || focused,
+                    elevation = 20.dp,
+                    alpha = 0.75f
                 )
                 .clip(cardShape)
                 .background(com.xanyme.app.ui.theme.SurfaceFill)
@@ -235,15 +266,55 @@ private fun SourceHitCard(
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
             }
+            // Title on poster (Patch F1).
+            if (com.xanyme.app.ui.theme.AppearanceStore
+                    .cardStyle ==
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .CARD_STYLE_ON_POSTER &&
+                com.xanyme.app.ui.theme.AppearanceStore.cardTitle
+            ) {
+                com.xanyme.app.ui.components.CardTitleOverlay(
+                    title = anime.title,
+                    meta = null,
+                    titleFontSize = if (isTv) 17.sp else 14.sp,
+                    metaFontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
         }
-        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
-            Spacer(modifier = Modifier.height(10.dp))
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle &&
+            com.xanyme.app.ui.theme.AppearanceStore.cardStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .CARD_STYLE_ON_POSTER
+        ) {
+            Spacer(
+                modifier = Modifier.height(
+                    // Compact rows (Patch F1): tighter gap.
+                    if (com.xanyme.app.ui.theme.AppearanceStore
+                            .cardStyle ==
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .CARD_STYLE_COMPACT
+                    ) {
+                        4.dp
+                    } else {
+                        10.dp
+                    }
+                )
+            )
             Text(
                 text = anime.title,
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = if (isTv) 17.sp else 14.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
+                maxLines = if (com.xanyme.app.ui.theme
+                        .AppearanceStore.cardStyle ==
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .CARD_STYLE_COMPACT
+                ) {
+                    1
+                } else {
+                    2
+                },
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -833,14 +904,36 @@ fun SearchScreen(
             }
             return@Column
         }
+        // Glow room (Patch E, Library pattern): spacing
+        // 12 -> 18 so every card's glow shows whole; the
+        // side padding gives the extra width back
+        // (20 -> 14 each side, two gaps x 6) so card size
+        // and row height are unchanged. Both toggles off
+        // is the shipped geometry exactly.
+        val searchGlowRoom =
+            com.xanyme.app.ui.theme.AppearanceStore.glowRoom
         LazyVerticalGrid(
             columns = if (isTv) GridCells.Fixed(6) else GridCells.Fixed(3),
             contentPadding = PaddingValues(
-                start = sidePad, end = sidePad, top = 16.dp,
+                start = if (searchGlowRoom && !isTv) {
+                    sidePad - 6.dp
+                } else {
+                    sidePad
+                },
+                end = if (searchGlowRoom && !isTv) {
+                    sidePad - 6.dp
+                } else {
+                    sidePad
+                },
+                top = if (searchGlowRoom && !isTv) 22.dp else 16.dp,
                 bottom = if (isTv) 16.dp else com.xanyme.app.ui.components.rememberPhoneNavClearance()
             ),
-            horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(
+                if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
+            ),
             modifier = Modifier.fillMaxSize()
         ) {
             // The primary tracker's own section, named — its
@@ -916,9 +1009,34 @@ fun SearchScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                             )
+                            // Glow room (Patch E): wider gap
+                            // and top padding so source
+                            // cards' glow is not clipped by
+                            // the row viewport; the offset
+                            // keeps the first card aligned
+                            // with the header while the
+                            // viewport widens into the grid's
+                            // side padding.
                             LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else 12.dp)
+                                modifier = Modifier.fillMaxWidth()
+                                    .then(
+                                        if (searchGlowRoom) {
+                                            Modifier.offset(x = (-14).dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                contentPadding = PaddingValues(
+                                    start = if (searchGlowRoom) 14.dp else 0.dp,
+                                    top = if (searchGlowRoom) 14.dp else 0.dp,
+                                    end = if (searchGlowRoom) 14.dp else 0.dp,
+                                    // Bottom room is the title
+                                    // block under the art.
+                                    bottom = 0.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
+                                )
                             ) {
                                 items(shows) { anime ->
                                     SourceHitCard(
@@ -1350,7 +1468,18 @@ private fun TvSearchContent(
                 val scale = LocalTvScale.current
                 val zoneWidthU = maxWidth.value / scale
                 val columns = tvGridColumns(posterSizeSettingCount(context), zoneWidthU)
-                val cellWidthU = (zoneWidthU - (columns - 1) * 18f) / columns
+                // Glow room (Patch E, Library TV grid
+                // pattern): edge cells' focused glow was
+                // clipped by the grid viewport (zero
+                // start/end padding). Glow/ring on pads
+                // the grid and the cell width accounts
+                // for it; both off is shipped exactly.
+                val tvSearchGlowRoom =
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore.glowRoom
+                val gridPadU = if (tvSearchGlowRoom) 14f else 0f
+                val cellWidthU = (zoneWidthU - gridPadU * 2f -
+                    (columns - 1) * 18f) / columns
                 when {
                     searching ||
                         (query.isNotBlank() &&
@@ -1518,7 +1647,20 @@ private fun TvSearchContent(
                     else -> {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
-                            contentPadding = PaddingValues(vertical = du(12f)),
+                            contentPadding = PaddingValues(
+                                start = du(gridPadU),
+                                top = if (tvSearchGlowRoom) {
+                                    du(20f)
+                                } else {
+                                    du(12f)
+                                },
+                                end = du(gridPadU),
+                                bottom = if (tvSearchGlowRoom) {
+                                    du(20f)
+                                } else {
+                                    du(12f)
+                                }
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(du(18f)),
                             verticalArrangement = Arrangement.spacedBy(du(22f)),
                             modifier = Modifier.fillMaxSize()
@@ -1596,9 +1738,37 @@ private fun TvSearchContent(
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(top = du(12f), bottom = du(8f))
                                             )
+                                            // Glow room (Patch E):
+                                            // as the phone source
+                                            // row — wider gap, top
+                                            // padding, offset keeps
+                                            // the first card aligned
+                                            // with the header.
                                             LazyRow(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(du(18f))
+                                                modifier = Modifier.fillMaxWidth()
+                                                    .then(
+                                                        if (tvSearchGlowRoom) {
+                                                            Modifier.offset(
+                                                                x = du(-14f)
+                                                            )
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    ),
+                                                contentPadding = PaddingValues(
+                                                    start = du(gridPadU),
+                                                    top = du(gridPadU),
+                                                    end = du(gridPadU)
+                                                ),
+                                                horizontalArrangement = Arrangement.spacedBy(
+                                                    du(
+                                                        if (tvSearchGlowRoom) {
+                                                            24f
+                                                        } else {
+                                                            18f
+                                                        }
+                                                    )
+                                                )
                                             ) {
                                                 items(shows) { anime ->
                                                     SourceHitCard(

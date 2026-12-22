@@ -23,6 +23,22 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      # Full unit tests (owner: full testing on GitHub for
+      # the final-week proof, 2026-12-22). Every test class
+      # in app/src/test runs here; a failure stops the APK.
+      - name: Run full unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: warn
+
       - name: Build release APK
         env:
           ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}

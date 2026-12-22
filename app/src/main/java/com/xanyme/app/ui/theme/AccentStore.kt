@@ -1,6 +1,7 @@
 package com.xanyme.app.ui.theme
 
 import android.content.Context
+import android.os.Build
 import android.preference.PreferenceManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,13 +55,58 @@ object AccentStore {
         AccentPreset("Amber", Color(0xFFFBBF24)),
         AccentPreset("Rose", Color(0xFFFB7185)),
         // Monochrome (1.22.7): grey accent, no colour cast.
-        AccentPreset("Monochrome", Color(0xFFB8B8BE))
+        AccentPreset("Monochrome", Color(0xFFB8B8BE)),
+        // Patch F1 palette: twelve circles in all. Every
+        // addition keeps near-black on-accent text readable
+        // (same luminance rule as the shipped seven).
+        AccentPreset("Orange", Color(0xFFF59E0B)),
+        AccentPreset("Cyan", Color(0xFF22D3EE)),
+        AccentPreset("Indigo", Color(0xFF818CF8)),
+        AccentPreset("Lime", Color(0xFFA3E635))
     )
 
     /** The default — White (owner ruling, 2026-12-02). */
     val defaultPreset: AccentPreset = presets.first()
 
     private var picked: AccentPreset by mutableStateOf(defaultPreset)
+
+    /**
+     * Material You dynamic accent (Patch F4): the
+     * wallpaper-derived primary for dark and light,
+     * resolved by [refreshDynamic] when the row is on
+     * (Android 12+). Null = off or unavailable, and the
+     * picked preset rules exactly as shipped.
+     */
+    private var dynamicDark: Color? by mutableStateOf(null)
+    private var dynamicLight: Color? by mutableStateOf(null)
+
+    /** Whether Material You can work on this device. */
+    val materialYouAvailable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    /**
+     * Resolve (or clear) the dynamic accent from the
+     * current Material You flag. Called at startup and
+     * in the Settings toggle's own tap — never during
+     * composition.
+     */
+    @android.annotation.SuppressLint("NewApi")
+    fun refreshDynamic(context: Context) {
+        if (!AppearanceStore.materialYou ||
+            !materialYouAvailable
+        ) {
+            dynamicDark = null
+            dynamicLight = null
+            return
+        }
+        // dynamic*ColorScheme needs API 31; the guard
+        // above is the same fact the Settings row hides
+        // behind, so this never runs below Android 12.
+        dynamicDark = androidx.compose.material3
+            .dynamicDarkColorScheme(context).primary
+        dynamicLight = androidx.compose.material3
+            .dynamicLightColorScheme(context).primary
+    }
 
     /**
      * The effective preset. In Light theme the pale presets
@@ -72,6 +118,20 @@ object AccentStore {
      */
     var current: AccentPreset
         get() {
+            // Material You (Patch F4): the wallpaper colour
+            // is the accent while the row is on; the picked
+            // preset name is preserved underneath and
+            // returns untouched when the row goes off.
+            if (AppearanceStore.materialYou) {
+                val dynamic = if (AppearanceStore.darkActive) {
+                    dynamicDark
+                } else {
+                    dynamicLight
+                }
+                if (dynamic != null) {
+                    return AccentPreset("Material You", dynamic)
+                }
+            }
             if (AppearanceStore.darkActive) return picked
             return when (picked.name) {
                 "White" -> picked.copy(color = Color(0xFF141419))
@@ -93,17 +153,26 @@ object AccentStore {
             return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
         }
 
-    /** Load the persisted choice. Call before composition. */
+    /** Load the persisted choice. Call before composition.
+     *  AppearanceStore.init must run first when Material
+     *  You resolution is wanted at startup (MainActivity
+     *  calls refreshDynamic after both inits). */
     fun init(context: Context) {
         @Suppress("DEPRECATION")
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val name = prefs.getString(KEY, null)
-        current = presets.firstOrNull { it.name == name } ?: defaultPreset
+        picked = presets.firstOrNull { it.name == name } ?: defaultPreset
     }
 
-    /** Persist + publish a new choice; the app recomposes live. */
+    /** Persist + publish a new choice; the app recomposes
+     *  live. Picking a colour while Material You is on
+     *  turns Material You off — otherwise the pick would
+     *  look dead behind the wallpaper colour. */
     fun select(context: Context, preset: AccentPreset) {
-        current = preset
+        if (AppearanceStore.materialYou) {
+            AppearanceStore.setMaterialYou(context, false)
+        }
+        picked = preset
         @Suppress("DEPRECATION")
         PreferenceManager.getDefaultSharedPreferences(context)
             .edit().putString(KEY, preset.name).apply()

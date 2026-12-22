@@ -335,6 +335,16 @@ internal fun BrowseBody(
                     val density = androidx.compose.ui.platform.LocalDensity.current
                     val viewportWDp = with(density) { constraints.maxWidth.toDp() }.value.toInt()
                     val viewportHDp = with(density) { constraints.maxHeight.toDp() }.value.toInt()
+                    // Glow room (Patch E, Library pattern):
+                    // phone spacing 12 -> 18 with the side
+                    // padding giving the extra width back,
+                    // so card size/row height are unchanged;
+                    // TV keeps its 24dp spacing and gains
+                    // top/bottom padding (below). Both
+                    // toggles off is shipped exactly.
+                    val browseGlowRoom =
+                        com.xanyme.app.ui.theme
+                            .AppearanceStore.glowRoom
                     val (gridColumns, gridCardW, gridCardH) = if (isTv) {
                         val (cols, w) = com.xanyme.app.ui.components.compactGridSizing(
                             availableWidthDp = viewportWDp,
@@ -350,21 +360,62 @@ internal fun BrowseBody(
                         // spacing shrinks with the tier.
                         val cols = com.xanyme.app.ui.components
                             .phoneGridColumns(viewportWDp)
-                        val spacing = ad.dp(12f).value.toInt()
-                        val w = (viewportWDp - sidePad.value.toInt() * 2 -
+                        val spacing = ad.dp(
+                            if (browseGlowRoom) 18f else 12f
+                        ).value.toInt()
+                        // Side padding gives back exactly
+                        // the gaps' extra width.
+                        val sideGlowDp = sidePad.value.toInt() -
+                            if (browseGlowRoom) {
+                                (ad.dp(3f).value * (cols - 1)).toInt()
+                            } else {
+                                0
+                            }
+                        val w = (viewportWDp - sideGlowDp * 2 -
                             spacing * (cols - 1)) / cols
                         Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
                     }
+                val browseCols = if (isTv) {
+                    0
+                } else {
+                    com.xanyme.app.ui.components
+                        .phoneGridColumns(viewportWDp)
+                }
+                val browseSidePad = if (browseGlowRoom && !isTv) {
+                    sidePad - ad.dp(3f) * (browseCols - 1)
+                } else {
+                    sidePad
+                }
                 LazyVerticalGrid(
                     columns = gridColumns,
                     state = gridState,
                     contentPadding = PaddingValues(
-                        start = sidePad, end = sidePad,
-                        top = if (isTv) 16.dp else ad.dp(16f),
-                        bottom = if (isTv) 16.dp else navClearance
+                        start = browseSidePad, end = browseSidePad,
+                        top = if (isTv) {
+                            if (browseGlowRoom) 24.dp else 16.dp
+                        } else {
+                            ad.dp(if (browseGlowRoom) 22f else 16f)
+                        },
+                        bottom = if (isTv) {
+                            if (browseGlowRoom) 24.dp else 16.dp
+                        } else {
+                            navClearance
+                        }
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
-                    verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        if (isTv) {
+                            24.dp
+                        } else {
+                            ad.dp(if (browseGlowRoom) 18f else 12f)
+                        }
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) {
+                            24.dp
+                        } else {
+                            ad.dp(if (browseGlowRoom) 18f else 12f)
+                        }
+                    ),
                     modifier = Modifier.fillMaxSize().testTag("browse_grid")
                 ) {
                     gridItemsIndexed(items, key = { i, it -> "browse-${it.id}-$i" }) { _, m ->

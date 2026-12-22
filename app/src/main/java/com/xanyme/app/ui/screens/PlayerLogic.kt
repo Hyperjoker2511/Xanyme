@@ -216,7 +216,19 @@ sealed interface ResolveOutcome {
         val dropped: List<ExtensionBridge.DroppedHoster> = emptyList(),
         // The episode's source URL: identity for matching
         // late hoster arrivals to THIS episode's Quality.
-        val episodeUrl: String = ""
+        val episodeUrl: String = "",
+        // Patch B: the serving source's own anime entry
+        // + episode list, carried from the match that
+        // already fetched them. The session road used
+        // to re-match after success to rebuild its
+        // navigation request — a second episodes fetch
+        // on every Play for paired shows (the paired
+        // road bypasses the match cache). Null/empty
+        // only when a road has no match to carry.
+        val anime: eu.kanade.tachiyomi.animesource
+            .model.SAnime? = null,
+        val episodes: List<eu.kanade.tachiyomi
+            .animesource.model.SEpisode> = emptyList()
     ) : ResolveOutcome
 
     data class Failure(val stage: String, val reason: String, val detail: String = reason) : ResolveOutcome
@@ -304,6 +316,50 @@ private const val DEFAULT_UA =
  * short enough that a dead stream doesn't sit frozen.
  */
 internal const val STALL_THRESHOLD_MS = 20_000L
+
+/** Black-stream first-frame watchdog (Patch B): no
+ *  rendered first frame within the SAME 20s stall bar
+ *  walks the same failover ladder — even when audio
+ *  plays and the position advances (the position
+ *  watchdog above can never see that shape). Pure:
+ *  [waitedMs] is accumulated time the stream owed the
+ *  viewer a picture (playWhenReady, not held/paused),
+ *  so a viewer pause before the first frame never
+ *  fires it on resume. */
+internal fun firstFrameWatchdogDue(
+    waitedMs: Long,
+    firstFrameRendered: Boolean,
+    alreadyFired: Boolean
+): Boolean = !firstFrameRendered && !alreadyFired &&
+    waitedMs >= STALL_THRESHOLD_MS
+
+/** Next-episode prefetch gate (Patch B): prefetch
+ *  waits until this episode's first buffer is filled
+ *  (30s buffered ahead, or the whole remainder of a
+ *  short episode buffered) so it never competes with
+ *  the opening buffer. Halfway fallback: a short
+ *  episode whose buffer never gets 30s ahead still
+ *  prefetches once half watched — never so late the
+ *  next episode starts cold. Unknown duration: the
+ *  buffered-ahead leg alone decides. */
+internal const val PREFETCH_BUFFER_AHEAD_MS = 30_000L
+
+internal fun prefetchDue(
+    positionMs: Long,
+    durationMs: Long,
+    bufferedMs: Long
+): Boolean {
+    if (bufferedMs - positionMs >=
+        PREFETCH_BUFFER_AHEAD_MS
+    ) {
+        return true
+    }
+    if (durationMs > 0L && bufferedMs >= durationMs) {
+        return true
+    }
+    return durationMs > 0L &&
+        positionMs >= durationMs / 2
+}
 
 /** Cue-heal watch window (1.22.15, row 128; reviewer P1-2):
  *  45 s of accumulated PLAYING (episode) time with a
@@ -780,6 +836,23 @@ internal fun playbackIntentPrefsKey(identity: String): String {
         .digest(identity.toByteArray(Charsets.UTF_8))
     return "player_playback_intent_" +
         digest.joinToString("") { "%02x".format(it) }.take(40)
+}
+
+/** The stored per-show intent for [identity], read
+ *  outside PlayerCore (Patch B): the loaders resolve
+ *  BEFORE the core exists, and the viewer's chosen
+ *  server/type must lead that extraction walk. Same
+ *  store, same key shape the core reads/writes. */
+internal fun storedPlaybackIntent(
+    context: android.content.Context,
+    identity: String
+): PlaybackIntent? {
+    @Suppress("DEPRECATION")
+    val prefs = android.preference.PreferenceManager
+        .getDefaultSharedPreferences(context)
+    return parsePlaybackIntent(
+        prefs.getString(playbackIntentPrefsKey(identity), null)
+    )
 }
 
 /**
@@ -1446,6 +1519,27 @@ internal fun videoLinkRowLabel(
     // the server name the viewer is choosing by.
     return if (res != null) "$server · ${res}p" else server
 }
+
+/**
+ * Quality row label under its server header (Patch A):
+ * when one server offers several resolutions, the server
+ * is named ONCE as the header and each row is the plain
+ * resolution only ("1080p"). A single-row server keeps
+ * its full "Server · 1080p" row unchanged, and a row
+ * with no known resolution keeps its full label rather
+ * than collapsing to a blank/duplicated row. Pure, so
+ * the contract tests drive it directly.
+ */
+internal fun qualityRowDisplayLabel(
+    fullLabel: String,
+    resolution: Int?,
+    serverRowCount: Int
+): String =
+    if (serverRowCount > 1 && resolution != null) {
+        "${resolution}p"
+    } else {
+        fullLabel
+    }
 
 /**
  * One server row's plain label with its type (1.22.7):
@@ -2218,7 +2312,16 @@ object VideoResolver {
         // player's play/switch/failover roads pass true;
         // downloads and prefetch through this same
         // resolver record no door.
-        recordDoor: Boolean = false
+        recordDoor: Boolean = false,
+        // Patch B: the viewer's chosen server for this
+        // show (per-show intent) leads the extraction
+        // walk — only on the source it was chosen on
+        // ([preferredServerSourceName] blank = any), on
+        // an exact whole-name match, and never across
+        // the Sub/Dub type gate (ExtensionBridge /
+        // StreamWalkPolicy.chosenServerRank judge).
+        preferredServer: String = "",
+        preferredServerSourceName: String = ""
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         if (manual) {
             com.xanyme.app.data.ExtensionBridge
@@ -2362,7 +2465,7 @@ object VideoResolver {
                 System.currentTimeMillis()
             var stage = "Finding the show"
             ExtensionBridge.setResolveStage(
-                "Finding the show on ${source.name}…", manual
+                "Loading…", manual
             )
             try {
                 // Round 1: each source attempt is hard-bounded —
@@ -2415,7 +2518,7 @@ object VideoResolver {
                 }
                 stage = "Loading episodes"
                 ExtensionBridge.setResolveStage(
-                    "Loading episodes from ${source.name}…",
+                    "Loading…",
                     manual
                 )
                 val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
@@ -2461,6 +2564,17 @@ object VideoResolver {
                         preferredType = preferredSubType,
                         preferredLanguage =
                             preferredLanguage.ifBlank { null },
+                        preferredServer = preferredServer
+                            .takeIf {
+                                it.isNotBlank() &&
+                                    (preferredServerSourceName
+                                        .isBlank() ||
+                                        preferredServerSourceName
+                                            .equals(
+                                                source.name,
+                                                ignoreCase = true
+                                            ))
+                            },
                         recordDoor = recordDoor,
                         doorMediaId = mediaId,
                         // Pre-extraction type gate on
@@ -2566,7 +2680,11 @@ object VideoResolver {
                 }
                 return@withContext ResolveOutcome.Success(
                     links, source.name, source.id, dropped,
-                    episodeUrl = ep.url
+                    episodeUrl = ep.url,
+                    // Patch B: carry the match's anime +
+                    // episodes; no second fetch after.
+                    anime = match.anime,
+                    episodes = match.episodes
                 )
             } catch (e: StageException) {
                 // No generation guard here: VideoResolver is
@@ -2935,14 +3053,14 @@ internal fun buildAudioMediaItem(
  * speed and the subtitle choice persist in the default
  * SharedPreferences — the same store the DNS mode lives in — so the
  * viewer's choices survive across episodes and app restarts. The
- * size/position mappings are the contract the render harness checks:
- * the DEFAULT subtitle position ("Raised") must keep captions clear
- * of a TV's overscan crop, which is what left them half buried at
- * the player's old built-in bottom padding.
+ * size/position mappings are the contract the render harness checks.
+ * Patch D re-based the distance ladder low, like hard subs
+ * (Normal 5.5% phone / 7% TV — the TV value still clears a
+ * cheap panel's overscan crop).
  */
 internal object PlayerPrefs {
     const val KEY_SUB_SIZE = "player_sub_size" // 0 Small, 1 Medium, 2 Large
-    const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Raised, 2 High
+    const val KEY_SUB_POSITION = "player_sub_position" // 0 Low, 1 Normal, 2 Raised
     const val KEY_RESIZE = "player_resize" // 0 Fit, 1 Zoom, 2 Stretch
     const val KEY_SPEED = "player_speed" // float
     // Auto-skip openings/endings (Round 1, Settings switch):
@@ -2985,108 +3103,218 @@ internal object PlayerPrefs {
     // 1.22.6 player-settings rebuild (Option A): every new row
     // below has a real consumer in PlayerCore; audio delay has
     // no ExoPlayer consumer and is deferred named, no row.
-    const val KEY_SUB_DELAY_MS = "player_sub_delay_ms" // 0/500/1000/2000, cues shown later
+    const val KEY_SUB_DELAY_MS = "player_sub_delay_ms" // legacy global delay; per-series key below
+    // Subtitle delay remember (Patch F3): off (default)
+    // the delay resets to on-time every episode; on, the
+    // delay is remembered per series under
+    // "player_sub_delay_ms_<mediaId>". Earlier-than-voice
+    // stays deferred named: the player never hands over
+    // future cues, so a negative delay cannot be honest.
+    const val KEY_SUB_DELAY_REMEMBER_SERIES =
+        "player_sub_delay_remember_series"
+    fun subDelaySeriesKey(mediaId: Int?): String? =
+        mediaId?.takeIf { it > 0 }?.let { "player_sub_delay_ms_$it" }
+    // Skip Intro/Outro mode (Patch F3): "button" (manual
+    // pill, shipped default) / "auto" (skip every entry)
+    // / "auto_once" (skip the first entry per episode) /
+    // "off" (no pill, no auto). The OP/ED switches still
+    // choose WHICH segments auto applies to. Absent key
+    // seeds from the old switches: shipped auto skipped
+    // once per segment per episode open, so it seeds
+    // Auto once — nobody's behaviour changes on update.
+    const val KEY_SKIP_MODE = "player_skip_mode"
+    const val SKIP_MODE_BUTTON = "button"
+    const val SKIP_MODE_AUTO = "auto"
+    const val SKIP_MODE_AUTO_ONCE = "auto_once"
+    const val SKIP_MODE_OFF = "off"
+    val SKIP_MODE_CHOICES = listOf(
+        SKIP_MODE_BUTTON, SKIP_MODE_AUTO,
+        SKIP_MODE_AUTO_ONCE, SKIP_MODE_OFF
+    )
+    val SKIP_MODE_LABELS = listOf(
+        "Button", "Auto", "Auto once", "Off"
+    )
+    fun skipMode(prefs: android.content.SharedPreferences): String {
+        val stored = prefs.getString(KEY_SKIP_MODE, null)
+        if (stored in SKIP_MODE_CHOICES) return stored!!
+        val legacyAuto = prefs.getBoolean(
+            KEY_AUTO_SKIP_OP,
+            prefs.getBoolean(KEY_AUTO_SKIP, false)
+        ) || prefs.getBoolean(
+            KEY_AUTO_SKIP_ED,
+            prefs.getBoolean(KEY_AUTO_SKIP, false)
+        )
+        return if (legacyAuto) SKIP_MODE_AUTO_ONCE else SKIP_MODE_BUTTON
+    }
+    // Mark watched at (Patch F3): 70/80/90/100 percent.
+    // 90 is the plan default (the old hard-coded bar was
+    // 92, close enough that nobody's library flips).
+    const val KEY_MARK_WATCHED_PERCENT = "player_mark_watched_percent"
+    val MARK_WATCHED_CHOICES = listOf(70, 80, 90, 100)
+    const val MARK_WATCHED_DEFAULT = 90
+    fun markWatchedPercent(
+        prefs: android.content.SharedPreferences
+    ): Int {
+        val stored = prefs.getInt(
+            KEY_MARK_WATCHED_PERCENT, MARK_WATCHED_DEFAULT
+        )
+        return if (stored in MARK_WATCHED_CHOICES) stored
+        else MARK_WATCHED_DEFAULT
+    }
+    fun markWatchedFraction(
+        prefs: android.content.SharedPreferences
+    ): Double = markWatchedPercent(prefs) / 100.0
+    // Time display (Patch F3): elapsed+total (shipped) /
+    // remaining.
+    const val KEY_TIME_DISPLAY = "player_time_display"
+    const val TIME_ELAPSED_TOTAL = "elapsed_total"
+    const val TIME_REMAINING = "remaining"
+    fun timeDisplay(prefs: android.content.SharedPreferences): String =
+        if (prefs.getString(KEY_TIME_DISPLAY, null) == TIME_REMAINING) {
+            TIME_REMAINING
+        } else {
+            TIME_ELAPSED_TOTAL
+        }
+    // Double-tap seek seconds (Patch F4, phone): 10
+    // default / 15 / 30 / 0 = off (centre double-tap
+    // play/pause always stays). Absent key seeds from
+    // the viewer's skip-buttons amount when it is one of
+    // the choices, so today's double-tap step survives.
+    const val KEY_DOUBLE_TAP_SEC = "player_double_tap_sec"
+    val DOUBLE_TAP_CHOICES = listOf(10, 15, 30, 0)
+    fun doubleTapSec(prefs: android.content.SharedPreferences): Int {
+        if (prefs.contains(KEY_DOUBLE_TAP_SEC)) {
+            val stored = prefs.getInt(KEY_DOUBLE_TAP_SEC, 10)
+            return if (stored in DOUBLE_TAP_CHOICES) stored else 10
+        }
+        val skip = skipAmountSec(prefs)
+        return if (skip in listOf(10, 15, 30)) skip else 10
+    }
+    // TV Left/Right seek seconds (Patch F5): 10 default /
+    // 15 / 30, seeded like double-tap above. Instant-seek
+    // with controls hidden and Up/Down opening controls
+    // are unchanged — only the step size is the viewer's.
+    const val KEY_TV_SEEK_SEC = "player_tv_seek_sec"
+    val TV_SEEK_CHOICES = listOf(10, 15, 30)
+    fun tvSeekSec(prefs: android.content.SharedPreferences): Int {
+        if (prefs.contains(KEY_TV_SEEK_SEC)) {
+            val stored = prefs.getInt(KEY_TV_SEEK_SEC, 10)
+            return if (stored in TV_SEEK_CHOICES) stored else 10
+        }
+        val skip = skipAmountSec(prefs)
+        return if (skip in TV_SEEK_CHOICES) skip else 10
+    }
     const val KEY_VOLUME_BOOST_MB = "player_volume_boost_mb" // LoudnessEnhancer gain
     const val KEY_BRIGHTNESS = "player_brightness" // -1 system, else 25/50/75/100
     const val KEY_DECODER_SOFTWARE = "player_decoder_software" // Boolean
     const val KEY_BACKGROUND_PLAY = "player_background_play" // Boolean, absent = true (shipped behaviour)
+    // Patch C touch gestures (phone only): swipe
+    // brightness (left half) / volume (right half) are
+    // ON by default (owner locked); horizontal
+    // seek-swipe is OFF by default (it fights
+    // double-tap seek). Toggles live in the player
+    // settings panel, phone face only — TV never
+    // reads these keys.
+    const val KEY_SWIPE_BRIGHTNESS = "player_swipe_brightness"
+    const val SWIPE_BRIGHTNESS_DEFAULT = true
+    const val KEY_SWIPE_VOLUME = "player_swipe_volume"
+    const val SWIPE_VOLUME_DEFAULT = true
+    const val KEY_SEEK_SWIPE = "player_seek_swipe"
+    const val SEEK_SWIPE_DEFAULT = false
     // Player choice (external player): "internal" (default) |
     // "external" | "ask" — Settings writes it, PlayerCore
     // reads it when an episode opens. The values and the
     // intent building live in ExternalPlayer (data package).
     const val KEY_PLAYER_CHOICE = ExternalPlayer.KEY_MODE
-    val SUB_DELAY_CHOICES = listOf(0, 500, 1000, 2000)
+    // Patch F3: up to 5 s later in half-second steps to
+    // 2 s, then whole seconds. Negative (earlier) is
+    // deferred named above — no future cues exist.
+    val SUB_DELAY_CHOICES = listOf(
+        0, 500, 1000, 1500, 2000, 3000, 4000, 5000
+    )
     val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
 
-    /** Caption text height as a fraction of the video view height
-     *  (SubtitleView's own default is 0.0533 — our Medium). */
-    // 1.22.2 owner correction: subtitle SIZE is okay —
-    // ladder unchanged; only the bottom cut is fixed
-    // (position ladder + embedded styles below).
+    /**
+     * Caption text height as a fraction of the video view
+     * height (Patch D ladder: Small 0.045 / Medium 0.0533
+     * default — SubtitleView's own default — / Large
+     * 0.065). The stored size INDEX is unchanged, so an
+     * existing Small/Medium/Large pick migrates onto the
+     * new ladder in place; there is no second size row.
+     */
     fun subtitleTextSizeFraction(size: Int): Float = when (size) {
-        0 -> 0.042f
-        2 -> 0.068f
+        0 -> 0.045f
+        2 -> 0.065f
         else -> 0.0533f
     }
 
+    /** Side inset each side (Patch D): cue lines wrap at
+     *  ~80% of the view width, never edge to edge. */
+    const val SUBTITLE_SIDE_INSET_FRACTION = 0.10f
+
+    /** A cue never renders more than this many lines
+     *  (Patch D); longer text wraps/ellipsizes into it
+     *  (see subtitleCueLines). */
+    const val SUBTITLE_MAX_LINES = 2
+
+    /** Controls-up caps (Patch D, owner locked): the lift
+     *  is small only — never the old 22-26% climb, and
+     *  never Patch C's 112dp chrome-clearance floor,
+     *  which put cues a quarter up a landscape phone.
+     *  The cap wins over clearing the chrome bar; the
+     *  cue stays low like hard subs while controls show. */
+    const val SUBTITLE_CHROME_CAP_PHONE = 0.115f
+    const val SUBTITLE_CHROME_CAP_TV = 0.10f
+
     /**
-     * ONE bottom-offset budget (1.22.15, row 127). The old
-     * ladder (Low 0.14 / Raised 0.22 / High 0.30) PLUS a
-     * separate chrome lift (+104dp TV / +84dp phone) stacked
-     * to ~41% of screen height with controls up — subtitles
-     * in the middle of the video. Now the TOTAL distance
-     * from the bottom edge is the budget, controls up or
-     * down: Low 10%→12%, Raised (default) 12%→14%,
-     * High 14%→15%. The chrome value REPLACES the base
-     * (capped at 15%), never adds to it. Every value sits
-     * above a TV overscan crop (safe inset 32/540 ≈ 6%), so
-     * a two-line cue's bottom line stays inside the frame.
-     * The stored preference is the position INDEX — an
-     * existing pick keeps its name at the new height.
+     * Subtitle distance from the bottom edge (Patch D):
+     * Low 4% / Normal 5.5% phone and 7% TV (default;
+     * the TV value clears overscan) / Raised 8%. The
+     * stored position INDEX is unchanged — old Low /
+     * Raised / High picks land on Low / Normal / Raised
+     * at the new low heights, so a deliberate relative
+     * pick (lower / normal / higher) is preserved.
      */
-    fun subtitleBottomPaddingFraction(position: Int): Float = when (position) {
-        0 -> 0.10f
-        2 -> 0.14f
-        else -> 0.12f
+    fun subtitleBottomPaddingFraction(
+        position: Int,
+        isTv: Boolean
+    ): Float = when (position) {
+        0 -> 0.04f
+        2 -> 0.08f
+        else -> if (isTv) 0.07f else 0.055f
     }
 
-    /** Total bottom offset while the controls are up. */
-    fun subtitleChromeBottomFraction(position: Int): Float = when (position) {
-        0 -> 0.12f
-        2 -> 0.15f
-        else -> 0.14f
+    /**
+     * Total bottom offset while the controls are up: the
+     * base distance lifted a little, hard-capped at
+     * ~11.5% phone / 10% TV on every position. The cap
+     * is the whole rule — no dp floor is stacked under
+     * it (Patch C's 112dp budget is retired here).
+     */
+    fun subtitleChromeBottomFraction(
+        position: Int,
+        isTv: Boolean
+    ): Float {
+        val base = subtitleBottomPaddingFraction(position, isTv)
+        return if (isTv) {
+            minOf(base + 0.03f, SUBTITLE_CHROME_CAP_TV)
+        } else {
+            minOf(base + 0.055f, SUBTITLE_CHROME_CAP_PHONE)
+        }
     }
 
     /** The one budget the SubtitleView padding reads. */
     fun subtitleBottomBudgetFraction(
         position: Int,
-        chromeUp: Boolean
+        chromeUp: Boolean,
+        isTv: Boolean
     ): Float = if (chromeUp) {
         maxOf(
-            subtitleBottomPaddingFraction(position),
-            subtitleChromeBottomFraction(position)
-        ).coerceAtMost(0.15f)
+            subtitleBottomPaddingFraction(position, isTv),
+            subtitleChromeBottomFraction(position, isTv)
+        )
     } else {
-        subtitleBottomPaddingFraction(position)
-    }
-
-    /** Phone bottom chrome height the cue must clear while
-     *  it is up (reviewer P2): 6dp pad + 28dp seek + 40dp
-     *  icon row + 6dp pad = 80dp, plus a 12dp gap — the
-     *  same 92dp the player note already parks at. */
-    const val PHONE_CHROME_CLEAR_DP = 92f
-
-    /** Sensible cap for the phone floor below: cues clear
-     *  the bar, they never climb to the middle (row 127). */
-    const val PHONE_CHROME_BUDGET_CAP = 0.30f
-
-    /**
-     * Budget with the phone chrome floor (reviewer P2).
-     * A pure fraction cannot clear a fixed-height bar on a
-     * short landscape phone: 14% of a 360dp-tall screen is
-     * ~50dp, under the 80dp bottom bar, so cues sat ON the
-     * seek/doors. Chrome-up on phone therefore takes
-     * max(fraction, 92dp as a fraction of the view height),
-     * capped at 30% — view heights from ~307dp up clear the
-     * bar fully (360dp -> ~25.6%, 411dp -> ~22.4%); below
-     * that the cap wins over clearance by design, so cues
-     * stay in the bottom area. TV is untouched and stays
-     * <=15% exactly as row 127 pinned it, and chrome-down
-     * keeps the plain position fraction on both faces.
-     * [viewHeightDp] <= 0 (unknown yet) falls back to the
-     * plain fraction rather than guessing a height.
-     */
-    fun subtitleBottomBudgetFraction(
-        position: Int,
-        chromeUp: Boolean,
-        viewHeightDp: Float,
-        isTv: Boolean
-    ): Float {
-        val budget = subtitleBottomBudgetFraction(position, chromeUp)
-        if (!chromeUp || isTv || viewHeightDp <= 0f) return budget
-        val floor = PHONE_CHROME_CLEAR_DP / viewHeightDp
-        return maxOf(budget, floor)
-            .coerceAtMost(PHONE_CHROME_BUDGET_CAP)
+        subtitleBottomPaddingFraction(position, isTv)
     }
 
     fun resizeMode(mode: Int): Int = when (mode) {
@@ -3094,6 +3322,249 @@ internal object PlayerPrefs {
         2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
         else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
     }
+}
+
+/**
+ * Patch D cue line cap, pure so the contract tests can
+ * drive it with a fake measure: wrap [text] into at
+ * most [PlayerPrefs.SUBTITLE_MAX_LINES] lines of
+ * [maxWidth] (same unit [measure] returns), preserving
+ * authored line breaks as segment boundaries. Text
+ * that needs a third line is ellipsized into the
+ * second — the max-lines behaviour every player with
+ * a line cap shows — instead of climbing the picture.
+ * A single word wider than the line is broken by
+ * characters so it still fits the cap. Blank text
+ * wraps to no lines. The caller only rebuilds a cue
+ * when this returns fewer lines than the text would
+ * render, so ordinary cues pass through untouched.
+ */
+internal fun subtitleCueLines(
+    text: String,
+    maxWidth: Float,
+    measure: (String) -> Float,
+    maxLines: Int = PlayerPrefs.SUBTITLE_MAX_LINES
+): List<String> {
+    if (text.isBlank() || maxWidth <= 0f) return emptyList()
+    val lines = mutableListOf<String>()
+    for (segment in text.split("\n")) {
+        val words = segment.trim().split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+        var current = ""
+        fun flush() {
+            if (current.isNotEmpty()) {
+                lines += current
+                current = ""
+            }
+        }
+        for (word in words) {
+            val candidate =
+                if (current.isEmpty()) word else "$current $word"
+            when {
+                measure(candidate) <= maxWidth -> current = candidate
+                measure(word) <= maxWidth -> {
+                    flush()
+                    current = word
+                }
+                else -> {
+                    // One word wider than the whole line:
+                    // break it by characters.
+                    flush()
+                    var rest = word
+                    while (measure(rest) > maxWidth &&
+                        rest.length > 1
+                    ) {
+                        var cut = rest.length - 1
+                        while (cut > 1 &&
+                            measure(rest.substring(0, cut)) > maxWidth
+                        ) {
+                            cut--
+                        }
+                        lines += rest.substring(0, cut)
+                        rest = rest.substring(cut)
+                    }
+                    current = rest
+                }
+            }
+        }
+        flush()
+    }
+    if (lines.size <= maxLines) return lines
+    val kept = lines.take(maxLines)
+        .toMutableList()
+    var last = kept.last()
+    while (last.isNotEmpty() &&
+        measure("$last\u2026") > maxWidth
+    ) {
+        last = last.dropLast(1).trimEnd()
+    }
+    kept[kept.lastIndex] = "$last\u2026"
+    return kept
+}
+
+/**
+ * Patch D cue presentation cap: the cues as the
+ * SubtitleView should show them. A text cue that
+ * would render past [PlayerPrefs.SUBTITLE_MAX_LINES]
+ * lines at the viewer's size inside the 10% side
+ * insets is rebuilt with its text wrapped/ellipsized
+ * into the cap (positioning fields preserved);
+ * every other cue — bitmap cues, ordinary one/two
+ * line dialogue — passes through as the exact object
+ * the player delivered, so the proven cue path is
+ * untouched for normal subtitles. Measurement uses
+ * the same bold typeface and fractional size the
+ * real cue wears, against the padded view height.
+ * Unknown view size (not laid out yet) returns the
+ * cues unchanged rather than guessing.
+ */
+internal fun cappedSubtitleCues(
+    cues: List<androidx.media3.common.text.Cue>,
+    viewWidthPx: Int,
+    viewHeightPx: Int,
+    bottomPaddingPx: Int,
+    sizeFraction: Float
+): List<androidx.media3.common.text.Cue> {
+    if (cues.isEmpty() || viewWidthPx <= 0 ||
+        viewHeightPx <= 0
+    ) {
+        return cues
+    }
+    val paint = android.graphics.Paint().apply {
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        textSize = sizeFraction *
+            (viewHeightPx - bottomPaddingPx)
+                .coerceAtLeast(1).toFloat()
+    }
+    val maxWidth = viewWidthPx *
+        (1f - 2f * PlayerPrefs.SUBTITLE_SIDE_INSET_FRACTION) *
+        0.98f
+    return cues.map { cue ->
+        val text = cue.text?.toString()
+            ?: return@map cue
+        val uncapped = subtitleCueLines(
+            text, maxWidth,
+            measure = { paint.measureText(it) },
+            maxLines = Int.MAX_VALUE
+        )
+        if (uncapped.size <= PlayerPrefs.SUBTITLE_MAX_LINES) {
+            cue
+        } else {
+            val capped = subtitleCueLines(
+                text, maxWidth,
+                measure = { paint.measureText(it) }
+            )
+            androidx.media3.common.text.Cue.Builder()
+                .setText(capped.joinToString("\n"))
+                .setTextAlignment(cue.textAlignment)
+                .setLine(cue.line, cue.lineType)
+                .setLineAnchor(cue.lineAnchor)
+                .setPosition(cue.position)
+                .setPositionAnchor(cue.positionAnchor)
+                .setSize(cue.size)
+                .setWindowColor(cue.windowColor)
+                .build()
+        }
+    }
+}
+
+/**
+ * Patch C touch-gesture policy (phone only, pure so the
+ * contract tests can drive it off-device). Double-tap
+ * thirds: left 35% seeks back, centre 30% play/pause
+ * (owner locked), right 35% seeks forward. A swipe must
+ * travel [PLAYER_SWIPE_THRESHOLD_DP] before it claims
+ * the press, so a tap with a little finger drift stays
+ * a tap. Vertical swipe maps 70% of the picture height
+ * to the full brightness/volume range; horizontal
+ * seek-swipe (off by default) maps a full-width swipe
+ * to [PLAYER_SEEK_SWIPE_FULL_WIDTH_MS].
+ */
+internal enum class PlayerTapZone { LEFT, CENTRE, RIGHT }
+
+internal const val PLAYER_DOUBLE_TAP_WINDOW_MS = 350L
+internal const val PLAYER_SWIPE_THRESHOLD_DP = 24f
+internal const val PLAYER_SEEK_SWIPE_FULL_WIDTH_MS = 120_000L
+
+internal fun playerTapZone(xFraction: Float): PlayerTapZone = when {
+    xFraction < 0.35f -> PlayerTapZone.LEFT
+    xFraction > 0.65f -> PlayerTapZone.RIGHT
+    else -> PlayerTapZone.CENTRE
+}
+
+/** Accumulated double-tap seek total shown in the ripple:
+ *  repeated taps the same way add up (+10, +20, …); a
+ *  direction change restarts from one skip amount. */
+internal fun nextAccumulatedSeekSec(
+    previousTotalSec: Int,
+    previousForward: Boolean?,
+    forward: Boolean,
+    skipAmountSec: Int
+): Int = if (previousTotalSec > 0 && previousForward == forward) {
+    previousTotalSec + skipAmountSec
+} else {
+    skipAmountSec
+}
+
+/** Brightness/volume level after a vertical swipe:
+ *  up (negative dy) raises, down lowers, clamped. */
+internal fun swipeLevelFraction(
+    startFraction: Float,
+    dyPx: Float,
+    heightPx: Float
+): Float {
+    if (heightPx <= 0f) return startFraction.coerceIn(0f, 1f)
+    return (startFraction - dyPx / (heightPx * 0.7f))
+        .coerceIn(0f, 1f)
+}
+
+/** Swipe brightness as a window percent, never 0 — a
+ *  fully black picture would strand the viewer. */
+internal fun swipeBrightnessPercent(
+    startPercent: Int,
+    dyPx: Float,
+    heightPx: Float
+): Int = (swipeLevelFraction(startPercent / 100f, dyPx, heightPx) * 100f)
+    .toInt().coerceIn(1, 100)
+
+/** Seek-swipe preview/commit target, clamped to the
+ *  episode; unknown duration never seeks. */
+internal fun seekSwipeTargetMs(
+    startMs: Long,
+    dxPx: Float,
+    widthPx: Float,
+    durationMs: Long
+): Long {
+    if (widthPx <= 0f || durationMs <= 0L) return startMs
+    val delta = (dxPx / widthPx *
+        PLAYER_SEEK_SWIPE_FULL_WIDTH_MS).toLong()
+    return (startMs + delta).coerceIn(0L, durationMs)
+}
+
+/** Player clock label ("1:23"), the chrome fmt shape. */
+internal fun playerTimeLabel(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val s = (ms / 1000).toInt()
+    return "%d:%02d".format(s / 60, s % 60)
+}
+
+/**
+ * Chrome time text (Patch F3): elapsed + total as
+ * shipped, or remaining with a leading minus. Unknown
+ * duration falls back to elapsed alone in both modes —
+ * an invented total would be a lie. Pure.
+ */
+internal fun playerTimeDisplayLabel(
+    positionMs: Long,
+    durationMs: Long,
+    remaining: Boolean
+): String = when {
+    durationMs <= 0L -> playerTimeLabel(positionMs)
+    remaining -> "-" + playerTimeLabel(
+        (durationMs - positionMs).coerceAtLeast(0L)
+    )
+    else -> playerTimeLabel(positionMs) + " / " +
+        playerTimeLabel(durationMs)
 }
 
 /** 1.22.6: which panel sections compose. Null = the gear's full

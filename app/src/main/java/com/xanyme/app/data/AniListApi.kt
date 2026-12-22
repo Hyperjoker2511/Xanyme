@@ -106,6 +106,22 @@ private const val DETAILS_FIELDS = """
 """
 
 object AniListApi {
+    /**
+     * Hide adult titles (Patch F2, on by default — the
+     * shipped rule): the GraphQL argument that excludes
+     * adult media, or nothing when the owner turned the
+     * row off. Applies to AniList lists/search here;
+     * recommendations filter client-side in Details;
+     * installed sources are the viewer's own and are
+     * never filtered by this row.
+     */
+    internal fun adultArgument(): String =
+        if (com.xanyme.app.ui.theme.AppearanceStore.hideAdult) {
+            "isAdult: false, "
+        } else {
+            ""
+        }
+
     private val gson = Gson()
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -129,7 +145,7 @@ object AniListApi {
         """query(${'$'}page: Int, ${'$'}perPage: Int) {
             Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { total currentPage hasNextPage }
-                media(type: ANIME, isAdult: false, sort: $sort $extra) { $MEDIA_FIELDS }
+                media(type: ANIME, ${adultArgument()}sort: $sort $extra) { $MEDIA_FIELDS }
             }
         }"""
 
@@ -278,7 +294,7 @@ object AniListApi {
             trailer { id site }
         """
         fun page(alias: String, args: String) =
-            "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, isAdult: false, $args) { $fields } }"
+            "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, ${adultArgument()}$args) { $fields } }"
         val genrePages = genres.mapIndexedNotNull { i, g ->
             if (want("genre:$g")) {
                 page("g$i", "genre: \"$g\", sort: POPULARITY_DESC")
@@ -399,7 +415,7 @@ object AniListApi {
         val q = """query(${'$'}page: Int, ${'$'}perPage: Int, ${'$'}search: String) {
             Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { total currentPage hasNextPage }
-                media(type: ANIME, isAdult: false, search: ${'$'}search, sort: SEARCH_MATCH) { $MEDIA_FIELDS }
+                media(type: ANIME, ${adultArgument()}search: ${'$'}search, sort: SEARCH_MATCH) { $MEDIA_FIELDS }
             }
         }"""
         return runCatching {

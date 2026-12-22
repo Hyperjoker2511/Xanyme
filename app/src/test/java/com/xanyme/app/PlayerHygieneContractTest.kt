@@ -319,51 +319,38 @@ class PlayerHygieneContractTest {
 
     @Test
     fun subtitleLadder_exactFractions() {
-        // The stored preference is the position index — the name —
-        // so these fractions are where existing picks land.
-        assertEquals(0.10f, PlayerPrefs.subtitleBottomPaddingFraction(0), 0.0001f)
-        assertEquals(0.12f, PlayerPrefs.subtitleBottomPaddingFraction(1), 0.0001f)
-        assertEquals(0.14f, PlayerPrefs.subtitleBottomPaddingFraction(2), 0.0001f)
-        // 1.22.15 one budget: chrome replaces, never stacks past 15%.
-        assertEquals(0.12f, PlayerPrefs.subtitleBottomBudgetFraction(0, true), 0.0001f)
-        assertEquals(0.14f, PlayerPrefs.subtitleBottomBudgetFraction(1, true), 0.0001f)
-        assertEquals(0.15f, PlayerPrefs.subtitleBottomBudgetFraction(2, true), 0.0001f)
-        assertEquals(0.12f, PlayerPrefs.subtitleBottomBudgetFraction(1, false), 0.0001f)
-        // Reviewer P2 phone chrome floor: chrome-up on a
-        // short landscape phone clears the 92dp bar
-        // (92/360), capped at 30%; TV and chrome-down keep
-        // the plain fraction, unknown height falls back.
-        assertEquals(
-            92f / 360f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 360f, false),
-            0.0001f
-        )
-        assertEquals(
-            0.30f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 240f, false),
-            0.0001f
-        )
-        assertEquals(
-            0.14f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 360f, true),
-            0.0001f
-        )
-        assertEquals(
-            0.12f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, false, 360f, false),
-            0.0001f
-        )
-        assertEquals(
-            0.14f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 0f, false),
-            0.0001f
-        )
-        // Tall phone: the fraction already clears the bar.
-        assertEquals(
-            0.14f,
-            PlayerPrefs.subtitleBottomBudgetFraction(1, true, 800f, false),
-            0.0001f
-        )
+        // Patch D low ladder. The stored preference is
+        // the position index, so existing Low / Raised /
+        // High picks land on Low / Normal / Raised here.
+        // Phone: Low 4 / Normal 5.5 (default) / Raised 8.
+        assertEquals(0.04f, PlayerPrefs.subtitleBottomPaddingFraction(0, false), 0.0001f)
+        assertEquals(0.055f, PlayerPrefs.subtitleBottomPaddingFraction(1, false), 0.0001f)
+        assertEquals(0.08f, PlayerPrefs.subtitleBottomPaddingFraction(2, false), 0.0001f)
+        // TV Normal is 7 (overscan); Low/Raised shared.
+        assertEquals(0.04f, PlayerPrefs.subtitleBottomPaddingFraction(0, true), 0.0001f)
+        assertEquals(0.07f, PlayerPrefs.subtitleBottomPaddingFraction(1, true), 0.0001f)
+        assertEquals(0.08f, PlayerPrefs.subtitleBottomPaddingFraction(2, true), 0.0001f)
+        // Controls-up lift is small only, hard-capped:
+        // phone 11.5% max, TV 10% max, every position —
+        // Patch C's 112dp chrome floor (22-30% on a
+        // landscape phone) is retired, not stacked.
+        assertEquals(0.095f, PlayerPrefs.subtitleBottomBudgetFraction(0, true, false), 0.0001f)
+        assertEquals(0.11f, PlayerPrefs.subtitleBottomBudgetFraction(1, true, false), 0.0001f)
+        assertEquals(0.115f, PlayerPrefs.subtitleBottomBudgetFraction(2, true, false), 0.0001f)
+        assertEquals(0.07f, PlayerPrefs.subtitleBottomBudgetFraction(0, true, true), 0.0001f)
+        assertEquals(0.10f, PlayerPrefs.subtitleBottomBudgetFraction(1, true, true), 0.0001f)
+        assertEquals(0.10f, PlayerPrefs.subtitleBottomBudgetFraction(2, true, true), 0.0001f)
+        // Controls down keeps the plain distance.
+        assertEquals(0.055f, PlayerPrefs.subtitleBottomBudgetFraction(1, false, false), 0.0001f)
+        assertEquals(0.07f, PlayerPrefs.subtitleBottomBudgetFraction(1, false, true), 0.0001f)
+        for (position in 0..2) {
+            assertTrue(
+                PlayerPrefs.subtitleBottomBudgetFraction(position, true, false) <= 0.12f
+            )
+            assertTrue(
+                PlayerPrefs.subtitleBottomBudgetFraction(position, true, true) <= 0.10f
+            )
+        }
     }
 
     // ---- Screen-edges margin (R3) ----

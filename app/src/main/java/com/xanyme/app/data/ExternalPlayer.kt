@@ -2174,9 +2174,12 @@ object ExternalPlayer {
         returnedPosMs: Long?,
         resumeMs: Long,
         completed: Boolean,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        // Mark-watched pick (Patch F3); default keeps the
+        // old fixed bar for pure callers/tests.
+        finishedFraction: Double = 0.92
     ): ReturnVerdict {
-        // Finished sanity (reviewer P1): a >=92% /
+        // Finished sanity (reviewer P1): a finished /
         // completed report seconds after a mid-episode
         // handoff is a bounce wearing a finish, not a
         // watch — unless the resume place was already
@@ -2189,7 +2192,7 @@ object ExternalPlayer {
             (durationMs > 0L &&
                 (returnedPosMs ?: 0L) > 0L &&
                 (returnedPosMs ?: 0L).toDouble() >=
-                durationMs.toDouble() * 0.92)
+                durationMs.toDouble() * finishedFraction)
         if (atEnd) {
             return if (nearEndAtLaunch ||
                 elapsedMs >= 30_000L

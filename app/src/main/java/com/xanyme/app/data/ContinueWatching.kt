@@ -57,7 +57,7 @@ data class CwEntry(
 
 /** A saved position at/after this fraction counts as finished
  *  (the player's own mark-watched threshold). */
-const val CW_FINISHED_FRACTION = 0.92
+const val CW_FINISHED_FRACTION = 0.92 // legacy default; Patch F3 pick overrides
 
 /** A Watching show touched inside this window counts as
  *  recent for Continue Watching even at watched 0 (started
@@ -110,7 +110,10 @@ fun deriveContinueWatching(
     progressRows: List<WatchProgress>,
     dismissed: Set<String> = emptySet(),
     limit: Int = 10,
-    nowMs: Long = System.currentTimeMillis()
+    nowMs: Long = System.currentTimeMillis(),
+    // Mark-watched pick (Patch F3); default keeps the
+    // old fixed bar for pure callers/tests.
+    finishedFraction: Double = CW_FINISHED_FRACTION
 ): List<CwEntry> {
     val progressByMedia = progressRows.groupBy { it.mediaId }
     val out = ArrayList<CwEntry>()
@@ -155,7 +158,7 @@ fun deriveContinueWatching(
             } else {
                 0.0
             }
-            if (fraction >= CW_FINISHED_FRACTION) {
+            if (fraction >= finishedFraction) {
                 watched++
             } else {
                 exact = next
@@ -178,7 +181,7 @@ fun deriveContinueWatching(
                         (row.durationMs <= 0 ||
                             row.positionMs.toDouble() /
                             row.durationMs.toDouble() <
-                            CW_FINISHED_FRACTION)
+                            finishedFraction)
                 }
                 .maxByOrNull { it.updatedAt }
         }
@@ -241,7 +244,7 @@ fun deriveContinueWatching(
         } else {
             0.0
         }
-        if (fraction >= CW_FINISHED_FRACTION) continue
+        if (fraction >= finishedFraction) continue
         // Exact dismissal includes the position (see above);
         // the legacy position-less key is still honoured.
         val key = "$mediaId:0:${newest.episode}:${newest.positionMs}"

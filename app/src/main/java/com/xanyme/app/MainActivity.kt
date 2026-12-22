@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.layout.Box
@@ -749,6 +750,10 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.data.AniListSync.onAppOpen(this)
         com.xanyme.app.ui.theme.AccentStore.init(this)
         com.xanyme.app.ui.theme.AppearanceStore.init(this)
+        // Material You (Patch F4): resolve the wallpaper
+        // accent before the first frame when the row is on
+        // (Android 12+; a no-op everywhere else).
+        com.xanyme.app.ui.theme.AccentStore.refreshDynamic(this)
         // Light/Dark/System (1.22.7; row 124 fix 1.22.15):
         // resolve the effective dark state BEFORE setContent
         // from the configuration, so the first frame's tokens
@@ -1789,9 +1794,22 @@ fun XanymeApp(db: AppDatabase) {
             // (animated cell weight), frosted tier a short
             // tween. TV rail unchanged.
             val ad = rememberPhoneAdaptive()
-            val barShape = androidx.compose.foundation.shape.RoundedCornerShape(
-                if (ad.compact) 26.dp else 30.dp
-            )
+            // Nav style (Patch F4): Floating glass is the
+            // shipped detached bar; Solid bar attaches to
+            // the bottom edge, full width, opaque surface,
+            // same six doors and selected pill.
+            val solidNav =
+                com.xanyme.app.ui.theme.AppearanceStore.navStyle ==
+                    com.xanyme.app.ui.theme.AppearanceStore.NAV_SOLID
+            val barShape = if (solidNav) {
+                androidx.compose.foundation.shape.RoundedCornerShape(
+                    topStart = 18.dp, topEnd = 18.dp
+                )
+            } else {
+                androidx.compose.foundation.shape.RoundedCornerShape(
+                    if (ad.compact) 26.dp else 30.dp
+                )
+            }
             // Label font capped like the adaptive screens
             // (the bar sits outside their scope): a huge
             // system font must not burst the pill.
@@ -1807,13 +1825,46 @@ fun XanymeApp(db: AppDatabase) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = ad.navSideMargin)
+                    .then(
+                        if (solidNav) {
+                            Modifier
+                        } else {
+                            Modifier.padding(
+                                horizontal = ad.navSideMargin
+                            )
+                        }
+                    )
                     .navigationBarsPadding()
-                    .padding(bottom = ad.navBottomMargin)
+                    .then(
+                        if (solidNav) {
+                            Modifier
+                        } else {
+                            Modifier.padding(
+                                bottom = ad.navBottomMargin
+                            )
+                        }
+                    )
                     .shadow(18.dp, barShape)
-                    .navGlass(
-                        glassTier, hazeState, barShape,
-                        frozen = phoneTransitionBlock
+                    .then(
+                        if (solidNav) {
+                            Modifier
+                                .clip(barShape)
+                                .background(
+                                    com.xanyme.app.ui.theme
+                                        .SurfaceDark
+                                )
+                                .border(
+                                    1.dp,
+                                    com.xanyme.app.ui.theme
+                                        .DividerDark,
+                                    barShape
+                                )
+                        } else {
+                            Modifier.navGlass(
+                                glassTier, hazeState, barShape,
+                                frozen = phoneTransitionBlock
+                            )
+                        }
                     )
                     .height(ad.navHeight)
                     .padding(
@@ -1829,7 +1880,12 @@ fun XanymeApp(db: AppDatabase) {
                         val selected = index == selectedIndex
                         val cellWeight by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected) 2.3f else 1f,
-                            animationSpec = if (glassTier == NavGlassTier.Liquid && springy) {
+                            animationSpec = if (
+                                com.xanyme.app.ui.theme
+                                    .AppearanceStore.animationsOff
+                            ) {
+                                androidx.compose.animation.core.snap()
+                            } else if (glassTier == NavGlassTier.Liquid && springy) {
                                 androidx.compose.animation.core.spring(
                                     dampingRatio = 0.68f, stiffness = 320f
                                 )
@@ -1839,8 +1895,20 @@ fun XanymeApp(db: AppDatabase) {
                             label = "navCell"
                         )
                         val iconScale by androidx.compose.animation.core.animateFloatAsState(
-                            targetValue = if (selected) 1.08f else 1f,
-                            animationSpec = if (glassTier == NavGlassTier.Liquid && springy) {
+                            targetValue = if (selected &&
+                                !com.xanyme.app.ui.theme
+                                    .AppearanceStore.animationsOff
+                            ) {
+                                1.08f
+                            } else {
+                                1f
+                            },
+                            animationSpec = if (
+                                com.xanyme.app.ui.theme
+                                    .AppearanceStore.animationsOff
+                            ) {
+                                androidx.compose.animation.core.snap()
+                            } else if (glassTier == NavGlassTier.Liquid && springy) {
                                 androidx.compose.animation.core.spring(
                                     dampingRatio = 0.55f, stiffness = 420f
                                 )

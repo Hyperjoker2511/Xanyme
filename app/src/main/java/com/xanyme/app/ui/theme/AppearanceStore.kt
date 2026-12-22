@@ -23,6 +23,10 @@ import androidx.compose.ui.graphics.Color
  * glassIntensity -> NavGlass only (labelled); libraryView/
  * librarySort -> LibraryScreen both faces; subtitle* -> player
  * CaptionStyle + previews (hard subs unaffected, labelled);
+ * subtitlePreset -> player caption preset (Patch D: Hard
+ * default / Boxed / Shadow, colour stays the viewer's);
+ * playerBackground -> player sides + loading backdrop
+ * (Patch D: Black default / Ambient / Poster, both faces);
  * heroEnabled/homeRow* -> both Home faces AND the loader
  * (hidden rows are not fetched — Continue Watching's
  * per-card lookups run only while its row shows, the TV
@@ -30,7 +34,13 @@ import androidx.compose.ui.graphics.Color
  * cardGlow -> tvFloatFocus + PosterCard/source/CW/list shadows
  * (phone every poster card, TV the focused one, labelled —
  * rows that are not poster cards, e.g. History/Downloads,
- * do not glow); dynamicPosterColor -> hero Play/eyebrow +
+ * do not glow); cardGlowRing -> the same cards' coloured
+ * ring (Patch E, default off, works with or without the
+ * glow shadow so the toggle alone is never a dead row);
+ * glowRoom (glow or ring) -> the glow-conditional padding/
+ * spacing on Home/Search/SourceBrowse/Browse/Library, so
+ * the focused TV card's scale + shadow/ring is never
+ * clipped by its row/grid viewport; dynamicPosterColor -> hero Play/eyebrow +
  * poster glow colour from AniList coverImage.color where
  * the card carries it (Home/Library-grid/Search-AniList/
  * Schedule/Details-related/CW; source cards and library
@@ -40,6 +50,37 @@ import androidx.compose.ui.graphics.Color
  * to 1, so the SYSTEM text size — extra-large included —
  * never inflates the app; the in-app App size choice is
  * the only size lever, both faces, player included).
+ * Patch F (final-week customization): lookPreset is
+ * DERIVED from the six bundled rows (amoled/glass/glow/
+ * ring/radius/cardStyle) — Clean is today's shipped
+ * look exactly, so an update changes nobody's screen;
+ * any bundle that matches no preset reads Custom.
+ * cardStyle -> PosterCard/TvPosterCard/TvMediaPosterCell/
+ * source cards (below / on poster / compact spacing,
+ * text never shrinks); detailsBackground/detailsBlur ->
+ * Details backdrop wash both faces (poster/layout
+ * untouched); animationMode -> reduceAnimations derived
+ * (Reduced/Off) + Off also kills focus/press scaling;
+ * heroStyle -> heroEnabled derived + phone portrait
+ * poster row (TV keeps Big/No hero — its hero focus
+ * chain is not rebuilt for a style row, named deferred);
+ * hideWatchedRecommendations -> Home + Details
+ * recommendation lists; hideAdult -> AniList/MAL query
+ * filters + recommendation filter (source browse is the
+ * viewer's own sources, untouched, labelled);
+ * episodeStyle -> Details episode rows both faces;
+ * navStyle -> phone floating/solid bar (TV rail
+ * untouched); materialYou -> AccentStore dynamic accent
+ * (Android 12+, phone row only); tvFocusStyle -> TV
+ * poster cards + tvFocus buttons (rows/pills keep their
+ * proven ring); showEpisodes/Settings/SourceButton ->
+ * optional player doors (essentials can never hide).
+ * Deferred named, no fake rows: font family (TV/Android
+ * 9 proof owed), home-row reorder (TV focus risk),
+ * seek thumbnails (no source provides storyboards),
+ * negative subtitle delay (player hands over no future
+ * cues), JSON themes/custom colour editor/liquid
+ * wallpaper (the plan's named deferred list).
  * Defaults/keys unchanged, so
  * switching back restores the previous screen.
  */
@@ -66,8 +107,126 @@ object AppearanceStore {
     const val KEY_ROW_RECOMMEND = "appearance_home_row_recommendations"
     const val KEY_ROW_GENRE = "appearance_home_row_genre"
     const val KEY_CARD_GLOW = "appearance_card_glow"
+    const val KEY_CARD_GLOW_RING = "appearance_card_glow_ring"
     const val KEY_DYNAMIC_POSTER = "appearance_dynamic_poster_color"
     const val KEY_SUB_EDGE = "appearance_subtitle_edge"
+    const val KEY_SUB_PRESET = "appearance_subtitle_preset"
+    const val KEY_PLAYER_BACKGROUND = "appearance_player_background"
+
+    /** Subtitle presets (Patch D): 0 Hard (default) /
+     *  1 Boxed / 2 Shadow. Hard = bold, black outline,
+     *  no box; Boxed = bold on a dark box, no outline;
+     *  Shadow = bold, drop shadow, no box. The chosen
+     *  subtitle colour rides every preset unchanged. */
+    const val SUBTITLE_PRESET_HARD = 0
+    const val SUBTITLE_PRESET_BOXED = 1
+    const val SUBTITLE_PRESET_SHADOW = 2
+    val SUBTITLE_PRESET_LABELS = listOf("Hard", "Boxed", "Shadow")
+
+    /** Player background (Patch D): 0 Black (default) /
+     *  1 Ambient (static poster colour wash, darkened) /
+     *  2 Poster (poster art, darkened). Applies to the
+     *  playing sides and the loading screen together;
+     *  no poster art falls back to black in every mode. */
+    const val PLAYER_BG_BLACK = 0
+    const val PLAYER_BG_AMBIENT = 1
+    const val PLAYER_BG_POSTER = 2
+    val PLAYER_BG_LABELS = listOf("Black", "Ambient", "Poster")
+
+    /** Look presets (Patch F1): one tap sets amoled +
+     *  glass + glow + ring + radius + card style together.
+     *  Clean is the shipped look exactly (defaults), so
+     *  nobody's app changes under them on update. The
+     *  preset row is derived: a bundle matching none of
+     *  these reads Custom (see [lookPreset]). */
+    const val LOOK_CLEAN = 0
+    const val LOOK_PREMIUM_GLASS = 1
+    const val LOOK_AMOLED_PURE = 2
+    const val LOOK_CUSTOM = 3
+    val LOOK_LABELS = listOf(
+        "Clean", "Premium Glass", "AMOLED Pure", "Custom"
+    )
+
+    /** Card style (Patch F1): 0 title below (shipped) /
+     *  1 title on poster / 2 compact rows (tighter title
+     *  spacing, text size never shrinks). */
+    const val CARD_STYLE_BELOW = 0
+    const val CARD_STYLE_ON_POSTER = 1
+    const val CARD_STYLE_COMPACT = 2
+    val CARD_STYLE_LABELS = listOf(
+        "Title below", "Title on poster", "Compact rows"
+    )
+
+    /** Details background (Patch F1): 0 blurred poster
+     *  (shipped) / 1 poster colour fade / 2 plain.
+     *  Background only — poster size/layout protected. */
+    const val DETAILS_BG_BLURRED = 0
+    const val DETAILS_BG_COLOUR = 1
+    const val DETAILS_BG_PLAIN = 2
+    val DETAILS_BG_LABELS = listOf(
+        "Blurred poster", "Poster colour fade", "Plain"
+    )
+
+    /** Details blur (Patch F1, Blurred poster only):
+     *  0 soft / 1 strong (shipped tiny decode) / 2 off. */
+    const val DETAILS_BLUR_SOFT = 0
+    const val DETAILS_BLUR_STRONG = 1
+    const val DETAILS_BLUR_OFF = 2
+    val DETAILS_BLUR_LABELS = listOf("Soft", "Strong", "Off")
+
+    /** Animations (Patch F1): 0 on (shipped springs) /
+     *  1 reduced (springs snap, hero stands still) /
+     *  2 off (reduced + no focus/press scaling at all). */
+    const val ANIMATIONS_ON = 0
+    const val ANIMATIONS_REDUCED = 1
+    const val ANIMATIONS_OFF = 2
+    val ANIMATION_LABELS = listOf("On", "Reduced", "Off")
+
+    /** Home hero (Patch F2): 0 big card (shipped) /
+     *  1 portrait posters (phone) / 2 no hero. */
+    const val HERO_BIG = 0
+    const val HERO_PORTRAIT = 1
+    const val HERO_NONE = 2
+    val HERO_LABELS = listOf(
+        "Big card", "Portrait posters", "No hero"
+    )
+
+    /** Episode style (Patch F2): 0 cards (shipped) /
+     *  1 compact list (no thumbnail/synopsis, same
+     *  focus stops and doors). */
+    const val EPISODE_CARDS = 0
+    const val EPISODE_COMPACT = 1
+    val EPISODE_LABELS = listOf("Cards", "Compact list")
+
+    /** Phone nav (Patch F4): 0 floating glass (shipped
+     *  shape B) / 1 solid bar. Six doors unchanged. */
+    const val NAV_FLOATING = 0
+    const val NAV_SOLID = 1
+    val NAV_LABELS = listOf("Floating glass", "Solid bar")
+
+    /** TV focus (Patch F5): 0 border + glow / 1 border
+     *  only / 2 scale up. Poster cards + tvFocus buttons;
+     *  rows and pills keep their proven ring. */
+    const val TV_FOCUS_BORDER_GLOW = 0
+    const val TV_FOCUS_BORDER_ONLY = 1
+    const val TV_FOCUS_SCALE_UP = 2
+    val TV_FOCUS_LABELS = listOf(
+        "Border + glow", "Border only", "Scale up"
+    )
+    const val KEY_CARD_STYLE = "appearance_card_style"
+    const val KEY_DETAILS_BACKGROUND = "appearance_details_background"
+    const val KEY_DETAILS_BLUR = "appearance_details_blur"
+    const val KEY_ANIMATION_MODE = "appearance_animation_mode"
+    const val KEY_HERO_STYLE = "appearance_hero_style"
+    const val KEY_HIDE_WATCHED_RECS = "appearance_hide_watched_recommendations"
+    const val KEY_HIDE_ADULT = "appearance_hide_adult"
+    const val KEY_EPISODE_STYLE = "appearance_episode_style"
+    const val KEY_NAV_STYLE = "appearance_nav_style"
+    const val KEY_MATERIAL_YOU = "appearance_material_you"
+    const val KEY_TV_FOCUS_STYLE = "appearance_tv_focus_style"
+    const val KEY_SHOW_EPISODES_BUTTON = "appearance_show_episodes_button"
+    const val KEY_SHOW_SETTINGS_BUTTON = "appearance_show_settings_button"
+    const val KEY_SHOW_SOURCE_BUTTON = "appearance_show_source_button"
     const val KEY_CONTROLS_AUTOHIDE = "appearance_controls_autohide_sec"
     const val KEY_APP_SIZE = "appearance_app_size_percent"
 
@@ -129,8 +288,18 @@ object AppearanceStore {
         if (systemDark == systemIsDark && themeMode != "system") return
         resolveDarkActive(systemIsDark)
     }
-    var reduceAnimations by mutableStateOf(false)
+    /** Animations mode (Patch F1); see ANIMATION_*. */
+    var animationMode by mutableStateOf(ANIMATIONS_ON)
         private set
+
+    /** Reduced or Off — every pre-F consumer reads this
+     *  exactly as it read the old toggle. */
+    val reduceAnimations: Boolean
+        get() = animationMode != ANIMATIONS_ON
+
+    /** Off only: no focus/press scaling anywhere. */
+    val animationsOff: Boolean
+        get() = animationMode == ANIMATIONS_OFF
     /** Poster-card corner radius: 8 / 18 (shipped) / 28 dp. */
     var cardRoundnessDp by mutableStateOf(18)
         private set
@@ -151,12 +320,27 @@ object AppearanceStore {
         private set
     var subtitleColorName by mutableStateOf("White")
         private set
-    /** 0 none / 1 soft (shipped) / 2 strong caption backing. */
+    /** Legacy caption backing (pre-Patch-D): 0 none /
+     *  1 soft / 2 strong. Kept only so a deliberate old
+     *  pick can migrate to its nearest preset and a
+     *  preset pick can mirror back for a downgrade;
+     *  no row writes it directly any more. */
     var subtitleBg by mutableStateOf(1)
         private set
-    /** Home hero on/off, both faces (AnymeX-style, 1.22.11). */
-    var heroEnabled by mutableStateOf(true)
+    /** Subtitle preset (Patch D): Hard default. */
+    var subtitlePreset by mutableStateOf(SUBTITLE_PRESET_HARD)
         private set
+    /** Player background (Patch D): Black default. */
+    var playerBackground by mutableStateOf(PLAYER_BG_BLACK)
+        private set
+    /** Home hero style (Patch F2); see HERO_*. */
+    var heroStyle by mutableStateOf(HERO_BIG)
+        private set
+
+    /** Hero on/off for every pre-F consumer (loader,
+     *  TV hero chain): Big and Portrait both count. */
+    val heroEnabled: Boolean
+        get() = heroStyle != HERO_NONE
     var homeRowContinue by mutableStateOf(true)
         private set
     var homeRowTrending by mutableStateOf(true)
@@ -175,10 +359,21 @@ object AppearanceStore {
     /** Accent/poster glow shadow on cards (default off = shipped). */
     var cardGlow by mutableStateOf(false)
         private set
+    /** Coloured ring on poster cards (Patch E, default off).
+     *  Independent of [cardGlow]: ring alone still rings. */
+    var cardGlowRing by mutableStateOf(false)
+        private set
+
+    /** Whether card surfaces reserve glow room (Patch E):
+     *  the shadow needs it, and on TV the ring's focused
+     *  scale needs the same headroom. Both off = the
+     *  shipped layout pixel-identical. */
+    val glowRoom: Boolean get() = cardGlow || cardGlowRing
     /** Hero accent from the poster's AniList colour (default off). */
     var dynamicPosterColor by mutableStateOf(false)
         private set
-    /** Subtitle edge: 0 outline (shipped) / 1 none / 2 shadow. */
+    /** Legacy subtitle edge: 0 outline / 1 none / 2 shadow
+     *  (migration + downgrade mirror only, as subtitleBg). */
     var subtitleEdge by mutableStateOf(0)
         private set
     /** Player controls auto-hide seconds: 3 / 5 (shipped) / 8. */
@@ -196,6 +391,64 @@ object AppearanceStore {
      */
     var appSizePercent by mutableStateOf(100)
         private set
+
+    /** Card style (Patch F1); see CARD_STYLE_*. */
+    var cardStyle by mutableStateOf(CARD_STYLE_BELOW)
+        private set
+    /** Details background (Patch F1); see DETAILS_BG_*. */
+    var detailsBackground by mutableStateOf(DETAILS_BG_BLURRED)
+        private set
+    /** Details blur (Patch F1); Strong = shipped look. */
+    var detailsBlur by mutableStateOf(DETAILS_BLUR_STRONG)
+        private set
+    /** Hide watched/completed from recommendations
+     *  (Patch F2, on by default — plan-locked). */
+    var hideWatchedRecommendations by mutableStateOf(true)
+        private set
+    /** Hide adult titles in AniList/MAL lists + search
+     *  (Patch F2, on by default — the shipped rule). */
+    var hideAdult by mutableStateOf(true)
+        private set
+    /** Episode style (Patch F2); see EPISODE_*. */
+    var episodeStyle by mutableStateOf(EPISODE_CARDS)
+        private set
+    /** Phone nav style (Patch F4); see NAV_*. */
+    var navStyle by mutableStateOf(NAV_FLOATING)
+        private set
+    /** Material You dynamic accent (Patch F4, Android
+     *  12+; off by default, phone row only). */
+    var materialYou by mutableStateOf(false)
+        private set
+    /** TV focus style (Patch F5); see TV_FOCUS_*. */
+    var tvFocusStyle by mutableStateOf(TV_FOCUS_BORDER_GLOW)
+        private set
+    /** Optional player doors (Patch F3 checklist).
+     *  Essentials (Lock/Speed/Fit/Prev/Next/Audio/
+     *  Subtitles/Quality/External/PiP) have no flag and
+     *  can never be hidden. */
+    var showEpisodesButton by mutableStateOf(true)
+        private set
+    var showSettingsButton by mutableStateOf(true)
+        private set
+    var showSourceButton by mutableStateOf(true)
+        private set
+
+    /**
+     * The look preset the current bundle matches, or
+     * [LOOK_CUSTOM]. Derived, never stored: changing any
+     * bundled row after picking a preset reads Custom,
+     * and hand-setting every row back to a preset's
+     * values reads as that preset again.
+     */
+    val lookPreset: Int
+        get() = lookPresetFor(
+            amoled = amoled,
+            glassIntensity = glassIntensity,
+            cardGlow = cardGlow,
+            cardGlowRing = cardGlowRing,
+            cardRoundnessDp = cardRoundnessDp,
+            cardStyle = cardStyle
+        )
 
     /** [appSizePercent] as the root density multiplier. */
     val appScale: Float get() = appSizePercent / 100f
@@ -237,10 +490,16 @@ object AppearanceStore {
         subtitleColorOptions.firstOrNull { it.first == subtitleColorName }?.second
             ?: Color.White
 
-    fun subtitleBgAlpha(): Int = when (subtitleBg) {
-        0 -> 0
-        2 -> 210
-        else -> 140
+    /** Caption box alpha for a preset — the ONE value the
+     *  real cue and every preview both read, so the
+     *  preview can never promise a box the cue does not
+     *  wear (Patch D). Boxed is the Netflix-style 70%
+     *  black box; Hard and Shadow wear no box at all. */
+    fun subtitlePresetBgAlpha(
+        preset: Int = subtitlePreset
+    ): Int = when (preset) {
+        SUBTITLE_PRESET_BOXED -> 179
+        else -> 0
     }
 
     @Suppress("DEPRECATION")
@@ -258,7 +517,16 @@ object AppearanceStore {
         // re-resolves with the real system fact before
         // setContent, covering "system" (1.22.15, row 124).
         resolveDarkActive(systemDark)
-        reduceAnimations = p.getBoolean(KEY_REDUCE_ANIM, false)
+        // Animations mode (Patch F1): a stored mode wins;
+        // without one the old Reduce toggle seeds Reduced,
+        // so an existing pick survives the update exactly.
+        animationMode = if (p.contains(KEY_ANIMATION_MODE)) {
+            p.getInt(KEY_ANIMATION_MODE, ANIMATIONS_ON).coerceIn(0, 2)
+        } else if (p.getBoolean(KEY_REDUCE_ANIM, false)) {
+            ANIMATIONS_REDUCED
+        } else {
+            ANIMATIONS_ON
+        }
         cardRoundnessDp = p.getInt(KEY_CARD_ROUNDNESS, 18)
             .takeIf { it in listOf(8, 18, 28) } ?: 18
         cardTitle = p.getBoolean(KEY_CARD_TITLE, true)
@@ -273,7 +541,42 @@ object AppearanceStore {
             ?.takeIf { name -> subtitleColorOptions.any { it.first == name } }
             ?: "White"
         subtitleBg = p.getInt(KEY_SUB_BG, 1).coerceIn(0, 2)
-        heroEnabled = p.getBoolean(KEY_HERO, true)
+        // Patch D preset migration, once: a stored preset
+        // wins as-is. Without one, a deliberate old
+        // background/outline pick (either legacy key
+        // present) migrates to its nearest preset; a
+        // viewer who never touched either (fresh install
+        // included) gets Hard. The migrated preset is
+        // written back so the choice is stable, and the
+        // legacy keys are left untouched, so rolling back
+        // to the old build restores the old look exactly.
+        // Colour is never read or written here — it stays.
+        subtitlePreset = if (p.contains(KEY_SUB_PRESET)) {
+            p.getInt(KEY_SUB_PRESET, SUBTITLE_PRESET_HARD)
+                .coerceIn(0, 2)
+        } else {
+            migrateSubtitlePreset(
+                bgPresent = p.contains(KEY_SUB_BG),
+                bg = subtitleBg,
+                edgePresent = p.contains(KEY_SUB_EDGE),
+                edge = p.getInt(KEY_SUB_EDGE, 0).coerceIn(0, 2)
+            ).also { migrated ->
+                p.edit().putInt(KEY_SUB_PRESET, migrated).apply()
+            }
+        }
+        playerBackground = p.getInt(
+            KEY_PLAYER_BACKGROUND, PLAYER_BG_BLACK
+        ).coerceIn(0, 2)
+        // Hero style (Patch F2): a stored style wins;
+        // without one the old hero toggle seeds Big/No
+        // hero, preserving the shipped choice on update.
+        heroStyle = if (p.contains(KEY_HERO_STYLE)) {
+            p.getInt(KEY_HERO_STYLE, HERO_BIG).coerceIn(0, 2)
+        } else if (p.getBoolean(KEY_HERO, true)) {
+            HERO_BIG
+        } else {
+            HERO_NONE
+        }
         homeRowContinue = p.getBoolean(KEY_ROW_CONTINUE, true)
         homeRowTrending = p.getBoolean(KEY_ROW_TRENDING, true)
         homeRowAiring = p.getBoolean(KEY_ROW_AIRING, true)
@@ -282,12 +585,37 @@ object AppearanceStore {
         homeRowRecommendations = p.getBoolean(KEY_ROW_RECOMMEND, true)
         homeRowGenre = p.getBoolean(KEY_ROW_GENRE, true)
         cardGlow = p.getBoolean(KEY_CARD_GLOW, false)
+        cardGlowRing = p.getBoolean(KEY_CARD_GLOW_RING, false)
         dynamicPosterColor = p.getBoolean(KEY_DYNAMIC_POSTER, false)
         subtitleEdge = p.getInt(KEY_SUB_EDGE, 0).coerceIn(0, 2)
         controlsAutoHideSec = p.getInt(KEY_CONTROLS_AUTOHIDE, 5)
             .takeIf { it in listOf(3, 5, 8) } ?: 5
         appSizePercent = p.getInt(KEY_APP_SIZE, 100)
             .takeIf { it in APP_SIZE_OPTIONS } ?: 100
+        cardStyle = p.getInt(KEY_CARD_STYLE, CARD_STYLE_BELOW)
+            .coerceIn(0, 2)
+        detailsBackground = p.getInt(
+            KEY_DETAILS_BACKGROUND, DETAILS_BG_BLURRED
+        ).coerceIn(0, 2)
+        detailsBlur = p.getInt(KEY_DETAILS_BLUR, DETAILS_BLUR_STRONG)
+            .coerceIn(0, 2)
+        hideWatchedRecommendations =
+            p.getBoolean(KEY_HIDE_WATCHED_RECS, true)
+        hideAdult = p.getBoolean(KEY_HIDE_ADULT, true)
+        episodeStyle = p.getInt(KEY_EPISODE_STYLE, EPISODE_CARDS)
+            .coerceIn(0, 1)
+        navStyle = p.getInt(KEY_NAV_STYLE, NAV_FLOATING)
+            .coerceIn(0, 1)
+        materialYou = p.getBoolean(KEY_MATERIAL_YOU, false)
+        tvFocusStyle = p.getInt(
+            KEY_TV_FOCUS_STYLE, TV_FOCUS_BORDER_GLOW
+        ).coerceIn(0, 2)
+        showEpisodesButton =
+            p.getBoolean(KEY_SHOW_EPISODES_BUTTON, true)
+        showSettingsButton =
+            p.getBoolean(KEY_SHOW_SETTINGS_BUTTON, true)
+        showSourceButton =
+            p.getBoolean(KEY_SHOW_SOURCE_BUTTON, true)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -309,9 +637,23 @@ object AppearanceStore {
         prefs(context).edit().putString(KEY_THEME_MODE, value).apply()
     }
 
+    fun setAnimationMode(context: Context, value: Int) {
+        animationMode = value.coerceIn(0, 2)
+        // Mirror the legacy toggle so a downgrade keeps
+        // the calmer behaviour instead of full springs.
+        prefs(context).edit()
+            .putInt(KEY_ANIMATION_MODE, animationMode)
+            .putBoolean(KEY_REDUCE_ANIM, reduceAnimations)
+            .apply()
+    }
+
+    /** Legacy toggle road, kept for callers that still
+     *  speak boolean: on = Reduced, off = On. */
     fun setReduceAnimations(context: Context, value: Boolean) {
-        reduceAnimations = value
-        prefs(context).edit().putBoolean(KEY_REDUCE_ANIM, value).apply()
+        setAnimationMode(
+            context,
+            if (value) ANIMATIONS_REDUCED else ANIMATIONS_ON
+        )
     }
 
     fun setCardRoundnessDp(context: Context, value: Int) {
@@ -354,14 +696,48 @@ object AppearanceStore {
         prefs(context).edit().putString(KEY_SUB_COLOR, value).apply()
     }
 
-    fun setSubtitleBg(context: Context, value: Int) {
-        subtitleBg = value.coerceIn(0, 2)
-        prefs(context).edit().putInt(KEY_SUB_BG, subtitleBg).apply()
+    /**
+     * Pick a subtitle preset (Patch D). The legacy
+     * background/edge keys mirror the pick's nearest old
+     * equivalent, so a downgrade to the pre-preset build
+     * keeps a close look instead of resurrecting a stale
+     * combination. Colour is untouched.
+     */
+    fun setSubtitlePreset(context: Context, value: Int) {
+        subtitlePreset = value.coerceIn(0, 2)
+        val (bg, edge) = when (subtitlePreset) {
+            SUBTITLE_PRESET_BOXED -> 2 to 1
+            SUBTITLE_PRESET_SHADOW -> 0 to 2
+            else -> 0 to 0
+        }
+        subtitleBg = bg
+        subtitleEdge = edge
+        prefs(context).edit()
+            .putInt(KEY_SUB_PRESET, subtitlePreset)
+            .putInt(KEY_SUB_BG, bg)
+            .putInt(KEY_SUB_EDGE, edge)
+            .apply()
     }
 
+    fun setPlayerBackground(context: Context, value: Int) {
+        playerBackground = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_PLAYER_BACKGROUND, playerBackground)
+            .apply()
+    }
+
+    fun setHeroStyle(context: Context, value: Int) {
+        heroStyle = value.coerceIn(0, 2)
+        // Mirror the legacy toggle for a downgrade.
+        prefs(context).edit()
+            .putInt(KEY_HERO_STYLE, heroStyle)
+            .putBoolean(KEY_HERO, heroEnabled)
+            .apply()
+    }
+
+    /** Legacy toggle road: on = Big card, off = No hero. */
     fun setHeroEnabled(context: Context, value: Boolean) {
-        heroEnabled = value
-        prefs(context).edit().putBoolean(KEY_HERO, value).apply()
+        setHeroStyle(context, if (value) HERO_BIG else HERO_NONE)
     }
 
     fun setHomeRowContinue(context: Context, value: Boolean) {
@@ -404,14 +780,15 @@ object AppearanceStore {
         prefs(context).edit().putBoolean(KEY_CARD_GLOW, value).apply()
     }
 
+    fun setCardGlowRing(context: Context, value: Boolean) {
+        cardGlowRing = value
+        prefs(context).edit()
+            .putBoolean(KEY_CARD_GLOW_RING, value).apply()
+    }
+
     fun setDynamicPosterColor(context: Context, value: Boolean) {
         dynamicPosterColor = value
         prefs(context).edit().putBoolean(KEY_DYNAMIC_POSTER, value).apply()
-    }
-
-    fun setSubtitleEdge(context: Context, value: Int) {
-        subtitleEdge = value.coerceIn(0, 2)
-        prefs(context).edit().putInt(KEY_SUB_EDGE, subtitleEdge).apply()
     }
 
     fun setControlsAutoHideSec(context: Context, value: Int) {
@@ -426,6 +803,221 @@ object AppearanceStore {
             value.takeIf { it in APP_SIZE_OPTIONS } ?: 100
         prefs(context).edit()
             .putInt(KEY_APP_SIZE, appSizePercent).apply()
+    }
+
+    fun setCardStyle(context: Context, value: Int) {
+        cardStyle = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_CARD_STYLE, cardStyle).apply()
+    }
+
+    fun setDetailsBackground(context: Context, value: Int) {
+        detailsBackground = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_DETAILS_BACKGROUND, detailsBackground)
+            .apply()
+    }
+
+    fun setDetailsBlur(context: Context, value: Int) {
+        detailsBlur = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_DETAILS_BLUR, detailsBlur).apply()
+    }
+
+    fun setHideWatchedRecommendations(
+        context: Context, value: Boolean
+    ) {
+        hideWatchedRecommendations = value
+        prefs(context).edit()
+            .putBoolean(KEY_HIDE_WATCHED_RECS, value).apply()
+    }
+
+    fun setHideAdult(context: Context, value: Boolean) {
+        hideAdult = value
+        prefs(context).edit()
+            .putBoolean(KEY_HIDE_ADULT, value).apply()
+    }
+
+    fun setEpisodeStyle(context: Context, value: Int) {
+        episodeStyle = value.coerceIn(0, 1)
+        prefs(context).edit()
+            .putInt(KEY_EPISODE_STYLE, episodeStyle).apply()
+    }
+
+    fun setNavStyle(context: Context, value: Int) {
+        navStyle = value.coerceIn(0, 1)
+        prefs(context).edit()
+            .putInt(KEY_NAV_STYLE, navStyle).apply()
+    }
+
+    fun setMaterialYou(context: Context, value: Boolean) {
+        materialYou = value
+        prefs(context).edit()
+            .putBoolean(KEY_MATERIAL_YOU, value).apply()
+        // The dynamic accent resolves (or clears) in the
+        // same tap, so the row is never a dead promise.
+        AccentStore.refreshDynamic(context)
+    }
+
+    fun setTvFocusStyle(context: Context, value: Int) {
+        tvFocusStyle = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_TV_FOCUS_STYLE, tvFocusStyle).apply()
+    }
+
+    fun setShowEpisodesButton(context: Context, value: Boolean) {
+        showEpisodesButton = value
+        prefs(context).edit()
+            .putBoolean(KEY_SHOW_EPISODES_BUTTON, value).apply()
+    }
+
+    fun setShowSettingsButton(context: Context, value: Boolean) {
+        showSettingsButton = value
+        prefs(context).edit()
+            .putBoolean(KEY_SHOW_SETTINGS_BUTTON, value).apply()
+    }
+
+    fun setShowSourceButton(context: Context, value: Boolean) {
+        showSourceButton = value
+        prefs(context).edit()
+            .putBoolean(KEY_SHOW_SOURCE_BUTTON, value).apply()
+    }
+
+    /**
+     * Apply a look preset (Patch F1): the six bundled
+     * rows move together in one write. Custom is not
+     * applyable — it is what the row reads when the
+     * bundle matches no preset. Accent, theme and every
+     * other row are untouched: a preset is a look, not
+     * a reset of the viewer's other choices.
+     */
+    fun applyLookPreset(context: Context, preset: Int) {
+        val bundle = lookPresetBundle(preset) ?: return
+        amoled = bundle.amoled
+        glassIntensity = bundle.glassIntensity
+        cardGlow = bundle.cardGlow
+        cardGlowRing = bundle.cardGlowRing
+        cardRoundnessDp = bundle.cardRoundnessDp
+        cardStyle = bundle.cardStyle
+        prefs(context).edit()
+            .putBoolean(KEY_AMOLED, amoled)
+            .putInt(KEY_GLASS, glassIntensity)
+            .putBoolean(KEY_CARD_GLOW, cardGlow)
+            .putBoolean(KEY_CARD_GLOW_RING, cardGlowRing)
+            .putInt(KEY_CARD_ROUNDNESS, cardRoundnessDp)
+            .putInt(KEY_CARD_STYLE, cardStyle)
+            .apply()
+    }
+}
+
+/** One look preset's bundled rows (Patch F1). */
+internal data class LookPresetBundle(
+    val amoled: Boolean,
+    val glassIntensity: Int,
+    val cardGlow: Boolean,
+    val cardGlowRing: Boolean,
+    val cardRoundnessDp: Int,
+    val cardStyle: Int
+)
+
+/**
+ * The preset bundles, pure for the contract test.
+ * Clean = every shipped default (the update changes
+ * nobody's screen). Premium Glass = strong nav glass,
+ * soft card glow, rounder corners, title on poster.
+ * AMOLED Pure = pure black, soft glass, glow + ring,
+ * sharp corners, compact rows. Custom has no bundle.
+ */
+internal fun lookPresetBundle(preset: Int): LookPresetBundle? =
+    when (preset) {
+        AppearanceStore.LOOK_CLEAN -> LookPresetBundle(
+            amoled = false, glassIntensity = 1,
+            cardGlow = false, cardGlowRing = false,
+            cardRoundnessDp = 18,
+            cardStyle = AppearanceStore.CARD_STYLE_BELOW
+        )
+        AppearanceStore.LOOK_PREMIUM_GLASS -> LookPresetBundle(
+            amoled = false, glassIntensity = 2,
+            cardGlow = true, cardGlowRing = false,
+            cardRoundnessDp = 28,
+            cardStyle = AppearanceStore.CARD_STYLE_ON_POSTER
+        )
+        AppearanceStore.LOOK_AMOLED_PURE -> LookPresetBundle(
+            amoled = true, glassIntensity = 0,
+            cardGlow = true, cardGlowRing = true,
+            cardRoundnessDp = 8,
+            cardStyle = AppearanceStore.CARD_STYLE_COMPACT
+        )
+        else -> null
+    }
+
+/** Which preset a bundle matches, or Custom. Pure. */
+internal fun lookPresetFor(
+    amoled: Boolean,
+    glassIntensity: Int,
+    cardGlow: Boolean,
+    cardGlowRing: Boolean,
+    cardRoundnessDp: Int,
+    cardStyle: Int
+): Int {
+    val current = LookPresetBundle(
+        amoled, glassIntensity, cardGlow, cardGlowRing,
+        cardRoundnessDp, cardStyle
+    )
+    return listOf(
+        AppearanceStore.LOOK_CLEAN,
+        AppearanceStore.LOOK_PREMIUM_GLASS,
+        AppearanceStore.LOOK_AMOLED_PURE
+    ).firstOrNull { lookPresetBundle(it) == current }
+        ?: AppearanceStore.LOOK_CUSTOM
+}
+
+/**
+ * Whether a library row counts as watched/completed
+ * for Hide-watched recommendations (Patch F2):
+ * completed, rewatching, or watching with at least one
+ * episode watched. Planning and untouched rows stay.
+ * Pure, for the contract test.
+ */
+internal fun isWatchedForRecommendations(
+    status: String?,
+    watchedEpisode: Int
+): Boolean = when (status) {
+    "COMPLETED", "REPEATING" -> true
+    "WATCHING" -> watchedEpisode > 0
+    else -> false
+}
+
+/**
+ * Nearest Patch D preset for a pre-preset caption pick.
+ * Neither legacy key present means the viewer never
+ * chose a background or an outline — fresh installs
+ * included — and gets Hard, the owner-locked default.
+ * Otherwise the effective old combination decides (an
+ * untouched half keeps its old default: soft box /
+ * outline), preserving the most visible half of the
+ * pick: a shadow edge with no strong box stays Shadow,
+ * any real box stays Boxed, and no box at all is Hard
+ * (its outline is the nearest readable edge). Pure,
+ * for the contract test.
+ */
+internal fun migrateSubtitlePreset(
+    bgPresent: Boolean,
+    bg: Int,
+    edgePresent: Boolean,
+    edge: Int
+): Int {
+    if (!bgPresent && !edgePresent) {
+        return AppearanceStore.SUBTITLE_PRESET_HARD
+    }
+    val effectiveBg = if (bgPresent) bg.coerceIn(0, 2) else 1
+    val effectiveEdge = if (edgePresent) edge.coerceIn(0, 2) else 0
+    return when {
+        effectiveEdge == 2 && effectiveBg < 2 ->
+            AppearanceStore.SUBTITLE_PRESET_SHADOW
+        effectiveBg > 0 ->
+            AppearanceStore.SUBTITLE_PRESET_BOXED
+        else -> AppearanceStore.SUBTITLE_PRESET_HARD
     }
 }
 

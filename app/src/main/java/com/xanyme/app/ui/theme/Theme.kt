@@ -102,6 +102,32 @@ val XanymeShapes = Shapes(
     extraLarge = RoundedCornerShape(24.dp)
 )
 
+/**
+ * Corner radius (Patch F1): the card-roundness pick also
+ * shapes Material buttons/dialogs/sheets, so Sharp /
+ * Soft / Round is one family everywhere. Soft (18, the
+ * shipped default) is [XanymeShapes] exactly — an update
+ * changes no corner until the viewer picks.
+ */
+fun xanymeShapesFor(cardRoundnessDp: Int): Shapes =
+    when (cardRoundnessDp) {
+        8 -> Shapes(
+            extraSmall = RoundedCornerShape(6.dp),
+            small = RoundedCornerShape(8.dp),
+            medium = RoundedCornerShape(10.dp),
+            large = RoundedCornerShape(12.dp),
+            extraLarge = RoundedCornerShape(16.dp)
+        )
+        28 -> Shapes(
+            extraSmall = RoundedCornerShape(14.dp),
+            small = RoundedCornerShape(18.dp),
+            medium = RoundedCornerShape(22.dp),
+            large = RoundedCornerShape(28.dp),
+            extraLarge = RoundedCornerShape(32.dp)
+        )
+        else -> XanymeShapes
+    }
+
 // 1.22.15 (row 124): the dark scheme's colours are the
 // tokens' DARK values stated literally, not read back
 // through AppearanceStore.darkActive. A scheme built for
@@ -178,7 +204,7 @@ fun XanymeTheme(
     MaterialTheme(
         colorScheme = colors,
         typography = XanymeTypography,
-        shapes = XanymeShapes,
+        shapes = xanymeShapesFor(AppearanceStore.cardRoundnessDp),
         content = content
     )
 }

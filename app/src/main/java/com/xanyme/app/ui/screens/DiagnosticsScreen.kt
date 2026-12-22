@@ -100,7 +100,7 @@ fun DiagnosticsScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Problem history",
+                        "Report a problem",
                         color = MaterialTheme.colorScheme.onBackground,
                         fontSize = if (isTv) 32.sp else 28.sp,
                         fontWeight = FontWeight.Bold

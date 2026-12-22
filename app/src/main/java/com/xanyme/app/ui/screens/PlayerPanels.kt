@@ -73,7 +73,9 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
@@ -163,6 +165,7 @@ import com.xanyme.app.ui.tv.TvSwap
 import com.xanyme.app.ui.tv.du
 import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.components.FocusGate
+import com.xanyme.app.ui.components.SubtitlePreviewText
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.trackFocusGate
 import com.xanyme.app.ui.components.tvFocus
@@ -550,14 +553,28 @@ internal fun PlayerSettingsPanel(
     onAutoSkipOp: (Boolean) -> Unit = {},
     autoSkipEd: Boolean = false,
     onAutoSkipEd: (Boolean) -> Unit = {},
+    // Patch F3: skip mode + time display rows.
+    skipMode: String = PlayerPrefs.SKIP_MODE_BUTTON,
+    onSkipMode: (String) -> Unit = {},
+    timeDisplay: String = PlayerPrefs.TIME_ELAPSED_TOTAL,
+    onTimeDisplay: (String) -> Unit = {},
     onPictureInPicture: (() -> Unit)? = null,
     autoplayNext: Boolean = true,
     onAutoplayNext: (Boolean) -> Unit = {},
     subDelayMs: Int = 0,
     onSubDelay: (Int) -> Unit = {},
-    subBg: Int = 1,
+    subDelayRemember: Boolean = false,
+    onSubDelayRemember: (Boolean) -> Unit = {},
+    // Patch D: subtitle preset (Hard default / Boxed /
+    // Shadow) replaces the old background row, and the
+    // player background (Black default / Ambient /
+    // Poster) sits beside Screen fit so the sides can
+    // change live while watching, both faces.
+    subPreset: Int = 0,
     onSubColor: (String) -> Unit = {},
-    onSubBg: (Int) -> Unit = {},
+    onSubPreset: (Int) -> Unit = {},
+    playerBackground: Int = 0,
+    onPlayerBackground: (Int) -> Unit = {},
     boostMb: Int = 0,
     onBoost: (Int) -> Unit = {},
     brightness: Int = -1,
@@ -566,6 +583,16 @@ internal fun PlayerSettingsPanel(
     onDecoder: (Boolean) -> Unit = {},
     backgroundPlay: Boolean = true,
     onBackgroundPlay: (Boolean) -> Unit = {},
+    // Patch C touch gestures (phone only): rows render
+    // only on the phone face; TV never sees or reads
+    // them. Defaults ride PlayerPrefs (swipe brightness
+    // + volume on, seek-swipe off).
+    swipeBrightness: Boolean = PlayerPrefs.SWIPE_BRIGHTNESS_DEFAULT,
+    onSwipeBrightness: (Boolean) -> Unit = {},
+    swipeVolume: Boolean = PlayerPrefs.SWIPE_VOLUME_DEFAULT,
+    onSwipeVolume: (Boolean) -> Unit = {},
+    seekSwipe: Boolean = PlayerPrefs.SEEK_SWIPE_DEFAULT,
+    onSeekSwipe: (Boolean) -> Unit = {},
     onLockScreen: (() -> Unit)? = null,
     fullScreen: Boolean = false,
     onToggleFullScreen: (() -> Unit)? = null,
@@ -1070,8 +1097,10 @@ internal fun PlayerSettingsPanel(
                             // counts, ordered by the viewer's
                             // server preference (hard first by
                             // default, unknown last), server
-                            // groups inside each section, row =
-                            // server + resolution. No Show-all
+                            // groups inside each section, server
+                            // named once as a header over its
+                            // resolution-only rows (Patch A).
+                            // No Show-all
                             // cap hiding a whole type: the list
                             // scrolls, the current row claims
                             // focus in the quick door, and every
@@ -1174,17 +1203,30 @@ internal fun PlayerSettingsPanel(
                                         serverOf(pos).lowercase()
                                     if (serverKey != lastServer) {
                                         lastServer = serverKey
-                                        // Server group header only
-                                        // when the server offers
-                                        // more than one resolution;
-                                        // a single row already
-                                        // names its server.
-                                        // No server subheader
-                                        // (1.22.42): the row
-                                        // already names its
-                                        // server; a second
-                                        // header only cluttered
-                                        // the list.
+                                        // Server named ONCE as
+                                        // a header (Patch A)
+                                        // when it offers more
+                                        // than one resolution;
+                                        // its rows below are
+                                        // resolution-only. A
+                                        // single-row server
+                                        // keeps its full row
+                                        // and gets no header.
+                                        // The header is plain
+                                        // text, never a focus
+                                        // stop — the TV D-pad
+                                        // walk is unchanged.
+                                        if ((serverCounts[serverKey]
+                                                ?: 0) > 1
+                                        ) {
+                                            add(
+                                                "qs:" + serverKey +
+                                                    "\u0001" +
+                                                    headerSeq++ +
+                                                    "\u0002" +
+                                                    serverOf(pos)
+                                            )
+                                        }
                                     }
                                     add(pos)
                                 }
@@ -1222,15 +1264,17 @@ internal fun PlayerSettingsPanel(
                                             isTv
                                         )
                                     } else {
+                                        // qs:<group>|<server>
+                                        // \u0001<seq>\u0002<display>
                                         val qsBody = e
                                             .removePrefix("qs:")
+                                        val serverKey = qsBody
                                             .substringBefore("\u0001")
-                                        val server =
-                                            qsBody.substringAfterLast("|")
-                                        val count = serverCounts[
-                                            qsBody
-                                                .substringBeforeLast("|")
-                                        ] ?: 0
+                                        val server = qsBody
+                                            .substringAfter("\u0002")
+                                        val count =
+                                            serverCounts[serverKey]
+                                                ?: 0
                                         PlayerSettingsNote(
                                             "$server — $count resolutions",
                                             isTv
@@ -1240,7 +1284,19 @@ internal fun PlayerSettingsPanel(
                                         val originalIdx = qualityIndices
                                             .getOrNull(e) ?: e
                                         PlayerSettingsRow(
-                                            label = qualities[e],
+                                            label = qualityRowDisplayLabel(
+                                                qualities[e],
+                                                qualityResolutions
+                                                    .getOrNull(e),
+                                                serverCounts[
+                                                    (qualityGroups
+                                                        .getOrNull(e)
+                                                        ?: "Type not stated") +
+                                                        "|" +
+                                                        serverOf(e)
+                                                            .lowercase()
+                                                ] ?: 1
+                                            ),
                                             selected =
                                                 e == currentQuality,
                                             detail = qualityDetails
@@ -1612,7 +1668,11 @@ internal fun PlayerSettingsPanel(
                 if ("sublook" in sections) {
                     item { PlayerSettingsGroupHeader("SUBTITLES", isTv) }
                     item {
-                        // Live preview at the chosen size.
+                        // Live preview (Patch D): the shared
+                        // preview renders the exact preset
+                        // + colour the real cue wears, at a
+                        // size proportional to the chosen
+                        // ladder fraction (Medium = 22).
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1624,32 +1684,22 @@ internal fun PlayerSettingsPanel(
                                 .padding(vertical = 18.dp, horizontal = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                "Subtitle preview",
+                            val previewSize =
+                                PlayerPrefs
+                                    .subtitleTextSizeFraction(
+                                        subSize
+                                    ) * 412f
+                            SubtitlePreviewText(
+                                text = "Subtitle preview",
+                                preset = subPreset,
                                 color = com.xanyme.app.ui.theme
-                                    .AppearanceStore.subtitleColor(),
-                                modifier = Modifier
-                                    .clip(
-                                        androidx.compose.foundation.shape
-                                            .RoundedCornerShape(8.dp)
-                                    )
-                                    .background(
-                                        Color.Black.copy(
-                                            alpha = com.xanyme.app.ui.theme
-                                                .AppearanceStore
-                                                .subtitleBgAlpha() / 255f
-                                        )
-                                    )
-                                    .padding(
-                                        horizontal = 10.dp, vertical = 4.dp
-                                    ),
-                                fontSize = when (subSize) {
-                                    0 -> if (isTv) su(17f) else 17.sp
-                                    2 -> if (isTv) su(27f) else 27.sp
-                                    else -> if (isTv) su(22f) else 22.sp
-                                },
-                                fontWeight =
-                                    androidx.compose.ui.text.font.FontWeight.Bold
+                                    .AppearanceStore
+                                    .subtitleColor(),
+                                fontSize = if (isTv) {
+                                    su(previewSize)
+                                } else {
+                                    previewSize.sp
+                                }
                             )
                         }
                     }
@@ -1690,9 +1740,9 @@ internal fun PlayerSettingsPanel(
                     }
                     item {
                         PlayerSettingsSummaryRow(
-                            label = "Subtitle position",
-                            value = listOf("Low", "Raised", "High")
-                                .getOrElse(subPos) { "Raised" },
+                            label = "Subtitle distance",
+                            value = listOf("Low", "Normal", "Raised")
+                                .getOrElse(subPos) { "Normal" },
                             expanded = expanded == "subpos",
                             isTv = isTv,
                             claimFocus = false,
@@ -1709,7 +1759,7 @@ internal fun PlayerSettingsPanel(
                     if (expanded == "subpos") {
                         items(3) { i ->
                             PlayerSettingsRow(
-                                label = listOf("Low", "Raised", "High")[i],
+                                label = listOf("Low", "Normal", "Raised")[i],
                                 selected = subPos == i,
                                 isTv = isTv,
                                 claimFocus = false,
@@ -1768,39 +1818,45 @@ internal fun PlayerSettingsPanel(
                     }
                     item {
                         PlayerSettingsSummaryRow(
-                            label = "Subtitle background",
-                            value = listOf("None", "Soft", "Strong")
-                                .getOrElse(subBg) { "Soft" },
-                            expanded = expanded == "subbg",
+                            label = "Subtitle style",
+                            value = com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .SUBTITLE_PRESET_LABELS
+                                .getOrElse(subPreset) { "Hard" },
+                            expanded = expanded == "subpreset",
                             isTv = isTv,
                             claimFocus = false,
                             onClick = {
-                                focusRestore.onRowSelected("sum:subbg")
-                                expanded = if (expanded == "subbg") {
-                                    null
-                                } else {
-                                    "subbg"
-                                }
+                                focusRestore.onRowSelected("sum:subpreset")
+                                expanded =
+                                    if (expanded == "subpreset") null else "subpreset"
                             },
-                            focusKey = "sum:subbg",
+                            focusKey = "sum:subpreset",
                             focusRestore = focusRestore,
-                            focusGate = gateFor("sum:subbg")
+                            focusGate = gateFor("sum:subpreset")
                         )
                     }
-                    if (expanded == "subbg") {
+                    if (expanded == "subpreset") {
                         items(3) { i ->
                             PlayerSettingsRow(
-                                label = listOf("None", "Soft", "Strong")[i],
-                                selected = subBg == i,
+                                label = com.xanyme.app.ui.theme
+                                    .AppearanceStore
+                                    .SUBTITLE_PRESET_LABELS[i],
+                                detail = when (i) {
+                                    1 -> "Bold on a dark box"
+                                    2 -> "Bold with a shadow"
+                                    else -> "Bold, black outline, no box"
+                                },
+                                selected = subPreset == i,
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
-                                    focusRestore.onRowSelected("subbg:$i")
-                                    onSubBg(i)
+                                    focusRestore.onRowSelected("subpreset:$i")
+                                    onSubPreset(i)
                                 },
-                                focusKey = "subbg:$i",
+                                focusKey = "subpreset:$i",
                                 focusRestore = focusRestore,
-                                focusGate = gateFor("subbg:$i")
+                                focusGate = gateFor("subpreset:$i")
                             )
                         }
                     }
@@ -1841,6 +1897,28 @@ internal fun PlayerSettingsPanel(
                                 focusGate = gateFor("subdelay:$i")
                             )
                         }
+                    }
+                    item {
+                        // Remember timing (Patch F3): off =
+                        // on-time again next episode.
+                        PlayerSettingsToggleRow(
+                            label = "Remember timing for this series",
+                            checked = subDelayRemember,
+                            isTv = isTv,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "tgl:subdelayremember"
+                                )
+                                onSubDelayRemember(
+                                    !subDelayRemember
+                                )
+                            },
+                            focusKey = "tgl:subdelayremember",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor(
+                                "tgl:subdelayremember"
+                            )
+                        )
                     }
                 }
                 // ---------- AUDIO (volume + boost) ----------
@@ -1991,6 +2069,52 @@ internal fun PlayerSettingsPanel(
                                 focusKey = "resize:$i",
                                 focusRestore = focusRestore,
                                 focusGate = gateFor("resize:$i")
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsSummaryRow(
+                            label = "Player background",
+                            value = com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .PLAYER_BG_LABELS
+                                .getOrElse(playerBackground) {
+                                    "Black"
+                                },
+                            expanded = expanded == "playerbg",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected("sum:playerbg")
+                                expanded =
+                                    if (expanded == "playerbg") null else "playerbg"
+                            },
+                            focusKey = "sum:playerbg",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:playerbg")
+                        )
+                    }
+                    if (expanded == "playerbg") {
+                        items(3) { i ->
+                            PlayerSettingsRow(
+                                label = com.xanyme.app.ui.theme
+                                    .AppearanceStore
+                                    .PLAYER_BG_LABELS[i],
+                                detail = when (i) {
+                                    1 -> "Soft poster colour wash"
+                                    2 -> "Poster art on the sides"
+                                    else -> "Clean black sides"
+                                },
+                                selected = playerBackground == i,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected("playerbg:$i")
+                                    onPlayerBackground(i)
+                                },
+                                focusKey = "playerbg:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("playerbg:$i")
                             )
                         }
                     }
@@ -2168,10 +2292,196 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                     }
+                    item {
+                        // Time display (Patch F3).
+                        PlayerSettingsSummaryRow(
+                            label = "Time display",
+                            value = if (timeDisplay ==
+                                PlayerPrefs.TIME_REMAINING
+                            ) {
+                                "Remaining"
+                            } else {
+                                "Elapsed + total"
+                            },
+                            expanded = expanded == "timedisplay",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "sum:timedisplay"
+                                )
+                                expanded = if (
+                                    expanded == "timedisplay"
+                                ) {
+                                    null
+                                } else {
+                                    "timedisplay"
+                                }
+                            },
+                            focusKey = "sum:timedisplay",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:timedisplay")
+                        )
+                    }
+                    if (expanded == "timedisplay") {
+                        items(2) { i ->
+                            val mode = listOf(
+                                PlayerPrefs.TIME_ELAPSED_TOTAL,
+                                PlayerPrefs.TIME_REMAINING
+                            )[i]
+                            PlayerSettingsRow(
+                                label = listOf(
+                                    "Elapsed + total", "Remaining"
+                                )[i],
+                                detail = listOf(
+                                    "12:34 / 24:00", "-11:26 left"
+                                )[i],
+                                selected = timeDisplay == mode,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "timedisplay:$i"
+                                    )
+                                    onTimeDisplay(mode)
+                                },
+                                focusKey = "timedisplay:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(
+                                    "timedisplay:$i"
+                                )
+                            )
+                        }
+                    }
+                    // Patch C: touch gesture toggles,
+                    // phone only — the TV panel is
+                    // untouched (no rows, no focus stops).
+                    if (!isTv) {
+                        item {
+                            PlayerSettingsGroupHeader(
+                                "TOUCH", isTv
+                            )
+                        }
+                        item {
+                            PlayerSettingsToggleRow(
+                                label = "Swipe left for brightness",
+                                checked = swipeBrightness,
+                                isTv = isTv,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "tgl:swipebright"
+                                    )
+                                    onSwipeBrightness(
+                                        !swipeBrightness
+                                    )
+                                },
+                                focusKey = "tgl:swipebright",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(
+                                    "tgl:swipebright"
+                                )
+                            )
+                        }
+                        item {
+                            PlayerSettingsToggleRow(
+                                label = "Swipe right for volume",
+                                checked = swipeVolume,
+                                isTv = isTv,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "tgl:swipevol"
+                                    )
+                                    onSwipeVolume(!swipeVolume)
+                                },
+                                focusKey = "tgl:swipevol",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("tgl:swipevol")
+                            )
+                        }
+                        item {
+                            PlayerSettingsToggleRow(
+                                label = "Swipe sideways to seek",
+                                checked = seekSwipe,
+                                isTv = isTv,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "tgl:seekswipe"
+                                    )
+                                    onSeekSwipe(!seekSwipe)
+                                },
+                                focusKey = "tgl:seekswipe",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(
+                                    "tgl:seekswipe"
+                                )
+                            )
+                        }
+                    }
                 }
                 // ---------- SKIP & NEXT ----------
                 if ("skipnext" in sections) {
                     item { PlayerSettingsGroupHeader("SKIP & NEXT", isTv) }
+                    item {
+                        // Skip mode (Patch F3): how opening/
+                        // ending segments are handled; the
+                        // two switches below choose which.
+                        PlayerSettingsSummaryRow(
+                            label = "Skip Intro/Outro",
+                            value = PlayerPrefs.SKIP_MODE_LABELS[
+                                PlayerPrefs.SKIP_MODE_CHOICES
+                                    .indexOf(skipMode)
+                                    .coerceAtLeast(0)
+                            ],
+                            expanded = expanded == "skipmode",
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "sum:skipmode"
+                                )
+                                expanded = if (
+                                    expanded == "skipmode"
+                                ) {
+                                    null
+                                } else {
+                                    "skipmode"
+                                }
+                            },
+                            focusKey = "sum:skipmode",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("sum:skipmode")
+                        )
+                    }
+                    if (expanded == "skipmode") {
+                        items(
+                            PlayerPrefs.SKIP_MODE_CHOICES.size
+                        ) { i ->
+                            val mode =
+                                PlayerPrefs.SKIP_MODE_CHOICES[i]
+                            PlayerSettingsRow(
+                                label = PlayerPrefs
+                                    .SKIP_MODE_LABELS[i],
+                                detail = listOf(
+                                    "Show the Skip button",
+                                    "Skip every time",
+                                    "Skip the first time each episode",
+                                    "No Skip button"
+                                )[i],
+                                selected = skipMode == mode,
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "skipmode:$i"
+                                    )
+                                    onSkipMode(mode)
+                                },
+                                focusKey = "skipmode:$i",
+                                focusRestore = focusRestore,
+                                focusGate = gateFor("skipmode:$i")
+                            )
+                        }
+                    }
                     item {
                         PlayerSettingsToggleRow(
                             label = "Skip opening",
@@ -2711,6 +3021,10 @@ internal fun TvChromeTopBar(
     onCycleFit: () -> Unit = {},
     onCycleSpeed: () -> Unit = {},
     onSettings: () -> Unit = {},
+    // Optional buttons (Patch F3): Settings/Source may
+    // hide; Lock/Fit/Speed/Prev are essential, no flags.
+    showSettingsButton: Boolean = true,
+    showSourceButton: Boolean = true,
     sourceLabel: String? = null,
     onSource: (() -> Unit)? = null,
     onPrevEpisode: (() -> Unit)? = null,
@@ -2806,32 +3120,41 @@ internal fun TvChromeTopBar(
                     seekGate = seekGate,
                     downToSeek = true
                 )
+                // isLast rides the last VISIBLE pill so
+                // Right always stops at the row's end.
+                val sourceShown = onSource != null &&
+                    showSourceButton
                 if (onPrevEpisode != null) {
                     TvControlPill(
                         label = "Prev",
                         icon = Icons.Filled.SkipPrevious,
                         onClick = onPrevEpisode,
                         seekGate = seekGate,
+                        isLast = !sourceShown &&
+                            !showSettingsButton,
                         downToSeek = true
                     )
                 }
-                if (onSource != null) {
+                if (sourceShown) {
                     TvControlPill(
                         label = sourceLabel ?: "Source",
                         icon = Icons.Filled.SwapHoriz,
                         onClick = onSource,
                         seekGate = seekGate,
+                        isLast = !showSettingsButton,
                         downToSeek = true
                     )
                 }
-                TvControlPill(
-                    label = "Settings",
-                    icon = Icons.Filled.Settings,
-                    onClick = onSettings,
-                    seekGate = seekGate,
-                    isLast = true,
-                    downToSeek = true
-                )
+                if (showSettingsButton) {
+                    TvControlPill(
+                        label = "Settings",
+                        icon = Icons.Filled.Settings,
+                        onClick = onSettings,
+                        seekGate = seekGate,
+                        isLast = true,
+                        downToSeek = true
+                    )
+                }
             }
             if (isFillerEpisode) {
                 Box(
@@ -2881,6 +3204,9 @@ internal fun TvChromeBottomBar(
     // passed through to TvSeekBar.
     isPlaying: Boolean = false,
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
+    // Time display (Patch F3) + optional Episodes pill.
+    timeRemaining: Boolean = false,
+    showEpisodesButton: Boolean = true,
     onTogglePlayPause: () -> Unit = {},
     // 1.22.10 consolidation moved Settings/Source/Prev to
     // the top row; their dead bottom-bar params are gone
@@ -2960,7 +3286,16 @@ internal fun TvChromeBottomBar(
                 )
                 Spacer(modifier = Modifier.width(du(8f)))
                 Text(
-                    fmt(durationMs),
+                    // Remaining (Patch F3): -m:ss left;
+                    // unknown length keeps the total slot.
+                    if (timeRemaining && durationMs > 0) {
+                        "-" + fmt(
+                            (durationMs - positionMs)
+                                .coerceAtLeast(0L)
+                        )
+                    } else {
+                        fmt(durationMs)
+                    },
                     color = Color.White,
                     fontSize = su(14f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
@@ -2990,7 +3325,9 @@ internal fun TvChromeBottomBar(
                     onClick = onTogglePlayPause,
                     seekGate = seekGate, isFirst = true
                 )
-                TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
+                if (showEpisodesButton) {
+                    TvControlPill(label = "Episodes", icon = Icons.Filled.List, onClick = onEpisodes, seekGate = seekGate)
+                }
                 TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
                 TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
                 TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
@@ -4334,57 +4671,461 @@ internal fun PlayerRootBox(
 }
 
 /**
- * The phone gesture layer, composed by the player core
- * directly above the video surface and below every
- * control layer (resume, chrome, panels, skip pill,
- * next-episode card — later siblings win the hit test,
- * so buttons stay tappable and only empty picture
- * reaches here).
+ * The phone gesture layer (Patch C), composed by the
+ * player core directly above the video surface and
+ * below every control layer (resume, chrome, panels,
+ * skip pill, next-episode card — later siblings win
+ * the hit test, so buttons stay tappable and only
+ * empty picture reaches here).
  *
- * ONE [detectTapGestures] owns all three gestures, so
+ * One custom pointer loop owns every touch gesture so
  * they can never consume each other's events:
- *  - single tap toggles the controls (delayed only by
- *    the double-tap window the detector needs to tell
- *    the two apart);
- *  - double-tap on a side seeks by the viewer's skip
- *    amount (left = back, right = forward);
- *  - press-and-hold boosts to 2x until release. The
- *    release runs in a finally, so a cancelled press
- *    (overlay leaving composition mid-hold, gesture
- *    interrupted) always restores the chosen speed —
- *    the old onPress skipped the restore on cancel.
+ *  - single tap toggles the controls IMMEDIATELY on
+ *    release (no double-tap wait — the old
+ *    detectTapGestures delayed every tap ~300ms);
+ *  - a second tap inside the double-tap window is a
+ *    double-tap, not a toggle: the chrome returns to
+ *    exactly where it was before the first tap (no
+ *    chrome left flashing), then left 35% seeks back /
+ *    centre 30% play-pause (owner locked) / right 35%
+ *    seeks forward. Further quick taps keep adding
+ *    (+10s, +20s, …) with a small ripple pill;
+ *  - press-and-hold boosts to 2x until release, and a
+ *    cancelled press always restores the chosen speed;
+ *  - vertical swipe past 24dp: left half brightness,
+ *    right half volume (both on by default, toggles in
+ *    player settings), HUD pill showing the level;
+ *  - horizontal seek-swipe only when its setting is on
+ *    (off by default): preview HUD while swiping, seek
+ *    commits on release.
+ * TV never composes this layer; D-pad paths untouched.
  */
 @Composable
 internal fun PlayerGestureOverlay(
-    onTap: () -> Unit,
+    controlsVisible: Boolean,
+    onSetControls: (Boolean) -> Unit,
+    doubleTapEnabled: Boolean,
+    skipAmountSec: Int,
+    isPlaying: Boolean,
     onDoubleTapSeek: (Boolean) -> Unit,
-    onHoldBoost: (Boolean) -> Unit
+    onDoubleTapCentre: () -> Unit,
+    onHoldBoost: (Boolean) -> Unit,
+    swipeBrightnessEnabled: Boolean,
+    swipeVolumeEnabled: Boolean,
+    seekSwipeEnabled: Boolean,
+    brightnessStartPercent: Int,
+    volumeStartFraction: Float,
+    positionMs: Long,
+    durationMs: Long,
+    onBrightnessSwipe: (Int, Boolean) -> Unit,
+    onVolumeSwipe: (Float, Boolean) -> Unit,
+    onSeekSwipeCommit: (Long) -> Unit
 ) {
+    // Live values for the long-lived pointer loop: the
+    // loop is keyed Unit so a chrome toggle mid-press
+    // never restarts it and loses the double-tap memory.
+    val controlsNow by rememberUpdatedState(controlsVisible)
+    val setControlsNow by rememberUpdatedState(onSetControls)
+    val doubleTapNow by rememberUpdatedState(doubleTapEnabled)
+    val skipSecNow by rememberUpdatedState(skipAmountSec)
+    val playingNow by rememberUpdatedState(isPlaying)
+    val seekNow by rememberUpdatedState(onDoubleTapSeek)
+    val centreNow by rememberUpdatedState(onDoubleTapCentre)
+    val boostNow by rememberUpdatedState(onHoldBoost)
+    val swipeBrightNow by rememberUpdatedState(
+        swipeBrightnessEnabled
+    )
+    val swipeVolNow by rememberUpdatedState(swipeVolumeEnabled)
+    val seekSwipeNow by rememberUpdatedState(seekSwipeEnabled)
+    val brightStartNow by rememberUpdatedState(
+        brightnessStartPercent
+    )
+    val volStartNow by rememberUpdatedState(volumeStartFraction)
+    val positionNow by rememberUpdatedState(positionMs)
+    val durationNow by rememberUpdatedState(durationMs)
+    val onBrightNow by rememberUpdatedState(onBrightnessSwipe)
+    val onVolNow by rememberUpdatedState(onVolumeSwipe)
+    val onSeekCommitNow by rememberUpdatedState(onSeekSwipeCommit)
+
     var boosting by remember { mutableStateOf(false) }
+    // Ripple pill: zone + label ("+20s" / centre icon).
+    var rippleZone by remember {
+        mutableStateOf<PlayerTapZone?>(null)
+    }
+    var rippleLabel by remember { mutableStateOf("") }
+    var rippleCentrePlaying by remember {
+        mutableStateOf<Boolean?>(null)
+    }
+    var rippleTick by remember { mutableStateOf(0) }
+    // HUD pill for swipes: label + level fraction for
+    // the little bar (null fraction = seek preview).
+    var hudLabel by remember { mutableStateOf<String?>(null) }
+    var hudFraction by remember { mutableStateOf<Float?>(null) }
+    var hudIsBrightness by remember { mutableStateOf(true) }
+    var hudTick by remember { mutableStateOf(0) }
+    var hudPinned by remember { mutableStateOf(false) }
+
+    LaunchedEffect(rippleTick) {
+        if (rippleTick > 0) {
+            kotlinx.coroutines.delay(650)
+            rippleZone = null
+            rippleCentrePlaying = null
+        }
+    }
+    LaunchedEffect(hudTick) {
+        if (hudTick > 0) {
+            kotlinx.coroutines.delay(700)
+            if (!hudPinned) {
+                hudLabel = null
+                hudFraction = null
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = { offset ->
-                        onDoubleTapSeek(offset.x > size.width / 2f)
-                    },
-                    onLongPress = {
-                        boosting = true
-                        onHoldBoost(true)
-                    },
-                    onPress = {
+                val touchSlop = viewConfiguration.touchSlop
+                val longPressMs =
+                    viewConfiguration.longPressTimeoutMillis
+                val swipeThresholdPx =
+                    PLAYER_SWIPE_THRESHOLD_DP.dp.toPx()
+                // Double-tap memory across presses.
+                var lastTapUpMs = 0L
+                var preFirstTapVisible = false
+                var inDoubleSequence = false
+                var accumSec = 0
+                var accumForward: Boolean? = null
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent()
+                        val down = downEvent.changes
+                            .firstOrNull { it.pressed }
+                            ?: continue
+                        if (down.isConsumed) {
+                            // A door/slider above us owns
+                            // this press (later siblings
+                            // win Main pass): wait it out
+                            // so its release is never read
+                            // as our tap.
+                            var owned = true
+                            while (owned) {
+                                val e = awaitPointerEvent()
+                                val c = e.changes.firstOrNull {
+                                    it.id == down.id
+                                }
+                                if (c == null || !c.pressed) {
+                                    owned = false
+                                }
+                            }
+                            continue
+                        }
+                        val downPos = down.position
+                        val downMs = down.uptimeMillis
+                        var mode = 0 // 0 undecided, 1 bright,
+                        // 2 volume, 3 seek, 4 ignored drag,
+                        // 5 hold-boost
+                        var movedBeyondSlop = false
+                        var startBright = brightStartNow
+                        var startVol = volStartNow
+                        var startPosMs = positionNow
+                        var lastBright = startBright
+                        var lastVol = startVol
+                        var seekTargetMs = startPosMs
+                        var released = false
+                        var cancelled = false
+                        var upMs = downMs
+                        var lastEventMs = downMs
                         try {
-                            tryAwaitRelease()
-                        } finally {
-                            if (boosting) {
+                            while (!released && !cancelled) {
+                                val event = if (mode == 0 &&
+                                    !movedBeyondSlop
+                                ) {
+                                    // Race the next event
+                                    // against the long-press
+                                    // deadline for hold-2x.
+                                    val waitMs = longPressMs -
+                                        (lastEventMs - downMs)
+                                    if (waitMs <= 0) {
+                                        null
+                                    } else {
+                                        kotlinx.coroutines
+                                            .withTimeoutOrNull(
+                                                waitMs
+                                            ) { awaitPointerEvent() }
+                                    }
+                                } else {
+                                    awaitPointerEvent()
+                                }
+                                if (event == null) {
+                                    // Held still past the
+                                    // long-press deadline.
+                                    mode = 5
+                                    boosting = true
+                                    boostNow(true)
+                                    continue
+                                }
+                                val change = event.changes
+                                    .firstOrNull {
+                                        it.id == down.id
+                                    } ?: continue
+                                if (!change.pressed) {
+                                    released = true
+                                    upMs = change.uptimeMillis
+                                    change.consume()
+                                    break
+                                }
+                                lastEventMs =
+                                    change.uptimeMillis
+                                val dx =
+                                    change.position.x - downPos.x
+                                val dy =
+                                    change.position.y - downPos.y
+                                val dist = kotlin.math.hypot(
+                                    dx.toDouble(), dy.toDouble()
+                                ).toFloat()
+                                if (dist > touchSlop) {
+                                    movedBeyondSlop = true
+                                }
+                                if (mode == 0 &&
+                                    dist > swipeThresholdPx
+                                ) {
+                                    mode = if (
+                                        kotlin.math.abs(dy) >=
+                                        kotlin.math.abs(dx)
+                                    ) {
+                                        if (downPos.x <
+                                            size.width / 2f
+                                        ) {
+                                            if (swipeBrightNow) 1
+                                            else 4
+                                        } else {
+                                            if (swipeVolNow) 2
+                                            else 4
+                                        }
+                                    } else {
+                                        if (seekSwipeNow &&
+                                            durationNow > 0
+                                        ) 3 else 4
+                                    }
+                                    startBright = brightStartNow
+                                    startVol = volStartNow
+                                    startPosMs = positionNow
+                                    lastBright = startBright
+                                    lastVol = startVol
+                                    seekTargetMs = startPosMs
+                                }
+                                if (mode in 1..4) {
+                                    change.consume()
+                                    if (mode in 1..3) {
+                                        hudPinned = true
+                                    }
+                                }
+                                when (mode) {
+                                    1 -> {
+                                        lastBright =
+                                            swipeBrightnessPercent(
+                                                startBright, dy,
+                                                size.height.toFloat()
+                                            )
+                                        onBrightNow(
+                                            lastBright, false
+                                        )
+                                        hudIsBrightness = true
+                                        hudLabel =
+                                            "Brightness " +
+                                                "$lastBright%"
+                                        hudFraction =
+                                            lastBright / 100f
+                                    }
+                                    2 -> {
+                                        lastVol =
+                                            swipeLevelFraction(
+                                                startVol, dy,
+                                                size.height.toFloat()
+                                            )
+                                        onVolNow(lastVol, false)
+                                        hudIsBrightness = false
+                                        hudLabel = "Volume " +
+                                            "${(lastVol * 100)
+                                                .toInt()}%"
+                                        hudFraction = lastVol
+                                    }
+                                    3 -> {
+                                        seekTargetMs =
+                                            seekSwipeTargetMs(
+                                                startPosMs, dx,
+                                                size.width.toFloat(),
+                                                durationNow
+                                            )
+                                        val deltaSec =
+                                            (seekTargetMs -
+                                                startPosMs) / 1000
+                                        hudLabel =
+                                            playerTimeLabel(
+                                                seekTargetMs
+                                            ) + " / " +
+                                            playerTimeLabel(
+                                                durationNow
+                                            ) + "  (" +
+                                            (if (deltaSec >= 0) {
+                                                "+"
+                                            } else {
+                                                ""
+                                            }) + deltaSec + "s)"
+                                        hudFraction = null
+                                    }
+                                }
+                            }
+                        } catch (
+                            e: kotlinx.coroutines
+                                .CancellationException
+                        ) {
+                            cancelled = true
+                            if (mode == 5) {
                                 boosting = false
-                                onHoldBoost(false)
+                                boostNow(false)
+                            }
+                            throw e
+                        }
+                        if (mode != 0) {
+                            // A drag/hold between taps
+                            // breaks any double-tap chain.
+                            lastTapUpMs = 0L
+                            inDoubleSequence = false
+                            accumSec = 0
+                            accumForward = null
+                        }
+                        when (mode) {
+                            5 -> {
+                                boosting = false
+                                boostNow(false)
+                            }
+                            1 -> {
+                                onBrightNow(lastBright, true)
+                                hudPinned = false
+                                hudTick++
+                            }
+                            2 -> {
+                                onVolNow(lastVol, true)
+                                hudPinned = false
+                                hudTick++
+                            }
+                            3 -> {
+                                if (!cancelled) {
+                                    onSeekCommitNow(
+                                        seekTargetMs
+                                    )
+                                }
+                                hudPinned = false
+                                hudTick++
+                            }
+                            4 -> Unit // ignored drag
+                            else -> {
+                                // Tap: short, still press.
+                                if (!movedBeyondSlop &&
+                                    upMs - downMs < longPressMs
+                                ) {
+                                    val zone = playerTapZone(
+                                        if (size.width > 0) {
+                                            downPos.x / size.width
+                                        } else {
+                                            0.5f
+                                        }
+                                    )
+                                    val isDouble =
+                                        doubleTapNow &&
+                                            lastTapUpMs > 0 &&
+                                            upMs - lastTapUpMs <=
+                                            PLAYER_DOUBLE_TAP_WINDOW_MS
+                                    if (isDouble) {
+                                        if (!inDoubleSequence) {
+                                            // Undo the first
+                                            // tap's toggle:
+                                            // chrome ends
+                                            // exactly where
+                                            // it started.
+                                            setControlsNow(
+                                                preFirstTapVisible
+                                            )
+                                            inDoubleSequence =
+                                                true
+                                        }
+                                        var acted = true
+                                        when (zone) {
+                                            PlayerTapZone.CENTRE -> {
+                                                rippleCentrePlaying =
+                                                    !playingNow
+                                                rippleLabel = ""
+                                                accumSec = 0
+                                                accumForward = null
+                                                centreNow()
+                                            }
+                                            else -> {
+                                                // Double-tap
+                                                // Off (Patch
+                                                // F4): side
+                                                // taps do
+                                                // nothing, no
+                                                // ripple; centre
+                                                // play/pause
+                                                // above stays.
+                                                if (skipSecNow <= 0) {
+                                                    acted = false
+                                                } else {
+                                                val forward =
+                                                    zone ==
+                                                        PlayerTapZone
+                                                            .RIGHT
+                                                accumSec =
+                                                    nextAccumulatedSeekSec(
+                                                        accumSec,
+                                                        accumForward,
+                                                        forward,
+                                                        skipSecNow
+                                                    )
+                                                accumForward =
+                                                    forward
+                                                rippleCentrePlaying =
+                                                    null
+                                                rippleLabel =
+                                                    (if (forward) {
+                                                        "+"
+                                                    } else {
+                                                        "-"
+                                                    }) +
+                                                        accumSec + "s"
+                                                seekNow(forward)
+                                                }
+                                            }
+                                        }
+                                        if (acted) {
+                                            rippleZone = zone
+                                            rippleTick++
+                                        }
+                                    } else {
+                                        // Single tap: act
+                                        // now, no waiting to
+                                        // see if a second
+                                        // tap comes.
+                                        preFirstTapVisible =
+                                            controlsNow
+                                        inDoubleSequence = false
+                                        accumSec = 0
+                                        accumForward = null
+                                        setControlsNow(
+                                            !controlsNow
+                                        )
+                                    }
+                                    lastTapUpMs = upMs
+                                } else {
+                                    lastTapUpMs = 0L
+                                }
                             }
                         }
                     }
-                )
+                }
             }
     ) {
         if (boosting) {
@@ -4392,7 +5133,7 @@ internal fun PlayerGestureOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 48.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(Color.Black.copy(alpha = 0.45f))
                     .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
@@ -4400,8 +5141,128 @@ internal fun PlayerGestureOverlay(
                     "2x",
                     color = Color.White,
                     fontSize = 15.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    fontWeight = androidx.compose.ui.text
+                        .font.FontWeight.Bold
                 )
+            }
+        }
+        // Double-tap ripple pill on the tapped third.
+        rippleZone?.let { zone ->
+            Box(
+                modifier = Modifier
+                    .align(
+                        when (zone) {
+                            PlayerTapZone.LEFT ->
+                                Alignment.CenterStart
+                            PlayerTapZone.RIGHT ->
+                                Alignment.CenterEnd
+                            PlayerTapZone.CENTRE ->
+                                Alignment.Center
+                        }
+                    )
+                    .padding(horizontal = 48.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val centrePlaying = rippleCentrePlaying
+                if (centrePlaying != null) {
+                    Icon(
+                        if (centrePlaying) {
+                            Icons.Filled.PlayArrow
+                        } else {
+                            Icons.Filled.Pause
+                        },
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                } else {
+                    Row(
+                        verticalAlignment =
+                            Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (zone == PlayerTapZone.RIGHT) {
+                                Icons.Filled.FastForward
+                            } else {
+                                Icons.Filled.FastRewind
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            rippleLabel,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = androidx.compose.ui
+                                .text.font.FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+        // Swipe HUD pill (brightness / volume / seek).
+        hudLabel?.let { label ->
+            Column(
+                horizontalAlignment =
+                    Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    verticalAlignment =
+                        Alignment.CenterVertically
+                ) {
+                    if (hudFraction != null) {
+                        Icon(
+                            if (hudIsBrightness) {
+                                Icons.Filled.LightMode
+                            } else {
+                                Icons.Filled.VolumeUp
+                            },
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        label,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = androidx.compose.ui.text
+                            .font.FontWeight.SemiBold
+                    )
+                }
+                hudFraction?.let { fraction ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(140.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                Color.White.copy(alpha = 0.30f)
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(
+                                    fraction.coerceIn(0f, 1f)
+                                )
+                                .fillMaxHeight()
+                                .background(Color.White)
+                        )
+                    }
+                }
             }
         }
     }

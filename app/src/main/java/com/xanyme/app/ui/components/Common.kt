@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -282,30 +283,128 @@ fun PosterActionsDialog(
 }
 
 /**
- * Card glow (1.22.21): the one shadow every list-card
- * variant shares — History/Downloads rows included, which
- * had none. MUST sit OUTSIDE the card's clip/background
- * in the chain: clip-first clipped the shadow to the card
- * bounds and the glow never showed (the Home/Details
- * poster bug). Off = no shadow, as shipped.
+ * Card glow ring (Patch E): a coloured ring drawn ON TOP
+ * of the card's own content, inset by half its width so
+ * the whole stroke lies inside the card bounds — it can
+ * never be clipped by the row/grid viewport, and it
+ * paints over the art edge instead of hiding under the
+ * card's background (a plain border earlier in the chain
+ * was covered by the clip/background that follows it).
+ */
+fun Modifier.cardGlowRing(
+    shape: Shape,
+    color: androidx.compose.ui.graphics.Color,
+    width: Dp = 2.5.dp
+): Modifier = drawWithContent {
+    drawContent()
+    val stroke = width.toPx()
+    val inset = stroke / 2f
+    val outline = shape.createOutline(
+        Size(size.width - stroke, size.height - stroke),
+        layoutDirection,
+        this
+    )
+    val path = Path().apply {
+        when (outline) {
+            is Outline.Rectangle -> addRect(outline.rect)
+            is Outline.Rounded -> addRoundRect(outline.roundRect)
+            is Outline.Generic -> addPath(outline.path)
+        }
+    }
+    translate(inset, inset) {
+        drawPath(path, color = color, style = Stroke(stroke))
+    }
+}
+
+/**
+ * Card glow (1.22.21, ring Patch E): the one shadow every
+ * list-card variant shares — History/Downloads rows
+ * included, which had none. MUST sit OUTSIDE the card's
+ * clip/background in the chain: clip-first clipped the
+ * shadow to the card bounds and the glow never showed
+ * (the Home/Details poster bug). [active] is the card's
+ * own gate (TV poster cards pass focused, so only the
+ * focused card glows/rings; phone cards pass true).
+ * Glow off + ring off = this, as shipped.
  */
 @Composable
 fun Modifier.cardGlowShadow(
     shape: Shape,
     color: androidx.compose.ui.graphics.Color =
-        com.xanyme.app.ui.theme.AccentStore.current.color
-): Modifier =
-    if (AppearanceStore.cardGlow) {
-        this.shadow(
-            elevation = 18.dp,
+        com.xanyme.app.ui.theme.AccentStore.current.color,
+    active: Boolean = true,
+    elevation: Dp = 18.dp,
+    alpha: Float = 0.70f,
+    // Caller-forced glow (Patch F): a surface that owns
+    // its own glow promise may force the shadow; the
+    // ring still follows its own row.
+    forceGlow: Boolean = false
+): Modifier {
+    var result: Modifier = this
+    if (active && (AppearanceStore.cardGlow || forceGlow)) {
+        result = result.shadow(
+            elevation = elevation,
             shape = shape,
             clip = false,
-            ambientColor = color.copy(alpha = 0.70f),
-            spotColor = color.copy(alpha = 0.70f)
+            ambientColor = color.copy(alpha = alpha),
+            spotColor = color.copy(alpha = alpha)
         )
-    } else {
-        this
     }
+    if (active && AppearanceStore.cardGlowRing) {
+        result = result.cardGlowRing(shape, color)
+    }
+    return result
+}
+
+/**
+ * Title-on-poster overlay (Patch F1 card style): title
+ * (and meta, when known) over a bottom gradient inside
+ * the art, replacing the block below the card. Text
+ * size is the caller's below-card size — compact/on-
+ * poster never shrinks type (owner rule). The caller
+ * places it inside the art Box; it carries no focus.
+ */
+@Composable
+fun CardTitleOverlay(
+    title: String,
+    meta: String?,
+    titleFontSize: androidx.compose.ui.unit.TextUnit,
+    metaFontSize: androidx.compose.ui.unit.TextUnit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.Black.copy(alpha = 0.82f)
+                    )
+                )
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = titleFontSize,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+        )
+        if (!meta.isNullOrEmpty()) {
+            Text(
+                text = meta,
+                color = Color.White.copy(alpha = 0.82f),
+                fontSize = metaFontSize,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+    }
+}
 
 /**
  * The TV focus treatment, after AnymeX's focus recipe: when a
@@ -335,12 +434,24 @@ fun Modifier.tvFocus(
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
     val reduced = AppearanceStore.reduceAnimations
+    // Patch F5 focus style + F1 animations Off: Border
+    // only never grows; Scale up grows more and drops
+    // the ring (callers that asked for no grow keep the
+    // ring, so focus is never invisible); Off never
+    // scales at all. Border + glow is the shipped
+    // ring + 1.05 grow, plus the glow shadow below.
+    val focusStyle = AppearanceStore.tvFocusStyle
     val scale = animateFloatAsState(
         targetValue = if (focused) {
-            // One focus style everywhere (1.22.37):
-            // 3dp ring + gentle 1.05 grow, whatever
-            // scale a caller asked for (1f = no grow).
-            if (focusedScale <= 1f) 1f else 1.05f
+            when {
+                AppearanceStore.animationsOff -> 1f
+                focusStyle ==
+                    AppearanceStore.TV_FOCUS_BORDER_ONLY -> 1f
+                focusedScale <= 1f -> 1f
+                focusStyle ==
+                    AppearanceStore.TV_FOCUS_SCALE_UP -> 1.10f
+                else -> 1.05f
+            }
         } else {
             1f
         },
@@ -379,13 +490,45 @@ fun Modifier.tvFocus(
     // an accent ring on an accent fill is no focus cue at
     // all (appearance review P1).
     val ring = ringColor ?: MaterialTheme.colorScheme.onSurface
+    val showRing = focusStyle !=
+        AppearanceStore.TV_FOCUS_SCALE_UP || focusedScale <= 1f
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
+        .then(
+            // Border + glow (Patch F5): with Card glow
+            // on, the focused element glows in the
+            // accent outside its clip. Glow off keeps
+            // today's Clean look pixel-identical.
+            if (focused && AppearanceStore.cardGlow &&
+                focusStyle ==
+                AppearanceStore.TV_FOCUS_BORDER_GLOW
+            ) {
+                Modifier.shadow(
+                    elevation = 18.dp,
+                    shape = shape,
+                    clip = false,
+                    ambientColor = MaterialTheme.colorScheme.primary
+                        .copy(alpha = 0.70f),
+                    spotColor = MaterialTheme.colorScheme.primary
+                        .copy(alpha = 0.70f)
+                )
+            } else {
+                Modifier
+            }
+        )
         .graphicsLayer {
             scaleX = scale.value
             scaleY = scale.value
         }
-        .border(3.dp, ring.copy(alpha = ringAlpha.value), shape)
+        .then(
+            if (showRing) {
+                Modifier.border(
+                    3.dp, ring.copy(alpha = ringAlpha.value), shape
+                )
+            } else {
+                Modifier
+            }
+        )
 }
 
 /**
@@ -922,11 +1065,47 @@ fun PosterCard(
     val cardShape = RoundedCornerShape(
         AppearanceStore.cardRoundnessDp.dp
     )
+    // Patch F1 card style + F5 TV focus style, read in
+    // composition so a Settings pick flips cards live.
+    val cardStyle = AppearanceStore.cardStyle
+    val onPoster = cardStyle ==
+        AppearanceStore.CARD_STYLE_ON_POSTER
+    val compactCard = cardStyle ==
+        AppearanceStore.CARD_STYLE_COMPACT
+    val tvFocusStyle = AppearanceStore.tvFocusStyle
+    // Meta line, hoisted: the on-poster overlay and the
+    // below-card block read the same words.
+    val sub = subtitle ?: run {
+        val score = if (AppearanceStore.cardScore) {
+            media.scoreText()?.let { "★ $it" }
+        } else {
+            null
+        }
+        val eps = if (AppearanceStore.cardEpisodes) {
+            media.episodes?.let { "$it Ep" }
+        } else {
+            null
+        }
+        listOfNotNull(score, eps).joinToString("  •  ")
+    }
     // Spring focus grow (1.20.0 redesign): the TV card eases
     // to its focused size instead of snapping — same end
     // state, same focus chain, ColorOS-style motion.
+    // Patch F5: Border only does not grow, Scale up grows
+    // more; Patch F1 animations Off never scales.
     val focusScale by animateFloatAsState(
-        targetValue = if (isTv && focused) 1.05f else 1f,
+        targetValue = if (isTv && focused) {
+            when {
+                AppearanceStore.animationsOff -> 1f
+                tvFocusStyle ==
+                    AppearanceStore.TV_FOCUS_BORDER_ONLY -> 1f
+                tvFocusStyle ==
+                    AppearanceStore.TV_FOCUS_SCALE_UP -> 1.10f
+                else -> 1.05f
+            }
+        } else {
+            1f
+        },
         animationSpec = if (AppearanceStore.reduceAnimations) {
             androidx.compose.animation.core.snap()
         } else {
@@ -957,10 +1136,26 @@ fun PosterCard(
                 // floating text. #1B1B22 is a 22/255 step, the same
                 // surface the app's chips sit on: visibly a card.
                 if (backed) {
+                    // Patch E: the backed block's glow shadow
+                    // (and ring) sits OUTSIDE the clip, around
+                    // the whole block — it used to live on the
+                    // art Box inside this clip, so the clip
+                    // shaved it to the card bounds and backed
+                    // cards never glowed. TV: focused only.
                     Modifier
+                        .cardGlowShadow(
+                            cardShape,
+                            color = com.xanyme.app.ui.theme
+                                .heroAccentColor(media.coverImage?.color),
+                            active = !isTv || focused,
+                            elevation = 20.dp,
+                            alpha = 0.75f,
+                        )
                         .clip(cardShape)
                         .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
-                        .padding(bottom = 12.dp)
+                        // On-poster title needs no block
+                        // under the art (Patch F1).
+                        .padding(bottom = if (onPoster) 0.dp else 12.dp)
                 } else {
                     Modifier
                 }
@@ -1008,24 +1203,41 @@ fun PosterCard(
                     scaleY = focusScale
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
-                )
-                // Card glow (1.22.11): accent/poster-colour
-                // shadow — every card on phone, the focused
-                // card on TV. Off = no shadow, as shipped.
-                .then(
-                    if (AppearanceStore.cardGlow && (!isTv || focused)) {
-                        val glow = com.xanyme.app.ui.theme
-                            .heroAccentColor(media.coverImage?.color)
-                        Modifier.shadow(
-                            elevation = 20.dp,
-                            shape = cardShape,
-                            clip = false,
-                            ambientColor = glow.copy(alpha = 0.75f),
-                            spotColor = glow.copy(alpha = 0.75f)
+                    // The coloured ring (Patch E) replaces the
+                    // plain focus border — two rings at once
+                    // read as a double outline. Backed cards
+                    // ring the whole block above, not the art.
+                    if (isTv && focused &&
+                        !AppearanceStore.cardGlowRing &&
+                        tvFocusStyle !=
+                        AppearanceStore.TV_FOCUS_SCALE_UP
+                    ) {
+                        Modifier.border(
+                            3.dp,
+                            MaterialTheme.colorScheme.primary,
+                            cardShape
                         )
                     } else {
                         Modifier
+                    }
+                )
+                // Card glow (1.22.11) + ring (Patch E):
+                // accent/poster-colour shadow — every card
+                // on phone, the focused card on TV. Backed
+                // cards carry theirs on the block above.
+                // Both off = no shadow/ring, as shipped.
+                .then(
+                    if (backed) {
+                        Modifier
+                    } else {
+                        Modifier.cardGlowShadow(
+                            cardShape,
+                            color = com.xanyme.app.ui.theme
+                                .heroAccentColor(media.coverImage?.color),
+                            active = !isTv || focused,
+                            elevation = 20.dp,
+                            alpha = 0.75f,
+                        )
                     }
                 )
                 .clip(cardShape)
@@ -1139,10 +1351,35 @@ fun PosterCard(
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }
+            // Title on poster (Patch F1): same words and
+            // sizes as the below-card block, over the art.
+            if (onPoster && AppearanceStore.cardTitle) {
+                CardTitleOverlay(
+                    title = media.titleText(),
+                    meta = sub.ifEmpty { null },
+                    titleFontSize = when {
+                        isTv -> 19.sp
+                        compactPhone -> 12.sp
+                        else -> 13.sp
+                    },
+                    metaFontSize = when {
+                        isTv -> 16.sp
+                        compactPhone -> 11.sp
+                        else -> 11.5.sp
+                    },
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
         }
-        if (AppearanceStore.cardTitle) {
+        if (!onPoster && AppearanceStore.cardTitle) {
         Spacer(modifier = Modifier.height(
-            if (compactPhone && !isTv) 6.dp else 10.dp
+            when {
+                // Compact rows (Patch F1): tighter gap,
+                // same text size.
+                compactCard -> 4.dp
+                compactPhone && !isTv -> 6.dp
+                else -> 10.dp
+            }
         ))
         Text(
             text = media.titleText(),
@@ -1153,24 +1390,18 @@ fun PosterCard(
                 else -> 13.sp
             },
             fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-            maxLines = 2,
+            maxLines = if (compactCard) 1 else 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = if (backed) 10.dp else 0.dp)
                 .height(when {
+                    compactCard && isTv -> 24.dp
+                    compactCard && compactPhone -> 15.dp
+                    compactCard -> 17.dp
                     isTv -> 48.dp
                     compactPhone -> 30.dp
                     else -> 34.dp
                 })
         )
-        }
-        val sub = subtitle ?: run {
-            val score = if (AppearanceStore.cardScore) media.scoreText()?.let { "★ $it" } else null
-            val eps = if (AppearanceStore.cardEpisodes) {
-                media.episodes?.let { "$it Ep" }
-            } else {
-                null
-            }
-            listOfNotNull(score, eps).joinToString("  •  ")
         }
         // Reserve the meta line only when it has words: with
         // score+episodes both hidden the empty reserve was
@@ -1178,14 +1409,14 @@ fun PosterCard(
         Box(
             modifier = Modifier.height(
                 when {
-                    sub.isEmpty() -> 0.dp
+                    onPoster || sub.isEmpty() -> 0.dp
                     isTv -> 22.dp
                     compactPhone -> 14.dp
                     else -> 16.dp
                 }
             )
         ) {
-        if (sub.isNotEmpty()) {
+        if (!onPoster && sub.isNotEmpty()) {
             Text(
                 text = sub,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

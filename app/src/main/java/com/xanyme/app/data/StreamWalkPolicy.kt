@@ -56,10 +56,9 @@ object StreamWalkPolicy {
     //     still leaves failover room)
     //   background walk 24 < bridge 27 < player 28
     //     < resolve total 60.
-    // A source-side clearance the host cannot see inside
-    // gets a fast bail: past [CLEARANCE_FAST_BAIL_MS] the
-    // stage line says the site may be verifying security
-    // instead of sitting on silent Loading.
+    // Past [CLEARANCE_FAST_BAIL_MS] of loading the player
+    // shows one plain "Still loading…" line (Patch A
+    // clean loading — no names, no verifying jargon).
     const val HOSTER_LIST_MS = 12_000L
     const val HOSTER_LIST_BACKGROUND_MS = 8_000L
     const val FIRST_CANDIDATE_MS = 18_000L
@@ -93,6 +92,24 @@ object StreamWalkPolicy {
     // remains under its shared deadline and skips when
     // spent — playback never waits for it.
     const val POST_PROCESS_RESERVE_MS = 1_500L
+    /** Patch B (final-week proof): ONE shared deadline
+     *  for ALL post-processing of one hoster outcome —
+     *  auto-rendition expansion, track recovery and the
+     *  verified in-stream audio strip together get 3.5s
+     *  total, never 3.5s each serially. The candidate
+     *  budget still bounds it from outside. */
+    const val POST_PROCESS_TOTAL_MS = 3_500L
+
+    /** The shared post-processing deadline: 3.5s from
+     *  when post-processing starts, or the candidate
+     *  deadline when that comes first. */
+    fun postProcessDeadlineMs(
+        postProcessStartedAtMs: Long,
+        candidateDeadlineMs: Long
+    ): Long = minOf(
+        postProcessStartedAtMs + POST_PROCESS_TOTAL_MS,
+        candidateDeadlineMs
+    )
 
     fun hosterListMs(manual: Boolean): Long =
         if (manual) HOSTER_LIST_MS
@@ -377,6 +394,62 @@ object StreamWalkPolicy {
         } else {
             firstStatedType
         }
+    }
+
+    /** Whole-name key of a server name for the viewer's
+     *  chosen-server match (Patch B): type, quality and
+     *  language words go (the stored intent server name
+     *  already lost them in the Quality panel — "Yuki"
+     *  for the "Yuki Sub 1080p" hoster), every other
+     *  token stays, copy indexes included ("Server 1"
+     *  is not "Server 2"). Matching is exact on this
+     *  key — never substring/fuzzy, so "Yuki" cannot
+     *  claim "Yukihime". */
+    fun serverNameKey(name: String): String {
+        val drop = setOf(
+            "hard", "soft", "sub", "subs", "subbed",
+            "hsub", "dub", "dubbed", "multi", "auto"
+        )
+        return name.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
+            .filter { it !in drop }
+            .filter { it !in LANGUAGE_TOKENS }
+            .filter { !Regex("""\d{3,4}p?""").matches(it) }
+            .joinToString(" ")
+    }
+
+    /** Chosen-server rank (Patch B, lower leads): 0
+     *  only for an exact whole-name match with the
+     *  viewer's chosen server AND only when the
+     *  Sub/Dub type gate allows it — a chosen server
+     *  stating the OTHER side than the viewer's
+     *  preferred type is never promoted across the
+     *  gate (it stays pending for a manual Quality
+     *  pick, which never consults this rank). An
+     *  unstated-type chosen server may lead; no
+     *  chosen server, no promotion. */
+    fun chosenServerRank(
+        hosterName: String,
+        statedType: String,
+        chosenServer: String?,
+        preferredType: String?
+    ): Int {
+        val chosen = chosenServer
+            ?.let { serverNameKey(it) }
+            ?.takeIf { it.isNotBlank() } ?: return 1
+        if (serverNameKey(hosterName) != chosen) return 1
+        val wantSide = sideOf(
+            preferredType?.lowercase().orEmpty()
+        )
+        val hosterSide = sideOf(statedType)
+        if (wantSide.isNotBlank() &&
+            hosterSide.isNotBlank() &&
+            hosterSide != wantSide
+        ) {
+            return 1
+        }
+        return 0
     }
 
     private val FAMILY_DROP = setOf(
@@ -733,17 +806,24 @@ object StreamWalkPolicy {
             domainKey in failedDomains
     }
 
-    /** Stage words while loading — what it is waiting
-     *  on, never silent Loading. */
+    /** Stage words while loading (Patch A, owner: clean
+     *  loading): NO server/source/resolving names in
+     *  player UI — the names live in Diagnostics and
+     *  Copy report only. The name parameters stay so
+     *  callers keep passing what they know (and a future
+     *  Diagnostics line can use them), but the words
+     *  shown are plain. The player shows spinner +
+     *  title/episode, then "Still loading…" after
+     *  ~9s; the rate-limited wait below stays plain
+     *  and named-free too. */
     fun stageFetchingServers(sourceName: String): String =
-        "Fetching servers from $sourceName…"
+        "Loading…"
 
     fun stageResolving(hosterName: String): String =
-        "Resolving ${hosterName.ifBlank { "server" }}…"
+        "Loading…"
 
     fun stageVerifying(hosterName: String): String =
-        "Still resolving ${hosterName.ifBlank { "server" }} — " +
-            "the site may be verifying security…"
+        "Still loading…"
 
     /**
      * 429 circuit breaker cooldown: the server's stated

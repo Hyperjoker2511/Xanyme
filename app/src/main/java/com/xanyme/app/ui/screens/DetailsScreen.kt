@@ -288,6 +288,23 @@ sealed interface SourceMatch {
  * contract tests drive it directly. [failedFlags] is parallel to
  * the candidate list.
  */
+/**
+ * Details backdrop wash decode size by blur pick
+ * (Patch F1): the wash is a tiny decode stretched
+ * full-screen, so a smaller decode IS stronger blur.
+ * Strong is the shipped 96x54 exactly; Soft keeps more
+ * of the art; Off decodes near-full-size (scrims still
+ * protect the text). Pure, for the contract test.
+ */
+internal fun detailsWashDecode(blur: Int): Pair<Int, Int> =
+    when (blur) {
+        com.xanyme.app.ui.theme.AppearanceStore
+            .DETAILS_BLUR_SOFT -> 384 to 216
+        com.xanyme.app.ui.theme.AppearanceStore
+            .DETAILS_BLUR_OFF -> 960 to 540
+        else -> 96 to 54
+    }
+
 internal fun autoPickIndex(failedFlags: List<Boolean>): Int {
     if (failedFlags.isEmpty()) return -1
     val passed = failedFlags.indexOfFirst { !it }
@@ -695,6 +712,10 @@ fun DetailsScreen(
     LaunchedEffect(mediaId) {
         com.xanyme.app.data.AniListSync.onDetailsOpen(markContext)
     }
+    // Watched/completed ids for Hide-watched
+    // recommendations (Patch F2), from the same library
+    // observation — no extra query.
+    var recWatchedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     LaunchedEffect(mediaId) {
         db.library().all().collect { entries ->
             val entry = entries.firstOrNull { it.mediaId == mediaId }
@@ -702,8 +723,16 @@ fun DetailsScreen(
             libraryStatus = entry?.status
             libraryScore = entry?.score
             watchedEp = entry?.watchedEpisode ?: 0
+            recWatchedIds = entries.filter {
+                com.xanyme.app.ui.theme
+                    .isWatchedForRecommendations(
+                        it.status, it.watchedEpisode
+                    )
+            }.map { it.mediaId }.toSet()
         }
     }
+    val recHistoryRows by db.history().all()
+        .collectAsState(initial = emptyList())
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, isTv
     )
@@ -1100,14 +1129,33 @@ fun DetailsScreen(
     // fetch: per-anime recommendations (rating order, the
     // show itself and duplicates dropped, capped at 12),
     // the non-spoiler tags (rank order), and the trailer.
+    // Patch F2: Hide watched (on by default) and Hide
+    // adult (on by default) filter this list too — the
+    // AniList recommendations field carries no isAdult
+    // argument, so adult filtering is client-side here.
+    val hideWatchedRecs = com.xanyme.app.ui.theme
+        .AppearanceStore.hideWatchedRecommendations
+    val hideAdultRecs = com.xanyme.app.ui.theme
+        .AppearanceStore.hideAdult
     val recommendationList: List<com.xanyme.app.data.Media> =
-        remember(m.recommendations) {
+        remember(
+            m.recommendations, recWatchedIds, recHistoryRows,
+            hideWatchedRecs, hideAdultRecs
+        ) {
             val seen = HashSet<Int>()
+            val watchedIds = if (hideWatchedRecs) {
+                recWatchedIds +
+                    recHistoryRows.map { it.mediaId }.toSet()
+            } else {
+                emptySet()
+            }
             m.recommendations?.nodes.orEmpty()
                 .filter { it.mediaRecommendation != null }
                 .sortedByDescending { it.rating ?: 0 }
                 .mapNotNull { it.mediaRecommendation }
                 .filter { it.id != 0 && it.id != m.id && seen.add(it.id) }
+                .filter { it.id !in watchedIds }
+                .filter { !hideAdultRecs || !it.isAdult }
                 .take(12)
         }
     val visibleTags: List<com.xanyme.app.data.MediaTag> = remember(m.tags) {
@@ -1687,24 +1735,60 @@ fun DetailsScreen(
         val failoverNote = autoFailoverNote(displayMatches, autoResolvedMatch)
         val showFailover = (pickChoice == "auto" || pickChoice == null) && failoverNote != null
         Box(modifier = Modifier.fillMaxSize().background(TvColors.Bg)) {
-            // Full-bleed backdrop: the banner (fallback cover)
-            // behind everything, washing to TvColors.Bg — solid
-            // by ~62% of the height, and from the left edge.
-            AsyncImage(
-                model = coil.request.ImageRequest.Builder(tvContext)
-                    // Stable road (owner 2026-12-18): banner
-                    // first else poster, loaded SMALL and
-                    // stretched = very blurry colour glow,
-                    // not a sharp photo killed by scrims.
-                    .data(m.bannerImage ?: m.coverUrl()).size(96, 54)
-                    .precision(coil.size.Precision.EXACT)
-                    .memoryCacheKey("${m.bannerImage ?: m.coverUrl()}@96x54")
-                    .crossfade(false).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier.fillMaxSize()
-            )
+            // Details background (Patch F1): Blurred poster
+            // is the shipped wash (blur pick = decode
+            // size); Poster colour fades the poster's own
+            // colour into the page; Plain is the page
+            // colour only. Poster/header/tabs untouched.
+            val tvDetailsBg = com.xanyme.app.ui.theme
+                .AppearanceStore.detailsBackground
+            if (tvDetailsBg == com.xanyme.app.ui.theme
+                    .AppearanceStore.DETAILS_BG_COLOUR
+            ) {
+                val fade = com.xanyme.app.ui.theme
+                    .dynamicPosterColor(m.coverImage?.color)
+                    ?: MaterialTheme.colorScheme.primary
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0f to fade.copy(alpha = 0.45f),
+                                0.55f to fade.copy(alpha = 0.12f),
+                                1f to TvColors.Bg
+                            )
+                        )
+                    )
+                )
+            }
+            if (tvDetailsBg == com.xanyme.app.ui.theme
+                    .AppearanceStore.DETAILS_BG_BLURRED
+            ) {
+                val wash = detailsWashDecode(
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .detailsBlur
+                )
+                AsyncImage(
+                    model = coil.request.ImageRequest.Builder(tvContext)
+                        // Stable road (owner 2026-12-18):
+                        // banner first else poster, loaded
+                        // SMALL and stretched = very blurry
+                        // colour glow. Decode size is the
+                        // blur pick (Patch F1); Strong keeps
+                        // the shipped 96x54 exactly.
+                        .data(m.bannerImage ?: m.coverUrl())
+                        .size(wash.first, wash.second)
+                        .precision(coil.size.Precision.EXACT)
+                        .memoryCacheKey(
+                            "${m.bannerImage ?: m.coverUrl()}" +
+                                "@${wash.first}x${wash.second}"
+                        )
+                        .crossfade(false).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             // 1.22.13 (owner: after scrolling down and back
             // up, poster/text unreadable): the backdrop is
             // FIXED behind the scrolling column, and the old
@@ -2900,7 +2984,8 @@ fun DetailsScreen(
                                                 glowColor = com.xanyme.app
                                                     .ui.theme.heroAccentColor(
                                                         node.coverImage?.color
-                                                    )
+                                                    ),
+                                                glowRing = true
                                             )
                                             .clip(RoundedCornerShape(du(8f)))
                                             .background(TvColors.Surface2)
@@ -2986,7 +3071,8 @@ fun DetailsScreen(
                                                 glowColor = com.xanyme.app
                                                     .ui.theme.heroAccentColor(
                                                         rec.coverImage?.color
-                                                    )
+                                                    ),
+                                                glowRing = true
                                             )
                                             .clip(RoundedCornerShape(du(12f)))
                                             .background(TvColors.Surface2)
@@ -3207,18 +3293,52 @@ fun DetailsScreen(
         // with the 1080px hero below and, composing first,
         // served it the tiny decode — the blurry hero.
         val washUrl = m.bannerImage ?: m.coverUrl()
-        AsyncImage(
-            model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
-                .data(washUrl)
-                .size(96, 54)
-                .precision(coil.size.Precision.EXACT)
-                .memoryCacheKey("$washUrl@96x54")
-                .crossfade(false)
-                .build(),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // Details background (Patch F1), as TV: Colour
+        // fades the poster colour, Plain shows nothing
+        // here, Blurred is the shipped wash with the
+        // blur pick as its decode size.
+        val phoneDetailsBg = com.xanyme.app.ui.theme
+            .AppearanceStore.detailsBackground
+        if (phoneDetailsBg == com.xanyme.app.ui.theme
+                .AppearanceStore.DETAILS_BG_COLOUR
+        ) {
+            val fade = com.xanyme.app.ui.theme
+                .dynamicPosterColor(m.coverImage?.color)
+                ?: MaterialTheme.colorScheme.primary
+            Box(
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to fade.copy(alpha = 0.45f),
+                            0.55f to fade.copy(alpha = 0.12f),
+                            1f to BackgroundDark
+                        )
+                    )
+                )
+            )
+        }
+        if (phoneDetailsBg == com.xanyme.app.ui.theme
+                .AppearanceStore.DETAILS_BG_BLURRED
+        ) {
+            val wash = detailsWashDecode(
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .detailsBlur
+            )
+            AsyncImage(
+                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                    .data(washUrl)
+                    .size(wash.first, wash.second)
+                    .precision(coil.size.Precision.EXACT)
+                    .memoryCacheKey(
+                        "$washUrl@${wash.first}x${wash.second}"
+                    )
+                    .crossfade(false)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(
             modifier = Modifier.fillMaxSize().background(
                 // Stable glow road (owner 2026-12-18):
@@ -3281,13 +3401,24 @@ fun DetailsScreen(
     // transparent over the fixed wash (that was the
     // scrolling ghosting/overlap). The header gradient
     // ends in this exact colour: one theme, no line.
-    val sheetColor = androidx.compose.ui.graphics.lerp(
-        BackgroundDark,
-        com.xanyme.app.ui.theme.dynamicPosterColor(
-            m.coverImage?.color
-        ) ?: BackgroundDark,
-        0.18f
-    ).copy(alpha = 1f)
+    // Details background (Patch F1): Plain drops the
+    // poster tint from the sheet too; Colour/Blurred
+    // keep the shipped tint.
+    val detailsBg = com.xanyme.app.ui.theme.AppearanceStore
+        .detailsBackground
+    val sheetColor = if (detailsBg == com.xanyme.app.ui.theme
+            .AppearanceStore.DETAILS_BG_PLAIN
+    ) {
+        BackgroundDark
+    } else {
+        androidx.compose.ui.graphics.lerp(
+            BackgroundDark,
+            com.xanyme.app.ui.theme.dynamicPosterColor(
+                m.coverImage?.color
+            ) ?: BackgroundDark,
+            0.18f
+        ).copy(alpha = 1f)
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
@@ -3320,13 +3451,26 @@ fun DetailsScreen(
                     // poster slot): the crop lives here, never
                     // on the poster itself.
                     val heroWashUrl = m.bannerImage ?: m.coverUrl()
+                    // Hero wash follows the Details
+                    // background pick (Patch F1): only
+                    // Blurred draws it, decode by blur.
+                    // Poster box below is untouched.
+                    if (detailsBg == com.xanyme.app.ui.theme
+                            .AppearanceStore.DETAILS_BG_BLURRED
+                    ) {
+                    val heroWashPx = detailsWashDecode(
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .detailsBlur
+                    ).first
                     AsyncImage(
                         model = coil.request.ImageRequest.Builder(
                             androidx.compose.ui.platform.LocalContext.current
                         ).data(heroWashUrl)
-                            .size(96, 96)
+                            .size(heroWashPx, heroWashPx)
                             .precision(coil.size.Precision.EXACT)
-                            .memoryCacheKey("$heroWashUrl@96x96")
+                            .memoryCacheKey(
+                                "$heroWashUrl@${heroWashPx}x$heroWashPx"
+                            )
                             .crossfade(false).build(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
@@ -3358,6 +3502,7 @@ fun DetailsScreen(
                                 )
                             }
                     )
+                    }
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             // Scrim also releases to
@@ -5530,6 +5675,13 @@ internal fun DetailsEpisodeRow(
 ) {
     val epNum = aep.number
     val sep = aep.sourceEpisode
+    // Episode style (Patch F2): Compact list drops the
+    // thumbnail and synopsis and tightens padding — same
+    // text size, same focus stops and doors (content
+    // stop + watched toggle + download/actions).
+    val compactEp = com.xanyme.app.ui.theme.AppearanceStore
+        .episodeStyle == com.xanyme.app.ui.theme
+        .AppearanceStore.EPISODE_COMPACT
     // Owner TV item 5: focused episode shows a bigger
     // synopsis preview. Purely visual — no new focus stop.
     var rowFocused by remember { mutableStateOf(false) }
@@ -5549,10 +5701,20 @@ internal fun DetailsEpisodeRow(
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
                 .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
-                .padding(horizontal = 10.dp, vertical = if (isTv) 7.dp else 10.dp)
+                .padding(
+                    horizontal = 10.dp,
+                    vertical = if (compactEp) {
+                        6.dp
+                    } else if (isTv) {
+                        7.dp
+                    } else {
+                        10.dp
+                    }
+                )
                 .alpha(0.62f),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (!compactEp) {
             Box(
                 modifier = Modifier
                     .width(if (isTv) 118.dp else 128.dp)
@@ -5577,6 +5739,7 @@ internal fun DetailsEpisodeRow(
                 }
             }
             Spacer(modifier = Modifier.width(if (isTv) 12.dp else 16.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 // Title (1.17.8): AniList's real title, else
                 // AniZip's — a bare "Episode N" from either
@@ -5606,7 +5769,7 @@ internal fun DetailsEpisodeRow(
                 // row carries it too — enrichment is a fact
                 // about the episode, not about any source.
                 val zipSyn = cleanSynopsisText(zipSynopsis)
-                if (zipSyn.isNotBlank()) {
+                if (!compactEp && zipSyn.isNotBlank()) {
                     EpisodeSynopsis(zipSyn, isTv, rowFocused)
                 }
             }
@@ -5656,7 +5819,16 @@ internal fun DetailsEpisodeRow(
             .clip(RoundedCornerShape(14.dp))
             .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
-            .padding(horizontal = 10.dp, vertical = if (isTv) 7.dp else 10.dp),
+            .padding(
+                horizontal = 10.dp,
+                vertical = if (compactEp) {
+                    6.dp
+                } else if (isTv) {
+                    7.dp
+                } else {
+                    10.dp
+                }
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
       Row(
@@ -5695,6 +5867,7 @@ internal fun DetailsEpisodeRow(
         // collapsed to bare text bars). The anchor already
         // merged the two sources of art.
         val thumb = aep.thumbnail
+        if (!compactEp) {
         Box(
             modifier = Modifier
                 .width(if (isTv) 104.dp else 128.dp)
@@ -5764,6 +5937,7 @@ internal fun DetailsEpisodeRow(
         // Narrower gap on phone (1.12.0): the title column
         // needs the room more than the gap does.
         Spacer(modifier = Modifier.width(if (isTv) 12.dp else 12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             // Phone tags (1.12.0): on the phone the EXTRA /
             // NEXT UP / Filler pills live HERE, in a small row
@@ -5812,7 +5986,7 @@ internal fun DetailsEpisodeRow(
                 // Two lines on phone (1.12.0): with the tags
                 // moved above, a long title wraps instead of
                 // truncating. TV keeps its single line.
-                maxLines = if (isTv) 1 else 2,
+                maxLines = if (isTv || compactEp) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             // Two-line grey synopsis — AniZip's first
@@ -5823,7 +5997,7 @@ internal fun DetailsEpisodeRow(
             // would be a fabrication.
             val epSummary = cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
                 ?: cleanSynopsisText(sep.summary).takeIf { it.isNotBlank() }
-            if (!epSummary.isNullOrBlank()) {
+            if (!compactEp && !epSummary.isNullOrBlank()) {
                 EpisodeSynopsis(epSummary, isTv, rowFocused)
             }
             if (prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
@@ -7047,6 +7221,12 @@ internal fun TvDetailsEpRow(
     val epNum = aep.number
     val sep = aep.sourceEpisode
     val watched = watchedEp > 0 && epNum <= watchedEp
+    // Episode style (Patch F2): Compact list drops the
+    // thumbnail and synopsis — same stops/doors, select
+    // mode and locked-download rules untouched.
+    val compactEp = com.xanyme.app.ui.theme.AppearanceStore
+        .episodeStyle == com.xanyme.app.ui.theme
+        .AppearanceStore.EPISODE_COMPACT
     val downloaded = downloadItem?.state == DownloadState.DONE
     val locked = selectMode && downloaded
     val rowGate = remember { FocusGate() }
@@ -7140,7 +7320,7 @@ internal fun TvDetailsEpRow(
                         Modifier
                     }
                 )
-                .padding(du(5f)),
+                .padding(if (compactEp) du(3f) else du(5f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(du(8f))
         ) {
@@ -7173,6 +7353,7 @@ internal fun TvDetailsEpRow(
             // 16:9 thumbnail, 104x59 (README-size pass;
             // was 124x70, card 82 -> ~70 with du(5) pad):
             // AniList's still, else placeholder block.
+            if (!compactEp) {
             Box(
                 modifier = Modifier
                     .width(du(104f))
@@ -7248,6 +7429,7 @@ internal fun TvDetailsEpRow(
                     }
                 }
             }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -7305,7 +7487,7 @@ internal fun TvDetailsEpRow(
                 // row states). Absent AniZip data → no line,
                 // the row keeps its previous height.
                 val synopsis = cleanSynopsisText(zipSynopsis)
-                if (!synopsis.isNullOrBlank()) {
+                if (!compactEp && !synopsis.isNullOrBlank()) {
                     Text(
                         synopsis,
                         color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.55f),

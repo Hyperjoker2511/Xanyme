@@ -15,6 +15,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -55,7 +57,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -79,6 +80,7 @@ import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.fullReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.ui.components.PosterActionsDialog
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -132,10 +134,34 @@ fun SourcePosterCard(
                 // like PosterCard's `backed` (phones keep the
                 // plain floating title).
                 if (isTv) {
+                    // Patch E: glow shadow + ring OUTSIDE the
+                    // backed clip, around the whole block —
+                    // inside the clip it was shaved to the
+                    // card bounds and never showed. Focused
+                    // only on TV, as shipped.
                     Modifier
+                        .cardGlowShadow(
+                            cardShape,
+                            active = focused,
+                            elevation = 20.dp,
+                            alpha = 0.75f
+                        )
                         .clip(cardShape)
                         .background(com.xanyme.app.ui.theme.SurfaceVariantDark)
-                        .padding(bottom = 12.dp)
+                        // On-poster title needs no block
+                        // under the art (Patch F1).
+                        .padding(
+                            bottom = if (com.xanyme.app.ui.theme
+                                    .AppearanceStore.cardStyle ==
+                                com.xanyme.app.ui.theme
+                                    .AppearanceStore
+                                    .CARD_STYLE_ON_POSTER
+                            ) {
+                                0.dp
+                            } else {
+                                12.dp
+                            }
+                        )
                 } else {
                     Modifier
                 }
@@ -180,25 +206,63 @@ fun SourcePosterCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    if (isTv && focused) {
-                        scaleX = 1.05f
-                        scaleY = 1.05f
+                    // Patch F5 focus style + F1 animations
+                    // Off, as PosterCard.
+                    if (isTv && focused &&
+                        !com.xanyme.app.ui.theme
+                            .AppearanceStore.animationsOff
+                    ) {
+                        val focusScale = when (
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore.tvFocusStyle
+                        ) {
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .TV_FOCUS_BORDER_ONLY -> 1f
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .TV_FOCUS_SCALE_UP -> 1.10f
+                            else -> 1.05f
+                        }
+                        scaleX = focusScale
+                        scaleY = focusScale
                     }
                 }
                 .then(
-                    if (isTv && focused) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, cardShape) else Modifier
-                )
-                .then(
-                    if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow &&
-                        (!isTv || focused)
+                    // Patch E ring replaces the plain focus
+                    // border (no double outline); on TV the
+                    // ring rides the backed block above.
+                    if (isTv && focused &&
+                        !com.xanyme.app.ui.theme
+                            .AppearanceStore.cardGlowRing &&
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .tvFocusStyle !=
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .TV_FOCUS_SCALE_UP
                     ) {
-                        val glow = com.xanyme.app.ui.theme.AccentStore.current.color
-                        Modifier.shadow(
-                            elevation = 20.dp, shape = cardShape, clip = false,
-                            ambientColor = glow.copy(alpha = 0.75f),
-                            spotColor = glow.copy(alpha = 0.75f)
+                        Modifier.border(
+                            3.dp,
+                            MaterialTheme.colorScheme.primary,
+                            cardShape
                         )
-                    } else Modifier
+                    } else {
+                        Modifier
+                    }
+                )
+                // Card glow + ring (Patch E): phone cards
+                // carry theirs on the art; TV's backed
+                // block carries it above.
+                .then(
+                    if (isTv) {
+                        Modifier
+                    } else {
+                        Modifier.cardGlowShadow(
+                            cardShape,
+                            active = true,
+                            elevation = 20.dp,
+                            alpha = 0.75f
+                        )
+                    }
                 )
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -240,19 +304,49 @@ fun SourcePosterCard(
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 )
             }
+            // Title on poster (Patch F1).
+            if (com.xanyme.app.ui.theme.AppearanceStore
+                    .cardStyle ==
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .CARD_STYLE_ON_POSTER &&
+                com.xanyme.app.ui.theme.AppearanceStore.cardTitle
+            ) {
+                com.xanyme.app.ui.components.CardTitleOverlay(
+                    title = anime.title,
+                    meta = null,
+                    titleFontSize = if (isTv) 19.sp else 14.sp,
+                    metaFontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
         }
-        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle &&
+            com.xanyme.app.ui.theme.AppearanceStore.cardStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .CARD_STYLE_ON_POSTER
+        ) {
             val ad = com.xanyme.app.ui.components
                 .rememberPhoneAdaptive()
+            val compactCard = com.xanyme.app.ui.theme
+                .AppearanceStore.cardStyle ==
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .CARD_STYLE_COMPACT
             Spacer(modifier = Modifier.height(
-                if (isTv) 10.dp else ad.dp(10f)
+                // Compact rows (Patch F1): tighter gap.
+                if (compactCard) {
+                    4.dp
+                } else if (isTv) {
+                    10.dp
+                } else {
+                    ad.dp(10f)
+                }
             ))
             Text(
                 text = anime.title,
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = if (isTv) 19.sp else ad.sp(14f),
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
+                maxLines = if (compactCard) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (isTv) Modifier.padding(horizontal = 10.dp) else Modifier
             )
@@ -277,11 +371,34 @@ internal fun nextPageExists(
     if (newItemCount == 0) false else (reportedHasNext || pageItemCount > 0)
 
 /**
+ * Copyable browse-failure report (Patch A): the plain
+ * problem first (it carries the HTTP status when there
+ * is one), then the call ledger naming the source and
+ * every host/status actually called. Pure, so the
+ * contract tests drive it directly.
+ */
+internal fun browseReportCopyText(
+    sourceName: String,
+    problem: String,
+    ledgerReport: String?
+): String {
+    val ledger = ledgerReport?.trim().orEmpty()
+    return if (ledger.isNotEmpty()) {
+        "Problem: $problem\n\n$ledger"
+    } else {
+        "Xanyme browse report\n" +
+            "Source: $sourceName\n" +
+            "Problem: $problem"
+    }
+}
+
+/**
  * Browse inside one installed source (plan Step 1c): Popular and
  * Latest tabs fed by the source itself, plus a search box that
  * searches inside this source only. A show opened here already
  * knows its source — it hands off through [SourceShowStore].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourceBrowseScreen(
     sourceId: Long,
@@ -764,7 +881,13 @@ fun SourceBrowseScreen(
                         fontWeight = FontWeight.Medium
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(
+                            12.dp, Alignment.CenterHorizontally
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Button(shape = RoundedCornerShape(12.dp), onClick = { scope.launch { loadPage(1, true) } }) { Text("Retry") }
                         // A blocked source (Cloudflare check,
                         // gateway wall) is passed on the
@@ -790,6 +913,35 @@ fun SourceBrowseScreen(
                                     isTv, RoundedCornerShape(12.dp)
                                 )
                             ) { Text("Unlock site") }
+                        }
+                        // Copy report (Patch A): the ledger
+                        // was already computed for this
+                        // failure — now the viewer can
+                        // actually copy it (source + HTTP
+                        // status + hosts called).
+                        OutlinedButton(
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = {
+                                clipboard.setText(
+                                    androidx.compose.ui.text
+                                        .AnnotatedString(
+                                            browseReportCopyText(
+                                                source.name,
+                                                loadError!!,
+                                                ledgerReport
+                                            )
+                                        )
+                                )
+                                reportCopied = true
+                            },
+                            modifier = Modifier.tvFocus(
+                                isTv, RoundedCornerShape(12.dp)
+                            )
+                        ) {
+                            Text(
+                                if (reportCopied) "Copied"
+                                else "Copy report"
+                            )
                         }
                     }
                 }
@@ -831,23 +983,77 @@ fun SourceBrowseScreen(
                             modifier = Modifier
                                 .height(16.dp)
                         )
-                        OutlinedButton(
-                            shape = RoundedCornerShape(
-                                12.dp
-                            ),
-                            onClick = {
-                                scope.launch {
-                                    loadPage(1, false)
-                                }
-                            },
-                            modifier = Modifier.tvFocus(
-                                isTv,
-                                RoundedCornerShape(
-                                    12.dp
-                                )
-                            )
+                        FlowRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(
+                                    12.dp,
+                                    Alignment.CenterHorizontally
+                                ),
+                            verticalArrangement =
+                                Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Retry")
+                            OutlinedButton(
+                                shape = RoundedCornerShape(
+                                    12.dp
+                                ),
+                                onClick = {
+                                    scope.launch {
+                                        // True reload (Patch A):
+                                        // reset, not a page-1
+                                        // append behind the
+                                        // empty state.
+                                        loadPage(1, true)
+                                    }
+                                },
+                                modifier = Modifier.tvFocus(
+                                    isTv,
+                                    RoundedCornerShape(
+                                        12.dp
+                                    )
+                                )
+                            ) {
+                                Text("Retry")
+                            }
+                            // Copy report (Patch A): a
+                            // catalog-0 empty state is
+                            // evidence too — same ledger
+                            // as the error screen.
+                            OutlinedButton(
+                                shape = RoundedCornerShape(
+                                    12.dp
+                                ),
+                                onClick = {
+                                    clipboard.setText(
+                                        androidx.compose.ui
+                                            .text.AnnotatedString(
+                                                browseReportCopyText(
+                                                    source.name,
+                                                    "This source " +
+                                                        "returned " +
+                                                        "nothing " +
+                                                        "here.",
+                                                    ledgerReport
+                                                )
+                                            )
+                                    )
+                                    reportCopied = true
+                                },
+                                modifier = Modifier.tvFocus(
+                                    isTv,
+                                    RoundedCornerShape(
+                                        12.dp
+                                    )
+                                )
+                            ) {
+                                Text(
+                                    if (reportCopied) {
+                                        "Copied"
+                                    } else {
+                                        "Copy report"
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1214,6 +1420,11 @@ internal fun SourceResultsGrid(
         val density = LocalDensity.current
         val viewportWDp = with(density) { constraints.maxWidth.toDp() }.value.toInt()
         val viewportHDp = with(density) { constraints.maxHeight.toDp() }.value.toInt()
+        // Glow room (Patch E): as Browse — phone spacing
+        // widens with side padding compensating, TV gains
+        // top/bottom padding; both off is shipped exactly.
+        val sourceGlowRoom =
+            com.xanyme.app.ui.theme.AppearanceStore.glowRoom
         val (gridColumns, gridCardW, gridCardH) = if (isTv) {
             val (cols, w) = com.xanyme.app.ui.components.compactGridSizing(
                 availableWidthDp = viewportWDp,
@@ -1226,11 +1437,30 @@ internal fun SourceResultsGrid(
         } else {
             val cols = com.xanyme.app.ui.components
                 .phoneGridColumns(viewportWDp)
-            val spacing = ad.dp(12f).value.toInt()
-            val w = (viewportWDp - sidePad.value.toInt() * 2 -
+            val spacing = ad.dp(
+                if (sourceGlowRoom) 18f else 12f
+            ).value.toInt()
+            val sideGlowDp = sidePad.value.toInt() -
+                if (sourceGlowRoom) {
+                    (ad.dp(3f).value * (cols - 1)).toInt()
+                } else {
+                    0
+                }
+            val w = (viewportWDp - sideGlowDp * 2 -
                 spacing * (cols - 1)) / cols
             Triple(GridCells.Fixed(cols), w.dp, (w * 1.5f).dp)
         }
+    val sourceCols = if (isTv) {
+        0
+    } else {
+        com.xanyme.app.ui.components
+            .phoneGridColumns(viewportWDp)
+    }
+    val sourceSidePad = if (sourceGlowRoom && !isTv) {
+        sidePad - ad.dp(3f) * (sourceCols - 1)
+    } else {
+        sidePad
+    }
     LazyVerticalGrid(
         columns = gridColumns,
         state = gridState,
@@ -1238,12 +1468,32 @@ internal fun SourceResultsGrid(
         // grid previously padded 16dp all round, which
         // put the outer columns under the TV's crop.
         contentPadding = PaddingValues(
-            start = sidePad, end = sidePad,
-            top = if (isTv) 16.dp else ad.dp(16f),
-            bottom = if (isTv) 16.dp else navClearance
+            start = sourceSidePad, end = sourceSidePad,
+            top = if (isTv) {
+                if (sourceGlowRoom) 24.dp else 16.dp
+            } else {
+                ad.dp(if (sourceGlowRoom) 22f else 16f)
+            },
+            bottom = if (isTv) {
+                if (sourceGlowRoom) 24.dp else 16.dp
+            } else {
+                navClearance
+            }
         ),
-        horizontalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 24.dp else ad.dp(12f)),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (isTv) {
+                24.dp
+            } else {
+                ad.dp(if (sourceGlowRoom) 18f else 12f)
+            }
+        ),
+        verticalArrangement = Arrangement.spacedBy(
+            if (isTv) {
+                24.dp
+            } else {
+                ad.dp(if (sourceGlowRoom) 18f else 12f)
+            }
+        ),
         modifier = Modifier.fillMaxSize().testTag("source_grid")
     ) {
         gridItemsIndexed(items, key = { i, anime -> "srcbrowse-${anime.url}-$i" }) { index, anime ->

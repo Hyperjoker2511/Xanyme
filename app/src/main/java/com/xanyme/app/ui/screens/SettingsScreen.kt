@@ -131,6 +131,7 @@ import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.SafeMargins
+import com.xanyme.app.ui.components.SubtitlePreviewText
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
@@ -261,18 +262,20 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "home recommendations row show hide",
     "home genre rows show hide",
     "card glow shadow accent",
+    "card glow ring coloured border outline",
     "dynamic poster colour color accent hero",
     "glass intensity blur nav",
     "library view grid list",
     "library sort default order",
     "default playback speed",
-    "subtitle colour color background preview",
+    "subtitle colour color style hard boxed shadow preview",
+    "player background black ambient poster sides",
     "help diagnostics self-test",
     "external player vlc mx other player",
     "cache clear storage diagnostics records",
     "hard soft dub subtitle type default",
     "sources manage extensions repositories",
-    "diagnostics help",
+    "diagnostics help problem history report a problem",
     "install self-test sources help",
     "your data backup restore",
     "back up backup data",
@@ -282,7 +285,29 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     "update check version about",
     "telegram group about",
     "version about",
-    "data anilist about credits"
+    "data anilist about credits",
+    // Patch F rows.
+    "look preset clean premium glass amoled pure custom appearance",
+    "material you wallpaper colour color android",
+    "card style title poster compact rows",
+    "details background blurred poster colour plain blur",
+    "animations on reduced off motion",
+    "hero style big portrait posters none",
+    "recommendations hide watched completed",
+    "hide adult titles nsfw",
+    "episode style cards compact list",
+    "navigation bar style floating glass solid",
+    "double tap seek seconds",
+    "swipe brightness volume seek gestures",
+    "skip intro outro mode button auto once off",
+    "skip buttons seconds",
+    "mark watched percent finished",
+    "default screen fit fill stretch zoom",
+    "time display elapsed remaining",
+    "player buttons episodes settings show hide",
+    "subtitle size small medium large",
+    "subtitle distance low normal raised position",
+    "subtitle timing remember series delay"
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -422,6 +447,65 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     }
     var deleteWatchedDownloads by remember {
         mutableStateOf(playerPrefs.getBoolean("delete_watched_downloads", false))
+    }
+    // Patch F player rows' state — same keys the player
+    // reads when an episode opens.
+    var skipMode by remember {
+        mutableStateOf(PlayerPrefs.skipMode(playerPrefs))
+    }
+    var skipSeconds by remember {
+        mutableStateOf(PlayerPrefs.skipAmountSec(playerPrefs))
+    }
+    var markWatchedPercent by remember {
+        mutableStateOf(PlayerPrefs.markWatchedPercent(playerPrefs))
+    }
+    var defaultFit by remember {
+        mutableStateOf(playerPrefs.getInt(PlayerPrefs.KEY_RESIZE, 0))
+    }
+    var timeDisplay by remember {
+        mutableStateOf(PlayerPrefs.timeDisplay(playerPrefs))
+    }
+    var doubleTapSec by remember {
+        mutableStateOf(PlayerPrefs.doubleTapSec(playerPrefs))
+    }
+    var swipeBrightness by remember {
+        mutableStateOf(
+            playerPrefs.getBoolean(
+                PlayerPrefs.KEY_SWIPE_BRIGHTNESS,
+                PlayerPrefs.SWIPE_BRIGHTNESS_DEFAULT
+            )
+        )
+    }
+    var swipeVolume by remember {
+        mutableStateOf(
+            playerPrefs.getBoolean(
+                PlayerPrefs.KEY_SWIPE_VOLUME,
+                PlayerPrefs.SWIPE_VOLUME_DEFAULT
+            )
+        )
+    }
+    var seekSwipe by remember {
+        mutableStateOf(
+            playerPrefs.getBoolean(
+                PlayerPrefs.KEY_SEEK_SWIPE,
+                PlayerPrefs.SEEK_SWIPE_DEFAULT
+            )
+        )
+    }
+    var subSize by remember {
+        mutableStateOf(playerPrefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1))
+    }
+    var subPos by remember {
+        mutableStateOf(
+            playerPrefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1)
+        )
+    }
+    var subDelayRemember by remember {
+        mutableStateOf(
+            playerPrefs.getBoolean(
+                PlayerPrefs.KEY_SUB_DELAY_REMEMBER_SERIES, false
+            )
+        )
     }
     // Backup & restore (1.3.0): one versioned file in the app's
     // external folder; the status line under the doors says what
@@ -828,6 +912,16 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 autoSkipOp = it
                 playerPrefs.edit().putBoolean("auto_skip_op_enabled", it).apply()
+                // Patch F3: turning a segment on while the
+                // mode is Button selects Auto once in the
+                // same tap, so the switch is never dead.
+                if (it && skipMode == PlayerPrefs.SKIP_MODE_BUTTON) {
+                    skipMode = PlayerPrefs.SKIP_MODE_AUTO_ONCE
+                    playerPrefs.edit().putString(
+                        PlayerPrefs.KEY_SKIP_MODE,
+                        PlayerPrefs.SKIP_MODE_AUTO_ONCE
+                    ).apply()
+                }
             }
         }
         if (settingsMatches("auto-skip endings outro skip") && sectionVisible("playback")) item {
@@ -839,7 +933,111 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 autoSkipEd = it
                 playerPrefs.edit().putBoolean("auto_skip_ed_enabled", it).apply()
+                if (it && skipMode == PlayerPrefs.SKIP_MODE_BUTTON) {
+                    skipMode = PlayerPrefs.SKIP_MODE_AUTO_ONCE
+                    playerPrefs.edit().putString(
+                        PlayerPrefs.KEY_SKIP_MODE,
+                        PlayerPrefs.SKIP_MODE_AUTO_ONCE
+                    ).apply()
+                }
             }
+        }
+        if (settingsMatches("skip intro outro mode button auto once off") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Skip Intro/Outro",
+                "Button shows the Skip button; Auto skips every time; Auto once skips the first time each episode; Off shows no button. The two switches above choose openings/endings.",
+                options = PlayerPrefs.SKIP_MODE_CHOICES
+                    .mapIndexed { i, mode ->
+                        mode to PlayerPrefs.SKIP_MODE_LABELS[i]
+                    },
+                selected = skipMode
+            ) {
+                skipMode = it
+                playerPrefs.edit()
+                    .putString(PlayerPrefs.KEY_SKIP_MODE, it).apply()
+            }
+        }
+        if (settingsMatches("skip buttons seconds") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Skip buttons",
+                "Centre skip buttons in the player (more choices inside the player)",
+                options = (listOf(5, 10, 15) + skipSeconds)
+                    .distinct().sorted()
+                    .map { it.toString() to "$it seconds" },
+                selected = skipSeconds.toString()
+            ) {
+                skipSeconds = it.toInt()
+                playerPrefs.edit().putInt(
+                    PlayerPrefs.KEY_SKIP_AMOUNT_SEC, skipSeconds
+                ).apply()
+            }
+        }
+        if (settingsMatches("mark watched percent finished") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Mark watched at",
+                "An episode counts as watched after this much of it",
+                options = PlayerPrefs.MARK_WATCHED_CHOICES
+                    .map { it.toString() to "$it%" },
+                selected = markWatchedPercent.toString()
+            ) {
+                markWatchedPercent = it.toInt()
+                playerPrefs.edit().putInt(
+                    PlayerPrefs.KEY_MARK_WATCHED_PERCENT,
+                    markWatchedPercent
+                ).apply()
+            }
+        }
+        if (settingsMatches("default screen fit fill stretch zoom") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Default screen fit",
+                "New episodes start with this — changing fit inside the player remembers it",
+                options = listOf(
+                    "0" to "Fit", "1" to "Fill (zoom)",
+                    "2" to "Stretch"
+                ),
+                selected = defaultFit.toString()
+            ) {
+                defaultFit = it.toInt()
+                playerPrefs.edit()
+                    .putInt(PlayerPrefs.KEY_RESIZE, defaultFit)
+                    .apply()
+            }
+        }
+        if (settingsMatches("time display elapsed remaining") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Time display",
+                "Player clock: elapsed with total, or time left",
+                options = listOf(
+                    PlayerPrefs.TIME_ELAPSED_TOTAL to
+                        "Elapsed + total",
+                    PlayerPrefs.TIME_REMAINING to "Remaining"
+                ),
+                selected = timeDisplay
+            ) {
+                timeDisplay = it
+                playerPrefs.edit()
+                    .putString(PlayerPrefs.KEY_TIME_DISPLAY, it)
+                    .apply()
+            }
+        }
+        if (settingsMatches("player buttons episodes settings show hide") && sectionVisible("playback")) item {
+            SettingGroup("Player buttons")
+        }
+        if (settingsMatches("player buttons episodes show hide") && sectionVisible("playback")) item {
+            SettingSwitch(
+                "Episodes button",
+                "Show Episodes in the player. Lock, Speed, Fit, Previous, Next, Audio, Subtitles, Quality, External and PiP always stay.",
+                AppearanceStore.showEpisodesButton,
+                isTv = isTv
+            ) { AppearanceStore.setShowEpisodesButton(context, it) }
+        }
+        if (settingsMatches("player buttons settings show hide") && sectionVisible("playback")) item {
+            SettingSwitch(
+                "Settings button",
+                "Show the Settings gear in the player (audio, subtitles and quality doors always stay)",
+                AppearanceStore.showSettingsButton,
+                isTv = isTv
+            ) { AppearanceStore.setShowSettingsButton(context, it) }
         }
         if (settingsMatches("downloads delete watched") && sectionVisible("downloads")) item { SettingGroup("Downloads") }
         if (settingsMatches("delete watched downloads") && sectionVisible("downloads")) item {
@@ -981,7 +1179,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 playerPrefs.edit().putString(PlayerPrefs.KEY_SUB_LANG, it).apply()
             }
         }
-        if (settingsMatches("subtitle colour color background preview") && sectionVisible("video")) item {
+        if (settingsMatches("subtitle colour color style hard boxed shadow preview") && sectionVisible("video")) item {
             Column {
                 Box(
                     modifier = Modifier.fillMaxWidth()
@@ -990,22 +1188,30 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                         .padding(vertical = 16.dp, horizontal = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "Subtitle preview — colour & background",
+                    // Patch D: the preview renders the exact
+                    // preset + colour the real cue wears.
+                    SubtitlePreviewText(
+                        text = "Subtitle preview",
+                        preset = AppearanceStore.subtitlePreset,
                         color = AppearanceStore.subtitleColor(),
-                        fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Color.Black.copy(
-                                    alpha = AppearanceStore
-                                        .subtitleBgAlpha() / 255f
-                                )
-                            )
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                        // Preview follows the size row.
+                        fontSize = when (subSize) {
+                            0 -> 16.sp
+                            2 -> 24.sp
+                            else -> 20.sp
+                        }
                     )
                 }
             }
+        }
+        if (settingsMatches("subtitle style hard boxed shadow outline background") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle style",
+                "Hard is bold with a black outline and no box — player subtitles only, burned-in hard subs cannot change",
+                options = AppearanceStore.SUBTITLE_PRESET_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.subtitlePreset.toString()
+            ) { AppearanceStore.setSubtitlePreset(context, it.toInt()) }
         }
         if (settingsMatches("subtitle colour color") && sectionVisible("video")) item {
             SettingChoiceRow(
@@ -1016,25 +1222,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.subtitleColorName
             ) { AppearanceStore.setSubtitleColorName(context, it) }
         }
-        if (settingsMatches("subtitle background") && sectionVisible("video")) item {
+        if (settingsMatches("player background black ambient poster sides") && sectionVisible("video")) item {
             SettingChoiceRow(
-                "Subtitle background",
-                "Player subtitles only — burned-in hard subs cannot change",
-                options = listOf(
-                    "0" to "None", "1" to "Soft", "2" to "Strong"
-                ),
-                selected = AppearanceStore.subtitleBg.toString()
-            ) { AppearanceStore.setSubtitleBg(context, it.toInt()) }
-        }
-        if (settingsMatches("subtitle outline edge shadow") && sectionVisible("video")) item {
-            SettingChoiceRow(
-                "Subtitle outline",
-                "Player subtitles only — burned-in hard subs cannot change",
-                options = listOf(
-                    "0" to "Outline", "1" to "None", "2" to "Shadow"
-                ),
-                selected = AppearanceStore.subtitleEdge.toString()
-            ) { AppearanceStore.setSubtitleEdge(context, it.toInt()) }
+                "Player background",
+                "The sides of the video and the loading screen — Ambient is a soft poster colour wash",
+                options = AppearanceStore.PLAYER_BG_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.playerBackground.toString()
+            ) { AppearanceStore.setPlayerBackground(context, it.toInt()) }
         }
         if (settingsMatches("controls auto hide player seconds") && sectionVisible("video")) item {
             SettingChoiceRow(
@@ -1049,6 +1244,51 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 AppearanceStore.setControlsAutoHideSec(
                     context, it.toInt()
                 )
+            }
+        }
+        if (settingsMatches("subtitle size small medium large") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle size",
+                "Player subtitles only",
+                options = listOf(
+                    "0" to "Small", "1" to "Medium",
+                    "2" to "Large"
+                ),
+                selected = subSize.toString()
+            ) {
+                subSize = it.toInt()
+                playerPrefs.edit()
+                    .putInt(PlayerPrefs.KEY_SUB_SIZE, subSize)
+                    .apply()
+            }
+        }
+        if (settingsMatches("subtitle distance low normal raised position") && sectionVisible("video")) item {
+            SettingChoiceRow(
+                "Subtitle distance",
+                "How high subtitles sit from the bottom",
+                options = listOf(
+                    "0" to "Low", "1" to "Normal",
+                    "2" to "Raised"
+                ),
+                selected = subPos.toString()
+            ) {
+                subPos = it.toInt()
+                playerPrefs.edit()
+                    .putInt(PlayerPrefs.KEY_SUB_POSITION, subPos)
+                    .apply()
+            }
+        }
+        if (settingsMatches("subtitle timing remember series delay") && sectionVisible("video")) item {
+            SettingSwitch(
+                "Remember subtitle timing",
+                "Keep each series' subtitle delay. Off: timing resets to on-time every episode (set it in the player).",
+                subDelayRemember,
+                isTv = isTv
+            ) {
+                subDelayRemember = it
+                playerPrefs.edit().putBoolean(
+                    PlayerPrefs.KEY_SUB_DELAY_REMEMBER_SERIES, it
+                ).apply()
             }
         }
         if (settingsMatches("connection dns https cloudflare google adguard quad9 nextdns custom") && sectionVisible("sources")) item { SettingGroup("Sources & network") }
@@ -1111,6 +1351,149 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 }
             }
         }
+        if (settingsMatches("look preset clean premium glass amoled pure custom appearance preview") && sectionVisible("appearance")) item {
+            // Live preview (Patch F1): a sample poster card
+            // wearing the current accent, corners, card
+            // style and glow. Not a button — nothing to tap.
+            val previewShape = RoundedCornerShape(
+                AppearanceStore.cardRoundnessDp.dp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        if (AppearanceStore.amoled) {
+                            androidx.compose.ui.graphics.Color.Black
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier.size(72.dp, 108.dp)
+                            .clip(previewShape)
+                            .background(
+                                androidx.compose.ui.graphics.Brush
+                                    .verticalGradient(
+                                        listOf(
+                                            AccentStore.current.color
+                                                .copy(alpha = 0.85f),
+                                            AccentStore.current.color
+                                                .copy(alpha = 0.35f)
+                                        )
+                                    )
+                            )
+                            .then(
+                                if (AppearanceStore.cardGlowRing) {
+                                    Modifier.border(
+                                        2.dp,
+                                        AccentStore.current.color,
+                                        previewShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        if (AppearanceStore.cardStyle ==
+                            AppearanceStore.CARD_STYLE_ON_POSTER
+                        ) {
+                            com.xanyme.app.ui.components
+                                .CardTitleOverlay(
+                                    title = "Sample show",
+                                    meta = "★ 8.5  24 Ep",
+                                    titleFontSize = 13.sp,
+                                    metaFontSize = 11.sp,
+                                    modifier = Modifier.align(
+                                        Alignment.BottomStart
+                                    )
+                                )
+                        }
+                    }
+                    if (AppearanceStore.cardStyle !=
+                        AppearanceStore.CARD_STYLE_ON_POSTER
+                    ) {
+                        Spacer(
+                            modifier = Modifier.height(
+                                if (AppearanceStore.cardStyle ==
+                                    AppearanceStore
+                                        .CARD_STYLE_COMPACT
+                                ) {
+                                    4.dp
+                                } else {
+                                    8.dp
+                                }
+                            )
+                        )
+                        Text(
+                            "Sample show",
+                            color = MaterialTheme
+                                .colorScheme.onBackground,
+                            fontSize = 13.sp,
+                            fontWeight = androidx.compose.ui.text
+                                .font.FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            "★ 8.5  24 Ep",
+                            color = MaterialTheme
+                                .colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Column {
+                    Text(
+                        AppearanceStore.LOOK_LABELS[
+                            AppearanceStore.lookPreset
+                        ],
+                        color = MaterialTheme
+                            .colorScheme.onBackground,
+                        fontSize = 17.sp,
+                        fontWeight = androidx.compose.ui.text
+                            .font.FontWeight.Bold
+                    )
+                    Text(
+                        when (AppearanceStore.lookPreset) {
+                            AppearanceStore.LOOK_PREMIUM_GLASS ->
+                                "Frosted glass, soft glow, rounder corners."
+                            AppearanceStore.LOOK_AMOLED_PURE ->
+                                "Pure black, violet glow."
+                            AppearanceStore.LOOK_CUSTOM ->
+                                "Your own mix — pick a look below to reset it."
+                            else ->
+                                "Simple, readable, fast on every device."
+                        },
+                        color = MaterialTheme
+                            .colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+        if (settingsMatches("look preset clean premium glass amoled pure custom appearance") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Look",
+                "One tap sets glass, glow, corners and card style together — your accent and theme stay. Changing any of those rows later reads Custom.",
+                options = listOf(
+                    AppearanceStore.LOOK_CLEAN.toString() to "Clean",
+                    AppearanceStore.LOOK_PREMIUM_GLASS.toString() to
+                        "Premium Glass",
+                    AppearanceStore.LOOK_AMOLED_PURE.toString() to
+                        "AMOLED Pure"
+                ),
+                // Custom (3) matches no chip on purpose:
+                // it is a reading, not a pick.
+                selected = AppearanceStore.lookPreset.toString()
+            ) {
+                AppearanceStore.applyLookPreset(context, it.toInt())
+            }
+        }
         if (settingsMatches("screen poster size app text bigger smaller") && sectionVisible("appearance")) item { SettingGroup("Screen") }
         // App size (owner, 2026-12-18): system extra-large
         // text must not make the app bigger — Xanyme stays
@@ -1159,10 +1542,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Change"
             ) { accentOpen = true }
         }
+        if (AccentStore.materialYouAvailable &&
+            settingsMatches("material you wallpaper colour color android") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Material You colour",
+                "Accent follows your wallpaper (Android 12+). Picking an accent colour turns this off.",
+                AppearanceStore.materialYou,
+                isTv = isTv
+            ) { AppearanceStore.setMaterialYou(context, it) }
+        }
         if (settingsMatches("amoled black oled theme") && sectionVisible("appearance")) item {
             SettingSwitch(
-                "AMOLED black",
-                "True-black backgrounds in Dark theme (no effect in Light)",
+                "AMOLED pure black",
+                "True-black backgrounds in Dark theme (no effect in Light)"
                 AppearanceStore.amoled,
                 isTv = isTv
             ) { AppearanceStore.setAmoled(context, it) }
@@ -1186,23 +1578,55 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.themeMode
             ) { AppearanceStore.setThemeMode(context, it) }
         }
-        if (settingsMatches("reduce animations motion") && sectionVisible("appearance")) item {
-            SettingSwitch(
-                "Reduce animations",
-                "Stops hero auto-advance and springs; calmer movement on phone and TV",
-                AppearanceStore.reduceAnimations,
-                isTv = isTv
-            ) { AppearanceStore.setReduceAnimations(context, it) }
+        if (settingsMatches("animations on reduced off motion reduce") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Animations",
+                "Reduced stops hero auto-advance and springs; Off also stops press/focus scaling. Calmer and lighter on phone and TV.",
+                options = AppearanceStore.ANIMATION_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.animationMode.toString()
+            ) { AppearanceStore.setAnimationMode(context, it.toInt()) }
         }
         if (settingsMatches("card roundness corners radius") && sectionVisible("appearance")) item {
             SettingChoiceRow(
-                "Card roundness",
-                "Corners of poster cards and library rows, phone and TV",
+                "Corner radius",
+                "Corners of poster cards, library rows and main buttons, phone and TV",
                 options = listOf(
-                    "8" to "Slight", "18" to "Standard", "28" to "Round"
+                    "8" to "Sharp", "18" to "Soft", "28" to "Round"
                 ),
                 selected = AppearanceStore.cardRoundnessDp.toString()
             ) { AppearanceStore.setCardRoundnessDp(context, it.toInt()) }
+        }
+        if (settingsMatches("card style title poster compact rows") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Card style",
+                "Poster cards: title below, title on the poster, or compact rows (same text size)",
+                options = AppearanceStore.CARD_STYLE_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.cardStyle.toString()
+            ) { AppearanceStore.setCardStyle(context, it.toInt()) }
+        }
+        if (settingsMatches("details background blurred poster colour plain") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Details background",
+                "Behind a show's page, phone and TV — the poster itself never changes size",
+                options = AppearanceStore.DETAILS_BG_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.detailsBackground.toString()
+            ) {
+                AppearanceStore.setDetailsBackground(
+                    context, it.toInt()
+                )
+            }
+        }
+        if (settingsMatches("details blur soft strong off background") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Details blur",
+                "Blurred poster background only — Strong is the shipped look",
+                options = AppearanceStore.DETAILS_BLUR_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.detailsBlur.toString()
+            ) { AppearanceStore.setDetailsBlur(context, it.toInt()) }
         }
         if (settingsMatches("card title show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
@@ -1229,13 +1653,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) { AppearanceStore.setHeroChips(context, it) }
         }
         if (settingsMatches("home hero rows show hide") && sectionVisible("appearance")) item { SettingGroup("Home") }
-        if (settingsMatches("home hero show hide banner") && sectionVisible("appearance")) item {
-            SettingSwitch(
-                "Show home hero",
-                "The big featured banner at the top of Home",
-                AppearanceStore.heroEnabled,
-                isTv = isTv
-            ) { AppearanceStore.setHeroEnabled(context, it) }
+        if (settingsMatches("hero style big portrait posters none home banner show hide") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Home hero",
+                "Featured shows at the top of Home — big banner card, portrait posters, or none",
+                options = AppearanceStore.HERO_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.heroStyle.toString()
+            ) { AppearanceStore.setHeroStyle(context, it.toInt()) }
         }
         if (settingsMatches("home continue watching row show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
@@ -1293,6 +1718,35 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             ) { AppearanceStore.setHomeRowGenre(context, it) }
         }
+        if (settingsMatches("recommendations hide watched completed") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Hide watched in recommendations",
+                "Completed and started shows leave Recommended on Home and show pages",
+                AppearanceStore.hideWatchedRecommendations,
+                isTv = isTv
+            ) {
+                AppearanceStore.setHideWatchedRecommendations(
+                    context, it
+                )
+            }
+        }
+        if (settingsMatches("hide adult titles nsfw") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Hide adult titles",
+                "AniList and MyAnimeList lists and search — your installed sources are not changed",
+                AppearanceStore.hideAdult,
+                isTv = isTv
+            ) { AppearanceStore.setHideAdult(context, it) }
+        }
+        if (settingsMatches("episode style cards compact list") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Episode style",
+                "Cards with thumbnails, or a compact list (same text size, same buttons)",
+                options = AppearanceStore.EPISODE_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.episodeStyle.toString()
+            ) { AppearanceStore.setEpisodeStyle(context, it.toInt()) }
+        }
         if (settingsMatches("card glow shadow accent") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Card glow",
@@ -1300,6 +1754,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 AppearanceStore.cardGlow,
                 isTv = isTv
             ) { AppearanceStore.setCardGlow(context, it) }
+        }
+        if (settingsMatches("card glow ring coloured border outline") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Card glow ring",
+                "Coloured ring around poster cards — every poster on phone, the focused one on TV. Works with or without Card glow",
+                AppearanceStore.cardGlowRing,
+                isTv = isTv
+            ) { AppearanceStore.setCardGlowRing(context, it) }
         }
         if (settingsMatches("dynamic poster colour color accent hero") && sectionVisible("appearance")) item {
             SettingSwitch(
@@ -1340,10 +1802,74 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.librarySort
             ) { AppearanceStore.setLibrarySort(context, it) }
         }
+        if (settingsMatches("navigation bar style floating glass solid") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Navigation bar",
+                "Floating glass bar, or a solid bar attached to the bottom",
+                options = AppearanceStore.NAV_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.navStyle.toString()
+            ) { AppearanceStore.setNavStyle(context, it.toInt()) }
+        }
+        if (settingsMatches("double tap seek seconds") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Double-tap seek",
+                "Double-tap the sides of the video to seek — centre double-tap always plays/pauses",
+                options = PlayerPrefs.DOUBLE_TAP_CHOICES.map {
+                    it.toString() to
+                        if (it == 0) "Off" else "$it seconds"
+                },
+                selected = doubleTapSec.toString()
+            ) {
+                doubleTapSec = it.toInt()
+                playerPrefs.edit().putInt(
+                    PlayerPrefs.KEY_DOUBLE_TAP_SEC, doubleTapSec
+                ).apply()
+            }
+        }
+        if (settingsMatches("swipe brightness volume seek gestures") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Swipe for brightness",
+                "Swipe up/down on the left of the video",
+                swipeBrightness,
+                isTv = isTv
+            ) {
+                swipeBrightness = it
+                playerPrefs.edit().putBoolean(
+                    PlayerPrefs.KEY_SWIPE_BRIGHTNESS, it
+                ).apply()
+            }
+        }
+        if (settingsMatches("swipe volume brightness gestures") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Swipe for volume",
+                "Swipe up/down on the right of the video",
+                swipeVolume,
+                isTv = isTv
+            ) {
+                swipeVolume = it
+                playerPrefs.edit().putBoolean(
+                    PlayerPrefs.KEY_SWIPE_VOLUME, it
+                ).apply()
+            }
+        }
+        if (settingsMatches("swipe seek sideways gestures") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Swipe sideways to seek",
+                "Drag left/right on the video to seek",
+                seekSwipe,
+                isTv = isTv
+            ) {
+                seekSwipe = it
+                playerPrefs.edit().putBoolean(
+                    PlayerPrefs.KEY_SEEK_SWIPE, it
+                ).apply()
+            }
+        }
         if (settingsMatches("help diagnostics self-test install sources") && sectionVisible("about")) item { SettingGroup("Help") }
-        if (settingsMatches("diagnostics help") && sectionVisible("about")) item {
+        if (settingsMatches("diagnostics help problem history report a problem") && sectionVisible("about")) item {
             SettingRow(
-                "Problem history",
+                "Report a problem",
                 "Recent source and playback problems",
                 "View",
                 isTv = isTv,

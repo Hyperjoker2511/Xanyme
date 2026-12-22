@@ -732,7 +732,8 @@ private fun TvScheduleCard(
                 .tvFloatFocus(
                     1.05f,
                     glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color)
+                        .heroAccentColor(media.coverImage?.color),
+                    glowRing = true
                 )
                 .clip(RoundedCornerShape(du(10f)))
                 .background(TvColors.Surface2)

@@ -62,9 +62,10 @@ import org.robolectric.annotation.GraphicsMode
  *    stored "track:<key>" value.
  *  - The three dead rows (quality / decode / motion) are gone,
  *    strings and all.
- *  - Common.kt's last direct accent read is gone: tvRowFocus
- *    reads colorScheme.primary and threads it into
- *    tvRowFocusRing as ringColor.
+ *  - tvRowFocus reads colorScheme.primary and threads it into
+ *    tvRowFocusRing as ringColor. (Patch E, 1.22.68: the one
+ *    direct AccentStore read left in Common.kt is
+ *    cardGlowShadow's default glow colour, pinned by count.)
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -87,9 +88,15 @@ class AccentSettingsContractTest {
     // ---- The presets ----
 
     @Test
-    fun presets_sevenNamed_whiteFirstAndDefault() {
+    fun presets_twelveNamed_whiteFirstAndDefault() {
+        // Patch F1 palette: Monochrome (1.22.7) plus
+        // Orange/Cyan/Indigo/Lime — twelve in all.
         assertEquals(
-            listOf("White", "Violet", "Blue", "Teal", "Green", "Amber", "Rose"),
+            listOf(
+                "White", "Violet", "Blue", "Teal", "Green",
+                "Amber", "Rose", "Monochrome", "Orange",
+                "Cyan", "Indigo", "Lime"
+            ),
             AccentStore.presets.map { it.name }
         )
         assertEquals("White", AccentStore.defaultPreset.name)
@@ -104,6 +111,11 @@ class AccentSettingsContractTest {
         assertEquals(Color(0xFF4ADE80), AccentStore.presets[4].color)
         assertEquals(Color(0xFFFBBF24), AccentStore.presets[5].color)
         assertEquals(Color(0xFFFB7185), AccentStore.presets[6].color)
+        assertEquals(Color(0xFFB8B8BE), AccentStore.presets[7].color)
+        assertEquals(Color(0xFFF59E0B), AccentStore.presets[8].color)
+        assertEquals(Color(0xFF22D3EE), AccentStore.presets[9].color)
+        assertEquals(Color(0xFF818CF8), AccentStore.presets[10].color)
+        assertEquals(Color(0xFFA3E635), AccentStore.presets[11].color)
     }
 
     // ---- Persistence ----
@@ -314,9 +326,24 @@ class AccentSettingsContractTest {
     @Test
     fun common_lastAccentSite_threadedFromColorSchemePrimary() {
         val common = commonSource()
-        assertFalse(
-            "no AccentStore read may remain in Common.kt",
-            common.contains("AccentStore")
+        // Patch E (1.22.68) honestly re-pins this: the card
+        // glow's default colour is the ONE AccentStore read
+        // allowed in Common.kt (cardGlowShadow's default
+        // parameter, so every card surface glows in the live
+        // accent without threading it through each caller).
+        // tvRowFocus itself still reads the scheme, below —
+        // no second direct read may creep in.
+        assertEquals(
+            "exactly one AccentStore.current read may remain " +
+                "in Common.kt (cardGlowShadow's glow default)",
+            1,
+            common.split("AccentStore.current").size - 1
+        )
+        assertTrue(
+            "the one read must be cardGlowShadow's default colour",
+            common.contains(
+                "com.xanyme.app.ui.theme.AccentStore.current.color"
+            )
         )
         // 1.22.11 fresh review: the ring is onSurface (white
         // on the dark TV frame) so focus never reads as

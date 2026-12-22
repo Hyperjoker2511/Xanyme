@@ -235,23 +235,31 @@ class StreamWalkPolicyTest {
     }
 
     @Test
-    fun stageWordsNameTheWait() {
-        assertTrue(
+    fun stageWordsAreCleanLoading() {
+        // Patch A (owner: clean loading): no server/
+        // source/resolving names and no verifying
+        // jargon in player UI — names live in
+        // Diagnostics / Copy report only.
+        assertEquals(
+            "Loading…",
             StreamWalkPolicy.stageFetchingServers("ExampleSource")
-                .contains("ExampleSource")
         )
-        assertTrue(
+        assertEquals(
+            "Loading…",
             StreamWalkPolicy.stageResolving("Soft sub 1080p")
-                .contains("Soft sub")
         )
-        assertTrue(
+        assertEquals(
+            "Still loading…",
             StreamWalkPolicy.stageVerifying("Yameii")
-                .contains("verifying security")
         )
+        // The rate-limited wait stays plain and named-free.
         assertTrue(
             StreamWalkPolicy.stageRateLimited(45)
                 .contains("45")
         )
+        // Still-loading timing rides the existing 9s bar
+        // (inside the owner's ~8-10s), caps unchanged.
+        assertEquals(9_000L, StreamWalkPolicy.CLEARANCE_FAST_BAIL_MS)
     }
 
     @Test

@@ -93,12 +93,17 @@ spike**, because every source can break at once. See
 You need JDK 17 and Android SDK platform 36 with build-tools 36.1.0.
 `CONTRIBUTING.md` has the full developer guide.
 
-Proof build 1.22.67 (code 121) puts borrowed-subtitle headers on
-subtitle files only, never on the stream. That was the Anistream
-Nero/Yuki referer fix. In the previous proof, 1.22.66 (code 120),
+Proof build 1.22.68 (code 122) is the final-week update: clean
+loading with no server names, playback optimisation, easier mobile
+player taps and gestures, Black/Ambient/Poster player background,
+Hard subtitle style low with a small controls lift, a working card
+glow, and the full appearance/player customisation pages. In the
+previous proof, 1.22.67 (code 121), borrowed-subtitle headers went
+on subtitle files only, never on the stream (the Anistream
+Nero/Yuki referer fix). In 1.22.66 (code 120),
 the Add-site feature was removed, since extensions are the future
 road. The domain changer (Test, Save mirror, Set main, Clone,
 Restore) and Unlock site / Unlock video server stayed. Rows from
 the removed feature are dropped on upgrade, while library, history
-and downloads stay. Both were proof builds only, with no release.
+and downloads stay. All were proof builds only, with no release.
 Stable 1.22.18 is untouched.

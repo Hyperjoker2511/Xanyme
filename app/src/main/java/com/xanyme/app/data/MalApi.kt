@@ -396,8 +396,9 @@ object MalApi {
      * empty = MAL answered with no matches — the Search
      * screen says which. Signed in, the viewer's token rides;
      * signed out, MAL's public client-id header does (the
-     * catalogue search needs no account). Adult titles are
-     * excluded, matching the AniList search's isAdult filter.
+     * catalogue search needs no account). Adult titles
+     * follow the Hide adult row (Patch F2; excluded by
+     * default, matching AniList search).
      */
     suspend fun searchAnime(
         context: Context,
@@ -407,7 +408,18 @@ object MalApi {
         val url = "$API_BASE/anime".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
             .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
-            .addQueryParameter("nsfw", "false")
+            // Hide adult titles (Patch F2, on by
+            // default — the shipped rule).
+            .addQueryParameter(
+                "nsfw",
+                if (com.xanyme.app.ui.theme.AppearanceStore
+                        .hideAdult
+                ) {
+                    "false"
+                } else {
+                    "true"
+                }
+            )
             .addQueryParameter(
                 "fields",
                 "alternative_titles,main_picture,synopsis,mean," +

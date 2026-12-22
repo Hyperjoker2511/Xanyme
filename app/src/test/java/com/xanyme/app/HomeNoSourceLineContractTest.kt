@@ -72,7 +72,7 @@ import org.robolectric.annotation.GraphicsMode
  *    loads) with every loaded source marked failed contains
  *    neither the line's count text nor its Diagnostics link
  *    text, DOES show the all-sources-down banner, and the
- *    banner's "See Diagnostics" door fires onOpenDiagnostics.
+ *    banner's "Report a problem" door fires onOpenDiagnostics.
  *
  * CI WIRING: hero-proof.yml enumerates its test classes
  * explicitly — this class is on its --tests line.
@@ -262,10 +262,10 @@ class HomeNoSourceLineContractTest {
         // surface on Home now: present, and its Diagnostics
         // door opens Diagnostics.
         composeRule.onNodeWithText("Your sources aren't answering right now").assertIsDisplayed()
-        composeRule.onNodeWithText("See problem history").performClick()
+        composeRule.onNodeWithText("Report a problem").performClick()
         settle()
         assertTrue(
-            "clicking the banner's See Diagnostics must fire onOpenDiagnostics",
+            "clicking the banner's Report a problem must fire onOpenDiagnostics",
             diagnosticsOpened.get()
         )
     }

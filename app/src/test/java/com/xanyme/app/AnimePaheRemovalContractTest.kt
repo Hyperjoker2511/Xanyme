@@ -13,8 +13,9 @@ import java.io.File
  * (16.11/code 11 and below) is removed/quarantined and
  * deleted on upgrade, the pack road refuses the package
  * at any version, and a repo copy above code 11 stays
- * installable (AniZone capped model). The other seven
- * private sources are untouched.
+ * installable (AniZone capped model). The other eight
+ * private sources are untouched (Anistream joined the
+ * own-package lists in Patch A, 7 -> 8).
  */
 class AnimePaheRemovalContractTest {
     private val pahe =
@@ -30,14 +31,15 @@ class AnimePaheRemovalContractTest {
     }
 
     @Test
-    fun builtinListsAreSevenWithoutAnimePahe() {
-        assertEquals(7, ExtensionLoader.BUILTIN_EXTENSION_PACKAGES.size)
+    fun builtinListsAreEightWithoutAnimePahe() {
+        assertEquals(8, ExtensionLoader.BUILTIN_EXTENSION_PACKAGES.size)
         assertFalse(pahe in ExtensionLoader.BUILTIN_EXTENSION_PACKAGES)
         assertFalse(ExtensionLoader.isOurExtensionPackage(pahe))
-        // The other seven private sources stay.
+        // The other eight private sources stay.
         for (tail in listOf(
             "animetadka", "anihub", "watchanimeworld",
-            "toonplay", "animex", "miruro", "kickassanime"
+            "toonplay", "animex", "miruro", "kickassanime",
+            "anistream"
         )) {
             assertTrue(
                 tail,
@@ -53,9 +55,10 @@ class AnimePaheRemovalContractTest {
             .substringBefore(")")
         assertFalse(block.contains("animepahe"))
         assertEquals(
-            7,
+            8,
             block.split("animeextension.all.").size - 1
         )
+        assertTrue(block.contains("all.anistream"))
     }
 
     @Test
@@ -69,7 +72,7 @@ class AnimePaheRemovalContractTest {
         // Repo copy above our last version installs.
         assertFalse(ExtensionLoader.isRemovedBuiltinCode(pahe, 12))
         assertFalse(ExtensionLoader.isRemovedBuiltinCode(pahe, 0))
-        // AniZone cap and the seven are untouched.
+        // AniZone cap and the eight are untouched.
         val anizone =
             "eu.kanade.tachiyomi.animeextension.all.anizone"
         assertTrue(ExtensionLoader.isRemovedBuiltinCode(anizone, 2))

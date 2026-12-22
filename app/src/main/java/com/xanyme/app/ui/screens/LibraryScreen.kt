@@ -43,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +69,7 @@ import com.xanyme.app.ui.tv.LocalTvFocusReporter
 import com.xanyme.app.ui.tv.LocalTvShellFocus
 import com.xanyme.app.ui.tv.TvPageFocusHost
 import com.xanyme.app.ui.components.PosterCard
+import com.xanyme.app.ui.components.cardGlowShadow
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.SectionTitle
 import com.xanyme.app.ui.components.TvFocusMemory
@@ -555,7 +555,7 @@ fun LibraryScreen(
         // shipped 12dp spacing. Glow on widens the item
         // spacing; off is the shipped layout exactly.
         val libraryGlow =
-            com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+            com.xanyme.app.ui.theme.AppearanceStore.glowRoom
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -755,19 +755,13 @@ fun LibraryScreen(
             itemsIndexed(shownEntries, key = { _, e -> e.mediaId }) { _, e ->
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .then(
-                            if (com.xanyme.app.ui.theme.AppearanceStore.cardGlow) {
-                                val glow = com.xanyme.app.ui.theme.AccentStore.current.color
-                                Modifier.shadow(
-                                    elevation = 18.dp,
-                                    shape = RoundedCornerShape(
-                                        com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
-                                    ),
-                                    clip = false,
-                                    ambientColor = glow.copy(alpha = 0.70f),
-                                    spotColor = glow.copy(alpha = 0.70f)
-                                )
-                            } else Modifier
+                        // Card glow + ring (Patch E), outside
+                        // the clip below.
+                        .cardGlowShadow(
+                            RoundedCornerShape(
+                                com.xanyme.app.ui.theme
+                                    .AppearanceStore.cardRoundnessDp.dp
+                            )
                         )
                         .clip(
                             RoundedCornerShape(
@@ -1192,7 +1186,7 @@ private fun TvLibraryContent(
             // start/end padding, 10du spacing). Glow on
             // pads every side; off is shipped exactly.
             val tvListGlow =
-                com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+                com.xanyme.app.ui.theme.AppearanceStore.glowRoom
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -1231,7 +1225,8 @@ private fun TvLibraryContent(
                                             .AppearanceStore
                                             .cardRoundnessDp.toFloat()
                                     )
-                                )
+                                ),
+                                glowRing = true
                             )
                             .clip(
                                 RoundedCornerShape(
@@ -1347,7 +1342,7 @@ private fun TvLibraryContent(
             // and the cell width accounts for it; off is
             // the shipped geometry exactly.
             val tvGridGlow =
-                com.xanyme.app.ui.theme.AppearanceStore.cardGlow
+                com.xanyme.app.ui.theme.AppearanceStore.glowRoom
             val gridPadU = if (tvGridGlow) 14f else 0f
             val cellWidthU = (gridWidthU - gridPadU * 2f -
                 (columns - 1) * 18f) / columns
@@ -1472,7 +1467,8 @@ internal fun TvMediaPosterCell(
                 .tvFloatFocus(
                     1.05f, posterShape,
                     glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color)
+                        .heroAccentColor(media.coverImage?.color),
+                    glowRing = true
                 )
                 .clip(posterShape)
                 .background(TvColors.Surface2)
@@ -1501,6 +1497,37 @@ internal fun TvMediaPosterCell(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            // Title on poster (Patch F1).
+            if (com.xanyme.app.ui.theme.AppearanceStore
+                    .cardStyle ==
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .CARD_STYLE_ON_POSTER &&
+                com.xanyme.app.ui.theme.AppearanceStore.cardTitle
+            ) {
+                com.xanyme.app.ui.components.CardTitleOverlay(
+                    title = media.titleText(),
+                    meta = listOfNotNull(
+                        if (com.xanyme.app.ui.theme
+                                .AppearanceStore.cardScore
+                        ) {
+                            media.scoreText()?.let { "★ $it" }
+                        } else {
+                            null
+                        },
+                        if (com.xanyme.app.ui.theme
+                                .AppearanceStore.cardEpisodes &&
+                            media.episodes != null
+                        ) {
+                            "${media.episodes} Ep"
+                        } else {
+                            null
+                        }
+                    ).joinToString("  ").ifEmpty { null },
+                    titleFontSize = su(14f),
+                    metaFontSize = su(12f),
+                    modifier = Modifier.align(Alignment.BottomStart)
+                )
+            }
             if (chipText != null) {
                 Box(
                     modifier = Modifier
@@ -1529,10 +1556,29 @@ internal fun TvMediaPosterCell(
         val cellEps = if (com.xanyme.app.ui.theme
                 .AppearanceStore.cardEpisodes
         ) media.episodes else null
-        if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
-            cellEps != null || cellScore != null
+        if (com.xanyme.app.ui.theme.AppearanceStore.cardStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .CARD_STYLE_ON_POSTER &&
+            (com.xanyme.app.ui.theme.AppearanceStore.cardTitle ||
+            cellEps != null || cellScore != null)
         ) {
-            Spacer(modifier = Modifier.height(du(10f)))
+            Spacer(
+                modifier = Modifier.height(
+                    du(
+                        // Compact rows (Patch F1).
+                        if (com.xanyme.app.ui.theme
+                                .AppearanceStore.cardStyle ==
+                            com.xanyme.app.ui.theme
+                                .AppearanceStore
+                                .CARD_STYLE_COMPACT
+                        ) {
+                            4f
+                        } else {
+                            10f
+                        }
+                    )
+                )
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (com.xanyme.app.ui.theme.AppearanceStore.cardTitle) {
                     Text(
