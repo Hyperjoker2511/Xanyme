@@ -5890,7 +5890,7 @@ fun HeroBanner(
                             metaIn.animateTo(
                                 1f,
                                 com.xanyme.app.ui.theme.XMotion
-                                    .enter(240, delayMillis = 60)
+                                    .enter(240, delayMs = 60)
                             )
                         }
                     }

@@ -928,8 +928,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     else -> "About"
                 },
                 "",
-                isTv = false,
-                animateFirst = false
+                isTv = false
             ) { openPhoneSection(null) }
         }
         // Patch C sticky live preview: pinned while the

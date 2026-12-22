@@ -211,10 +211,6 @@ private fun SourceHitCard(
                     scaleX = hitFocusScale
                     scaleY = hitFocusScale
                 }
-                        scaleX = focusScale
-                        scaleY = focusScale
-                    }
-                }
                 .then(
                     // Patch E ring replaces the plain focus
                     // border (no double outline).

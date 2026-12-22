@@ -121,8 +121,6 @@ import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.SyncUiState
 import com.xanyme.app.data.UpdateNotice
 import com.xanyme.app.ui.tv.TvColors
-import com.xanyme.app.ui.tv.du
-import com.xanyme.app.ui.tv.su
 import com.xanyme.app.ui.tv.tvRowFocus as tvFrameRowFocus
 import com.xanyme.app.ui.tv.tvPillFocus
 import com.xanyme.app.ui.components.FocusGate
@@ -1268,9 +1266,12 @@ internal fun AppearancePreviewMock(isTv: Boolean) {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     // One geometry, two unit systems: design units on TV,
-    // plain dp/sp on phone.
-    fun d(v: Float) = if (isTv) du(v) else v.dp
-    fun s(v: Float) = if (isTv) su(v) else v.sp
+    // plain dp/sp on phone. The TV scale is read once here
+    // (du/su are @Composable, so the plain local helpers
+    // below cannot call them).
+    val tvScale = com.xanyme.app.ui.tv.LocalTvScale.current
+    fun d(v: Float) = if (isTv) (v * tvScale).dp else v.dp
+    fun s(v: Float) = if (isTv) (v * tvScale).sp else v.sp
     val posterShape = RoundedCornerShape(
         AppearanceStore.cardRoundnessDp.dp
     )
