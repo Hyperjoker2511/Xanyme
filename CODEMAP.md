@@ -60,6 +60,8 @@ spike**, because every source can break at once. See
 ### Other
 - `ui/components/` holds shared Compose pieces, `ui/tv/` the TV
   focus helpers, and `ui/theme/` colours and appearance.
+  `ui/theme/Motion.kt` is the one motion token system (Patch D):
+  every transition reads it, nothing invents durations.
 - `MainActivity.kt` has the navigation doors and startup migrations.
 - Tests live in `app/src/test/` and are pure JVM contract tests.
 

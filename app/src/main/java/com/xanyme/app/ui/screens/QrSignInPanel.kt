@@ -1004,7 +1004,7 @@ fun QrPhonePanel(uriText: String, onDismiss: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(checked = copyLibrary, onCheckedChange = { copyLibrary = it })
+                com.xanyme.app.ui.theme.MotionSwitch(checked = copyLibrary, onCheckedChange = { copyLibrary = it })
             }
             if (copyLibrary) {
                 Spacer(Modifier.height(10.dp))

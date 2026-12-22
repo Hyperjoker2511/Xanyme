@@ -86,6 +86,7 @@ import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
 import com.xanyme.app.ui.theme.XanymeTheme
+import com.xanyme.app.ui.theme.motionIncoming
 import com.xanyme.app.ui.components.NavGlassTier
 import com.xanyme.app.ui.components.PhoneAdaptiveScope
 import com.xanyme.app.ui.components.rememberPhoneAdaptive
@@ -750,6 +751,15 @@ class MainActivity : ComponentActivity() {
         com.xanyme.app.data.AniListSync.onAppOpen(this)
         com.xanyme.app.ui.theme.AccentStore.init(this)
         com.xanyme.app.ui.theme.AppearanceStore.init(this)
+        // Patch D: system animations off = Off everywhere,
+        // phone included (TvShell keeps it fresh on TV).
+        com.xanyme.app.ui.theme.XMotion.systemOff =
+            android.provider.Settings.Global.getFloat(
+                contentResolver,
+                android.provider.Settings.Global
+                    .ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
         // Material You (Patch F4): resolve the wallpaper
         // accent before the first frame when the row is on
         // (Android 12+; a no-op everywhere else).
@@ -813,7 +823,7 @@ class MainActivity : ComponentActivity() {
             XanymeTheme(
                 darkTheme = darkActive,
                 amoled = com.xanyme.app.ui.theme.AppearanceStore.amoled,
-                accent = com.xanyme.app.ui.theme.AccentStore.current.color,
+                accent = com.xanyme.app.ui.theme.AccentStore.targetColor,
                 onAccent = com.xanyme.app.ui.theme.AccentStore.onColor
             ) {
                 // Black-on-black fix (owner photo: Downloads
@@ -912,6 +922,12 @@ fun XanymeApp(db: AppDatabase) {
         }
         homeEntryGuard.prevRoute = currentRouteBase
         homeEntryGuard.route = currentRouteBase
+        // Patch B: incoming TV page's focus grow snaps
+        // during the swap (no zoom read, Sources -> any).
+        if (isTv) {
+            com.xanyme.app.ui.components.TvEntryMotionFreeze
+                .noteRouteChanged()
+        }
         // Row 307: background self-tests pace against
         // navigation (idle window + drill/player pause).
         com.xanyme.app.data.SelfTestPacing
@@ -921,8 +937,15 @@ fun XanymeApp(db: AppDatabase) {
     fun homeActivationAllowed(): Boolean =
         homeEntryGuard.route == "home" &&
             com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed() &&
-            android.os.SystemClock.uptimeMillis() -
-                homeEntryGuard.enteredAtMs > 800L
+            (android.os.SystemClock.uptimeMillis() -
+                homeEntryGuard.enteredAtMs > 800L ||
+                // A fresh Centre press begun after Home
+                // was entered is the viewer's own hero OK
+                // (P2) — the entry window blocks only the
+                // leaked navigating press, which began
+                // before enteredAtMs was stamped.
+                com.xanyme.app.ui.tv.TvRailPressGuard
+                    .freshPressAfter(homeEntryGuard.enteredAtMs))
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
 
@@ -947,17 +970,18 @@ fun XanymeApp(db: AppDatabase) {
     // above — dual trees strand focus on the box, and
     // the 2 GB tier stays light). Frosted-tier phones
     // (low devices) get a short plain fade instead.
-    val springy = !com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-    // Phone fade-through touch block (reviewer P2): during
-    // the sequenced fade the ENTERING page is composed at
-    // alpha 0 (90 ms delay + fade) yet fully tappable, and
-    // the exiting page stays tappable while it fades — a
-    // tap in that window hit invisible controls. Block
-    // content touches for exactly the transition length
-    // after each route change (the visible floating nav
-    // sits outside this box and stays tappable). TV has no
-    // transition and never blocks. The first composition
-    // is not a transition and never blocks.
+    // Patch D incoming-only pages, both faces: NavHost
+    // itself CUTS (enter/exit None — exactly one tree at
+    // a time, the 1.17.10 focus rule and the ghosting
+    // cure), and ONE wrapper around the NavHost (below)
+    // fades the incoming page in over the opaque root:
+    // phone fade + small rise 260 ms, TV fade only
+    // 120 ms (Patch B refined), Reduced 80 ms fade, Off
+    // static. No dual tree ever, so no frame can show
+    // two pages, and focus/D-pad/taps are live from
+    // frame one (phone keeps a 90 ms invisible-tap guard
+    // while alpha is still low; the nav stays tappable).
+    val motionMode = com.xanyme.app.ui.theme.XMotion.mode
     var phoneTransitionBlock by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(false)
     }
@@ -965,7 +989,7 @@ fun XanymeApp(db: AppDatabase) {
         arrayOf<String?>(null)
     }
     androidx.compose.runtime.LaunchedEffect(
-        isTv, springy, backStack?.id
+        isTv, motionMode, backStack?.id
     ) {
         val entryId = backStack?.id
         if (isTv || entryId == null) {
@@ -980,112 +1004,54 @@ fun XanymeApp(db: AppDatabase) {
             return@LaunchedEffect
         }
         phoneSeenEntry[0] = entryId
+        val blockMs = when (motionMode) {
+            com.xanyme.app.ui.theme.MotionMode.On -> 90L
+            com.xanyme.app.ui.theme.MotionMode.Reduced -> 80L
+            com.xanyme.app.ui.theme.MotionMode.Off -> 0L
+        }
+        if (blockMs == 0L) {
+            phoneTransitionBlock = false
+            return@LaunchedEffect
+        }
         phoneTransitionBlock = true
         try {
-            kotlinx.coroutines.delay(if (springy) 160L else 110L)
+            kotlinx.coroutines.delay(blockMs)
         } finally {
             phoneTransitionBlock = false
         }
     }
-    // Ghosting fix (owner proof, phone + TV): ExitTransition.None
-    // does NOT remove the old destination at once. NavHost is an
-    // AnimatedContent: while the enter animation runs, the exiting
-    // destination stays composed at full opacity underneath, so a
-    // fading-in page printed its text over the old page's text
-    // (Details/Episodes/Related ghosting in the owner's video).
-    // The cure is fade-THROUGH sequencing, never overlap: the old
-    // page fades out in 90 ms FIRST, the new page's fade starts
-    // only after that (delay = exit length) over the opaque root
-    // background, while its spring rise/slide runs underneath the
-    // fade. No frame ever shows two readable pages — the
-    // enter delay EQUALS the exit length, so even a stalled
-    // frame freezes both clocks together and the entering
-    // page is still at alpha 0 (row 307: exit 50 / enter
-    // 110 after 50, reduced 40 / 70 after 40). NO slide/
-    // rise at all (owner ghosting proof): a translating page
-    // printed its text over the page beneath during scroll-
-    // heavy screens (Manage/Details) — fade-through only.
-    // Reduced motion keeps the same sequencing at 40/70 ms.
-    // TV stays Enter/Exit None (1.17.10 dual-tree
-    // focus rule); its single-tree wrapper below is opaque and
-    // overshoot-free, so TV cannot ghost either.
-    val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else ({
-            if (springy) {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 110, delayMillis = 50,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-                    )
-                )
-            } else {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 70, delayMillis = 40
-                    )
-                )
-            }
-        })
-    val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else ({
-            androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 50 else 40,
-                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
-                )
-            )
-        })
+    val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
+        { EnterTransition.None }
+    val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition) =
+        { ExitTransition.None }
     val tabPopEnterSpec = tabEnterSpec
     val tabPopExitSpec = tabExitSpec
-    val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else ({
-            if (springy) {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 110, delayMillis = 50,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-                    )
-                )
-            } else {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 70, delayMillis = 40
-                    )
-                )
-            }
-        })
-    val drillExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition)? =
-        if (isTv) ({ ExitTransition.None }) else ({
-            androidx.compose.animation.fadeOut(
-                androidx.compose.animation.core.tween(
-                    durationMillis = if (springy) 50 else 40,
-                    easing = androidx.compose.animation.core.CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
-                )
-            )
-        })
-    // Pop mirrors the drill: the returning page slides in from
-    // the left, still fade-through sequenced (never overlapped).
-    val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition)? =
-        if (isTv) ({ EnterTransition.None }) else ({
-            if (springy) {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 110, delayMillis = 50,
-                        easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-                    )
-                )
-            } else {
-                androidx.compose.animation.fadeIn(
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 70, delayMillis = 40
-                    )
-                )
-            }
-        })
-    val drillPopExitSpec = drillExitSpec
+    val drillEnterSpec = tabEnterSpec
+    val drillExitSpec = tabExitSpec
+    val drillPopEnterSpec = tabEnterSpec
+    val drillPopExitSpec = tabExitSpec
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
     // never on a bare player error.
+    // Tab navigation (Patch B): ONE helper, phone + TV.
+    // popUpTo home WITH saveState + restoreState keeps
+    // each tab's place — Settings section/page/scroll,
+    // Home scroll, list places — instead of discarding
+    // the entry on every switch (owner: Settings forgot
+    // its page after a Home check; Home reloaded).
+    // Home itself is the popUpTo anchor: navigating to
+    // it pops (and saves) whatever tab sat above it and
+    // single-tops the held Home entry, so Home is always
+    // reachable from every door.
+    fun navigateTab(route: String) {
+        if (currentRouteBase == route) return
+        navController.navigate(route) {
+            popUpTo("home") { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     fun openSourcesGuided() {
         navController.navigate("sources?highlight=true") { launchSingleTop = true }
     }
@@ -1247,24 +1213,29 @@ fun XanymeApp(db: AppDatabase) {
             TvShellOrPlain(
                 isTv = isTv,
                 currentRoute = currentRouteBase,
-                onNavigate = { route ->
-                    navController.navigate(route) {
-                        popUpTo("home") { inclusive = false }
-                        launchSingleTop = true
-                    }
-                }
+                onNavigate = { route -> navigateTab(route) }
             ) {
-            // TV wrapper is a plain OPAQUE box (owner ghosting
-            // proof): no scale, no translate, no alpha — the
-            // old 0.995->1 / 18px rise moved the whole page
-            // under the viewer's eye on every route change and
-            // read as overlap on text-heavy screens. One tree,
-            // at rest, from frame one; focus ring unmoved.
+            // Wrapper is a plain OPAQUE box (owner ghosting
+            // proof): the old 0.995->1 / 18px rise moved the
+            // whole page under the viewer's eye and read as
+            // overlap on text-heavy screens. Patch D keeps
+            // one tree and adds ONLY the incoming fade below
+            // (TV: no scale, no rise; phone: small rise);
+            // focus/taps live from frame one.
             Box(
                 modifier = Modifier.fillMaxSize()
                     .background(
                         if (isTv) com.xanyme.app.ui.tv.TvColors.Bg
                         else com.xanyme.app.ui.theme.BackgroundDark
+                    )
+                    // Patch D incoming-only page motion:
+                    // keyed by back-stack entry, so every
+                    // tab/drill/pop arrival fades (phone
+                    // +rise) over this opaque root while
+                    // the NavHost cut keeps one tree.
+                    .motionIncoming(
+                        backStack?.id ?: currentRouteBase,
+                        isTv
                     )
             ) {
             NavHost(navController = navController, startDestination = "home") {
@@ -1321,10 +1292,7 @@ fun XanymeApp(db: AppDatabase) {
                         // TV navigation now).
                         selectedRoute = currentRouteBase,
                         onNavigate = { route ->
-                            navController.navigate(route) {
-                                popUpTo("home") { inclusive = false }
-                                launchSingleTop = true
-                            }
+                            navigateTab(route)
                         },
                         onOpenSearch = {
                             navController.navigate("search") { launchSingleTop = true }
@@ -1342,9 +1310,9 @@ fun XanymeApp(db: AppDatabase) {
                         // One-request Home fast path
                         // (production only; fixture gates
                         // take the staged loader road).
-                        loadHomeRows = { genres, wanted ->
+                        loadHomeRows = { genres, wanted, lean ->
                             com.xanyme.app.data.AniListApi
-                                .homeRows(genres, wanted)
+                                .homeRows(genres, wanted, lean)
                         }
                     )
                 }
@@ -1394,12 +1362,7 @@ fun XanymeApp(db: AppDatabase) {
                         onOpenDetails = { id ->
                             openDetails(id)
                         },
-                        onBrowse = {
-                            navController.navigate("browse") {
-                                popUpTo("home") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
+                        onBrowse = { navigateTab("browse") },
                         onOpenSourceShow = { token -> openSourceDetails(token) },
                         onPlay = { id, ep -> navController.navigate("player/$id/$ep") },
                         onOpenSchedule = { navController.navigate("schedule") }
@@ -1422,12 +1385,7 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         // The empty page's way out (1.17.10):
                         // its anchor button goes to Search.
-                        onBrowse = {
-                            navController.navigate("search") {
-                                popUpTo("home") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
+                        onBrowse = { navigateTab("search") },
                         // Patch 5 sweep: source-only
                         // history rows open their source
                         // page, like Library entries.
@@ -1470,12 +1428,7 @@ fun XanymeApp(db: AppDatabase) {
                         },
                         // The empty page's way out (1.17.10):
                         // its anchor button goes Home.
-                        onBrowseHome = {
-                            navController.navigate("home") {
-                                popUpTo("home") { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        }
+                        onBrowseHome = { navigateTab("home") }
                     )
                     }
                 }
@@ -1885,43 +1838,27 @@ fun XanymeApp(db: AppDatabase) {
                 ) {
                     for ((index, item) in BOTTOM_NAV.withIndex()) {
                         val selected = index == selectedIndex
+                        // Patch D nav pill: spring on EVERY
+                        // glass tier (frosted phones no longer
+                        // get a lesser tween); Reduced/Off
+                        // snap the weight and rest the icon.
                         val cellWeight by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected) 2.3f else 1f,
-                            animationSpec = if (
-                                com.xanyme.app.ui.theme
-                                    .AppearanceStore.animationsOff
-                            ) {
-                                androidx.compose.animation.core.snap()
-                            } else if (glassTier == NavGlassTier.Liquid && springy) {
-                                androidx.compose.animation.core.spring(
-                                    dampingRatio = 0.68f, stiffness = 320f
-                                )
-                            } else {
-                                androidx.compose.animation.core.tween(160)
-                            },
+                            animationSpec = com.xanyme.app.ui.theme
+                                .XMotion.springNav(),
                             label = "navCell"
                         )
                         val iconScale by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = if (selected &&
-                                !com.xanyme.app.ui.theme
-                                    .AppearanceStore.animationsOff
+                                com.xanyme.app.ui.theme
+                                    .XMotion.isOn
                             ) {
                                 1.08f
                             } else {
                                 1f
                             },
-                            animationSpec = if (
-                                com.xanyme.app.ui.theme
-                                    .AppearanceStore.animationsOff
-                            ) {
-                                androidx.compose.animation.core.snap()
-                            } else if (glassTier == NavGlassTier.Liquid && springy) {
-                                androidx.compose.animation.core.spring(
-                                    dampingRatio = 0.55f, stiffness = 420f
-                                )
-                            } else {
-                                androidx.compose.animation.core.tween(140)
-                            },
+                            animationSpec = com.xanyme.app.ui.theme
+                                .XMotion.springPress(),
                             label = "navIcon"
                         )
                         Row(
@@ -1941,12 +1878,7 @@ fun XanymeApp(db: AppDatabase) {
                                     }
                                 )
                                 .androidxClickable {
-                                    if (currentRouteBase != item.route) {
-                                        navController.navigate(item.route) {
-                                            popUpTo("home") { inclusive = false }
-                                            launchSingleTop = true
-                                        }
-                                    }
+                                    navigateTab(item.route)
                                 },
                             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically

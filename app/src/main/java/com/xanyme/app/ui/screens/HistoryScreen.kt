@@ -750,6 +750,7 @@ private fun PhoneHistory(
             containerColor = com.xanyme.app.ui.components.Pack.Card,
             title = { Text("Clear all history?", color = com.xanyme.app.ui.components.Pack.Text) },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Text(
                     "This removes your watch record on this phone. " +
                         "Your Library and tracker lists stay as they are.",

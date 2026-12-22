@@ -2477,6 +2477,7 @@ internal fun SourcesScreenBody(
                     onDismissRequest = { closeAddRepo() },
                     title = { Text("Add Repo") },
                     text = {
+                        com.xanyme.app.ui.theme.MotionDialogWindow()
                         Column {
                             Text(
                                 if (isTv) {
@@ -3595,7 +3596,7 @@ internal fun SourcesScreenBody(
         if (loading && available.isEmpty()) {
             item(key = "catalogue-loading") {
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         } else if (repoSections.isEmpty() &&
@@ -4298,7 +4299,7 @@ internal fun SourcesScreenBody(
                                     .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1f)
                             ) {
                                 if (rowInstalling) {
-                                    CircularProgressIndicator(
+                                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                                         color = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp
@@ -4442,6 +4443,7 @@ internal fun SourcesScreenBody(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         "The $packInstalledCount source" +
@@ -4522,6 +4524,7 @@ internal fun SourcesScreenBody(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Text(
                     reason,
                     color = MaterialTheme.colorScheme
@@ -4716,6 +4719,7 @@ internal fun SourcesScreenBody(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(
                     verticalArrangement =
                         Arrangement.spacedBy(12.dp)
@@ -4836,6 +4840,7 @@ internal fun SourcesScreenBody(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         if (pkgRows.size > 1) {

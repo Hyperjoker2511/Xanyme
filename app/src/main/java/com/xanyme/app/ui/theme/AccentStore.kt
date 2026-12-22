@@ -109,19 +109,27 @@ object AccentStore {
     }
 
     /**
-     * The effective preset. In Light theme the pale presets
-     * (White default, Monochrome) would vanish on light
-     * surfaces — white buttons on a white page (doubt review).
-     * They darken to near-black / mid-grey while light is
-     * active; the picked NAME never changes, and Dark restores
-     * the exact shipped colour (switch-back).
+     * Patch D animated accent: XanymeTheme crossfades the
+     * picked colour over 250 ms and publishes each frame
+     * here, so direct [current] readers recolour with the
+     * Material scheme instead of snapping. Null until the
+     * theme first composes (exact picked colour then).
      */
-    var current: AccentPreset
+    private var animatedColor: Color? by mutableStateOf(null)
+
+    fun noteAnimatedColor(color: Color) {
+        if (animatedColor != color) animatedColor = color
+    }
+
+    /** The picked colour with no animation applied — what
+     *  MainActivity hands the theme as its target. Reading
+     *  [current] there would feed the animated value back
+     *  as the target and the crossfade would never land. */
+    val targetColor: Color
+        get() = rawCurrent.color
+
+    private val rawCurrent: AccentPreset
         get() {
-            // Material You (Patch F4): the wallpaper colour
-            // is the accent while the row is on; the picked
-            // preset name is preserved underneath and
-            // returns untouched when the row goes off.
             if (AppearanceStore.materialYou) {
                 val dynamic = if (AppearanceStore.darkActive) {
                     dynamicDark
@@ -139,6 +147,25 @@ object AccentStore {
                 else -> picked
             }
         }
+
+    /**
+     * The effective preset. In Light theme the pale presets
+     * (White default, Monochrome) would vanish on light
+     * surfaces — white buttons on a white page (doubt review).
+     * They darken to near-black / mid-grey while light is
+     * active; the picked NAME never changes, and Dark restores
+     * the exact shipped colour (switch-back).
+     */
+    var current: AccentPreset
+        get() {
+            val raw = rawCurrent
+            val animated = animatedColor
+            return if (animated != null) {
+                raw.copy(color = animated)
+            } else {
+                raw
+            }
+        }
         set(value) {
             picked = value
         }
@@ -148,7 +175,7 @@ object AccentStore {
      *  luminance check keeps it honest if a dark preset joins. */
     val onColor: Color
         get() {
-            val c = current.color
+            val c = targetColor
             val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
             return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
         }

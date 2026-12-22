@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionScrollToItem
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -886,7 +888,7 @@ fun SourceDetailsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             Text(
                                 "Loading episodes…",
                                 color = TextSecondary,
@@ -1028,7 +1030,7 @@ fun SourceDetailsScreen(
                             onSelect = { ci ->
                                 epRangeIdx = ci
                                 scope.launch {
-                                    listState.animateScrollToItem(3)
+                                    listState.motionScrollToItem(3)
                                 }
                             },
                             modifier = Modifier
@@ -1061,6 +1063,7 @@ fun SourceDetailsScreen(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     androidx.compose.material3.Button(
                         onClick = {

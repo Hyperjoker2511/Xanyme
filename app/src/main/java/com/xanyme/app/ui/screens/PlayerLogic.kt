@@ -262,6 +262,11 @@ sealed interface SourceSwitchOutcome {
         // winner instead of mislabelling the pick).
         val sourceId: Long = 0L,
         val episodeUrl: String = "",
+        // Patch A: the serving show's own URL/title, so a
+        // first frame can record the last-played identity
+        // without re-deriving where playback came from.
+        val animeUrl: String = "",
+        val animeTitle: String = "",
         // Side effects (persist pick, active key, nav carry)
         // run ONLY when PlayerCore applies this result as
         // the current generation — a superseded loader must
@@ -280,6 +285,9 @@ internal data class SessionResolve(
     val dropped: List<ExtensionBridge.DroppedHoster>,
     val request: com.xanyme.app.data.PlaybackRequest?,
     val episodeUrl: String = "",
+    // Patch A: serving show identity (see LoadedLinks).
+    val animeUrl: String = "",
+    val animeTitle: String = "",
     // Plain failure reason when a catalog leg (search /
     // episodes / videos) failed (reviewer P1): carried
     // through instead of collapsing to null, so a 429
@@ -300,6 +308,10 @@ data class LoadedLinks(
     val sourceName: String? = null,
     val sourceId: Long = 0L,
     val episodeUrl: String = "",
+    // Patch A: the serving show's own URL/title for the
+    // last-played identity recorded on first frame.
+    val animeUrl: String = "",
+    val animeTitle: String = "",
     // Caller side effects, applied by PlayerCore only when
     // this load is still the current generation.
     val commit: (() -> Unit)? = null
@@ -826,6 +838,27 @@ internal fun playbackIntentIdentity(
     !explicitIdentity.isNullOrBlank() -> explicitIdentity.trim()
     mediaId != null -> "anilist:$mediaId"
     else -> "title:" + title.trim().lowercase()
+}
+
+/**
+ * Patch A: the last-played identity in intent SHAPE, for
+ * ranking only when the show has NO manual intent. This
+ * is never persisted as an intent — the records stay
+ * separate, and a manual Quality pick still replaces the
+ * ranking wholesale from the moment it exists.
+ */
+internal fun lastPlayedAsIntent(
+    identity: com.xanyme.app.data.LastPlayedIdentity?
+): PlaybackIntent? = identity?.takeIf { it.usable }?.let {
+    PlaybackIntent(
+        sourceName = it.sourceName,
+        type = it.type,
+        server = it.serverName,
+        resolution = it.resolution,
+        audioLang = it.audioLang,
+        subtitleMode = it.subtitleMode,
+        subtitleLang = it.subtitleLang
+    )
 }
 
 /** SharedPreferences key for one show's intent (hashed, so a
@@ -2315,6 +2348,134 @@ object VideoResolver {
         return order.map { sources[it] }
     }
 
+    /**
+     * Patch A direct road: the one source that actually
+     * played this show last, straight to its own show URL
+     * — episodes then videos, manual lane when the viewer
+     * tapped, no AniList fetch and no title search. Null
+     * on any failure: the caller falls through to the
+     * full matching road, which is now the background
+     * fallback only. The manual intent's chosen server
+     * still leads when it names this source; otherwise
+     * the last-played server (language preserved) leads.
+     * Neither record is written here.
+     */
+    private suspend fun tryLastPlayedDirect(
+        mediaId: Int,
+        episode: Int,
+        identity: com.xanyme.app.data.LastPlayedIdentity,
+        manual: Boolean,
+        preferredSubType: String,
+        preferredLanguage: String,
+        preferredServer: String,
+        preferredServerSourceName: String,
+        recordDoor: Boolean,
+        db: AppDatabase?
+    ): ResolveOutcome.Success? {
+        val source = LoadedExtensions.byId(identity.sourceId)
+            ?: return null
+        val breakerWait = if (manual) {
+            ExtensionBridge.manualBreakerWaitSeconds(source)
+        } else {
+            ExtensionBridge.breakerWaitSeconds(source)
+        }
+        if (breakerWait > 0) return null
+        val startedAt = System.currentTimeMillis()
+        ExtensionBridge.setResolveStage("Loading…", manual)
+        return try {
+            val anime = eu.kanade.tachiyomi.animesource
+                .model.SAnime.create().apply {
+                    url = identity.animeUrl
+                    title = identity.animeTitle
+                }
+            val episodes = withTimeoutOrNull(
+                com.xanyme.app.data.StreamWalkPolicy
+                    .TITLE_MATCH_MS
+            ) {
+                ExtensionBridge.episodes(source, anime, manual)
+                    .sortedBy { it.episode_number }
+            } ?: return null
+            // Exact episode only on the direct road: the
+            // played episode object itself when resuming
+            // it (variant/playlist identity), else the
+            // whole-number match. No index guessing — a
+            // missing episode falls to matching, where
+            // another source may carry it.
+            val ep = episodes.firstOrNull {
+                it.url == identity.episodeUrl &&
+                    episode == identity.episodeNumber
+            } ?: episodes.firstOrNull {
+                it.episode_number % 1f == 0f &&
+                    it.episode_number.toInt() == episode
+            } ?: return null
+            val leadServer = preferredServer.takeIf {
+                it.isNotBlank() &&
+                    (preferredServerSourceName.isBlank() ||
+                        preferredServerSourceName.equals(
+                            source.name, ignoreCase = true
+                        ))
+            } ?: identity.serverName.takeIf { it.isNotBlank() }
+            val attemptTimeout = if (manual) {
+                com.xanyme.app.data.StreamWalkPolicy
+                    .PLAYER_VIDEO_ATTEMPT_MS
+            } else {
+                com.xanyme.app.data.StreamWalkPolicy
+                    .PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS
+            }
+            val videos = withTimeoutOrNull(attemptTimeout) {
+                ExtensionBridge.videos(
+                    source, ep, manual,
+                    preferredType = preferredSubType,
+                    preferredLanguage =
+                        preferredLanguage.ifBlank { null },
+                    preferredServer = leadServer,
+                    recordDoor = recordDoor,
+                    doorMediaId = mediaId
+                )
+            } ?: return null
+            if (videos.isEmpty()) return null
+            val dropped = ExtensionBridge.takeDropped(source, ep)
+            val links = videos.toLinks(
+                (source as? eu.kanade.tachiyomi.animesource
+                    .online.AnimeHttpSource)?.baseUrl,
+                preferredSubType
+            )
+            if (links.isEmpty()) {
+                LocalProxyServers.releaseForVideos(videos)
+                return null
+            }
+            ExtensionBridge.noteAttemptTiming(
+                source.name, "Last-played direct",
+                System.currentTimeMillis() - startedAt,
+                "ok ${links.size} links"
+            )
+            if (db != null) {
+                com.xanyme.app.data.Diagnostics.record(
+                    db, source.name, source.id.toString(),
+                    "Resolve timing",
+                    "Played from ${source.name}",
+                    ExtensionBridge.drainAttemptTimingNotes()
+                        .joinToString("\n")
+                )
+            }
+            ResolveOutcome.Success(
+                links, source.name, source.id, dropped,
+                episodeUrl = ep.url,
+                anime = anime,
+                episodes = episodes
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            ExtensionBridge.noteAttemptTiming(
+                source.name, "Last-played direct",
+                System.currentTimeMillis() - startedAt,
+                t.plainUserReason()
+            )
+            null
+        }
+    }
+
     suspend fun resolveDetailed(
         mediaId: Int,
         episode: Int,
@@ -2353,13 +2514,59 @@ object VideoResolver {
         // the Sub/Dub type gate (ExtensionBridge /
         // StreamWalkPolicy.chosenServerRank judge).
         preferredServer: String = "",
-        preferredServerSourceName: String = ""
+        preferredServerSourceName: String = "",
+        // Patch A: what actually played last for this
+        // show. When allowed (no other manual pick, source
+        // still enabled, not excluded) the direct
+        // one-source road runs FIRST — instant, manual
+        // lane — and matching every source is only the
+        // fallback. Separate from the manual intent above:
+        // the intent's server still leads on its source.
+        lastPlayed: com.xanyme.app.data.LastPlayedIdentity? = null
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         if (manual) {
             com.xanyme.app.data.ExtensionBridge
                 .beginManualResolve()
+            // Drain yields to the tap: behind-playback
+            // Quality extraction stops before this road.
+            com.xanyme.app.data.ExtensionBridge
+                .yieldDrainsToManualTap()
         }
+        // The resolve deadline starts NOW, direct road
+        // included (P2): its short budget is spent from
+        // the same total the fallback legs nest inside.
+        val resolveStartedAt = System.currentTimeMillis()
         try {
+        if (lastPlayed != null &&
+            com.xanyme.app.data.lastPlayedFastPathAllowed(
+                identity = lastPlayed,
+                mediaId = mediaId,
+                preferredSourceId = preferredSourceId,
+                exclusive = exclusive,
+                exclude = exclude,
+                enabledSourceIds = LoadedExtensions.enabled()
+                    .map { it.id }.toSet(),
+                pkgBySourceId = mapOf(
+                    lastPlayed.sourceId to
+                        LoadedExtensions.pkgOf(lastPlayed.sourceId)
+                )
+            )
+        ) {
+            withTimeoutOrNull(
+                com.xanyme.app.data.StreamWalkPolicy
+                    .directRoadBudgetMs(manual)
+            ) {
+                tryLastPlayedDirect(
+                    mediaId, episode, lastPlayed, manual,
+                    preferredSubType, preferredLanguage,
+                    preferredServer, preferredServerSourceName,
+                    recordDoor, db
+                )
+            }?.let { return@withContext it }
+            // Direct road failed (show moved, episode not
+            // there yet, source down): matching below is
+            // the fallback, last-played source first in it.
+        }
         val media = AniListApi.mediaById(mediaId)
             ?: return@withContext ResolveOutcome.Failure(
                 "Finding the show",
@@ -2426,6 +2633,21 @@ object VideoResolver {
             }
         } else {
             healthOrderedPublic(all)
+        }.let { base ->
+            // Patch A fallback order: manual pick first,
+            // then the last-played source, then health
+            // order. Exclusive keeps its single source.
+            if (exclusive || lastPlayed == null) {
+                base
+            } else {
+                val byId = base.associateBy { it.id }
+                com.xanyme.app.data.orderLastPlayedFirst(
+                    sourceIds = base.map { it.id },
+                    manualPickId =
+                        preferredSourceId?.toLongOrNull(),
+                    lastPlayedSourceId = lastPlayed.sourceId
+                ).mapNotNull { byId[it] }
+            }
         }
         val stageRank = mapOf("Finding the show" to 0, "Loading episodes" to 1, "Loading videos" to 2)
         var furthestStage = "Finding the show"
@@ -2433,8 +2655,8 @@ object VideoResolver {
         val failureDetails = mutableListOf<String>()
         // Total resolve deadline across sources
         // (1.22.45): title match + videos per source no
-        // longer stack without a cap.
-        val resolveStartedAt = System.currentTimeMillis()
+        // longer stack without a cap. resolveStartedAt is
+        // declared above the direct road (P2).
         val resolveTotalMs = if (manual) {
             com.xanyme.app.data.StreamWalkPolicy
                 .RESOLVE_TOTAL_MANUAL_MS
@@ -2539,7 +2761,11 @@ object VideoResolver {
                 val match = when (val out = withTimeoutOrNull(matchTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(
                         source, media, db,
-                        manual = manual && !alternative
+                        manual = manual && !alternative,
+                        // Patch A: on its own source the
+                        // last-played entry is known — no
+                        // title search in the fallback either.
+                        lastPlayed = lastPlayed
                     )
                 } ?: throw java.util.concurrent.TimeoutException()) {
                     is com.xanyme.app.data.TitleMatcher.Outcome.Found -> out
@@ -2596,6 +2822,10 @@ object VideoResolver {
                         preferredType = preferredSubType,
                         preferredLanguage =
                             preferredLanguage.ifBlank { null },
+                        // Manual intent server leads on its
+                        // source; with no intent server, the
+                        // last-played server leads on ITS
+                        // source (Patch A, separate records).
                         preferredServer = preferredServer
                             .takeIf {
                                 it.isNotBlank() &&
@@ -2606,7 +2836,10 @@ object VideoResolver {
                                                 source.name,
                                                 ignoreCase = true
                                             ))
-                            },
+                            } ?: lastPlayed?.takeIf {
+                                it.sourceId == source.id &&
+                                    it.serverName.isNotBlank()
+                            }?.serverName,
                         recordDoor = recordDoor,
                         doorMediaId = mediaId,
                         // Pre-extraction type gate on
@@ -4762,6 +4995,9 @@ internal fun playerOrientation(
 internal suspend fun refineSourceOptionsDeferred(
     media: com.xanyme.app.data.Media,
     db: AppDatabase,
+    // Patch A: the last-played source is checked first
+    // and through its known entry (no title search).
+    lastPlayed: com.xanyme.app.data.LastPlayedIdentity? = null,
     apply: (PlayerSourceOption) -> Unit
 ) {
     // Wait out loading (bounded: a wedged resolve must
@@ -4784,7 +5020,16 @@ internal suspend fun refineSourceOptionsDeferred(
             .MATCHER_FANOUT_CONCURRENCY
     )
     coroutineScope {
-        LoadedExtensions.enabled().map { source ->
+        // Last-played first (Patch A): its note lands
+        // first and rides the matcher cache/known entry.
+        val enabled = LoadedExtensions.enabled()
+        val byId = enabled.associateBy { it.id }
+        val orderedSources =
+            com.xanyme.app.data.orderLastPlayedFirst(
+                enabled.map { it.id }, null,
+                lastPlayed?.sourceId
+            ).mapNotNull { byId[it] }
+        orderedSources.map { source ->
             async {
                 gate.acquire()
                 try {
@@ -4802,7 +5047,10 @@ internal suspend fun refineSourceOptionsDeferred(
                             .MATCHER_FANOUT_TIMEOUT_MS
                     ) {
                         com.xanyme.app.data.TitleMatcher
-                            .match(source, media, db)
+                            .match(
+                                source, media, db,
+                                lastPlayed = lastPlayed
+                            )
                     }
                     apply(
                         when (out) {

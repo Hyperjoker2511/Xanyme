@@ -8,7 +8,13 @@ import androidx.compose.material3.Typography
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -19,6 +25,36 @@ import androidx.compose.ui.unit.sp
 // accent app-wide. Text on the accent is near-black (DESIGN-V1 token).
 val Accent = Color(0xFF8B5CF6)
 val AccentDarkText = Color(0xFF0B0B10)
+
+/**
+ * Patch D material polish tokens: one 4 dp spacing grid,
+ * one shape family, one accent, M3 state-layer alphas and
+ * a 48 dp minimum touch target. Compact means breathing
+ * room kept, never small: text and targets do not shrink
+ * to fit more in. New/retouched surfaces read these;
+ * proven TV geometry (du units) is untouched.
+ */
+object DesignTokens {
+    val Space1 = 4.dp
+    val Space2 = 8.dp
+    val Space3 = 12.dp
+    val Space4 = 16.dp
+    val Space5 = 20.dp
+    val Space6 = 24.dp
+    val Space8 = 32.dp
+    val RadiusSmall = 8.dp
+    val RadiusMedium = 12.dp
+    val RadiusCard = 16.dp
+    val RadiusLarge = 20.dp
+    val RadiusSheet = 24.dp
+    val MinTouch = 48.dp
+    // M3 state layers (alpha of the content/accent colour).
+    const val StateHover = 0.08f
+    const val StateFocus = 0.10f
+    const val StatePressed = 0.12f
+    const val StateSelected = 0.16f
+    const val StateDisabledContent = 0.38f
+}
 // AMOLED (1.22.6 doubt review): the hardcoded canvas/surface
 // tokens follow AppearanceStore too — the Material scheme
 // alone left most screens on the old near-black, so the toggle
@@ -95,11 +131,15 @@ val XanymeTypography = Typography(
 // all read as one family on phone and TV. Shapes only; no
 // focus or layout behaviour changes.
 val XanymeShapes = Shapes(
+    // Restored 10 dp (fresh review P2): extraSmall had
+    // drifted to RadiusSmall's 8 dp, shrinking every
+    // extra-small Material corner (chips, small buttons)
+    // from the shipped shape language.
     extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(DesignTokens.RadiusMedium),
+    medium = RoundedCornerShape(DesignTokens.RadiusCard),
+    large = RoundedCornerShape(DesignTokens.RadiusLarge),
+    extraLarge = RoundedCornerShape(DesignTokens.RadiusSheet)
 )
 
 /**
@@ -165,6 +205,7 @@ private fun lightColors(accent: Color, onAccent: Color) = lightColorScheme(
     outline = Color(0xFFD8D8DE)
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XanymeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -183,9 +224,22 @@ fun XanymeTheme(
     onAccent: Color = AccentDarkText,
     content: @Composable () -> Unit
 ) {
+    // Patch D animated accent: one 250 ms crossfade (80 ms
+    // Reduced, snap Off) feeds BOTH the Material scheme
+    // and AccentStore's direct readers, so the whole app
+    // recolours together instead of half snapping. The
+    // caller passes the TARGET colour; publishing the
+    // animated value back through AccentStore cannot loop
+    // because MainActivity reads targetColor, not current.
+    val animatedAccent by animateColorAsState(
+        targetValue = accent,
+        animationSpec = XMotion.color(MotionPolicy.ACCENT_MS),
+        label = "animatedAccent"
+    )
+    SideEffect { AccentStore.noteAnimatedColor(animatedAccent) }
     val colors = when {
         amoled && darkTheme -> darkColorScheme(
-            primary = accent,
+            primary = animatedAccent,
             onPrimary = onAccent,
             background = Color.Black,
             // Literal dark token values (see darkColors).
@@ -194,17 +248,28 @@ fun XanymeTheme(
             onSurface = Color(0xFFF4F2FA),
             surfaceVariant = Color(0xFF1A1A1A),
             onSurfaceVariant = Color(0xFFA7A3B8),
-            secondary = accent,
+            secondary = animatedAccent,
             onSecondary = onAccent,
             outline = Color(0xFF222222)
         )
-        darkTheme -> darkColors(accent, onAccent)
-        else -> lightColors(accent, onAccent)
+        darkTheme -> darkColors(animatedAccent, onAccent)
+        else -> lightColors(animatedAccent, onAccent)
     }
-    MaterialTheme(
-        colorScheme = colors,
-        typography = XanymeTypography,
-        shapes = xanymeShapesFor(AppearanceStore.cardRoundnessDp),
-        content = content
-    )
+    // Off is truly static: no ripple travel anywhere.
+    // Reduced keeps the ripple (a fade-class feedback).
+    val ripple = if (XMotion.isOff) {
+        null
+    } else {
+        LocalRippleConfiguration.current
+    }
+    CompositionLocalProvider(
+        LocalRippleConfiguration provides ripple
+    ) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = XanymeTypography,
+            shapes = xanymeShapesFor(AppearanceStore.cardRoundnessDp),
+            content = content
+        )
+    }
 }

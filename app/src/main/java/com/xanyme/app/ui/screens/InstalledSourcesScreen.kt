@@ -1208,6 +1208,7 @@ fun InstalledSourcesScreen(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
                         if (group.sections.size > 1) {

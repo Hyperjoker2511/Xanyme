@@ -85,18 +85,15 @@ class TvNavLogicTest {
 
     @Test
     fun centreOnShowingDoorEntersHomeFreshOthersRestore() {
-        // 1.22.36 owner rule: Centre on the showing Home
-        // door stays (never arms hero Play under the next
-        // OK); Centre on another showing door enters it
-        // with RESTORE. Right still enters with RESTORE.
+        // Patch B (owner TV: nav stuck on Home): Centre
+        // on the showing door enters that page RESTORE —
+        // Home included; the old Home-only Stay was a
+        // dead press. Leaked-press guards, not a dead
+        // door, keep hero Play safe.
         for (i in routes.indices) {
-            val expected = if (routes[i] == "home") {
-                TvRailAction.Stay
-            } else {
-                TvRailAction.EnterPage(
-                    routes[i], TvEnterIntent.RESTORE
-                )
-            }
+            val expected = TvRailAction.EnterPage(
+                routes[i], TvEnterIntent.RESTORE
+            )
             assertEquals(
                 expected,
                 tvRailAction(

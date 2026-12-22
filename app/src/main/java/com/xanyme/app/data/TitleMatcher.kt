@@ -34,21 +34,76 @@ object TitleMatcher {
      * are never cached, and a stored pairing (checked first,
      * below) always wins over the cache.
      */
-    private const val CACHE_TTL_MS = 10 * 60_000L
-    private val cache = ConcurrentHashMap<String, Pair<Long, Outcome>>()
+    internal const val CACHE_TTL_MS = 10 * 60_000L
+
+    /** Total-age cap for a Found answer (fresh review
+     *  P1-1): the TTL refresh below kept a used Found
+     *  alive FOREVER, so its episode list never refetched
+     *  and a newly aired episode never appeared. A Found
+     *  older than this from its FIRST store refetches
+     *  however often it was touched since. */
+    internal const val FOUND_TOTAL_AGE_CAP_MS = 60 * 60_000L
+
+    private class CacheEntry(
+        val firstAtMs: Long,
+        var touchedAtMs: Long,
+        val outcome: Outcome
+    )
+
+    private val cache =
+        ConcurrentHashMap<String, CacheEntry>()
+
+    /** Pure cache-usability decision: inside the touch
+     *  TTL, inside the Found total-age cap, and never
+     *  from the future (clock skew: a stamp ahead of now
+     *  is stale, not fresh-forever). */
+    internal fun cacheUsable(
+        firstAtMs: Long,
+        touchedAtMs: Long,
+        nowMs: Long,
+        isFound: Boolean
+    ): Boolean =
+        firstAtMs > 0L && touchedAtMs > 0L &&
+            nowMs - touchedAtMs in 0..CACHE_TTL_MS &&
+            (!isFound ||
+                nowMs - firstAtMs in 0..FOUND_TOTAL_AGE_CAP_MS)
 
     private fun cached(key: String): Outcome? {
         val hit = cache[key] ?: return null
-        if (System.currentTimeMillis() - hit.first > CACHE_TTL_MS) {
+        val now = System.currentTimeMillis()
+        if (!cacheUsable(
+                hit.firstAtMs, hit.touchedAtMs, now,
+                hit.outcome is Outcome.Found
+            )
+        ) {
             cache.remove(key)
             return null
         }
-        return hit.second
+        // TTL refresh (Patch A): a Found answer that is
+        // still being USED stays fresh — watching for
+        // longer than ten minutes and backing out used to
+        // find the cache expired and re-derive everything.
+        // The refresh moves only the touch stamp; the
+        // first-store stamp stands, so the total-age cap
+        // above still forces an episode refetch (new
+        // episodes appear). NotFound does not refresh: a
+        // miss must still age out (and a manual try
+        // already bypasses it).
+        if (hit.outcome is Outcome.Found) {
+            hit.touchedAtMs = now
+        }
+        return hit.outcome
     }
+
+    /** Test/seed seam: is a Found answer cached for this
+     *  pair right now (refreshing it, as [cached] does)? */
+    internal fun hasCachedFound(mediaId: Int, sourceId: Long): Boolean =
+        cached("$mediaId:$sourceId") is Outcome.Found
 
     private fun store(key: String, outcome: Outcome): Outcome {
         if (outcome !is Outcome.Errored) {
-            cache[key] = System.currentTimeMillis() to outcome
+            val now = System.currentTimeMillis()
+            cache[key] = CacheEntry(now, now, outcome)
         }
         return outcome
     }
@@ -92,40 +147,87 @@ object TitleMatcher {
         source: AnimeCatalogueSource,
         media: Media,
         db: AppDatabase?,
-        manual: Boolean = false
+        manual: Boolean = false,
+        // Patch A: what actually played last for this show.
+        // On ITS source it is a known entry exactly like a
+        // pairing (the source's own show URL — no title
+        // search), but it is NOT a pairing: [paired] stays
+        // false and no pairing record is written. A stored
+        // pairing still wins over it.
+        lastPlayed: LastPlayedIdentity? = null
     ): Outcome {
-        // 1. A stored pairing wins outright.
-        if (db != null) {
-            val ref = try {
-                db.sourceShow().ref(media.id, source.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                null
-            }
-            if (ref != null && ref.sourceId == source.id && ref.mediaId > 0) {
-                val anime = SAnime.create().apply {
-                    url = ref.animeUrl
-                    title = ref.animeTitle
-                }
-                return try {
-                    val eps = ExtensionBridge.episodes(source, anime, manual)
-                        .sortedBy { it.episode_number }
-                    if (eps.isEmpty()) {
-                        Outcome.NotFound
-                    } else {
-                        Outcome.Found(anime, eps, matchedVariant = null, paired = true)
-                    }
+        val cacheKey = "${media.id}:${source.id}"
+        // 1. A stored pairing wins outright; failing that,
+        // the last-played entry on its own source.
+        // (animeUrl, animeTitle, paired)
+        val known: Triple<String, String, Boolean>? = run {
+            val ref = if (db != null) {
+                try {
+                    db.sourceShow().ref(media.id, source.id)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    Outcome.Errored(t)
+                    null
                 }
+            } else {
+                null
+            }
+            when {
+                ref != null && ref.sourceId == source.id &&
+                    ref.mediaId > 0 && ref.animeUrl.isNotBlank() ->
+                    Triple(ref.animeUrl, ref.animeTitle, true)
+                lastPlayed != null && lastPlayed.usable &&
+                    lastPlayed.sourceId == source.id &&
+                    (lastPlayed.mediaId == 0 ||
+                        lastPlayed.mediaId == media.id) ->
+                    Triple(
+                        lastPlayed.animeUrl,
+                        lastPlayed.animeTitle, false
+                    )
+                else -> null
+            }
+        }
+        if (known != null) {
+            val paired = known.third
+            // Paired/known cache (Patch A): this road used
+            // to bypass the cache and refetch episodes on
+            // EVERY Details entry. A cached Found for the
+            // SAME show URL serves (and refreshes); a
+            // re-pair to a different URL misses by URL and
+            // fetches fresh.
+            (cached(cacheKey) as? Outcome.Found)?.let { hit ->
+                if (hit.anime.url == known.first &&
+                    hit.episodes.isNotEmpty()
+                ) {
+                    return hit.copy(paired = paired)
+                }
+            }
+            val anime = SAnime.create().apply {
+                url = known.first
+                title = known.second
+            }
+            return try {
+                val eps = ExtensionBridge.episodes(source, anime, manual)
+                    .sortedBy { it.episode_number }
+                if (eps.isEmpty()) {
+                    Outcome.NotFound
+                } else {
+                    store(
+                        cacheKey,
+                        Outcome.Found(
+                            anime, eps,
+                            matchedVariant = null, paired = paired
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Outcome.Errored(t)
             }
         }
 
         // 2. Cached answer (see cache note above).
-        val cacheKey = "${media.id}:${source.id}"
         // 1.22.18: a MANUAL try (viewer picked the card)
         // bypasses a cached NotFound — "Select to try this
         // source" must actually search again, not replay the

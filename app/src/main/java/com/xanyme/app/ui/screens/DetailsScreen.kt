@@ -1,5 +1,9 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionScrollToItem
+
+import com.xanyme.app.ui.theme.motionIncoming
+
 // DetailsScreen.kt — owns: Anime Details: poster left/title+story right, five tabs, episodes, pairing, tracking.
 // Must never break: README-exact layout, poster full-size scrolls away, tabs open only on tap/OK, Watching opens My List.
 // Design-protected file: split only in a named, proved step.
@@ -28,6 +32,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,6 +122,7 @@ import com.xanyme.app.data.DownloadItem
 import com.xanyme.app.data.DownloadState
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.FillerGuide
+import com.xanyme.app.data.LastPlayedStore
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
@@ -277,6 +283,51 @@ sealed interface SourceMatch {
     data class NoMatch(override val source: AnimeCatalogueSource) : SourceMatch
     data class Errored(override val source: AnimeCatalogueSource, val reason: String) : SourceMatch
     data class HealthFailed(override val source: AnimeCatalogueSource, val reason: String) : SourceMatch
+}
+
+/**
+ * Details seed retention (Patch A): match state was plain
+ * remember, so backing out of the player rebuilt Details
+ * from zero — uncached AniList behind its rate gate, then
+ * every source re-matched in the background lane, and
+ * Resume waited on all of it. The last show's media +
+ * matches + pick now survive in-process for
+ * [com.xanyme.app.data.DETAILS_SEED_TTL_MS]: re-entry
+ * paints and can play at once, and the ordinary load /
+ * matching refresh behind the seed (landed Has entries
+ * stand until their fresh answer replaces them).
+ */
+internal data class DetailsSeed(
+    val media: Media,
+    val matches: List<SourceMatch>,
+    val pickChoice: String?,
+    // Deliberately NO watched count / episode progress
+    // (fresh review P1-1): the seed must never decide
+    // which episode Resume plays. Those are re-read from
+    // the database on every Details entry (below), so a
+    // watch that landed after the seed was put — the
+    // player just backed out of, a sync pull — is what
+    // Resume names, never the seed's stale copy.
+    val atMs: Long
+)
+
+internal object DetailsSeedCache {
+    @Volatile
+    private var seed: DetailsSeed? = null
+
+    fun get(mediaId: Int): DetailsSeed? {
+        val s = seed ?: return null
+        return s.takeIf {
+            com.xanyme.app.data.detailsSeedFresh(
+                it.media.id, mediaId, it.atMs,
+                System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun put(seed: DetailsSeed) {
+        this.seed = seed
+    }
 }
 
 /**
@@ -493,8 +544,17 @@ fun DetailsScreen(
     // one, so an open sheet still takes Back first; with
     // nothing open, Back pops to where the viewer came from.
     BackHandler { onBack() }
-    var media by remember { mutableStateOf<Media?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    // Patch A seed + last-played identity: re-entry after
+    // playing paints from the seed and Resume can go
+    // direct at once; the load below refreshes behind it.
+    val detailsContext =
+        androidx.compose.ui.platform.LocalContext.current
+    val seed = remember(mediaId) { DetailsSeedCache.get(mediaId) }
+    val lastPlayed = remember(mediaId) {
+        LastPlayedStore.load(detailsContext, mediaId)
+    }
+    var media by remember { mutableStateOf<Media?>(seed?.media) }
+    var loading by remember { mutableStateOf(seed == null) }
     var error by remember { mutableStateOf(false) }
     var retryTick by remember { mutableStateOf(0) }
     var inLibrary by remember { mutableStateOf(false) }
@@ -590,21 +650,37 @@ fun DetailsScreen(
             }
         }
     var trackingSheetOpen by remember { mutableStateOf(false) }
+    // Watched/progress start EMPTY, never from the seed
+    // (P1-1 above): the entry DB refresh below fills them
+    // from the database at once.
     var watchedEp by remember { mutableStateOf(0) }
     var expanded by remember(mediaId) { mutableStateOf(false) }
     // Saved per-episode positions, for the "Left at mm:ss" rows.
-    var epProgress by remember { mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(emptyMap()) }
+    var epProgress by remember {
+        mutableStateOf<Map<Int, com.xanyme.app.data.WatchProgress>>(
+            emptyMap()
+        )
+    }
     // Long-press on the poster opens the actions dialog.
     // Episode-row actions (1.2.0, R2): the episode number whose
     // actions dialog is open (Menu key / long-press on the row).
     var epActionFor by remember { mutableStateOf<Int?>(null) }
     // Per-source match state for the "Watch from" picker.
-    var matches by remember { mutableStateOf<List<SourceMatch>>(emptyList()) }
+    var matches by remember {
+        mutableStateOf<List<SourceMatch>>(
+            // Seed matches for sources since disabled do
+            // not paint; the refresh rebuilds the list.
+            seed?.matches?.filter { match ->
+                LoadedExtensions.enabled()
+                    .any { it.id == match.source.id }
+            } ?: emptyList()
+        )
+    }
     // The user's Watch-from choice for this title, exactly as stored:
     // null = he has not picked anything yet; "auto" = the Auto choice;
     // otherwise the picked source's id. Nothing is ever defaulted into
     // this — a value appears only from his saved pick or his tap.
-    var pickChoice by remember { mutableStateOf<String?>(null) }
+    var pickChoice by remember { mutableStateOf<String?>(seed?.pickChoice) }
     // Bumped to send focus to the Watch-from picker (Play pressed with
     // a choice still to make).
     var focusPickerTick by remember { mutableStateOf(0) }
@@ -731,6 +807,33 @@ fun DetailsScreen(
             }.map { it.mediaId }.toSet()
         }
     }
+    // Entry DB refresh (fresh review P1-1): watched count
+    // + per-episode progress re-read from the database
+    // IMMEDIATELY on entry, in their own effect — not
+    // behind the AniList media fetch in the load effect
+    // below (rate gate and all), and never from the seed.
+    // Room runs the reads off the main thread; they land
+    // in milliseconds, before any Resume tap can be aimed.
+    LaunchedEffect(mediaId) {
+        // A failed read keeps whatever the library flow
+        // already landed — never a false zero over it.
+        try {
+            watchedEp = db.library().get(mediaId)
+                ?.watchedEpisode ?: 0
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Keep the flow's value.
+        }
+        try {
+            epProgress = db.progress().forMedia(mediaId)
+                .associateBy { it.episode }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Keep the current map.
+        }
+    }
     val recHistoryRows by db.history().all()
         .collectAsState(initial = emptyList())
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
@@ -745,8 +848,41 @@ fun DetailsScreen(
     // a slow source from a stale run can never write into the
     // current list.
     var matchGeneration by remember { mutableStateOf(0) }
-    fun runMatching(mm: Media, chosenId: String? = pickChoice) {
-        val sources = LoadedExtensions.enabled()
+    // Seed retention (Patch A): keep the retained copy in
+    // step with what is on screen, so backing out of the
+    // player and returning repaints this exact state.
+    LaunchedEffect(media, matches, pickChoice) {
+        val m = media ?: return@LaunchedEffect
+        if (m.id == mediaId) {
+            DetailsSeedCache.put(
+                DetailsSeed(
+                    media = m,
+                    matches = matches,
+                    pickChoice = pickChoice,
+                    atMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+    fun runMatching(
+        mm: Media,
+        chosenId: String? = pickChoice,
+        // Pairing changes re-run from Checking (the old
+        // entry must not stand); a page-load refresh
+        // behind a seed keeps landed Has entries until
+        // their fresh answer replaces them.
+        preserveHas: Boolean = true
+    ) {
+        val enabled = LoadedExtensions.enabled()
+        // Order (Patch A): manual pick first, then the
+        // last-played source, then the rest — the first
+        // launched take the semaphore slots.
+        val byId = enabled.associateBy { it.id }
+        val sources = com.xanyme.app.data.orderLastPlayedFirst(
+            enabled.map { it.id },
+            chosenId?.toLongOrNull(),
+            lastPlayed?.sourceId
+        ).mapNotNull { byId[it] }
         // Every source starts as Checking — including one whose
         // self-test failed (1.2.0, hygiene item 8): the check is
         // advisory, so a failed source is matched live like any
@@ -764,7 +900,15 @@ fun DetailsScreen(
         // picker work from whatever has landed, never blocked
         // behind the slowest source.
         val generation = ++matchGeneration
-        matches = sources.map { source -> SourceMatch.Checking(source) }
+        val previousHas = if (preserveHas) {
+            matches.filterIsInstance<SourceMatch.Has>()
+                .associateBy { it.source.id }
+        } else {
+            emptyMap()
+        }
+        matches = sources.map { source ->
+            previousHas[source.id] ?: SourceMatch.Checking(source)
+        }
         val matchGate = kotlinx.coroutines.sync.Semaphore(3)
         for (source in sources) {
             scope.launch {
@@ -773,15 +917,23 @@ fun DetailsScreen(
                 val health = SourceHealth.statusOf(source.id)
                 val chosenManual = chosenId != null &&
                     source.id.toString() == chosenId
+                // Patch A: the last-played source probes in
+                // the manual lane too (never gate-blocked,
+                // known entry, no title search); matching
+                // the rest is background fallback only.
+                val lastPlayedLane =
+                    source.id == lastPlayed?.sourceId
+                val manualLane = chosenManual || lastPlayedLane
                 val out = withTimeoutOrNull(
-                    if (chosenManual) 45_000L else 20_000L
+                    if (manualLane) 45_000L else 20_000L
                 ) {
                     // The viewer's CHOSEN source probes as
                     // manual (never gate-blocked); the rest
                     // are background and yield to it.
                     com.xanyme.app.data.TitleMatcher.match(
                         source, mm, db,
-                        manual = chosenManual
+                        manual = manualLane,
+                        lastPlayed = lastPlayed
                     )
                 }
                 if (generation != matchGeneration) return@launch
@@ -829,7 +981,8 @@ fun DetailsScreen(
             val health = SourceHealth.statusOf(source.id)
             val out = withTimeoutOrNull(110_000L) {
                 com.xanyme.app.data.TitleMatcher.match(
-                    source, mm, db, manual = true
+                    source, mm, db, manual = true,
+                    lastPlayed = lastPlayed
                 )
             }
             if (generation != matchGeneration) return@launch
@@ -887,14 +1040,24 @@ fun DetailsScreen(
 
     LaunchedEffect(pairTick) {
         if (pairTick > 0) {
-            media?.let { runMatching(it) }
+            // Pairing changed: the old entry must not
+            // stand behind the seed-preserve road.
+            media?.let { runMatching(it, preserveHas = false) }
         }
     }
 
     LaunchedEffect(mediaId, retryTick) {
-        loading = true; error = false
-        val m = AniListApi.mediaById(mediaId)
-        media = m
+        // Patch A: with a seed on screen this load is a
+        // background refresh — never blank back to a
+        // spinner, and a failed refresh keeps the seed.
+        // An explicit retry bypasses the media cache.
+        if (media == null) loading = true
+        error = false
+        val fetched = AniListApi.mediaById(
+            mediaId, forceRefresh = retryTick > 0
+        )
+        val m = fetched ?: media
+        if (fetched != null) media = fetched
         loading = false
         error = m == null
         if (m == null) return@LaunchedEffect
@@ -902,14 +1065,10 @@ fun DetailsScreen(
         inLibrary = entry != null
         libraryStatus = entry?.status
         libraryScore = entry?.score
-        watchedEp = entry?.watchedEpisode ?: 0
-        epProgress = try {
-            db.progress().forMedia(mediaId).associateBy { it.episode }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyMap()
-        }
+        // Watched/progress are NOT re-read here (P1-1):
+        // the entry DB refresh above already landed them,
+        // and a second read behind the AniList fetch could
+        // only overwrite a newer mark made meanwhile.
 
         // Load the pick BEFORE matching so the chosen
         // source's probe is the manual one.
@@ -922,12 +1081,17 @@ fun DetailsScreen(
         // source that had the anime when no pick existed; the owner's
         // rule is that the choice is his tap (Auto included), so an
         // unpicked title stays unpicked until he chooses.
-        pickChoice = savedPick
+        // Patch A: a pick tapped on the seed while this
+        // refresh was in flight is newer than the saved
+        // read — never overwrite his tap with it.
+        if (pickChoice == seed?.pickChoice) {
+            pickChoice = savedPick
+        }
     }
 
     if (loading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
         return
     }
@@ -1005,7 +1169,15 @@ fun DetailsScreen(
         )
     )
     val selected = when {
-        pickChoice == "auto" || pickChoice == null -> autoResolvedMatch
+        // Patch A: under Auto / no pick, the source that
+        // actually played last is the effective source
+        // once it has landed — Resume never waits for (or
+        // lands on) a different source. A manual pick
+        // still names exactly its own source.
+        pickChoice == "auto" || pickChoice == null ->
+            hasList.firstOrNull {
+                it.source.id == lastPlayed?.sourceId
+            } ?: autoResolvedMatch
         else -> hasList.firstOrNull { it.source.id.toString() == pickChoice }
     }
 
@@ -1195,7 +1367,7 @@ fun DetailsScreen(
         // effect against its own list + requester (1.15.0) —
         // this list and requester are not composed on TV.
         if (focusPickerTick > 0 && !isTv) {
-            listState.animateScrollToItem(watchFromItemIndex)
+            listState.motionScrollToItem(watchFromItemIndex)
             // 1.17.5: this was the tree's one BARE
             // requestFocus — an unattached throw here had
             // no guard at all. Attach-gated like every
@@ -1237,7 +1409,7 @@ fun DetailsScreen(
             val firstRowIndex = 3 +
                 1 +
                 (if (epChunks.size > 1) 2 else 0)
-            listState.animateScrollToItem(firstRowIndex + pos)
+            listState.motionScrollToItem(firstRowIndex + pos)
         }
     }
 
@@ -1282,18 +1454,80 @@ fun DetailsScreen(
     }
 
     var pendingPlayEp by remember { mutableStateOf<Int?>(null) }
+    var pendingPlaySinceMs by remember {
+        mutableStateOf(0L)
+    }
     fun playEpisode(epNum: Int) {
+        // Drain yields to the tap (Patch A): background
+        // Quality extraction never competes with Resume.
+        ExtensionBridge.yieldDrainsToManualTap()
+        // Patch A fast path: what played last is known, so
+        // Resume goes DIRECT — one source, manual lane in
+        // the player resolver, no waiting for matching and
+        // no landing on a different Auto source. Matching
+        // is the background fallback if the direct road
+        // fails. Guards: a manual pick of another source
+        // wins; a last-played source that already answered
+        // NoMatch/Errored (or landed without this episode)
+        // does not block the landed effective source.
+        val lp = lastPlayed
+        val lpMatch = lp?.let { identity ->
+            matches.firstOrNull {
+                it.source.id == identity.sourceId
+            }
+        }
+        val manualOtherPick = pickChoice != null &&
+            pickChoice != "auto" &&
+            pickChoice != lp?.sourceId?.toString()
+        val lpAnsweredDead = lpMatch is SourceMatch.NoMatch ||
+            lpMatch is SourceMatch.Errored ||
+            lpMatch is SourceMatch.HealthFailed ||
+            (lpMatch is SourceMatch.Has &&
+                lpMatch.episodes.none {
+                    it.episode_number % 1f == 0f &&
+                        it.episode_number.toInt() == epNum
+                })
+        if (lp != null && lp.usable && !manualOtherPick &&
+            !lpAnsweredDead &&
+            LoadedExtensions.enabled()
+                .any { it.id == lp.sourceId } &&
+            (selected == null ||
+                ((pickChoice == null || pickChoice == "auto") &&
+                    selected.source.id != lp.sourceId))
+        ) {
+            pendingPlayEp = null
+            epTapNote = null
+            // Cap like the session road below (fresh
+            // review P1-1): watched == total asked for a
+            // nonexistent total+1. Proven maxes only — a
+            // landed source list, or a FINISHED show's
+            // aired total; a releasing show's spine never
+            // caps below an episode that may have just
+            // aired (the direct road + fallback decide).
+            val knownMaxEp = listOfNotNull(
+                (lpMatch as? SourceMatch.Has)?.episodes
+                    ?.maxOfOrNull { it.episode_number.toInt() },
+                selected?.episodes
+                    ?.maxOfOrNull { it.episode_number.toInt() },
+                spineCount?.takeIf {
+                    m.nextAiringEpisode?.episode == null
+                }
+            ).maxOrNull()
+            onPlay(
+                com.xanyme.app.data.capResumeEpisode(
+                    epNum, knownMaxEp
+                )
+            )
+            return
+        }
         if (selected != null) {
             // Cap to an episode the source actually has
             // (1.22.34): Play with watched == aired asked
             // for aired+1, a nonexistent episode.
             val maxEp = selected.episodes
                 .maxOfOrNull { it.episode_number.toInt() }
-            val cappedEp = if (maxEp != null && maxEp > 0) {
-                epNum.coerceIn(1, maxEp)
-            } else {
-                epNum
-            }
+            val cappedEp = com.xanyme.app.data
+                .capResumeEpisode(epNum, maxEp)
             // Play through the effective source — the one he picked,
             // or the one Auto resolved to.
             val token = PlaybackStore.put(
@@ -1319,7 +1553,10 @@ fun DetailsScreen(
         } else if (matches.any { it is SourceMatch.Checking }) {
             // Resume direct: wait for matching, then play
             // automatically — no source-select extra step.
+            // Bounded (Patch A): all-fail or the timeout
+            // un-parks to the picker, never stuck.
             pendingPlayEp = epNum
+            pendingPlaySinceMs = System.currentTimeMillis()
             epTapNote = "Finding your source…"
         } else {
             // No effective source: since 1.17.1 (Defect 6) a
@@ -1333,11 +1570,41 @@ fun DetailsScreen(
             focusPickerTick++
         }
     }
-    LaunchedEffect(selected?.source?.id, pendingPlayEp) {
-        val ep = pendingPlayEp
-        if (ep != null && selected != null) {
-            pendingPlayEp = null
-            playEpisode(ep)
+    LaunchedEffect(selected?.source?.id, pendingPlayEp, matches) {
+        val ep = pendingPlayEp ?: return@LaunchedEffect
+        while (pendingPlayEp == ep) {
+            val waited = System.currentTimeMillis() -
+                pendingPlaySinceMs
+            when (com.xanyme.app.data.pendingPlayDecision(
+                hasSelected = selected != null,
+                anyChecking = matches.any {
+                    it is SourceMatch.Checking
+                },
+                waitedMs = waited
+            )) {
+                com.xanyme.app.data.PendingPlayDecision.FIRE -> {
+                    pendingPlayEp = null
+                    epTapNote = null
+                    playEpisode(ep)
+                    break
+                }
+                com.xanyme.app.data.PendingPlayDecision.PICKER -> {
+                    // All sources answered with no match, or
+                    // matching outran the wait budget: the
+                    // tap un-parks to the picker (matching
+                    // keeps running behind it) instead of
+                    // sitting on "Finding your source…".
+                    pendingPlayEp = null
+                    epTapNote =
+                        "Couldn't find it yet — pick a source " +
+                            "in Watch from."
+                    tab = 2
+                    focusPickerTick++
+                    break
+                }
+                com.xanyme.app.data.PendingPlayDecision.WAIT ->
+                    kotlinx.coroutines.delay(500L)
+            }
         }
     }
 
@@ -1596,9 +1863,17 @@ fun DetailsScreen(
             if (!can) return false
             val stepPx = 170f * tvScaleValue * tvDensity.density
             scope.launch {
-                tvListState.animateScrollBy(
-                    if (down) stepPx else -stepPx
-                )
+                // Patch D: D-pad step is instant in
+                // Reduced/Off, animated only in On.
+                if (com.xanyme.app.ui.theme.XMotion.isOn) {
+                    tvListState.animateScrollBy(
+                        if (down) stepPx else -stepPx
+                    )
+                } else {
+                    tvListState.scrollBy(
+                        if (down) stepPx else -stepPx
+                    )
+                }
             }
             return true
         }
@@ -1714,7 +1989,7 @@ fun DetailsScreen(
             val pos = anchoredEps.indexOfFirst { it.number == n }
             if (pos >= 0) {
                 val firstRow = 4
-                runCatching { tvListState.animateScrollToItem(firstRow + pos) }
+                runCatching { tvListState.motionScrollToItem(firstRow + pos) }
             }
         }
         val nextEp = (watchedEp + 1).coerceAtLeast(1)
@@ -1856,18 +2131,23 @@ fun DetailsScreen(
                     .focusGroup()
                     .trackFocusGate(tvListHostGate)
             ) {
-                // No whole-list alpha on tab switch
-                // (reviewer P1, perf): the fade read its
-                // Animatable in composition, so every
-                // animation frame recomposed the entire
-                // LazyColumn, and the graphicsLayer forced
-                // an offscreen pass over the whole list —
-                // header/tabs included — on the 2 GB box.
-                // Tab switch is instant; the tab pill's own
-                // colour spring carries the motion.
+                // Patch D Details tabs (TV): incoming tab
+                // fades 120 ms, fade only. The old whole-
+                // list alpha recomposed the LazyColumn per
+                // frame (reviewer P1); motionIncoming reads
+                // its progress inside the graphicsLayer
+                // lambda (deferred), so no recomposition —
+                // the same bounded alpha layer the page
+                // wrapper already runs on route change.
+                // Focus/D-pad live throughout; entry rests
+                // (animateFirst=false, page wrapper carried it).
                 LazyColumn(
                     state = tvListState,
                     modifier = Modifier.fillMaxSize()
+                        .motionIncoming(
+                            tab, isTv = true,
+                            animateFirst = false
+                        )
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
                         },
@@ -1907,6 +2187,10 @@ fun DetailsScreen(
                                     widthPx = 300,
                                     heightPx = 450,
                                     modifier = Modifier
+                                        .motionIncoming(
+                                            "details-poster-tv-${m.id}",
+                                            isTv = true
+                                        )
                                         .size(du(120f), du(180f))
                                         .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Surface2)
@@ -2151,7 +2435,7 @@ fun DetailsScreen(
                                         .firstVisibleItemScrollOffset > 0)
                             ) {
                                 runCatching {
-                                    tvListState.animateScrollToItem(0)
+                                    tvListState.motionScrollToItem(0)
                                 }
                             }
                         }
@@ -3419,7 +3703,10 @@ fun DetailsScreen(
             0.18f
         ).copy(alpha = 1f)
     }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor),
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor)
+            // Patch D Details tabs (phone): incoming tab
+            // fades+rises; entry rests (page wrapper).
+            .motionIncoming(tab, isTv = false, animateFirst = false),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
         // Pack Details hero (phone, 1.22.13 poster fit):
         // the WHOLE poster, ContentScale.Fit in a 2:3 frame
@@ -3525,6 +3812,17 @@ fun DetailsScreen(
                             .fillMaxHeight()
                             .padding(vertical = 14.dp)
                             .aspectRatio(2f / 3f)
+                            // Patch D poster arrival: fade+rise
+                            // in place. A true shared-element
+                            // flight needs both pages composed
+                            // (dual tree = the ghost/focus
+                            // trap), so the poster crossfades
+                            // inside the incoming page instead.
+                            .motionIncoming(
+                                "details-poster-${m.id}",
+                                isTv = false,
+                                riseDp = 8.dp
+                            )
                             .clip(RoundedCornerShape(16.dp))
                             .background(
                                 com.xanyme.app.ui.components.Pack.Card2
@@ -3769,10 +4067,17 @@ fun DetailsScreen(
                     // width: its centre meets the row's
                     // centre (clamped at the row ends by
                     // the lazy list itself).
-                    phoneTabRowState.animateScrollToItem(
-                        selectedPhoneTabIndex,
-                        -((viewportWidth - pillWidth) / 2)
-                    )
+                    if (com.xanyme.app.ui.theme.XMotion.isOn) {
+                        phoneTabRowState.motionScrollToItem(
+                            selectedPhoneTabIndex,
+                            -((viewportWidth - pillWidth) / 2)
+                        )
+                    } else {
+                        phoneTabRowState.scrollToItem(
+                            selectedPhoneTabIndex,
+                            -((viewportWidth - pillWidth) / 2)
+                        )
+                    }
                 }
             }
             LazyRow(
@@ -3931,8 +4236,8 @@ fun DetailsScreen(
                         horizontalArrangement =
                             Arrangement.spacedBy(recSpacing)
                     ) {
-                        for (rec in rowRecs) {
-                            com.xanyme.app.ui.components.PosterCard(media = rec, width = recCardWidth, height = recCardWidth * 1.5f, isTv = isTv, onClick = { onOpenDetails(rec.id) })
+                        for ((recIndex, rec) in rowRecs.withIndex()) {
+                            com.xanyme.app.ui.components.PosterCard(media = rec, width = recCardWidth, height = recCardWidth * 1.5f, isTv = isTv, staggerIndex = recIndex, staggerKey = "details-rec:${rec.id}", onClick = { onOpenDetails(rec.id) })
                         }
                     }
                 }
@@ -4600,7 +4905,7 @@ fun DetailsScreen(
                                     (if (displayMatches.isNotEmpty()) 1 else 0) +
                                     1 +
                                     1
-                                listState.animateScrollToItem(railIndex)
+                                listState.motionScrollToItem(railIndex)
                             }
                         },
                         modifier = Modifier
@@ -4674,13 +4979,15 @@ fun DetailsScreen(
                         if (relatedGlow) 18.dp else 14.dp
                     )
                 ) {
-                    itemsIndexed(related, key = { i, it -> "phone-rel-$i-${it.second.id}-${it.first.relationType}" }) { _, (edge, node) ->
+                    itemsIndexed(related, key = { i, it -> "phone-rel-$i-${it.second.id}-${it.first.relationType}" }) { relIndex, (edge, node) ->
                         Column {
                             com.xanyme.app.ui.components.PosterCard(
                                 media = node,
                                 width = if (isTv) 150.dp else 110.dp,
                                 height = if (isTv) 225.dp else 165.dp,
                                 isTv = isTv,
+                                staggerIndex = relIndex,
+                                staggerKey = "details-rel:${node.id}",
                                 onClick = { onOpenDetails(node.id) }
                             )
                             Text(
@@ -4714,6 +5021,7 @@ fun DetailsScreen(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(
                         onClick = {
@@ -4844,6 +5152,7 @@ fun DetailsScreen(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Status: ${if (inLibrary) prettyLibraryStatus(libraryStatus) else "Not in your list"}",
@@ -5462,16 +5771,13 @@ internal fun DetailsTabButton(
             // container is gone.
             com.xanyme.app.ui.components.Pack.Card
         },
-        animationSpec = if (com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations) {
-            tween(0)
-        } else {
-            spring(dampingRatio = 0.85f, stiffness = 380f)
-        },
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .colorSpring(),
         label = "detailsTabBg"
     )
     Box(
         modifier = modifier
-            .height(if (isTv) 52.dp else 44.dp)
+            .height(if (isTv) 52.dp else com.xanyme.app.ui.theme.DesignTokens.MinTouch)
             .tvFocus(isTv, shape, focusedScale = 1.05f)
             .clip(shape)
             .background(bg)
@@ -6207,7 +6513,7 @@ internal fun PhoneEpisodeDownloadButton(
                             fontWeight = FontWeight.Bold
                         )
                     } else {
-                        CircularProgressIndicator(
+                        com.xanyme.app.ui.theme.MotionProgressIndicator(
                             color = com.xanyme.app.ui.theme.TextPrimary,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(20.dp)
@@ -6443,6 +6749,7 @@ internal fun DetailsStatusSheet(
             )
         },
         text = {
+            com.xanyme.app.ui.theme.MotionDialogWindow()
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.onPreviewKeyEvent { event ->
@@ -6713,13 +7020,8 @@ private fun TvDetailsTab(
             selected -> AccentStore.current.color.copy(alpha = 0.22f)
             else -> Color.Transparent
         },
-        animationSpec = if (com.xanyme.app.ui.tv.TvMotion.reduced ||
-            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-        ) {
-            tween(0)
-        } else {
-            spring(dampingRatio = 0.82f, stiffness = 380f)
-        },
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .colorSpring(),
         label = "tvDetailsTabBg"
     )
     Box(

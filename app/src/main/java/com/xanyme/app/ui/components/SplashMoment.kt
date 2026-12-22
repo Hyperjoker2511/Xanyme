@@ -34,7 +34,8 @@ import com.xanyme.app.ui.theme.BackgroundDark
  * The cold-launch branded moment (1.7.0, owner-adopted from
  * Zangetsu's praised opening): the sharp-cut X mark over the
  * "XANYME" wordmark, on the app background, fading and settling
- * in over ~850 ms.
+ * in over the Patch D hero token (320 ms On,
+ * 80 ms Reduced fade, skipped in Off).
  *
  * It is an OVERLAY on the first composition, never a gate in
  * front of it: MainActivity composes the whole app underneath
@@ -84,6 +85,8 @@ fun SplashOverlay() {
     // Already played in this process (activity recreated by a
     // configuration change or a restore): stay out of the way.
     if (SplashGate.played) return
+    // Patch D: Off never covers the app at all.
+    if (com.xanyme.app.ui.theme.XMotion.isOff) return
 
     var dismissed by remember { mutableStateOf(false) }
 
@@ -113,7 +116,11 @@ private fun SplashMoment(onFinished: () -> Unit) {
     LaunchedEffect(Unit) {
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing)
+            // Patch D token cap: 320 ms On, 80 ms Reduced
+            // fade; Off returned above. Key/tap dismiss
+            // unchanged, input never waits.
+            animationSpec = com.xanyme.app.ui.theme.XMotion
+                .enter(com.xanyme.app.ui.theme.MotionPolicy.HERO_MS)
         )
         onFinished()
     }
@@ -121,8 +128,17 @@ private fun SplashMoment(onFinished: () -> Unit) {
     // The mark leads: faded in by 70% of the run while it scales
     // 0.92 → 1.0. The wordmark follows over the back half.
     val markAlpha = (p / 0.7f).coerceIn(0f, 1f)
-    val markScale = 0.92f + 0.08f * p
-    val wordAlpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    // Scale travel is On-only; Reduced is fade-only.
+    val markScale = if (com.xanyme.app.ui.theme.XMotion.isOn) {
+        0.92f + 0.08f * p
+    } else {
+        1f
+    }
+    val wordAlpha = if (com.xanyme.app.ui.theme.XMotion.isOn) {
+        ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    } else {
+        p.coerceIn(0f, 1f)
+    }
 
     Box(
         modifier = Modifier

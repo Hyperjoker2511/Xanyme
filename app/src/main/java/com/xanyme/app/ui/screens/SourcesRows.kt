@@ -483,7 +483,7 @@ fun InstalledSourceRow(
                     if (isTv) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (testing || updating) {
-                                CircularProgressIndicator(
+                                com.xanyme.app.ui.theme.MotionProgressIndicator(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(11.dp),
                                     strokeWidth = 2.dp
@@ -518,7 +518,7 @@ fun InstalledSourceRow(
                     } else {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (testing || updating) {
-                                CircularProgressIndicator(
+                                com.xanyme.app.ui.theme.MotionProgressIndicator(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(11.dp),
                                     strokeWidth = 2.dp
@@ -752,19 +752,10 @@ fun InstalledSourceRow(
                 Text("Source settings", fontSize = if (isTv) 12.sp else ad.sp(13f), maxLines = 1, softWrap = false)
             }
         }
-        Switch(
+        com.xanyme.app.ui.theme.MotionSwitch(
             checked = enabled,
             onCheckedChange = onToggleEnabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                checkedBorderColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor =
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor =
-                    MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline
-            ),
+            
             modifier = Modifier.tvFocus(
                 isTv, RoundedCornerShape(12.dp), focusedScale = 1f
             )
@@ -1114,7 +1105,7 @@ fun InstalledSourceRow(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(
+                        com.xanyme.app.ui.theme.MotionSwitch(
                             checked = enabled,
                             // TV: display only, the row
                             // toggles (above). Phone: the
@@ -1124,26 +1115,7 @@ fun InstalledSourceRow(
                             } else {
                                 onToggleEnabled
                             },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor =
-                                    MaterialTheme.colorScheme
-                                        .onPrimary,
-                                checkedTrackColor =
-                                    MaterialTheme.colorScheme
-                                        .primary,
-                                checkedBorderColor =
-                                    MaterialTheme.colorScheme
-                                        .primary,
-                                uncheckedThumbColor =
-                                    MaterialTheme.colorScheme
-                                        .onSurfaceVariant,
-                                uncheckedTrackColor =
-                                    MaterialTheme.colorScheme
-                                        .surfaceVariant,
-                                uncheckedBorderColor =
-                                    MaterialTheme.colorScheme
-                                        .outline
-                            )
+                            
                         )
                     }
                     actionRow(

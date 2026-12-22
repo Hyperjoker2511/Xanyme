@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,28 +71,29 @@ fun TvPlayerChrome(
     bottom: @Composable () -> Unit,
 ) {
     Box(modifier.fillMaxSize()) {
+        // Patch D: fade only, no slide, no lag — controls
+        // are usable from frame one and play/seek never
+        // wait on chrome travel. Reduced 80 ms, Off cut.
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium)),
-            exit = fadeOut(TvMotion.exit(280)),
+            enter = com.xanyme.app.ui.theme.XMotion.hudEnter(),
+            exit = com.xanyme.app.ui.theme.XMotion.hudExit(),
         ) { Box(Modifier.fillMaxSize().chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { scrim() } }
 
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
-            enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium, 40)) +
-                slideInVertically(TvMotion.enter(TvMotion.Duration.Medium, 40)) { -it / 3 },
-            exit = fadeOut(TvMotion.exit(240)) + slideOutVertically(TvMotion.exit(240)) { -it / 4 },
+            enter = com.xanyme.app.ui.theme.XMotion.hudEnter(),
+            exit = com.xanyme.app.ui.theme.XMotion.hudExit(),
         ) { Box(Modifier.chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { top() } }
 
         AnimatedVisibility(
             visible = visible,
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth(),
-            enter = fadeIn(TvMotion.enter(TvMotion.Duration.Medium, 40)) +
-                slideInVertically(TvMotion.enter(TvMotion.Duration.Medium, 40)) { it / 3 },
-            exit = fadeOut(TvMotion.exit(240)) + slideOutVertically(TvMotion.exit(240)) { it / 4 },
+            enter = com.xanyme.app.ui.theme.XMotion.hudEnter(),
+            exit = com.xanyme.app.ui.theme.XMotion.hudExit(),
         ) { Box(Modifier.chromeInputDisabled(transition.currentState == androidx.compose.animation.EnterExitState.Visible &&
                         transition.targetState == androidx.compose.animation.EnterExitState.PostExit)) { bottom() } }
     }

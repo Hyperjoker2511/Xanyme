@@ -833,9 +833,21 @@ object AppearanceStore {
     }
 
     fun setHideAdult(context: Context, value: Boolean) {
+        if (hideAdult == value) return
         hideAdult = value
         prefs(context).edit()
             .putBoolean(KEY_HIDE_ADULT, value).apply()
+        // Fresh review P1-2: Home rows fetched under the
+        // OLD filter stayed "fresh" and kept painting —
+        // adult titles after hiding them, or a filtered
+        // catalogue after unhiding. The process cache and
+        // the disk snapshot both clear, so the next Home
+        // entry refetches under the new filter. Continue
+        // Watching / scroll / focus place are the viewer's
+        // own and survive (clearCatalogueRows keeps them).
+        com.xanyme.app.ui.screens.HomeStateCache
+            .clearCatalogueRows()
+        com.xanyme.app.data.HomeSnapshotStore.clear(context)
     }
 
     fun setEpisodeStyle(context: Context, value: Int) {

@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.xanyme.app.ui.theme.motionStagger
 import kotlin.math.roundToInt
 
 /**
@@ -90,14 +91,19 @@ fun <T> TvHeroStage(
  */
 @Composable
 fun Modifier.tvHeroDot(active: Boolean): Modifier {
+    // Patch D hero indicator: alpha + grow in On, 80 ms
+    // alpha-only in Reduced, static in Off (the dot's
+    // width/alpha states still read active vs inactive).
     val p = animateFloatAsState(
         targetValue = if (active) 1f else 0f,
         animationSpec = TvMotion.enter(TvMotion.Duration.Short),
         label = "heroDot",
     )
+    val travel = com.xanyme.app.ui.theme.MotionPolicy
+        .travelAllowed(com.xanyme.app.ui.theme.XMotion.mode)
     return graphicsLayer {
         alpha = 0.4f + 0.6f * p.value
-        val s = 1f + 0.25f * p.value
+        val s = if (travel) 1f + 0.25f * p.value else 1f
         scaleX = s
         scaleY = s
     }
@@ -172,7 +178,10 @@ fun Modifier.tvImageReveal(loaded: Boolean): Modifier {
  */
 @Composable
 fun Modifier.tvPlaceholderPulse(): Modifier {
-    if (TvMotion.reduced) {
+    if (!com.xanyme.app.ui.theme.MotionPolicy.loopAllowed(
+            com.xanyme.app.ui.theme.XMotion.mode
+        )
+    ) {
         return graphicsLayer { alpha = 0.78f }
     }
     val t = rememberInfiniteTransition(label = "placeholder")
@@ -199,12 +208,8 @@ fun Modifier.tvPlaceholderPulse(): Modifier {
  */
 @Composable
 fun Modifier.tvEnterStagger(index: Int, replayKey: Any? = Unit, maxSteps: Int = 6): Modifier {
-    val animated = index < maxSteps
-    val progress = remember(replayKey) { Animatable(if (animated) 0f else 1f) }
-    LaunchedEffect(replayKey) {
-        if (animated) {
-            progress.animateTo(1f, TvMotion.enter(TvMotion.Duration.Short, delayMillis = index * 25))
-        }
-    }
-    return graphicsLayer { alpha = progress.value }
+    // Patch D: one stagger system (fade only on TV, cap 6,
+    // once per key, none in Reduced/Off).
+    if (index >= maxSteps) return this
+    return motionStagger(index, "tv:$replayKey:$index", isTv = true)
 }

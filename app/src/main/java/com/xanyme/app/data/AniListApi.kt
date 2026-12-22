@@ -272,7 +272,13 @@ object AniListApi {
         // Row keys the viewer left visible (hero needs
         // trending+airing). Null = every row, as before.
         // Hidden rows are not queried at all.
-        wanted: Set<String>? = null
+        wanted: Set<String>? = null,
+        // Patch B split load: the deferred rows (upcoming /
+        // recommend / genres) paint poster cards only — no
+        // hero description, banner, trailer or duration.
+        // Lean fields shrink that second answer so the
+        // primaries (hero) paint first and alone.
+        leanFields: Boolean = false
     ): HomeRowsResult? {
         fun want(key: String) = wanted == null || key in wanted
         if (wanted != null && wanted.isEmpty()) {
@@ -285,14 +291,23 @@ object AniListApi {
             "SUMMER" -> "FALL" to year
             else -> "WINTER" to year + 1
         }
-        val fields = """
+        val fields = if (leanFields) {
+            """
+            id idMal title { romaji english native }
+            coverImage { large extraLarge color }
+            averageScore genres episodes status format
+            season seasonYear isAdult
+            """
+        } else {
+            """
             id idMal title { romaji english native } description
             coverImage { large extraLarge color } bannerImage
             averageScore genres episodes duration status format
             season seasonYear isAdult
             nextAiringEpisode { airingAt episode }
             trailer { id site }
-        """
+            """
+        }
         fun page(alias: String, args: String) =
             "$alias: Page(page: 1, perPage: 12) { media(type: ANIME, ${adultArgument()}$args) { $fields } }"
         val genrePages = genres.mapIndexedNotNull { i, g ->
@@ -795,14 +810,50 @@ object AniListApi {
         return MalMediaLookup(out, failed)
     }
 
-    suspend fun mediaById(id: Int): Media? {
+    // Details-payload cache (Patch A): mediaById was
+    // uncached, so backing out of the player (or opening
+    // the player, which asks twice) re-queued behind the
+    // 2.1s rate gate for a payload fetched minutes ago.
+    // A hit inside the window serves at once and refreshes
+    // the window (a show being watched stays warm); a
+    // failure is never cached, and an explicit retry
+    // passes forceRefresh. Bounded to the last few shows.
+    private const val MEDIA_CACHE_TTL_MS = 30 * 60_000L
+    private val mediaCache =
+        java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Media>>()
+
+    suspend fun mediaById(
+        id: Int,
+        forceRefresh: Boolean = false
+    ): Media? {
+        if (!forceRefresh && id > 0) {
+            mediaCache[id]?.let { (atMs, media) ->
+                val now = System.currentTimeMillis()
+                if (now - atMs in 0..MEDIA_CACHE_TTL_MS) {
+                    mediaCache[id] = now to media
+                    return media
+                }
+                mediaCache.remove(id)
+            }
+        }
         val q = """query(${'$'}id: Int) {
             Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }
         }"""
-        return runCatching {
+        val fetched = runCatching {
             AniListRateGate.shared.acquire()
             service.media(GraphQlRequest(q, mapOf("id" to id))).data?.Media
         }.getOrNull()
+        if (fetched != null && id > 0) {
+            if (mediaCache.size > 8) {
+                mediaCache.entries
+                    .sortedBy { it.value.first }
+                    .take(mediaCache.size - 8)
+                    .forEach { mediaCache.remove(it.key) }
+            }
+            mediaCache[id] =
+                System.currentTimeMillis() to fetched
+        }
+        return fetched
     }
 
     /**

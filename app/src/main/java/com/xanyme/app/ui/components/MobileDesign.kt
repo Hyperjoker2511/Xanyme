@@ -107,23 +107,17 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        // Animations Off (Patch F1): no press scaling.
+        // Patch D: press travel only in On; Reduced is
+        // fade-only and Off is static, so both rest at 1.
         targetValue = if (pressed &&
-            !com.xanyme.app.ui.theme.AppearanceStore.animationsOff
+            com.xanyme.app.ui.theme.XMotion.isOn
         ) {
             0.955f
         } else {
             1f
         },
-        animationSpec = if (
-            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
-        ) {
-            androidx.compose.animation.core.snap()
-        } else {
-            // Row 307: damping 0.75 — press bounce kept, no
-            // overshoot past 1.0 on release.
-            spring(dampingRatio = 0.75f, stiffness = 420f)
-        },
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .springPress(),
         label = "packPress"
     )
     return this
@@ -135,19 +129,12 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
 fun MobileSpringIn(content: @Composable () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
-    val reduced =
-        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
     AnimatedVisibility(
         visible = shown,
-        enter = if (reduced) {
-            fadeIn(animationSpec = androidx.compose.animation.core.snap())
-        } else {
-            fadeIn(animationSpec = spring(dampingRatio = 0.85f, stiffness = 220f)) +
-                slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.9f, stiffness = 200f),
-                    initialOffsetY = { 24 }
-                )
-        }
+        // Patch D: phone fade+rise token; Reduced 80 ms
+        // fade, Off appears. Never a spring past 350 ms.
+        enter = com.xanyme.app.ui.theme.XMotion
+            .phonePageEnter()
     ) { content() }
 }
 
@@ -208,7 +195,14 @@ fun MobileChip(
     val onAccent = MaterialTheme.colorScheme.onPrimary
     Row(
         modifier = modifier
-            .height(ad.dp(if (count != null) 44f else 40f))
+            // Patch D: 48 dp minimum touch target; compact
+            // never means small.
+            .height(
+                maxOf(
+                    ad.dp(if (count != null) 44f else 40f),
+                    com.xanyme.app.ui.theme.DesignTokens.MinTouch
+                )
+            )
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) accent else Pack.Card2)
             .packPress(onClick)

@@ -375,15 +375,20 @@ fun TvRail(
                             TvColors.Text.copy(alpha = 0.28f)
                         else -> Color.Transparent
                     },
-                    animationSpec = if (TvMotion.reduced) {
+                    animationSpec = if (
+                        com.xanyme.app.ui.components
+                            .TvEntryMotionFreeze.frozen()
+                    ) {
+                        // Patch B: pill colour snaps during
+                        // the route swap — a spring-faded
+                        // pill over the incoming page read
+                        // as ghosting (Sources -> any).
                         snap()
                     } else {
-                        spring(
-                            dampingRatio =
-                                Spring.DampingRatioNoBouncy,
-                            stiffness =
-                                Spring.StiffnessMediumLow
-                        )
+                        // Patch D: colour token — spring in
+                        // On, 80 ms fade Reduced, snap Off.
+                        com.xanyme.app.ui.theme.XMotion
+                            .colorSpring()
                     },
                     label = "railPillFill"
                 )

@@ -1,5 +1,10 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionScrollToItem
+
+import com.xanyme.app.ui.theme.motionIncoming
+import com.xanyme.app.ui.theme.motionShimmer
+
 // HomeScreen.kt — owns: Home hero, rows, browse/search entry, Continue Watching.
 // Must never break: labelled doors, hero Play/My List/More Info, no clutter, TV focus order.
 // Design-protected file: split only in a named, proved step.
@@ -490,6 +495,56 @@ internal object HomeStateCache {
     // wanted — a row switched back on after being hidden
     // (never fetched) reloads instead of resting empty.
     var loadedWanted: Set<String> = emptySet()
+    // Patch B per-row freshness: when each row last
+    // SUCCEEDED, and which rows' last attempt failed. One
+    // failed alias no longer poisons the whole cache —
+    // only that row reloads on return, its cached posters
+    // staying up meanwhile (see HomeRowFreshness).
+    val rowSucceededAtMs: MutableMap<String, Long> =
+        mutableMapOf()
+    val failedRowKeys: MutableSet<String> = mutableSetOf()
+
+    fun markRowSucceeded(key: String, nowMs: Long) {
+        rowSucceededAtMs[key] = nowMs
+        failedRowKeys -= key
+        loadedWanted = loadedWanted + key
+        deferredComplete = failedRowKeys.isEmpty()
+    }
+
+    fun markRowFailed(key: String) {
+        failedRowKeys += key
+        deferredComplete = false
+    }
+
+    /** Wanted rows that must (re)load now. */
+    fun staleRows(
+        wanted: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Set<String> = com.xanyme.app.data.HomeRowFreshness
+        .staleRows(
+            wanted, rowSucceededAtMs, failedRowKeys,
+            nowMs, REFRESH_AFTER_MS
+        )
+
+    /** Any catalogue row already held (process cache or
+     *  disk snapshot) — cached rows never skeleton. */
+    fun hasCachedRows(): Boolean =
+        trending.isNotEmpty() || topAiring.isNotEmpty() ||
+            popularSeason.isNotEmpty() || upcoming.isNotEmpty() ||
+            recommendations.isNotEmpty() ||
+            genreRows.any { it.second.isNotEmpty() }
+
+    /** Every held row by key, for the disk snapshot. */
+    fun rowsByKey(): Map<String, List<Media>> = buildMap {
+        put("trending", trending)
+        put("airing", topAiring)
+        put("season", popularSeason)
+        put(HomeLoads.KEY_UPCOMING, upcoming)
+        put(HomeLoads.KEY_RECOMMEND, recommendations)
+        genreRows.forEach { (genre, items) ->
+            put(HomeLoads.genreRowKey(genre), items)
+        }
+    }
     var scrollIndex: Int = 0
     var scrollOffset: Int = 0
     // Place memory (1.22.15, row 129 + owner "forgets
@@ -515,6 +570,21 @@ internal object HomeStateCache {
      *  loaders must not inherit another gate's cached
      *  rows (the fresh-cache stand-down would hide the
      *  fixtures entirely). Production never calls this. */
+    /** Catalogue rows only (hide-adult flip, P1-2): the
+     *  AniList rows + their freshness go, so the next Home
+     *  entry refetches under the new filter; Continue
+     *  Watching, scroll and focus place — the viewer's
+     *  own — survive untouched. */
+    fun clearCatalogueRows() {
+        trending = emptyList(); topAiring = emptyList()
+        popularSeason = emptyList(); upcoming = emptyList()
+        recommendations = emptyList(); genreRows = emptyList()
+        primariesLoaded = false; deferredComplete = false
+        allPrimaryEmpty = false; loadedAtMs = 0L
+        loadedWanted = emptySet()
+        rowSucceededAtMs.clear(); failedRowKeys.clear()
+    }
+
     fun clear() {
         trending = emptyList(); topAiring = emptyList()
         popularSeason = emptyList(); upcoming = emptyList()
@@ -522,15 +592,15 @@ internal object HomeStateCache {
         continueItems = emptyList(); cwLoaded = false
         primariesLoaded = false; deferredComplete = false
         allPrimaryEmpty = false; loadedAtMs = 0L
-        loadedWanted = emptySet(); scrollIndex = 0
+        loadedWanted = emptySet()
+        rowSucceededAtMs.clear(); failedRowKeys.clear()
+        scrollIndex = 0
         scrollOffset = 0; lastFocusRowKey = null
         lastFocusMediaId = null
     }
 
     fun fresh(wanted: Set<String> = loadedWanted): Boolean =
-        primariesLoaded && deferredComplete &&
-            loadedWanted.containsAll(wanted) &&
-            System.currentTimeMillis() - loadedAtMs < REFRESH_AFTER_MS
+        primariesLoaded && staleRows(wanted).isEmpty()
 }
 
 @Composable
@@ -588,7 +658,7 @@ fun HomeScreen(
     // road, so a gate never fires a real network request
     // (the old unconditional fast path starved every hero
     // gate for its full 15 s deadline, then fell back).
-    loadHomeRows: (suspend (List<String>, Set<String>) ->
+    loadHomeRows: (suspend (List<String>, Set<String>, Boolean) ->
         AniListApi.HomeRowsResult?)? = null
 ) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
@@ -609,6 +679,10 @@ fun HomeScreen(
     // (the hero is built from them). Read in composition,
     // so a Settings toggle recomposes Home and re-keys
     // the load effect below.
+    // Read in composition: a hide-adult flip recomposes
+    // Home and re-keys the load effect below (P1-2).
+    val hideAdultNow =
+        com.xanyme.app.ui.theme.AppearanceStore.hideAdult
     val wantedRows: Set<String> = run {
         val store = com.xanyme.app.ui.theme.AppearanceStore
         val keys = listOf(
@@ -653,7 +727,9 @@ fun HomeScreen(
     // its skeleton instead of vanishing while it waits its
     // turn in the staged queue (see HomeLoads).
     var pendingRows by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var failedRows by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var failedRows by remember {
+        mutableStateOf(HomeStateCache.failedRowKeys.toSet())
+    }
     var continueItems by remember { mutableStateOf(HomeStateCache.continueItems) }
     // Whether the Continue Watching load has settled
     // (1.14.0): TvHomeScreen needs it to tell a still-loading
@@ -661,8 +737,15 @@ fun HomeScreen(
     var cwLoaded by remember { mutableStateOf(HomeStateCache.cwLoaded) }
     var loading by remember {
         mutableStateOf(
-            if (tv) !HomeStateCache.primariesLoaded
-            else !homeCacheFreshAtEntry
+            // Patch B: held rows (process cache or disk
+            // snapshot) paint at once on both faces — the
+            // skeleton is only for a genuinely empty Home.
+            !HomeStateCache.hasCachedRows() &&
+                if (tv) {
+                    !HomeStateCache.primariesLoaded
+                } else {
+                    !homeCacheFreshAtEntry
+                }
         )
     }
     var error by remember {
@@ -682,6 +765,123 @@ fun HomeScreen(
     // real reload over a settled cache (1.17.9).
     var forceReload by remember { mutableStateOf(false) }
     var autoRetried by remember { mutableStateOf(false) }
+    // Hide-adult flip while Home is composed (P1-2):
+    // setHideAdult already cleared the process cache +
+    // disk snapshot; the local row states clear here too,
+    // and the load effect (keyed on hideAdultNow below)
+    // refetches under the new filter. First composition
+    // is not a flip.
+    val hideAdultSeen = remember { booleanArrayOf(hideAdultNow) }
+    LaunchedEffect(hideAdultNow) {
+        if (hideAdultSeen[0] != hideAdultNow) {
+            hideAdultSeen[0] = hideAdultNow
+            trending = emptyList(); topAiring = emptyList()
+            popularSeason = emptyList(); upcoming = emptyList()
+            recommendations = emptyList(); genreRows = emptyList()
+            failedRows = emptySet()
+            loading = true; error = false
+        }
+    }
+    // Disk snapshot seed (Patch B stale-while-revalidate,
+    // fresh review P2): a cold process paints the last
+    // good AniList rows, then the load effect below
+    // revalidates only the rows whose freshness expired.
+    // Production seam only (loadHomeRows wired) — fixture
+    // gates never read the file. The read + JSON parse run
+    // OFF the main thread and paint async when they land
+    // (the old synchronous remember{} read blocked the
+    // first frame's composition); a row the network has
+    // already published fresher is never overwritten, and
+    // a hide-adult flip mid-read discards the seed whole.
+    LaunchedEffect(Unit) {
+        if (loadHomeRows == null ||
+            HomeStateCache.primariesLoaded ||
+            HomeStateCache.hasCachedRows()
+        ) {
+            return@LaunchedEffect
+        }
+        val hideAdultAtStart = hideAdultNow
+        val snapshot = withContext(Dispatchers.IO) {
+            com.xanyme.app.data.HomeSnapshotStore
+                .load(context, hideAdultAtStart)
+        } ?: return@LaunchedEffect
+        if (com.xanyme.app.ui.theme.AppearanceStore
+                .hideAdult != hideAdultAtStart
+        ) {
+            return@LaunchedEffect
+        }
+        var painted = false
+        snapshot.rows.forEach { (key, items) ->
+            when (key) {
+                "trending" -> if (trending.isEmpty()) {
+                    trending = items
+                    HomeStateCache.trending = items
+                    painted = true
+                }
+                "airing" -> if (topAiring.isEmpty()) {
+                    topAiring = items
+                    HomeStateCache.topAiring = items
+                    painted = true
+                }
+                "season" -> if (popularSeason.isEmpty()) {
+                    popularSeason = items
+                    HomeStateCache.popularSeason = items
+                    painted = true
+                }
+                HomeLoads.KEY_UPCOMING ->
+                    if (upcoming.isEmpty()) {
+                        upcoming = items
+                        HomeStateCache.upcoming = items
+                        painted = true
+                    }
+                HomeLoads.KEY_RECOMMEND ->
+                    if (recommendations.isEmpty()) {
+                        recommendations = items
+                        HomeStateCache.recommendations = items
+                        painted = true
+                    }
+                else -> if (key.startsWith(
+                        HomeLoads.GENRE_KEY_PREFIX
+                    )
+                ) {
+                    val genre = key.removePrefix(
+                        HomeLoads.GENRE_KEY_PREFIX
+                    )
+                    if (genreRows.none { it.first == genre }) {
+                        genreRows = (
+                            genreRows + (genre to items)
+                            ).sortedBy {
+                                HOME_GENRES.indexOf(it.first)
+                            }
+                        HomeStateCache.genreRows = genreRows
+                        painted = true
+                    }
+                }
+            }
+        }
+        if (painted) {
+            // Only stamps for rows actually painted, and
+            // never over a fresher network stamp.
+            snapshot.rowSucceededAtMs.forEach { (key, at) ->
+                val held = HomeStateCache.rowSucceededAtMs[key]
+                if (held == null || at > held) {
+                    HomeStateCache.rowSucceededAtMs[key] = at
+                }
+            }
+            HomeStateCache.loadedWanted =
+                HomeStateCache.loadedWanted + snapshot.rows.keys
+            if (HomeStateCache.loadedAtMs == 0L) {
+                HomeStateCache.loadedAtMs = snapshot.savedAtMs
+            }
+            HomeStateCache.primariesLoaded =
+                HomeStateCache.trending.isNotEmpty() ||
+                    HomeStateCache.topAiring.isNotEmpty() ||
+                    HomeStateCache.popularSeason.isNotEmpty()
+            HomeStateCache.allPrimaryEmpty = false
+            loading = false
+            error = false
+        }
+    }
     // Long-press / Menu-key poster actions target.
     var actionMedia by remember { mutableStateOf<Media?>(null) }
     var actionDismissedAt by remember { mutableStateOf(0L) }
@@ -758,6 +958,37 @@ fun HomeScreen(
                 HomeStateCache.genreRows = genreRows
             }
         }
+        // Patch B: publishing IS the row's success stamp —
+        // only this row's freshness renews.
+        HomeStateCache.markRowSucceeded(
+            key, System.currentTimeMillis()
+        )
+        failedRows = failedRows - key
+    }
+    // Persist the held rows for the next cold start
+    // (Patch B snapshot). Production seam only; IO scope,
+    // never the frame that just painted.
+    fun saveHomeSnapshot() {
+        if (loadHomeRows == null) return
+        val rows = HomeStateCache.rowsByKey()
+        val times = HomeStateCache.rowSucceededAtMs.toMap()
+        val hideAdultAtSave = hideAdultNow
+        rowRetryScope.launch(Dispatchers.IO) {
+            // A hide-adult flip since this save was queued
+            // cleared the snapshot (P1-2) — this stale save
+            // must not resurrect rows fetched under the old
+            // filter. Save filters adult titles too.
+            if (com.xanyme.app.ui.theme.AppearanceStore
+                    .hideAdult != hideAdultAtSave
+            ) {
+                return@launch
+            }
+            com.xanyme.app.data.HomeSnapshotStore.save(
+                context, rows, times,
+                System.currentTimeMillis(),
+                hideAdult = hideAdultAtSave
+            )
+        }
     }
     fun retryRow(key: String) {
         if (key in pendingRows || key !in wantedRows) return
@@ -786,60 +1017,49 @@ fun HomeScreen(
             // Empty is empty (publish it, row rests);
             // only null/timeout is a failure with Retry.
             if (items == null) {
+                // Cached posters stay up; only this row's
+                // freshness stays failed for the next return.
+                HomeStateCache.markRowFailed(key)
                 failedRows = failedRows + key
             } else {
                 publishDeferred(key, items)
+                saveHomeSnapshot()
             }
         }
     }
-    LaunchedEffect(reloadKey, wantedKey) {
-        // 1.17.9: a fresh cache IS this visit's data — the
-        // states above already hold it, so the staged load
-        // stands down entirely (no "loading again" replay on
-        // a return). The error retry (forceReload) and a
-        // stale cache take the full load below, which writes
-        // through to the cache as every list lands.
-        if (HomeStateCache.fresh(wantedRows) && !forceReload) {
+    LaunchedEffect(reloadKey, wantedKey, hideAdultNow) {
+        // Patch B stale-while-revalidate: held rows paint
+        // at once (process cache / disk snapshot); only
+        // STALE rows load — a fresh row stands down even
+        // when a neighbour failed last time, and a failed
+        // row keeps its cached posters while it retries.
+        // The error retry (forceReload) reloads every
+        // wanted row. Primaries load first and paint alone;
+        // the deferred rows follow in a second, lean-field
+        // request, so nothing waits on the whole catalogue.
+        val stale = if (forceReload) {
+            wantedRows
+        } else {
+            HomeStateCache.staleRows(wantedRows)
+        }
+        if (stale.isEmpty()) {
             loading = false
-            error = HomeStateCache.allPrimaryEmpty
+            error = HomeStateCache.allPrimaryEmpty &&
+                !HomeStateCache.hasCachedRows()
             return@LaunchedEffect
         }
         forceReload = false
-        HomeStateCache.deferredComplete = false
-        loading = true; error = false
-        pendingRows = HomeLoads.deferredRowKeys()
-            .filter { it in wantedRows }.toSet()
-        failedRows = emptySet()
+        // Skeleton only when nothing is held to paint.
+        loading = !HomeStateCache.hasCachedRows()
+        error = false
+        pendingRows = stale.filter {
+            it in HomeLoads.deferredRowKeys()
+        }.toSet()
         try {
-            // Fast path (1.22.10): all rows in ONE AniList
-            // request, 15 s deadline like every row (fresh
-            // review: was 20 s). Partial alias failures
-            // publish the good rows and mark only the
-            // failed rows for Retry — no whole-home
-            // fallback for one bad alias. Only a whole-
-            // request failure runs the bounded staged load
-            // below (total Home load <= 15 + 30 s).
-            val fast = if (wantedRows.isEmpty()) {
-                com.xanyme.app.data.AniListApi.HomeRowsResult(
-                    emptyMap(), emptySet()
-                )
-            } else if (loadHomeRows != null) {
-                withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
-                    loadHomeRows(HOME_GENRES, wantedRows)
-                }
-            } else {
-                // No fast seam (fixture gates): the staged
-                // loader below is the road.
-                null
-            }
-            if (fast != null) {
-                val rows = fast.rows
-                // Only wanted rows publish; hidden rows keep
-                // whatever the cache holds for switch-back.
-                rows.forEach { (key, items) ->
-                    publishDeferred(key, items)
-                }
-                failedRows = fast.failed
+            val primaryKeys = listOf("trending", "airing", "season")
+            val stalePrimaries = stale.intersect(primaryKeys.toSet())
+            val staleDeferred = stale - primaryKeys.toSet()
+            fun settlePrimaries() {
                 val wantedPrimaries = listOf(
                     "trending" to trending,
                     "airing" to topAiring,
@@ -847,23 +1067,108 @@ fun HomeScreen(
                 ).filter { it.first in wantedRows }
                 val allEmpty = wantedPrimaries.isNotEmpty() &&
                     wantedPrimaries.all { it.second.isEmpty() }
-                error = allEmpty
+                // Held rows are never replaced by an error
+                // page: a failed revalidation keeps painting
+                // the stale rows (honest Retry lives on the
+                // empty row itself).
+                error = allEmpty && !HomeStateCache.hasCachedRows()
                 loading = false
-                pendingRows = emptySet()
                 HomeStateCache.primariesLoaded = true
                 HomeStateCache.allPrimaryEmpty = allEmpty
-                HomeStateCache.loadedAtMs = System.currentTimeMillis()
-                HomeStateCache.loadedWanted = wantedRows
-                // Failed rows retry on return, not cached
-                // as settled for the fresh window.
-                HomeStateCache.deferredComplete = fast.failed.isEmpty()
-                return@LaunchedEffect
+                HomeStateCache.loadedAtMs =
+                    System.currentTimeMillis()
+            }
+            if (loadHomeRows != null) {
+                // Split fast path: primaries first (hero
+                // fields), deferred second (lean fields).
+                // Each is one rate-gate token; the deferred
+                // request starts only after primaries paint.
+                var primariesWholeFailed = false
+                if (stalePrimaries.isNotEmpty()) {
+                    val fast = withTimeoutOrNull(
+                        HomeLoads.ROW_TIMEOUT_MS
+                    ) {
+                        loadHomeRows(
+                            HOME_GENRES, stalePrimaries, false
+                        )
+                    }
+                    if (fast == null) {
+                        primariesWholeFailed = true
+                    } else {
+                        fast.rows.forEach { (key, items) ->
+                            // A failed alias keeps its cached
+                            // posters — never publish its
+                            // empty placeholder over them.
+                            if (key !in fast.failed) {
+                                publishDeferred(key, items)
+                            }
+                        }
+                        fast.failed.forEach { key ->
+                            HomeStateCache.markRowFailed(key)
+                        }
+                        failedRows =
+                            HomeStateCache.failedRowKeys.toSet()
+                    }
+                    settlePrimaries()
+                    saveHomeSnapshot()
+                } else {
+                    loading = false
+                }
+                if (!primariesWholeFailed &&
+                    staleDeferred.isNotEmpty()
+                ) {
+                    val fast = withTimeoutOrNull(
+                        HomeLoads.ROW_TIMEOUT_MS
+                    ) {
+                        loadHomeRows(
+                            HOME_GENRES, staleDeferred, true
+                        )
+                    }
+                    if (fast == null) {
+                        staleDeferred.forEach { key ->
+                            HomeStateCache.markRowFailed(key)
+                        }
+                    } else {
+                        fast.rows.forEach { (key, items) ->
+                            if (key !in fast.failed) {
+                                publishDeferred(key, items)
+                            }
+                        }
+                        fast.failed.forEach { key ->
+                            HomeStateCache.markRowFailed(key)
+                        }
+                    }
+                    failedRows =
+                        HomeStateCache.failedRowKeys.toSet()
+                    pendingRows = emptySet()
+                    saveHomeSnapshot()
+                    return@LaunchedEffect
+                }
+                if (!primariesWholeFailed) {
+                    pendingRows = emptySet()
+                    return@LaunchedEffect
+                }
+                // Primaries whole-request failure: the
+                // bounded staged load below is the fallback,
+                // for the stale rows only.
             }
             val allPrimaryEmpty = HomeLoads.runStaged(
                 primaries = listOf(
-                    { if ("trending" in wantedRows) loadTrending() else emptyList() },
-                    { if ("airing" in wantedRows) loadTopAiring() else emptyList() },
-                    { if ("season" in wantedRows) loadPopularSeason() else emptyList() }
+                    {
+                        if ("trending" in stale) loadTrending()
+                        else trending
+                    },
+                    {
+                        if ("airing" in stale) loadTopAiring()
+                        else topAiring
+                    },
+                    {
+                        if ("season" in stale) {
+                            loadPopularSeason()
+                        } else {
+                            popularSeason
+                        }
+                    }
                 ),
                 deferred = (listOf<Pair<String, suspend () -> List<Media>?>>(
                     HomeLoads.KEY_UPCOMING to { loadUpcoming() },
@@ -871,41 +1176,42 @@ fun HomeScreen(
                 ) + HOME_GENRES.map { genre ->
                     val genreLoad: suspend () -> List<Media>? = { loadGenre(genre) }
                     HomeLoads.genreRowKey(genre) to genreLoad
-                }).filter { it.first in wantedRows },
+                }).filter { it.first in stale },
                 onPrimary = { index, items ->
-                    when (index) {
-                        0 -> { trending = items; HomeStateCache.trending = items }
-                        1 -> { topAiring = items; HomeStateCache.topAiring = items }
-                        else -> { popularSeason = items; HomeStateCache.popularSeason = items }
+                    val key = primaryKeys[index]
+                    // A fresh primary republishes its held
+                    // list without renewing its stamp.
+                    if (key in stale) {
+                        publishDeferred(key, items)
                     }
                 },
-                onDeferred = { key, items -> publishDeferred(key, items) },
-                onDeferredFailed = { key -> failedRows = failedRows + key },
+                onDeferred = { key, items ->
+                    publishDeferred(key, items)
+                },
+                onDeferredFailed = { key ->
+                    HomeStateCache.markRowFailed(key)
+                    failedRows = failedRows + key
+                },
                 onPrimaryFailed = { index ->
-                    failedRows = failedRows + when (index) {
-                        0 -> "trending"
-                        1 -> "airing"
-                        else -> "season"
+                    val key = primaryKeys[index]
+                    if (key in stale) {
+                        HomeStateCache.markRowFailed(key)
+                        failedRows = failedRows + key
                     }
                 },
                 onPending = { pendingRows = it },
-                onPrimariesSettled = { settledAllEmpty ->
-                    error = settledAllEmpty
-                    loading = false
-                    HomeStateCache.primariesLoaded = true
-                    HomeStateCache.allPrimaryEmpty = settledAllEmpty
-                    HomeStateCache.loadedAtMs = System.currentTimeMillis()
-                }
+                onPrimariesSettled = { settlePrimaries() }
             )
             error = allPrimaryEmpty &&
-                wantedRows.any { it in listOf("trending", "airing", "season") }
-            HomeStateCache.loadedWanted = wantedRows
-            HomeStateCache.deferredComplete = true
+                wantedRows.any { it in primaryKeys } &&
+                !HomeStateCache.hasCachedRows()
+            saveHomeSnapshot()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Honest failure: the ErrorView below offers a working retry.
-            error = true
+            // Honest failure only when nothing is held;
+            // held rows keep painting (Retry on the row).
+            error = !HomeStateCache.hasCachedRows()
         } finally {
             loading = false
             pendingRows = emptySet()
@@ -938,10 +1244,12 @@ fun HomeScreen(
     // Frequent pull on Home open (throttled + backoff-gated
     // inside the sync facades; IO only, focus-safe).
     LaunchedEffect(Unit) {
-        // Off the first frame (1.22.55 patch 1): Home's
-        // cold composition paints first; the throttled
-        // sync pull starts two frames later.
-        repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+        // Patch B: sync yields the AniList rate gate to
+        // Home's own rows. The pull is throttled inside
+        // the facade; starting it seconds after first
+        // paint keeps primaries/deferred ahead of it in
+        // the shared 2.1 s-spaced queue.
+        delay(3_000L)
         com.xanyme.app.data.AniListSync.onHomeOpen(context)
     }
     var cwTracker by remember { mutableStateOf(cwTrackerName(context)) }
@@ -1006,6 +1314,11 @@ fun HomeScreen(
         val missing = picks.map { it.mediaId }
             .filter { it !in cwMediaCache }.distinct()
         if (missing.isNotEmpty()) {
+            // Patch B: enrichment yields the rate gate to
+            // the catalogue rows — local CW cards already
+            // painted above; richer art joins a beat later
+            // instead of queueing ahead of Trending/Airing.
+            delay(1_500L)
             val fetched: Map<Int, Media> = try {
                 withTimeoutOrNull(CW_LOOKUP_TIMEOUT_MS) {
                     val batch = loadMediaByIds
@@ -1116,7 +1429,7 @@ fun HomeScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = sidePad)
         ) {
-            Box(modifier = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(12.dp)).background(com.xanyme.app.ui.theme.SurfaceFill))
+            Box(modifier = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(12.dp)).background(com.xanyme.app.ui.theme.SurfaceFill).motionShimmer())
             Spacer(modifier = Modifier.height(28.dp))
             LoadingRow(cardW, cardH)
         }
@@ -1141,10 +1454,16 @@ fun HomeScreen(
     // library rows and anything with saved progress
     // leave the Recommended row on both faces. Planning
     // stays. Off shows the row exactly as shipped.
-    val visibleRecommendations =
-        if (com.xanyme.app.ui.theme.AppearanceStore
-                .hideWatchedRecommendations
-        ) {
+    // Remembered (Patch B): the watched-set rebuild ran
+    // over the whole library+progress on every Home
+    // recomposition (hero rotation, row publishes).
+    val hideWatchedRecs = com.xanyme.app.ui.theme
+        .AppearanceStore.hideWatchedRecommendations
+    val visibleRecommendations = remember(
+        recommendations, libraryRows, progressRows,
+        hideWatchedRecs
+    ) {
+        if (hideWatchedRecs) {
             val watchedIds = HashSet<Int>()
             libraryRows.orEmpty().forEach { entry ->
                 if (com.xanyme.app.ui.theme
@@ -1162,6 +1481,7 @@ fun HomeScreen(
         } else {
             recommendations
         }
+    }
 
     val scope = rememberCoroutineScope()
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1233,7 +1553,13 @@ fun HomeScreen(
             // where Top Rated leaves (see homeRowsItems).
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                // Patch D skeleton crossfade: content fades
+                // in over the opaque page when loading ends
+                // (one tree; the skeleton is already gone).
+                modifier = Modifier.fillMaxSize()
+                    .motionIncoming(
+                        "home-phone-content", isTv = false
+                    ),
                 // Clearance so the last row scrolls clear of
                 // the floating nav bar (1.18.3 audit).
                 contentPadding = androidx.compose.foundation.layout
@@ -1304,8 +1630,7 @@ fun HomeScreen(
                         val pageMedia = trending[safeIndex]
                         val heroVisible = listState.firstVisibleItemIndex == 0
                         val reduceHero =
-                            com.xanyme.app.ui.theme.AppearanceStore
-                                .reduceAnimations
+                            !com.xanyme.app.ui.theme.XMotion.isOn
                         LaunchedEffect(
                             safeIndex, trending.size, heroVisible, reduceHero
                         ) {
@@ -2159,12 +2484,12 @@ private fun TvHomeScreen(
     LaunchedEffect(
         dialogOpen, heroIdsKey, heroResetKey,
         com.xanyme.app.ui.theme.AppearanceStore.heroEnabled,
-        com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations
+        com.xanyme.app.ui.theme.XMotion.mode
     ) {
         // Reduce animations: no auto-rotation (manual
         // Prev/Next still work), same as phone hero.
         if (!com.xanyme.app.ui.theme.AppearanceStore.heroEnabled ||
-            com.xanyme.app.ui.theme.AppearanceStore.reduceAnimations ||
+            !com.xanyme.app.ui.theme.XMotion.isOn ||
             dialogOpen || heroList.size <= 1
         ) return@LaunchedEffect
         while (true) {
@@ -2276,21 +2601,42 @@ private fun TvHomeScreen(
     }
     LaunchedEffect(showFace, loading) {
         if (showFace && !loading) {
-            val waited = System.currentTimeMillis() - (faceFirstPaintedAt ?: 0L)
-            if (waited < 2_000) delay(2_000 - waited)
+            // Patch D: the 2 s minimum face hold is an On
+            // nicety only — Reduced/Off never wait on it.
+            if (com.xanyme.app.ui.theme.XMotion.isOn) {
+                val waited = System.currentTimeMillis() - (faceFirstPaintedAt ?: 0L)
+                if (waited < 2_000) delay(2_000 - waited)
+            }
             faceFading = true
-            delay(450)
+            delay(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .durationFor(
+                        com.xanyme.app.ui.theme.XMotion.mode,
+                        com.xanyme.app.ui.theme.MotionPolicy.HERO_MS
+                    ).toLong()
+            )
             faceGone = true
         }
     }
     val faceAlpha by animateFloatAsState(
         targetValue = if (faceFading) 0f else 1f,
-        animationSpec = tween(durationMillis = 450),
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .exit(com.xanyme.app.ui.theme.MotionPolicy.HERO_MS),
         label = "homeFaceAlpha"
     )
+    // Visible floor, never 0 (P1-4): even under the face
+    // the content rests at the TV entrance floor, so the
+    // crossfade reveals a readable hero + focus ring
+    // from its first frame.
     val contentAlpha by animateFloatAsState(
-        targetValue = if (!showFace || faceFading) 1f else 0f,
-        animationSpec = tween(durationMillis = 450),
+        targetValue = if (!showFace || faceFading) {
+            1f
+        } else {
+            com.xanyme.app.ui.theme.MotionPolicy
+                .ENTRANCE_ALPHA_FLOOR_TV
+        },
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .enter(com.xanyme.app.ui.theme.MotionPolicy.HERO_MS),
         label = "homeContentAlpha"
     )
 
@@ -2585,12 +2931,25 @@ private fun TvHomeScreen(
             .background(TvColors.Bg)
             // 1.22.2: ANY remote key is interaction — restart
             // the hero clock even when focus does not move
-            // (OK / arrow at an edge). Never consumes.
+            // (OK / arrow at an edge).
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     heroResetKey++
                 }
-                false
+                // OK guard (fresh review P1-4/P2): while
+                // the opaque loading face fully covers
+                // Home, Centre/Enter is consumed — hero
+                // Play can hold focus under the face, and
+                // OK must not play a show nobody has seen.
+                // The guard lifts the moment the face
+                // starts fading (content at its visible
+                // floor, ring readable), so a deliberate
+                // hero OK is never swallowed. Arrows are
+                // never consumed.
+                val isOk = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                isOk && showFace && !faceFading
             }
     ) {
         // D2 (1.16.0): the hero's height is a fraction of
@@ -4090,7 +4449,10 @@ internal fun TvPosterRow(
     DisposableEffect(items, cardPx) {
         val (dw, dh) = posterDecodeBucket(cardPx)
         val prefetches = prefetchPosterArt(
-            prefetchContext, items.map { it.coverUrl() }, dw, dh
+            prefetchContext, items.map { it.coverUrl() }, dw, dh,
+            // Visible posters request themselves first;
+            // prefetch warms only the next screenful.
+            skip = 6, limit = 6
         )
         onDispose { prefetches.forEach { it.dispose() } }
     }
@@ -4231,7 +4593,7 @@ internal fun TvPosterRow(
                         // pulled past its content padding.
                         if (viewportW > 0) {
                             scope.launch {
-                                rowState.animateScrollToItem(
+                                rowState.motionScrollToItem(
                                     index,
                                     scrollOffset = rowFocusScrollOffset(
                                         index, items.size, viewportW, cardPx
@@ -4292,7 +4654,7 @@ private fun TvPosterCard(
     Column(
         modifier = Modifier
             .width(du(w))
-            .tvEnterStagger(index, replayKey)
+            .tvEnterStagger(index, "$replayKey:${media.id}")
     ) {
         Box(
             modifier = Modifier
@@ -4642,7 +5004,7 @@ private fun TvContinueWatchingRow(
                         // rowFocusScrollOffset).
                         if (viewportW > 0) {
                             scope.launch {
-                                rowState.animateScrollToItem(
+                                rowState.motionScrollToItem(
                                     index,
                                     scrollOffset = rowFocusScrollOffset(
                                         index, items.size, viewportW, cwCardPx
@@ -4693,7 +5055,7 @@ private fun TvContinueWatchingCard(
     Column(
         modifier = Modifier
             .width(du(TvHomeSpec.CW_W))
-            .tvEnterStagger(index, replayKey)
+            .tvEnterStagger(index, "$replayKey:${media.id}")
     ) {
         Box(
             modifier = Modifier
@@ -4899,36 +5261,51 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val pulse = rememberInfiniteTransition(label = "lockupPulse")
-                    val pulseScale by pulse.animateFloat(
-                        initialValue = 1f,
-                        targetValue = 1.05f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "pulseScale"
-                    )
-                    val pulseAlpha by pulse.animateFloat(
-                        initialValue = 0.92f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "pulseAlpha"
-                    )
-                    Image(
-                        painter = painterResource(R.drawable.splash_mark),
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(du(72f))
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                    )
+                    // Patch D: pulse/bar loops exist only in
+                    // On; Reduced/Off rest static (no clock
+                    // runs on the 2 GB box then).
+                    val loopOn = com.xanyme.app.ui.theme
+                        .MotionPolicy.loopAllowed(
+                            com.xanyme.app.ui.theme.XMotion.mode
+                        )
+                    if (loopOn) {
+                        val pulse = rememberInfiniteTransition(label = "lockupPulse")
+                        val pulseScale by pulse.animateFloat(
+                            initialValue = 1f,
+                            targetValue = 1.05f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "pulseScale"
+                        )
+                        val pulseAlpha by pulse.animateFloat(
+                            initialValue = 0.92f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1800, easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)),
+                                repeatMode = RepeatMode.Reverse
+                            ),
+                            label = "pulseAlpha"
+                        )
+                        Image(
+                            painter = painterResource(R.drawable.splash_mark),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(du(72f))
+                                .graphicsLayer {
+                                    scaleX = pulseScale
+                                    scaleY = pulseScale
+                                    alpha = pulseAlpha
+                                }
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(R.drawable.splash_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(du(72f))
+                        )
+                    }
                     Spacer(modifier = Modifier.height(du(24f)))
                     val trackW = du(240f)
                     var trackPx by remember { mutableStateOf(0) }
@@ -4940,29 +5317,42 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
                             .clip(CircleShape)
                             .background(TvColors.Text.copy(alpha = 0.07f))
                     ) {
-                        val bar = rememberInfiniteTransition(label = "lockupBar")
-                        val barT by bar.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(1300, easing = CubicBezierEasing(0.5f, 0f, 0.3f, 1f))
-                            ),
-                            label = "barT"
-                        )
-                        val segmentPx = trackPx * 0.38f
-                        Box(
-                            modifier = Modifier
-                                .width(trackW * 0.38f)
-                                .fillMaxHeight()
-                                .offset {
-                                    IntOffset(
-                                        (segmentPx * (-1.10f + 4.00f * barT)).roundToInt(),
-                                        0
-                                    )
-                                }
-                                .clip(CircleShape)
-                                .background(TvColors.Text.copy(alpha = 0.35f))
-                        )
+                        if (loopOn) {
+                            val bar = rememberInfiniteTransition(label = "lockupBar")
+                            val barT by bar.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1300, easing = CubicBezierEasing(0.5f, 0f, 0.3f, 1f))
+                                ),
+                                label = "barT"
+                            )
+                            val segmentPx = trackPx * 0.38f
+                            Box(
+                                modifier = Modifier
+                                    .width(trackW * 0.38f)
+                                    .fillMaxHeight()
+                                    .offset {
+                                        IntOffset(
+                                            (segmentPx * (-1.10f + 4.00f * barT)).roundToInt(),
+                                            0
+                                        )
+                                    }
+                                    .clip(CircleShape)
+                                    .background(TvColors.Text.copy(alpha = 0.35f))
+                            )
+                        } else {
+                            // Still segment, centred: loading
+                            // reads, nothing moves.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .width(trackW * 0.38f)
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(TvColors.Text.copy(alpha = 0.35f))
+                            )
+                        }
                     }
                 }
             }
@@ -4977,33 +5367,10 @@ fun TvHomeLoading(modifier: Modifier = Modifier) {
  * linear, with an optional per-item stagger.
  */
 @Composable
-private fun Modifier.tvHomeShimmer(delayMillis: Int = 0): Modifier {
-    val transition = rememberInfiniteTransition(label = "tvHomeShimmer")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, delayMillis = delayMillis, easing = LinearEasing)
-        ),
-        label = "tvHomeShimmerT"
-    )
-    return this.drawWithCache {
-        val w = size.width
-        val span = w * 2.2f
-        val x = w * 1.2f - progress * (w * 2.4f)
-        val brush = Brush.linearGradient(
-            colorStops = arrayOf(
-                0f to TvColors.Text.copy(alpha = 0.07f),
-                0.5f to TvColors.Text.copy(alpha = 0.16f),
-                1f to TvColors.Text.copy(alpha = 0.07f)
-            ),
-            start = androidx.compose.ui.geometry.Offset(x - span, 0f),
-            end = androidx.compose.ui.geometry.Offset(x, 0f)
-        )
-        onDrawBehind { drawRect(brush) }
-    }
-}
-
+private fun Modifier.tvHomeShimmer(delayMillis: Int = 0): Modifier =
+    // Patch D: one shimmer system — On only, static in
+    // Reduced/Off (no loop on the 2 GB box then).
+    motionShimmer(delayMs = delayMillis)
 
 /**
  * Full Bleed backdrop (plan Step 4, direction A): the hero show's
@@ -5160,7 +5527,7 @@ internal fun BackdropArtwork(media: Media?) {
     androidx.compose.animation.Crossfade(
         targetState = targetUrl,
         modifier = Modifier.fillMaxSize(),
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = com.xanyme.app.ui.theme.XMotion.enter(com.xanyme.app.ui.theme.MotionPolicy.HERO_MS),
         label = "fullBleedBackdrop"
     ) { target ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -5393,7 +5760,7 @@ fun HeroBanner(
                             } else {
                                 dragOffset.animateTo(
                                     0f,
-                                    spring(dampingRatio = 0.9f, stiffness = 320f) // row 327: no zoom-big overshoot
+                                    com.xanyme.app.ui.theme.XMotion.springSettle() // row 327: no overshoot
                                 )
                             }
                         }
@@ -5406,7 +5773,7 @@ fun HeroBanner(
                             } else {
                                 dragOffset.animateTo(
                                     0f,
-                                    spring(dampingRatio = 0.9f, stiffness = 320f) // row 327: no zoom-big overshoot
+                                    com.xanyme.app.ui.theme.XMotion.springSettle() // row 327: no overshoot
                                 )
                             }
                         }
@@ -5489,19 +5856,42 @@ fun HeroBanner(
                 // meta follows 90ms later (stagger). Still ONE
                 // text layer — stage exit finishes before this
                 // enters, so two titles never show together.
+                // Patch D hero copy: title then meta, capped
+                // 260/240+60; Reduced 80 ms fade no rise,
+                // Off static. Stage exit already finished,
+                // so two titles never show together.
+                val heroMode = com.xanyme.app.ui.theme.XMotion.mode
                 val titleIn = remember(stageMedia.id) {
-                    Animatable(if (TvMotion.reduced) 1f else 0f)
+                    Animatable(
+                        if (heroMode ==
+                            com.xanyme.app.ui.theme.MotionMode.Off
+                        ) 1f else 0f
+                    )
                 }
                 val metaIn = remember(stageMedia.id) {
-                    Animatable(if (TvMotion.reduced) 1f else 0f)
+                    Animatable(
+                        if (heroMode ==
+                            com.xanyme.app.ui.theme.MotionMode.Off
+                        ) 1f else 0f
+                    )
                 }
                 LaunchedEffect(stageMedia.id) {
-                    if (!TvMotion.reduced) {
+                    if (heroMode !=
+                        com.xanyme.app.ui.theme.MotionMode.Off
+                    ) {
                         launch {
-                            titleIn.animateTo(1f, tween(420, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                            titleIn.animateTo(
+                                1f,
+                                com.xanyme.app.ui.theme.XMotion
+                                    .enter(260)
+                            )
                         }
                         launch {
-                            metaIn.animateTo(1f, tween(420, delayMillis = 90, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+                            metaIn.animateTo(
+                                1f,
+                                com.xanyme.app.ui.theme.XMotion
+                                    .enter(240, delayMillis = 60)
+                            )
                         }
                     }
                 }
@@ -5551,7 +5941,14 @@ fun HeroBanner(
                             maxLines = 2, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.graphicsLayer {
                                 alpha = titleIn.value
-                                translationY = (1f - titleIn.value) * 26f
+                                translationY = if (
+                                    com.xanyme.app.ui.theme
+                                        .XMotion.isOn
+                                ) {
+                                    (1f - titleIn.value) * 26f
+                                } else {
+                                    0f
+                                }
                             }
                         )
                         val info = mediaMetaLine(stageMedia)
@@ -5570,7 +5967,14 @@ fun HeroBanner(
                                 modifier = Modifier.padding(top = 8.dp)
                                     .graphicsLayer {
                                         alpha = metaIn.value
-                                        translationY = (1f - metaIn.value) * 18f
+                                        translationY = if (
+                                            com.xanyme.app.ui.theme
+                                                .XMotion.isOn
+                                        ) {
+                                            (1f - metaIn.value) * 18f
+                                        } else {
+                                            0f
+                                        }
                                     }
                             )
                         }
@@ -5707,11 +6111,10 @@ fun HeroBanner(
                             // alpha (transform only, no layout).
                             val dotP by animateFloatAsState(
                                 targetValue = if (index == currentPage) 1f else 0f,
-                                animationSpec = if (TvMotion.reduced) {
-                                    androidx.compose.animation.core.snap()
-                                } else {
-                                    spring(dampingRatio = 0.9f, stiffness = 380f) // row 327
-                                },
+                                // Patch D hero indicator: spring
+                                // On, 80 ms alpha Reduced, snap Off.
+                                animationSpec = com.xanyme.app.ui.theme
+                                    .XMotion.colorSpring(),
                                 label = "heroDotMorph"
                             )
                             // Tap target stays the full fixed
@@ -5724,7 +6127,20 @@ fun HeroBanner(
                                 Box(
                                     modifier = Modifier.fillMaxWidth().height(8.dp)
                                         .graphicsLayer {
-                                            scaleX = 0.34f + 0.66f * dotP
+                                            scaleX = if (
+                                                com.xanyme.app.ui.theme
+                                                    .XMotion.isOn
+                                            ) {
+                                                0.34f + 0.66f * dotP
+                                            } else {
+                                                // Reduced/Off: width
+                                                // state without travel.
+                                                if (index == currentPage) {
+                                                    1f
+                                                } else {
+                                                    0.34f
+                                                }
+                                            }
                                             alpha = 0.35f + 0.65f * dotP
                                         }
                                         .clip(RoundedCornerShape(14.dp))
@@ -5971,7 +6387,8 @@ fun HomeRow(
         val slotPx = with(prefetchDensity) { cardW.roundToPx() }
         val (dw, dh) = posterDecodeBucket(slotPx)
         val prefetches = prefetchPosterArt(
-            prefetchContext, items.map { it.coverUrl() }, dw, dh
+            prefetchContext, items.map { it.coverUrl() }, dw, dh,
+            skip = 3, limit = 6
         )
         onDispose { prefetches.forEach { it.dispose() } }
     }
@@ -5998,11 +6415,13 @@ fun HomeRow(
                 bottom = if (glowRoom) 22.dp else 16.dp
             )
         ) {
-            itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { _, m ->
+            itemsIndexed(items, key = { i, it -> "row-${it.id}-$i" }) { index, m ->
                 PosterCard(
                     media = m,
                     width = cardW,
                     height = cardH,
+                    staggerIndex = index,
+                    staggerKey = "home:$title:${m.id}",
                     onClick = { onOpenDetails(m.id) },
                     // Home's rows: the focus system's own
                     // bring-into-view is the only scroll driver

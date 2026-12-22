@@ -1,6 +1,9 @@
 package com.xanyme.app.ui.components
 
 import com.xanyme.app.ui.theme.AppearanceStore
+import com.xanyme.app.ui.theme.XMotion
+import com.xanyme.app.ui.theme.motionShimmer
+import com.xanyme.app.ui.theme.motionStagger
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -10,6 +13,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -224,6 +228,7 @@ fun PosterActionsDialog(
             )
         },
         text = {
+            com.xanyme.app.ui.theme.MotionDialogWindow()
             // Exactly one action — the PRIMARY one — takes initial
             // focus on TV. Play is primary when it exists. With no
             // Play, an "Open" Details action is primary (Library's
@@ -283,6 +288,28 @@ fun PosterActionsDialog(
 }
 
 /**
+ * Entry-motion freeze (Patch B): for a short window after
+ * a TV route change, focus-grow scales and rail pill
+ * colours SNAP instead of springing. The incoming page's
+ * first item growing 1.0 -> 1.05 while the page swaps
+ * read as the whole page zooming (owner: Sources to any
+ * page ghosting/zoom); settled focus motion is unchanged.
+ */
+object TvEntryMotionFreeze {
+    @Volatile
+    private var routeChangedAtMs: Long = 0L
+
+    fun noteRouteChanged() {
+        routeChangedAtMs = android.os.SystemClock.uptimeMillis()
+    }
+
+    fun frozen(): Boolean =
+        routeChangedAtMs != 0L &&
+            android.os.SystemClock.uptimeMillis() -
+                routeChangedAtMs < 300L
+}
+
+/**
  * Card glow ring (Patch E): a coloured ring drawn ON TOP
  * of the card's own content, inset by half its width so
  * the whole stroke lies inside the card bounds — it can
@@ -295,8 +322,10 @@ fun Modifier.cardGlowRing(
     shape: Shape,
     color: androidx.compose.ui.graphics.Color,
     width: Dp = 2.5.dp
-): Modifier = drawWithContent {
-    drawContent()
+): Modifier = drawWithCache {
+    // Patch B cheap ring: the outline Path is built once
+    // per size/shape, not allocated on every draw frame
+    // of every glowing card.
     val stroke = width.toPx()
     val inset = stroke / 2f
     val outline = shape.createOutline(
@@ -311,8 +340,11 @@ fun Modifier.cardGlowRing(
             is Outline.Generic -> addPath(outline.path)
         }
     }
-    translate(inset, inset) {
-        drawPath(path, color = color, style = Stroke(stroke))
+    onDrawWithContent {
+        drawContent()
+        translate(inset, inset) {
+            drawPath(path, color = color, style = Stroke(stroke))
+        }
     }
 }
 
@@ -343,7 +375,10 @@ fun Modifier.cardGlowShadow(
     var result: Modifier = this
     if (active && (AppearanceStore.cardGlow || forceGlow)) {
         result = result.shadow(
-            elevation = elevation,
+            // Patch B cheap glow: a capped elevation keeps
+            // the coloured halo while every phone poster
+            // stops paying an 18-20dp shadow blur.
+            elevation = elevation.coerceAtMost(10.dp),
             shape = shape,
             clip = false,
             ambientColor = color.copy(alpha = alpha),
@@ -433,7 +468,7 @@ fun Modifier.tvFocus(
 ): Modifier {
     if (!isTv) return this
     var focused by remember { mutableStateOf(false) }
-    val reduced = AppearanceStore.reduceAnimations
+    val reduced = !XMotion.isOn // incl. system animator off
     // Patch F5 focus style + F1 animations Off: Border
     // only never grows; Scale up grows more and drops
     // the ring (callers that asked for no grow keep the
@@ -444,7 +479,8 @@ fun Modifier.tvFocus(
     val scale = animateFloatAsState(
         targetValue = if (focused) {
             when {
-                AppearanceStore.animationsOff -> 1f
+                // Patch D: Reduced/Off never scale.
+                reduced -> 1f
                 focusStyle ==
                     AppearanceStore.TV_FOCUS_BORDER_ONLY -> 1f
                 focusedScale <= 1f -> 1f
@@ -456,7 +492,8 @@ fun Modifier.tvFocus(
             1f
         },
         animationSpec = when {
-            reduced -> androidx.compose.animation.core.snap()
+            reduced || TvEntryMotionFreeze.frozen() ->
+                androidx.compose.animation.core.snap()
             // Row 330 (owner TV verdict 1.22.51): backing
             // out of Manage/Repositories still showed
             // zoom/ghosting. TV page transitions are None
@@ -465,8 +502,8 @@ fun Modifier.tvFocus(
             // while the heavy returning list composes.
             // Critically damped (1.0): grow settles at
             // 1.05 and can never overshoot past it.
-            focused -> spring(dampingRatio = 1f, stiffness = 420f)
-            else -> spring(dampingRatio = 1f, stiffness = 600f)
+            focused -> XMotion.springFocus()
+            else -> XMotion.springFocusOut()
         },
         label = "tvFocusScale"
     )
@@ -785,11 +822,16 @@ fun prefetchPosterArt(
     urls: List<String?>,
     decodeWidthPx: Int,
     decodeHeightPx: Int,
-    limit: Int = 12
+    limit: Int = 6,
+    // Patch B priority: the first [skip] posters are the
+    // visible screenful — they request themselves at full
+    // priority; prefetch warms only what follows, so it
+    // can never starve the posters already on screen.
+    skip: Int = 0
 ): List<coil.request.Disposable> {
     val loader = Coil.imageLoader(context)
     val disposables = mutableListOf<coil.request.Disposable>()
-    val candidates = urls.asSequence()
+    val candidates = urls.asSequence().drop(skip)
         .filterNotNull().filter { it.isNotBlank() }
         .map { raw ->
             com.xanyme.app.data.rightSizeAniListCoverUrl(
@@ -889,7 +931,9 @@ fun prefetchPosterArt(
 
 /** Process-wide poster-prefetch gate: see [prefetchPosterArt]. */
 private object PosterPrefetchGate {
-    const val MAX_IN_FLIGHT = 24
+    // Patch B cap: 24 in flight saturated the shared
+    // OkHttp per-host pipe ahead of visible posters.
+    const val MAX_IN_FLIGHT = 8
     const val MAX_DONE = 256
     val inFlight = mutableSetOf<String>()
     val done = LinkedHashSet<String>()
@@ -1059,7 +1103,11 @@ fun PosterCard(
     // 1.9.0 (Part A1): an externally held FocusRequester for this
     // card, so a caller can move focus to it DIRECTLY (Home's
     // first card of the first row). Null everywhere else.
-    focusRequester: FocusRequester? = null
+    focusRequester: FocusRequester? = null,
+    // Patch D first-screenful stagger: index within the
+    // grid/row + a stable key; -1 = no entrance motion.
+    staggerIndex: Int = -1,
+    staggerKey: String? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     val cardShape = RoundedCornerShape(
@@ -1096,7 +1144,7 @@ fun PosterCard(
     val focusScale by animateFloatAsState(
         targetValue = if (isTv && focused) {
             when {
-                AppearanceStore.animationsOff -> 1f
+                !XMotion.isOn -> 1f
                 tvFocusStyle ==
                     AppearanceStore.TV_FOCUS_BORDER_ONLY -> 1f
                 tvFocusStyle ==
@@ -1106,12 +1154,29 @@ fun PosterCard(
         } else {
             1f
         },
-        animationSpec = if (AppearanceStore.reduceAnimations) {
+        animationSpec = if (TvEntryMotionFreeze.frozen()) {
             androidx.compose.animation.core.snap()
         } else {
-            spring(dampingRatio = 1f, stiffness = 420f) // row 330: critically damped like tvFocus, no overshoot
+            XMotion.springFocus() // row 330: critically damped, no overshoot
         },
         label = "posterFocusScale"
+    )
+    // Patch D phone press scale (TV centre press never
+    // scales the card; Reduced/Off rest at 1).
+    val pressInteraction = remember {
+        androidx.compose.foundation.interaction
+            .MutableInteractionSource()
+    }
+    val pressed by pressInteraction
+        .collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (!isTv && pressed && XMotion.isOn) {
+            0.97f
+        } else {
+            1f
+        },
+        animationSpec = XMotion.springPress(),
+        label = "posterPressScale"
     )
     // Bring-into-view: when D-pad focus lands on this card, ask the
     // nearest scrollable ancestor to bring the WHOLE card into view
@@ -1120,6 +1185,17 @@ fun PosterCard(
     val cardScope = androidx.compose.runtime.rememberCoroutineScope()
     Column(
         modifier = modifier
+            .then(
+                if (staggerIndex >= 0) {
+                    Modifier.motionStagger(
+                        staggerIndex,
+                        staggerKey ?: "poster:${media.id}",
+                        isTv
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
             )
@@ -1188,9 +1264,19 @@ fun PosterCard(
                                 false
                             }
                         }
-                        .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                        .combinedClickable(
+                            interactionSource = pressInteraction,
+                            indication = androidx.compose.foundation
+                                .LocalIndication.current,
+                            onClick = onClick,
+                            onLongClick = onLongClick
+                        )
                 } else {
-                    Modifier.clickable { onClick() }
+                    Modifier.clickable(
+                        interactionSource = pressInteraction,
+                        indication = androidx.compose.foundation
+                            .LocalIndication.current
+                    ) { onClick() }
                 }
             )
     ) {
@@ -1199,8 +1285,8 @@ fun PosterCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    scaleX = focusScale
-                    scaleY = focusScale
+                    scaleX = focusScale * pressScale
+                    scaleY = focusScale * pressScale
                 }
                 .then(
                     // The coloured ring (Patch E) replaces the
@@ -1546,12 +1632,17 @@ fun LoadingRow(cardWidth: Dp, cardHeight: Dp, count: Int = 6) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)
     ) {
-        items(count) {
+        items(count) { index ->
             Box(
                 modifier = Modifier
                     .size(cardWidth, cardHeight)
                     .clip(RoundedCornerShape(AppearanceStore.cardRoundnessDp.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    // Patch D skeleton shimmer: On only,
+                    // static in Reduced/Off.
+                    .motionShimmer(
+                        delayMs = index * 90
+                    )
             )
         }
     }

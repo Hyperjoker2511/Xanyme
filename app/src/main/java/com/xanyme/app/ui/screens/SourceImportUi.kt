@@ -299,7 +299,7 @@ fun ImportBrowserDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(vertical = 18.dp)
             ) {
-                CircularProgressIndicator(
+                com.xanyme.app.ui.theme.MotionProgressIndicator(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp),
                     strokeWidth = 2.5.dp
@@ -583,7 +583,7 @@ fun ImportFlowDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(vertical = 20.dp)
                 ) {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp
@@ -617,7 +617,7 @@ fun ImportFlowDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(vertical = 20.dp)
                 ) {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp),
                         strokeWidth = 2.5.dp

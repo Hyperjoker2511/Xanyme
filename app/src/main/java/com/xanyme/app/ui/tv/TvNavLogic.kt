@@ -118,16 +118,20 @@ fun tvRailAction(
         )
         TvRailKey.CENTRE ->
             if (focusedRoute == currentRoute) {
-                // 1.22.36 owner: Home tap lands safely on
-                // nav, never arms hero Play under next OK.
-                if (currentRoute == "home") {
-                    TvRailAction.Stay
-                } else {
-                    TvRailAction.EnterPage(
-                        route = currentRoute,
-                        intent = TvEnterIntent.RESTORE
-                    )
-                }
+                // Patch B (owner TV: nav stuck on Home,
+                // Home can't go): OK on the showing page's
+                // door ENTERS that page at the same place —
+                // Home included. The old Home-only Stay was
+                // a dead press: focus sat on the Home door
+                // and OK did nothing, while every other
+                // page entered. The leaked-press guards
+                // (TvRailPressGuard + Home entry window)
+                // still stop this press activating hero
+                // Play; the NEXT OK is the viewer's own.
+                TvRailAction.EnterPage(
+                    route = currentRoute,
+                    intent = TvEnterIntent.RESTORE
+                )
             } else {
                 TvRailAction.Navigate(
                     route = focusedRoute,
@@ -284,13 +288,59 @@ fun tvIsDuplicateEnter(
         !cancelledByUser &&
         (claimInFlight || tokenAgeMs < 350L)
 
-/** Last rail Centre/Navigate press time. Page activations
- * within 1200ms are leaked presses, never user intent:
- * nav taps only navigate (owner 2026-12-19: Home tap
- * played video, Sources tap opened browse). */
+/** Last rail Centre/Navigate press time. A page
+ * activation from the SAME press (the navigating Centre
+ * leaking into the auto-focused hero Play / CW card) is
+ * never user intent: nav taps only navigate (owner
+ * 2026-12-19: Home tap played video, Sources tap opened
+ * browse). But the old flat 1200 ms window also
+ * swallowed the viewer's NEXT, deliberate OK on hero
+ * Play (fresh review P2 — Home OK guard must not
+ * swallow hero): a fresh Centre DOWN seen after the
+ * rail press armed is a new press, and its activation
+ * is allowed at once. The shell notes every Centre
+ * down in preview (parent first, before the rail door
+ * arms), so the rail press itself never counts as its
+ * own fresh press; the leaked activation has no down
+ * between arm and activation and stays blocked. The
+ * 1200 ms window remains the backstop for activations
+ * with no press identity at all (stale-tree clicks). */
 object TvRailPressGuard {
     @Volatile var lastPressMs: Long = 0L
-    fun arm() { lastPressMs = android.os.SystemClock.uptimeMillis() }
+    @Volatile var freshCentreDownMs: Long = 0L
+
+    fun arm() {
+        lastPressMs = android.os.SystemClock.uptimeMillis()
+        freshCentreDownMs = 0L
+    }
+
+    /** A Centre/Enter down anywhere in the shell. */
+    fun noteCentreDown() {
+        freshCentreDownMs =
+            android.os.SystemClock.uptimeMillis()
+    }
+
     fun activationAllowed(): Boolean =
-        android.os.SystemClock.uptimeMillis() - lastPressMs > 1200L
+        tvRailActivationAllowed(
+            lastPressMs, freshCentreDownMs,
+            android.os.SystemClock.uptimeMillis()
+        )
+
+    /** True when a fresh press began after [sinceMs]
+     *  (the Home entry window's version of the rule). */
+    fun freshPressAfter(sinceMs: Long): Boolean =
+        freshCentreDownMs > sinceMs && freshCentreDownMs > 0L
 }
+
+/** Pure guard decision: allowed when a fresh Centre
+ *  down followed the rail press, or the leak window has
+ *  passed. A future/armed-at-zero stamp never blocks. */
+fun tvRailActivationAllowed(
+    lastPressMs: Long,
+    freshCentreDownMs: Long,
+    nowMs: Long
+): Boolean =
+    lastPressMs <= 0L ||
+        (freshCentreDownMs > lastPressMs &&
+            freshCentreDownMs <= nowMs) ||
+        nowMs - lastPressMs > 1200L

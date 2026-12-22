@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
+
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 
@@ -219,6 +221,7 @@ internal fun ExternalPlayerDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .motionIncoming("external-dialog", isTv)
             .background(Color.Black.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center
     ) {
@@ -337,6 +340,7 @@ internal fun ExternalPlayerPickerDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .motionIncoming("external-picker", isTv)
             .background(Color.Black.copy(alpha = 0.82f)),
         contentAlignment = Alignment.Center
     ) {
@@ -3563,7 +3567,7 @@ internal fun TvControlPill(
     val accent = AccentStore.current.color
     val content = if (focused) AccentStore.onColor else Color.White
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (focused) 1.15f else 1f,
+        targetValue = if (focused && com.xanyme.app.ui.theme.XMotion.isOn) 1.15f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
         label = "controlPillFocusScale"
     )
@@ -4533,7 +4537,7 @@ internal fun TvSkipPill(
     val accent = AccentStore.current.color
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (focused) 1.12f else 1f,
+        targetValue = if (focused && com.xanyme.app.ui.theme.XMotion.isOn) 1.12f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
         label = "skipPillFocusScale"
     )
@@ -5281,6 +5285,11 @@ internal fun PlayerGestureOverlay(
                     Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
+                    // Patch D HUD fade (80 ms Reduced, snap
+                    // Off); the level itself updates at once.
+                    .motionIncoming(
+                        "hud", isTv = false, riseDp = 0.dp
+                    )
                     .padding(top = 64.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color.Black.copy(alpha = 0.55f))

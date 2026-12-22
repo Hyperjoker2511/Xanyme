@@ -142,6 +142,8 @@ import com.xanyme.app.data.ExternalPlayer
 import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.HistoryEntry
 import com.xanyme.app.data.LibraryEntry
+import com.xanyme.app.data.LastPlayedIdentity
+import com.xanyme.app.data.LastPlayedStore
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.LocalPlaybackStore
@@ -255,7 +257,10 @@ fun PlayerScreen(
     // (instantSourceOptions), never awaitAll-gated.
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId) ?: return@LaunchedEffect
-        refineSourceOptionsDeferred(m, db) { updated ->
+        refineSourceOptionsDeferred(
+            m, db,
+            lastPlayed = LastPlayedStore.load(context, mediaId)
+        ) { updated ->
             sourceOptions = sourceOptions.map {
                 if (it.key == updated.key) updated else it
             }
@@ -271,8 +276,17 @@ fun PlayerScreen(
     fun intentNow() = storedPlaybackIntent(
         context, "anilist:$mediaId"
     )
+    // Patch A: what actually played last for this show.
+    // Separate from the manual intent: the intent's type
+    // still leads; with no intent, the last-played type
+    // leads instead of the global default, and the direct
+    // one-source road runs in the resolver.
+    val lastPlayed = remember(mediaId) {
+        LastPlayedStore.load(context, mediaId)
+    }
     fun intentTypeNow(): String =
         intentNow()?.type?.takeIf { it.isNotBlank() }
+            ?: lastPlayed?.type?.takeIf { it.isNotBlank() }
             ?: PlaybackSettings.preferredSubType(context)
     PlayerCore(
         episodeLabel = "Episode $episode",
@@ -297,12 +311,15 @@ fun PlayerScreen(
                 recordDoor = true,
                 preferredServer = intentNow()?.server.orEmpty(),
                 preferredServerSourceName =
-                    intentNow()?.sourceName.orEmpty()
+                    intentNow()?.sourceName.orEmpty(),
+                lastPlayed = lastPlayed
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
                     out.videos, out.dropped,
                     out.sourceName, out.sourceId,
                     episodeUrl = out.episodeUrl,
+                    animeUrl = out.anime?.url.orEmpty(),
+                    animeTitle = out.anime?.title.orEmpty(),
                     commit = {
                         triedSourceIds = triedSourceIds + out.sourceId
                         currentSourceName = out.sourceName
@@ -323,12 +340,15 @@ fun PlayerScreen(
                 recordDoor = true,
                 preferredServer = intentNow()?.server.orEmpty(),
                 preferredServerSourceName =
-                    intentNow()?.sourceName.orEmpty()
+                    intentNow()?.sourceName.orEmpty(),
+                lastPlayed = lastPlayed
             )) {
                 is ResolveOutcome.Success -> LoadedLinks(
                     out.videos, out.dropped,
                     out.sourceName, out.sourceId,
                     episodeUrl = out.episodeUrl,
+                    animeUrl = out.anime?.url.orEmpty(),
+                    animeTitle = out.anime?.title.orEmpty(),
                     commit = {
                         triedSourceIds = triedSourceIds + out.sourceId
                         currentSourceName = out.sourceName
@@ -388,12 +408,15 @@ fun PlayerScreen(
                 // source may serve, or the switch fails
                 // plainly and playback stays where it was.
                 exclusive = key != "auto",
-                recordDoor = true
+                recordDoor = true,
+                lastPlayed = lastPlayed
             )) {
                 is ResolveOutcome.Success -> SourceSwitchOutcome.Success(
                     out.videos, out.sourceName, out.dropped,
                     sourceId = out.sourceId,
                     episodeUrl = out.episodeUrl,
+                    animeUrl = out.anime?.url.orEmpty(),
+                    animeTitle = out.anime?.title.orEmpty(),
                     commit = {
                         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                             runCatching { db.source().setPick(AnimeSourcePick(mediaId, key)) }
@@ -425,12 +448,15 @@ fun PlayerScreen(
                     preferredServer =
                         intentNow()?.server.orEmpty(),
                     preferredServerSourceName =
-                        intentNow()?.sourceName.orEmpty()
+                        intentNow()?.sourceName.orEmpty(),
+                    lastPlayed = lastPlayed
                 )) {
                     is ResolveOutcome.Success -> LoadedLinks(
                         out.videos, out.dropped,
                         out.sourceName, out.sourceId,
-                        episodeUrl = out.episodeUrl
+                        episodeUrl = out.episodeUrl,
+                        animeUrl = out.anime?.url.orEmpty(),
+                        animeTitle = out.anime?.title.orEmpty()
                     )
                     is ResolveOutcome.Failure -> LoadedLinks(emptyList())
                 }
@@ -447,7 +473,8 @@ fun PlayerScreen(
         )).toList(),
         onSelectEpisode = { onPlayEpisode(it) },
         intentIdentityOverride = "anilist:$mediaId",
-        episodeDurationMins = episodeDurationMins
+        episodeDurationMins = episodeDurationMins,
+        lastPlayedIdentity = lastPlayed
     )
 }
 
@@ -571,8 +598,20 @@ fun SessionPlayerScreen(
         req.mediaId?.let { "anilist:$it" }
             ?: "source:${req.source.id}:${req.anime.url}"
     )
+    // Patch A: last-played identity for this session —
+    // by AniList id when the session carries one, else by
+    // this source+show. Manual intent still leads type
+    // and server; the identity only fills the gaps.
+    val sessionLastPlayed = remember(req.source.id, req.anime.url) {
+        req.mediaId?.takeIf { it > 0 }
+            ?.let { LastPlayedStore.load(context, it) }
+            ?: LastPlayedStore.loadForSourceShow(
+                context, req.source.id, req.anime.url
+            )
+    }
     fun sessionIntentTypeNow(): String =
         sessionIntentNow()?.type?.takeIf { it.isNotBlank() }
+            ?: sessionLastPlayed?.type?.takeIf { it.isNotBlank() }
             ?: PlaybackSettings.preferredSubType(context)
     fun sessionChosenServerFor(sourceName: String): String? =
         sessionIntentNow()?.takeIf {
@@ -581,7 +620,10 @@ fun SessionPlayerScreen(
                     it.sourceName.equals(
                         sourceName, ignoreCase = true
                     ))
-        }?.server
+        }?.server ?: sessionLastPlayed?.takeIf {
+            it.sourceName.equals(sourceName, ignoreCase = true) &&
+                it.serverName.isNotBlank()
+        }?.serverName
     // Instant options on the session road too — the Source
     // door exists from the first frame, matcher notes refine
     // behind it, and with no AniList identity the switcher
@@ -604,7 +646,10 @@ fun SessionPlayerScreen(
             ?.let { sessionActiveKey = it }
         val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
         sessionEpisodeDurationMins = m.duration
-        refineSourceOptionsDeferred(m, db) { updated ->
+        refineSourceOptionsDeferred(
+            m, db,
+            lastPlayed = LastPlayedStore.load(context, mid)
+        ) { updated ->
             sessionSourceOptions = sessionSourceOptions.map {
                 if (it.key == updated.key) updated else it
             }
@@ -791,6 +836,8 @@ fun SessionPlayerScreen(
             sourceId = source.id,
             dropped = dropped,
             episodeUrl = epObj.url,
+            animeUrl = anime.url,
+            animeTitle = anime.title,
             request = com.xanyme.app.data.PlaybackRequest(
                 source = source,
                 anime = anime,
@@ -828,7 +875,8 @@ fun SessionPlayerScreen(
                 preferredServer =
                     sessionIntentNow()?.server.orEmpty(),
                 preferredServerSourceName =
-                    sessionIntentNow()?.sourceName.orEmpty()
+                    sessionIntentNow()?.sourceName.orEmpty(),
+                lastPlayed = sessionLastPlayed
             )
             if (out !is ResolveOutcome.Success) {
                 // Carry the plain reason (429 stop words
@@ -866,7 +914,9 @@ fun SessionPlayerScreen(
             return SessionResolve(
                 out.videos, out.sourceName, out.sourceId,
                 out.dropped, request,
-                episodeUrl = out.episodeUrl
+                episodeUrl = out.episodeUrl,
+                animeUrl = out.anime?.url.orEmpty(),
+                animeTitle = out.anime?.title.orEmpty()
             )
         }
         val candidates = VideoResolver.healthOrderedPublic(
@@ -996,6 +1046,8 @@ fun SessionPlayerScreen(
                     resolved.dropped,
                     sourceId = resolved.sourceId,
                     episodeUrl = resolved.episodeUrl,
+                    animeUrl = resolved.animeUrl,
+                    animeTitle = resolved.animeTitle,
                     commit = { commitSessionResolve(resolved, key) }
                 )
             }
@@ -1009,6 +1061,8 @@ fun SessionPlayerScreen(
             LoadedLinks(
                 it.videos, it.dropped, it.sourceName, it.sourceId,
                 episodeUrl = it.episodeUrl,
+                animeUrl = it.animeUrl,
+                animeTitle = it.animeTitle,
                 commit = { commitSessionResolve(it, null) }
             )
         }
@@ -1019,6 +1073,8 @@ fun SessionPlayerScreen(
         sourceName = req.source.name,
         loader = {
             val stage = "Loading videos"
+            // Drain yields to the tap (Patch A).
+            ExtensionBridge.yieldDrainsToManualTap()
             val videos = try {
                 ExtensionBridge.videos(
                     req.source, ep,
@@ -1052,6 +1108,8 @@ fun SessionPlayerScreen(
             LoadedLinks(
                 links, dropped, req.source.name, req.source.id,
                 episodeUrl = ep.url,
+                animeUrl = req.anime.url,
+                animeTitle = req.anime.title,
                 commit = {
                     if (dropped.isNotEmpty()) {
                         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { com.xanyme.app.data.Diagnostics.record(
@@ -1126,7 +1184,9 @@ fun SessionPlayerScreen(
                             PlaybackSettings.preferredSubType(context)
                         ),
                         dropped, navSource.name, navSource.id,
-                        episodeUrl = nObj.url
+                        episodeUrl = nObj.url,
+                        animeUrl = activeReq.anime.url,
+                        animeTitle = activeReq.anime.title
                     )
                 } catch (e: CancellationException) {
                     throw e
@@ -1148,7 +1208,8 @@ fun SessionPlayerScreen(
         // own episode URL, so a source-only door is
         // adopted only for THIS episode of THIS show.
         identityEpisodeUrl = ep.url,
-        episodeDurationMins = sessionEpisodeDurationMins
+        episodeDurationMins = sessionEpisodeDurationMins,
+        lastPlayedIdentity = sessionLastPlayed
     )
 }
 
@@ -1533,7 +1594,12 @@ internal fun PlayerCore(
     // AniList per-episode duration in minutes, when the
     // road knows it: ONLY a handoff metadata fallback
     // (VLC/external duration extra) — never threshold math.
-    episodeDurationMins: Int? = null
+    episodeDurationMins: Int? = null,
+    // Patch A: what actually played last for this show.
+    // Ranking/subtitle fallback ONLY when no manual intent
+    // exists; never written back as an intent. The core
+    // records a fresh identity on first frame.
+    lastPlayedIdentity: LastPlayedIdentity? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1730,6 +1796,12 @@ internal fun PlayerCore(
     var subPref by remember {
         mutableStateOf(
             (showSubKey?.let { prefs.getString(it, null) }
+                // Patch A: subtitles were Off when this
+                // show last played and no per-show manual
+                // pref says otherwise — resume stays Off.
+                ?: lastPlayedIdentity
+                    ?.takeIf { it.subtitleMode == "off" }
+                    ?.let { "off" }
                 ?: prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto")) ?: "auto"
         )
     }
@@ -1957,6 +2029,11 @@ internal fun PlayerCore(
     // this episode's list.
     var servingSourceId by remember { mutableStateOf(0L) }
     var servingEpisodeUrl by remember { mutableStateOf("") }
+    // Patch A: the serving show's own URL/title beside
+    // the source/episode identity — the last-played
+    // record written on first frame names all of them.
+    var servingAnimeUrl by remember { mutableStateOf("") }
+    var servingAnimeTitle by remember { mutableStateOf("") }
     // Remembered quality types (1.22.11, row 98): types
     // the embedded tracks proved at play time, per
     // source+server, so a later episode's unmarked rows
@@ -2765,7 +2842,11 @@ internal fun PlayerCore(
         return rankLinkIndices(
             links = links,
             intent = if (unlockType.isNullOrBlank()) {
+                // Manual intent leads; with none, the
+                // last-played shape ranks (Patch A) —
+                // never persisted as an intent.
                 playbackIntent
+                    ?: lastPlayedAsIntent(lastPlayedIdentity)
             } else {
                 PlaybackIntent(
                     type = unlockType,
@@ -2824,7 +2905,8 @@ internal fun PlayerCore(
         return nextFailoverLinkIndex(
             links = videos,
             tried = triedLinkIndices,
-            intent = playbackIntent,
+            intent = playbackIntent
+                ?: lastPlayedAsIntent(lastPlayedIdentity),
             preferredSubType =
                 PlaybackSettings.preferredSubType(context),
             sourceName = activeSourceName,
@@ -2840,14 +2922,15 @@ internal fun PlayerCore(
     }
 
     /**
-     * A manual Quality pick becomes this show's intent:
-     * type/server/resolution from the picked row, audio and
-     * subtitle mode/language as they stand for that row
-     * (call AFTER applyServerAudioIntent so a Dub row's dub
-     * audio language is the one recorded). Off stays Off.
+     * Audio + subtitle choice as it stands for [link]:
+     * (audioLang, subtitleMode, subtitleLang). One truth
+     * for the manual intent record AND the last-played
+     * identity (Patch A) — the records stay separate,
+     * the derivation must not diverge.
      */
-    fun recordManualQualityIntent(link: VideoLink, type: String) {
-        if (localMode) return
+    fun currentAudioSubtitleChoice(
+        link: VideoLink, type: String
+    ): Triple<String, String, String> {
         val memoryLang = showAudioKey
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
@@ -2902,6 +2985,20 @@ internal fun PlayerCore(
                     ?: prefSubLang.ifBlank { "English" }
                 )
         }
+        return Triple(audioLang, subMode, subLang)
+    }
+
+    /**
+     * A manual Quality pick becomes this show's intent:
+     * type/server/resolution from the picked row, audio and
+     * subtitle mode/language as they stand for that row
+     * (call AFTER applyServerAudioIntent so a Dub row's dub
+     * audio language is the one recorded). Off stays Off.
+     */
+    fun recordManualQualityIntent(link: VideoLink, type: String) {
+        if (localMode) return
+        val (audioLang, subMode, subLang) =
+            currentAudioSubtitleChoice(link, type)
         persistPlaybackIntent(
             PlaybackIntent(
                 sourceName = activeSourceName ?: sourceName ?: "",
@@ -2915,6 +3012,57 @@ internal fun PlayerCore(
                 audioLang = audioLang,
                 subtitleMode = subMode,
                 subtitleLang = subLang
+            )
+        )
+    }
+
+    /**
+     * Patch A: record what ACTUALLY played, on the first
+     * rendered frame of each prepared link (starting
+     * server, failover winner, manual Quality pick alike).
+     * Separate from the manual intent: this never writes
+     * [playbackIntent], and a manual pick still records
+     * its intent through its own road. Local downloads
+     * record nothing (no source to resume from). A link
+     * set with no serving show URL records nothing rather
+     * than a half-identity Resume cannot use.
+     */
+    fun recordLastPlayedOnFirstFrame() {
+        if (localMode) return
+        val link = videos.getOrNull(currentIndex) ?: return
+        if (servingSourceId == 0L ||
+            servingAnimeUrl.isBlank()
+        ) {
+            return
+        }
+        val type = effectiveTypeForLink(link)
+        val (audioLang, subMode, subLang) =
+            currentAudioSubtitleChoice(link, type)
+        LastPlayedStore.save(
+            context,
+            LastPlayedIdentity(
+                mediaId = mediaId?.takeIf { it > 0 } ?: 0,
+                sourceId = servingSourceId,
+                sourcePkg = LoadedExtensions
+                    .pkgOf(servingSourceId).orEmpty(),
+                sourceName = activeSourceName
+                    ?: sourceName ?: "",
+                animeUrl = servingAnimeUrl,
+                animeTitle = servingAnimeTitle,
+                episodeUrl = servingEpisodeUrl,
+                episodeNumber = episodeNumber,
+                // Language preserved ("Abyss Hindi"), the
+                // same identity the intent stores.
+                serverName = intentServerName(link, type),
+                serverLanguage = titleLanguageOf(link) ?: "",
+                type = type,
+                quality = link.quality,
+                resolution = videoLinkResolution(link)
+                    ?: variantManualHeight.takeIf { it > 0 },
+                audioLang = audioLang,
+                subtitleMode = subMode,
+                subtitleLang = subLang,
+                playedAtMs = System.currentTimeMillis()
             )
         )
     }
@@ -4110,6 +4258,8 @@ internal fun PlayerCore(
                 videos = ranked
                 servingSourceId = next.sourceId
                 servingEpisodeUrl = next.episodeUrl
+                servingAnimeUrl = next.animeUrl
+                servingAnimeTitle = next.animeTitle
                 currentIndex = 0
                 triedLinkIndices = emptySet()
                 softwareRetryUsed = false
@@ -4492,6 +4642,8 @@ internal fun PlayerCore(
                         videos = ranked
                         servingSourceId = outcome.sourceId
                         servingEpisodeUrl = outcome.episodeUrl
+                        servingAnimeUrl = outcome.animeUrl
+                        servingAnimeTitle = outcome.animeTitle
                         currentIndex = 0
                         triedLinkIndices = emptySet()
                         softwareRetryUsed = false
@@ -7264,6 +7416,9 @@ internal fun PlayerCore(
                 // future cap talk; caps unchanged).
                 if (firstFrameRendered) return
                 firstFrameRendered = true
+                // Patch A: successful play — persist the
+                // last-played identity for instant Resume.
+                recordLastPlayedOnFirstFrame()
                 val nowMs =
                     android.os.SystemClock.elapsedRealtime()
                 val prepareToFirstFrameMs =
@@ -7756,6 +7911,8 @@ internal fun PlayerCore(
             videos = vids
             servingSourceId = loaded.sourceId
             servingEpisodeUrl = loaded.episodeUrl
+            servingAnimeUrl = loaded.animeUrl
+            servingAnimeTitle = loaded.animeTitle
             currentIndex = 0
             triedLinkIndices = emptySet()
             // Credit the source that actually served these
@@ -9004,7 +9161,10 @@ internal fun PlayerCore(
     LaunchedEffect(Unit) { lightsUp = true }
     val lightsAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (lightsUp) 0f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 250),
+        // Patch D: 250 ms On, 80 ms Reduced, snap Off —
+        // never delays the first frame in any mode.
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .exit(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
         label = "lightsDown"
     )
 
@@ -9104,7 +9264,13 @@ internal fun PlayerCore(
             // hide together with the tap, stable shape.
             chromeMounted = false
         } else {
-            delay(240)
+            delay(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .durationFor(
+                        com.xanyme.app.ui.theme.XMotion.mode,
+                        com.xanyme.app.ui.theme.MotionPolicy.FOCUS_MS
+                    ).toLong()
+            )
             chromeMounted = false
         }
     }
@@ -9126,18 +9292,24 @@ internal fun PlayerCore(
         } else {
             0f
         },
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = 250,
-            easing = M3EmphasizedDecelerate
-        ),
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .enter(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
         label = "playerNote"
     )
+    // Patch D player controls: fade token (240 in /
+    // 160 out, Reduced 80, Off snap); travel below is
+    // gated to On. Input/play/seek never wait on it.
     val chromeProgress by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (chromeWanted) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (chromeWanted) 300 else 200,
-            easing = if (chromeWanted) M3EmphasizedDecelerate else M3EmphasizedAccelerate
-        ),
+        animationSpec = if (chromeWanted) {
+            com.xanyme.app.ui.theme.XMotion.enter(
+                com.xanyme.app.ui.theme.MotionPolicy.MEDIUM_MS
+            )
+        } else {
+            com.xanyme.app.ui.theme.XMotion.exit(
+                com.xanyme.app.ui.theme.MotionPolicy.FOCUS_MS
+            )
+        },
         label = "playerChrome"
     )
     // The settings panel gets the same treatment: mounted for
@@ -9147,16 +9319,27 @@ internal fun PlayerCore(
         if (settingsOpen) {
             panelMounted = true
         } else {
-            delay(240)
+            delay(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .durationFor(
+                        com.xanyme.app.ui.theme.XMotion.mode,
+                        com.xanyme.app.ui.theme.MotionPolicy.EXIT_MS + 40
+                    ).toLong()
+            )
             panelMounted = false
         }
     }
     val panelProgress by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (settingsOpen) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(
-            durationMillis = if (settingsOpen) 300 else 200,
-            easing = if (settingsOpen) M3EmphasizedDecelerate else M3EmphasizedAccelerate
-        ),
+        animationSpec = if (settingsOpen) {
+            com.xanyme.app.ui.theme.XMotion.enter(
+                com.xanyme.app.ui.theme.MotionPolicy.SHEET_MS
+            )
+        } else {
+            com.xanyme.app.ui.theme.XMotion.exit(
+                com.xanyme.app.ui.theme.MotionPolicy.EXIT_MS + 40
+            )
+        },
         label = "playerPanel"
     )
 
@@ -9404,7 +9587,7 @@ internal fun PlayerCore(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (isTv) {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.current.color,
                         modifier = Modifier.size(du(52f))
                     )
@@ -9427,7 +9610,7 @@ internal fun PlayerCore(
                         )
                     }
                 } else {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Text(
                         if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
                         color = Color(0xFFCCCCCC),
@@ -9599,8 +9782,8 @@ internal fun PlayerCore(
                         .subtitleBottomBudgetFraction(
                             subPos, chromeWanted, isTv
                         ),
-                    animationSpec = androidx.compose.animation.core
-                        .tween(durationMillis = 220),
+                    animationSpec = com.xanyme.app.ui.theme.XMotion
+                        .move(220),
                     label = "subBottomBudget"
                 )
             AndroidView(
@@ -9723,13 +9906,13 @@ internal fun PlayerCore(
             )
             if (buffering) {
                 if (isTv) {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.current.color,
                         strokeWidth = du(3f),
                         modifier = Modifier.align(Alignment.Center).size(du(48f))
                     )
                 } else {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -9877,13 +10060,13 @@ internal fun PlayerCore(
                 modifier = Modifier.align(Alignment.Center)
             ) {
                 if (isTv) {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.current.color,
                         strokeWidth = du(3f),
                         modifier = Modifier.size(du(48f))
                     )
                 } else {
-                    CircularProgressIndicator(
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -10474,7 +10657,7 @@ internal fun PlayerCore(
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = chromeProgress
-                        translationY = -16.dp.toPx() * (1f - chromeProgress)
+                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) -16.dp.toPx() * (1f - chromeProgress) else 0f
                     }
                     .background(
                         Brush.verticalGradient(
@@ -10565,7 +10748,7 @@ internal fun PlayerCore(
                     .fillMaxWidth()
                     .graphicsLayer {
                         alpha = chromeProgress
-                        translationY = 16.dp.toPx() * (1f - chromeProgress)
+                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) 16.dp.toPx() * (1f - chromeProgress) else 0f
                     }
                     .background(
                         Brush.verticalGradient(
@@ -10865,7 +11048,7 @@ internal fun PlayerCore(
                             verticalAlignment =
                                 Alignment.CenterVertically
                         ) {
-                            CircularProgressIndicator(
+                            com.xanyme.app.ui.theme.MotionProgressIndicator(
                                 color = Color.White,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.size(16.dp)
@@ -10922,7 +11105,7 @@ internal fun PlayerCore(
                     .align(Alignment.Center)
                     .graphicsLayer {
                         alpha = chromeProgress
-                        val s = 0.96f + 0.04f * chromeProgress
+                        val s = if (com.xanyme.app.ui.theme.XMotion.isOn) 0.96f + 0.04f * chromeProgress else 1f
                         scaleX = s
                         scaleY = s
                     },
@@ -10996,19 +11179,15 @@ internal fun PlayerCore(
                     contentAlignment = Alignment.Center
                 ) {
                     if (buffering) {
-                        CircularProgressIndicator(
+                        com.xanyme.app.ui.theme.MotionProgressIndicator(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(36.dp)
                         )
                     } else {
                         AnimatedContent(
                             targetState = isPlaying,
-                            transitionSpec = {
-                                (fadeIn(tween(150, easing = M3Emphasized)) +
-                                    scaleIn(initialScale = 0.8f, animationSpec = tween(150, easing = M3Emphasized))) togetherWith
-                                    (fadeOut(tween(100, easing = M3Emphasized)) +
-                                        scaleOut(targetScale = 1.15f, animationSpec = tween(100, easing = M3Emphasized)))
-                            },
+                            transitionSpec =
+                                com.xanyme.app.ui.tv.TvMotion.swap(),
                             label = "playPauseIcon"
                         ) { playing ->
                             Icon(
@@ -11186,7 +11365,7 @@ internal fun PlayerCore(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CircularProgressIndicator(
+                com.xanyme.app.ui.theme.MotionProgressIndicator(
                     color = Color.White,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(16.dp)
@@ -11366,7 +11545,7 @@ internal fun PlayerCore(
         if (panelMounted) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    translationX = 24.dp.toPx() * (1f - panelProgress)
+                    translationX = if (com.xanyme.app.ui.theme.XMotion.isOn && !isTv) 24.dp.toPx() * (1f - panelProgress) else 0f
                     alpha = panelProgress.coerceIn(0f, 1f)
                 }
             ) {
@@ -12210,10 +12389,8 @@ internal fun PlayerCore(
                 baseBlocked = screenLocked || inPip || loading ||
                     streamError != null || resumePrompt != null
             ),
-            enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
-                slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
-            exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
-                slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
+            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(isTv),
+            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(isTv),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(
@@ -12318,10 +12495,8 @@ internal fun PlayerCore(
         // (this theme's surface IS SurfaceDark).
         AnimatedVisibility(
             visible = nextCardEffective && onNext != null,
-            enter = fadeIn(tween(300, easing = M3EmphasizedDecelerate)) +
-                slideInVertically(tween(300, easing = M3EmphasizedDecelerate)) { it / 2 },
-            exit = fadeOut(tween(200, easing = M3EmphasizedAccelerate)) +
-                slideOutVertically(tween(200, easing = M3EmphasizedAccelerate)) { it / 2 },
+            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(isTv),
+            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(isTv),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(

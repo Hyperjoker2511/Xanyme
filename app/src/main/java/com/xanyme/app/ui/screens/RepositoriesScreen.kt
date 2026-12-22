@@ -261,7 +261,7 @@ fun RepositoriesScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(end = 10.dp)
                 )
-                Switch(
+                com.xanyme.app.ui.theme.MotionSwitch(
                     checked = isOn,
                     onCheckedChange = { on ->
                         RepoSettings.setEnabled(
@@ -472,7 +472,7 @@ fun RepositoriesScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(end = 10.dp)
                 )
-                Switch(
+                com.xanyme.app.ui.theme.MotionSwitch(
                     checked = isOn,
                     onCheckedChange = { on ->
                         RepoSettings.setCustomEnabled(

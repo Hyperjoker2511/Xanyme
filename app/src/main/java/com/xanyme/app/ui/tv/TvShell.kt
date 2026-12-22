@@ -198,6 +198,20 @@ fun TvShell(
                 // feedback. Idle focus death is caught
                 // here on the next press — no watchdog.
                 if (event.type == KeyEventType.KeyDown) {
+                    // Fresh-press identity for the rail
+                    // leak guard (P2): preview runs parent
+                    // first, so a rail Centre down is noted
+                    // BEFORE the door arms the guard (and
+                    // arm() clears it); a later hero OK
+                    // down is noted after and counts as the
+                    // viewer's own press.
+                    if ((event.key == Key.DirectionCenter ||
+                            event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter) &&
+                        event.nativeKeyEvent.repeatCount == 0
+                    ) {
+                        TvRailPressGuard.noteCentreDown()
+                    }
                     when (event.key) {
                         Key.DirectionUp, Key.DirectionDown,
                         Key.DirectionLeft, Key.DirectionRight,

@@ -714,7 +714,7 @@ fun LibraryScreen(
                 itemsIndexed(
                     shownEntries.chunked(phoneGridCols),
                     key = { i, _ -> "libgrid-$i" }
-                ) { _, rowEntries ->
+                ) { rowIndex, rowEntries ->
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val gridGap = if (libraryGlow) 18.dp else 12.dp
                         val cellW = (maxWidth - gridGap * (phoneGridCols - 1)) / phoneGridCols
@@ -722,8 +722,10 @@ fun LibraryScreen(
                             horizontalArrangement =
                                 Arrangement.spacedBy(gridGap)
                         ) {
-                            rowEntries.forEach { e ->
+                            rowEntries.forEachIndexed { colIndex, e ->
                                 PosterCard(
+                                    staggerIndex = rowIndex * phoneGridCols + colIndex,
+                                    staggerKey = "library:${e.mediaId}",
                                     media = Media(
                                         id = e.mediaId,
                                         title = MediaTitle(
@@ -1013,6 +1015,8 @@ private fun LibraryRow(
                 PosterCard(
                     media = media,
                     width = cardW, height = cardH,
+                    staggerIndex = index,
+                    staggerKey = "library-tv:${e.mediaId}",
                     onClick = { onClick(e) },
                     progress = progressOf?.invoke(e),
                     badge = badgeOf?.invoke(e),

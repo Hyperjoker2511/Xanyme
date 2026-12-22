@@ -1060,6 +1060,19 @@ object ExtensionBridge {
             ?.drainJob?.cancel()
     }
 
+    /** Drain yields to the viewer's tap (Patch A): a
+     *  Resume/Play tap (or any manual resolve) stops every
+     *  behind-playback Quality drain first, so background
+     *  extraction never competes with the road the viewer
+     *  just asked for. Each drain's in-flight server is
+     *  restored pending by its cancel path — nothing is
+     *  lost, and reopening Quality drains again. */
+    fun yieldDrainsToManualTap() {
+        for (pending in pendingByKey.values) {
+            pending.drainJob?.cancel()
+        }
+    }
+
     /** Names of the servers still pending for this
      *  episode (skipped/untried by the walk, retained
      *  behind the Quality drain) — the Quality panel

@@ -163,6 +163,20 @@ object StreamWalkPolicy {
     const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
     const val TITLE_MATCH_MS = 20_000L
+    // Last-played direct road short budget (fresh review
+    // P2): the direct road used to stack its own legs
+    // (episodes 20s + videos attempt 64s) BEFORE the
+    // fallback matching road even started, and outside
+    // the resolve deadline. It now gets one short total
+    // budget; on expiry the fallback (last-played source
+    // first, full manual room) takes over, and the time
+    // spent counts inside the resolve deadline.
+    const val DIRECT_ROAD_MANUAL_MS = 18_000L
+    const val DIRECT_ROAD_BACKGROUND_MS = 12_500L
+
+    fun directRoadBudgetMs(manual: Boolean): Long =
+        if (manual) DIRECT_ROAD_MANUAL_MS
+        else DIRECT_ROAD_BACKGROUND_MS
     // Bounded health-ordered failover: at most this
     // many ALTERNATIVE sources after the picked/first,
     // each on a short probe share (match cap + probe

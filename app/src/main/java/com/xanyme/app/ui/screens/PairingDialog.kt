@@ -125,6 +125,7 @@ fun PairingSearchDialog(
             )
         },
         text = {
+            com.xanyme.app.ui.theme.MotionDialogWindow()
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Search ${source.name} for this show and pick the right one. " +
@@ -199,7 +200,7 @@ fun PairingSearchDialog(
                 ) {
                     when {
                         searching -> {
-                            CircularProgressIndicator(
+                            com.xanyme.app.ui.theme.MotionProgressIndicator(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.align(Alignment.Center)
                             )

@@ -346,7 +346,7 @@ fun SourceSettingsPanel(
                                     )
                                 }
                         }
-                        Switch(
+                        com.xanyme.app.ui.theme.MotionSwitch(
                             checked = pref.isChecked,
                             onCheckedChange = { on ->
                                 val ok = runCatching {

@@ -232,7 +232,7 @@ fun ScheduleScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Text(
                         "Loading this week's schedule…",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -567,7 +567,7 @@ private fun TvScheduleContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    CircularProgressIndicator(color = accent)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = accent)
                     Text(
                         "Loading this week's schedule…",
                         color = TvColors.Secondary,

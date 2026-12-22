@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -64,8 +62,9 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -99,6 +98,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -210,6 +210,7 @@ internal fun AccentPickerDialog(
             )
         },
         text = {
+            com.xanyme.app.ui.theme.MotionDialogWindow()
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -595,6 +596,7 @@ internal fun AniListDoor(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Text(
                     "Your library stays on this device. Xanyme will stop reading and updating your AniList list.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -707,6 +709,7 @@ internal fun MalDoor(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Text(
                     "Your library stays on this device. Xanyme will stop reading and updating your MyAnimeList list.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -824,7 +827,12 @@ internal fun SettingRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = if (isTv) 16.sp else ad.sp(15f)
-                    )
+                    ),
+                    // Patch C: one-line subtitles everywhere —
+                    // a long status ellipsizes instead of
+                    // growing the row into a paragraph.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (!isTv && trailingButton != null) {
@@ -868,12 +876,18 @@ internal fun SettingRow(
 }
 
 /**
- * M3 choice row (1.18.3 phone Settings rebuild): headline
- * + supporting text + inline FilterChips tapped directly
- * — no cycle-on-row-tap, every option visible, the
- * current one filled. Phone only; TV keeps its picker.
+ * Choice row (Patch C): one clean row — label, one-line
+ * subtitle, the current value and a chevron. Tapping opens
+ * a picker sheet with every option and a check on the
+ * current one. This replaces the inline FilterChip wall
+ * that made every choice row three lines tall; the value
+ * written is the exact same option string the chips wrote.
+ * Phone only; TV keeps its frame picker dialog.
+ * [selectedLabel] covers a current value that is a reading,
+ * not a pick (Look = Custom): the row shows it, the sheet
+ * checks nothing.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingChoiceRow(
     label: String,
@@ -881,77 +895,131 @@ internal fun SettingChoiceRow(
     options: List<Pair<String, String>>,
     selected: String,
     isTv: Boolean = false,
+    selectedLabel: String? = null,
     onSelect: (String) -> Unit
 ) {
-    // Pack styling is phone-only, like SettingRow beside it;
-    // TV keeps the shipped surface + 12dp shape.
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val rowShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
+    var sheetOpen by remember { mutableStateOf(false) }
+    val currentLabel = selectedLabel
+        ?: options.firstOrNull { it.first == selected }?.second
+        ?: selected
     Surface(
         shape = rowShape,
         color = if (isTv) MaterialTheme.colorScheme.surface
             else com.xanyme.app.ui.components.Pack.Card,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(
-                horizontal = if (isTv) 16.dp else ad.dp(16f),
-                vertical = if (isTv) 14.dp else ad.dp(14f)
-            )) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .tvRowFocus(isTv, rowShape)
+                .clickable { sheetOpen = true }
+                .padding(
+                    horizontal = if (isTv) 16.dp else ad.dp(16f),
+                    vertical = if (isTv) 14.dp else ad.dp(14f)
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    label,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = if (isTv) 18.sp else ad.sp(18f)
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    description,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = if (isTv) 15.sp else ad.sp(15f)
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                currentLabel,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = if (isTv) 16.sp else ad.sp(15f),
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(start = 4.dp)
+                    .size(20.dp)
+            )
+        }
+    }
+    if (sheetOpen) {
+        // Patch D picker sheet on the motion tokens
+        // (M3's sheet travel ignored Reduced/Off).
+        com.xanyme.app.ui.theme.MotionBottomSheet(
+            isTv = isTv,
+            onDismiss = { sheetOpen = false }
+        ) {
             Text(
                 label,
                 color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = if (isTv) 18.sp else ad.sp(18f)
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(
+                    horizontal = 24.dp, vertical = 8.dp
                 )
             )
-            Text(
-                description,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = if (isTv) 15.sp else ad.sp(15f)
-                )
-            )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth()
-                    .padding(top = if (isTv) 12.dp else ad.dp(12f)),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .padding(bottom = 24.dp)
             ) {
-                for ((value, optionLabel) in options) {
-                    val isSelected = value == selected
-                    FilterChip(shape = RoundedCornerShape(12.dp), 
-                        selected = isSelected,
-                        onClick = { onSelect(value) },
-                        label = {
-                            Text(
-                                optionLabel,
-                                fontSize = 14.sp,
+                items(options, key = { it.first }) { option ->
+                    val isSelected = option.first == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                sheetOpen = false
+                                onSelect(option.first)
+                            }
+                            .padding(
+                                horizontal = 24.dp, vertical = 14.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            option.second,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyLarge.copy(
                                 fontWeight = if (isSelected) {
                                     FontWeight.Bold
                                 } else {
-                                    FontWeight.Medium
-                                },
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        leadingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                                    FontWeight.Normal
+                                }
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                    )
+                        if (isSelected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "Current",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -997,7 +1065,12 @@ internal fun SettingInfoRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = if (isTv) 16.sp else ad.sp(15f)
-                    )
+                    ),
+                    // Patch C: one-line subtitles everywhere —
+                    // a long status ellipsizes instead of
+                    // growing the row into a paragraph.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -1069,25 +1142,344 @@ internal fun SettingSwitch(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = if (isTv) 16.sp else ad.sp(15f)
-                    )
+                    ),
+                    // Patch C: one-line subtitles everywhere —
+                    // a long status ellipsizes instead of
+                    // growing the row into a paragraph.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Switch(
+            // Patch D switch on the motion tokens (M3's
+            // thumb travel ignored Reduced/Off). The
+            // caller's modifier rides it — the row's one
+            // focusable element, as before.
+            com.xanyme.app.ui.theme.MotionSwitch(
                 checked = checked,
                 onCheckedChange = onChange,
-                // The caller's modifier rides the Switch — the
-                // row's one focusable element (mirrors SettingRow,
-                // whose modifier rides its clickable).
-                modifier = modifier,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outline
+                modifier = modifier
+            )
+        }
+    }
+}
+
+
+/**
+ * Settings place memory (Patch C): where the viewer left
+ * Settings — phone section / TV page, that page's scroll
+ * and (TV) the focused row's stable id — so a Home check and
+ * return lands back on the same page at the same place.
+ * The tab saveState/restoreState helper (Patch B) already
+ * carries the saveable state; this process holder is the
+ * backup for when that entry was discarded, and it owns
+ * the expiry: a place older than [EXPIRY_MS] is forgotten
+ * and Settings opens at its base (doors / hub) again.
+ * Nothing here is persisted to disk and no setting value
+ * lives here — presentation place only.
+ */
+internal object SettingsPlaceMemory {
+    /** 20 minutes: inside the owner's 15–30 minute pick. */
+    const val EXPIRY_MS: Long = 20L * 60L * 1000L
+
+    /** When Settings was last left; 0 = never / no record. */
+    var leftAtMs: Long = 0L
+
+    var phoneSection: String? = null
+    var phoneQuery: String = ""
+    var phoneScrollIndex: Int = 0
+    var phoneScrollOffset: Int = 0
+    /** Per-section scroll, keyed by section ("" = doors). */
+    val phoneSectionScroll: MutableMap<String, Pair<Int, Int>> =
+        mutableMapOf()
+
+    var tvPageName: String? = null
+    var tvHubScrollIndex: Int = 0
+    var tvHubScrollOffset: Int = 0
+    var tvPageScrollIndex: Int = 0
+    var tvPageScrollOffset: Int = 0
+    /** Per-page scroll + focused row id, keyed by page. */
+    val tvPageScroll: MutableMap<String, Pair<Int, Int>> =
+        mutableMapOf()
+    val tvFocusedRowIdByPage: MutableMap<String, String> =
+        mutableMapOf()
+
+    /** True only with a real leave time past the expiry.
+     *  A future leave stamp (clock skew) is expired too —
+     *  it must not keep a place "fresh" indefinitely. */
+    fun isExpired(nowMs: Long): Boolean =
+        leftAtMs > 0L &&
+            (leftAtMs > nowMs || nowMs - leftAtMs > EXPIRY_MS)
+
+    fun noteLeft(nowMs: Long) {
+        leftAtMs = nowMs
+    }
+
+    /** Forget the place: next entry opens at the base. */
+    fun clear() {
+        leftAtMs = 0L
+        phoneSection = null
+        phoneQuery = ""
+        phoneScrollIndex = 0
+        phoneScrollOffset = 0
+        phoneSectionScroll.clear()
+        tvPageName = null
+        tvHubScrollIndex = 0
+        tvHubScrollOffset = 0
+        tvPageScrollIndex = 0
+        tvPageScrollOffset = 0
+        tvPageScroll.clear()
+        tvFocusedRowIdByPage.clear()
+    }
+}
+
+/**
+ * Live appearance preview (Patch C): a pinned mini mock of
+ * Home, Details and the player that recolours with the
+ * accent the moment it changes. AMOLED is black with the
+ * accent on the controls only — never a blue-purple wash
+ * over the whole panel, and on TV the accent is the
+ * viewer's own pick (white by default), never forced
+ * purple. Not a button and not a focus stop: nothing to
+ * tap, D-pad travel passes it by.
+ */
+@Composable
+internal fun AppearancePreviewMock(isTv: Boolean) {
+    val accent = AccentStore.current.color
+    val dark = AppearanceStore.darkActive
+    val panelBg = when {
+        dark && AppearanceStore.amoled -> Color.Black
+        isTv -> TvColors.Bg
+        else -> MaterialTheme.colorScheme.background
+    }
+    val cardBg = when {
+        dark && AppearanceStore.amoled -> Color(0xFF101014)
+        isTv -> TvColors.Card
+        else -> com.xanyme.app.ui.components.Pack.Card
+    }
+    val textColor = if (isTv) {
+        TvColors.Text
+    } else {
+        MaterialTheme.colorScheme.onBackground
+    }
+    val mutedColor = if (isTv) {
+        TvColors.Secondary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    // One geometry, two unit systems: design units on TV,
+    // plain dp/sp on phone.
+    fun d(v: Float) = if (isTv) du(v) else v.dp
+    fun s(v: Float) = if (isTv) su(v) else v.sp
+    val posterShape = RoundedCornerShape(
+        AppearanceStore.cardRoundnessDp.dp
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(d(20f)))
+            .background(panelBg)
+            .border(
+                1.dp,
+                textColor.copy(alpha = 0.12f),
+                RoundedCornerShape(d(20f))
+            )
+            .padding(horizontal = d(14f), vertical = d(12f)),
+        horizontalArrangement = Arrangement.spacedBy(d(12f))
+    ) {
+        // --- Home mock: poster card + Play pill ---
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Home",
+                color = mutedColor,
+                fontSize = s(11f),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(d(6f)))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(d(62f))
+                    .clip(posterShape)
+                    .background(cardBg)
+                    .then(
+                        if (AppearanceStore.cardGlowRing) {
+                            Modifier.border(2.dp, accent, posterShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(d(8f))
+            ) {
+                Column {
+                    Box(
+                        modifier = Modifier
+                            .size(d(26f), d(34f))
+                            .clip(posterShape)
+                            .background(accent.copy(alpha = 0.85f))
+                    )
+                    Spacer(modifier = Modifier.height(d(4f)))
+                    Text(
+                        "Sample show",
+                        color = textColor,
+                        fontSize = s(10f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(d(6f)))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(d(12f)))
+                    .background(accent)
+                    .padding(
+                        horizontal = d(12f), vertical = d(4f)
+                    )
+            ) {
+                Text(
+                    "▶ Play",
+                    color = if (accent.luminance() > 0.5f) {
+                        Color.Black
+                    } else {
+                        Color.White
+                    },
+                    fontSize = s(11f),
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
+            }
+        }
+        // --- Details mock: title + episode chip ---
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Details",
+                color = mutedColor,
+                fontSize = s(11f),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(d(6f)))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(d(62f))
+                    .clip(posterShape)
+                    .background(cardBg)
+                    .padding(d(8f))
+            ) {
+                Column {
+                    Text(
+                        "Sample show",
+                        color = textColor,
+                        fontSize = s(12f),
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "★ 8.5 · 24 Ep",
+                        color = mutedColor,
+                        fontSize = s(10f),
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(d(6f)))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(d(8f)))
+                            .border(1.dp, accent, RoundedCornerShape(d(8f)))
+                            .padding(
+                                horizontal = d(8f), vertical = d(3f)
+                            )
+                    ) {
+                        Text(
+                            "Ep 12",
+                            color = accent,
+                            fontSize = s(10f),
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(d(6f)))
+            Text(
+                AppearanceStore.LOOK_LABELS[
+                    AppearanceStore.lookPreset
+                ] + " · " + AccentStore.current.name,
+                color = mutedColor,
+                fontSize = s(11f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        // --- Player mock: black frame, accent progress ---
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                "Player",
+                color = mutedColor,
+                fontSize = s(11f),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(d(6f)))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(d(62f))
+                    .clip(RoundedCornerShape(d(10f)))
+                    .background(Color.Black)
+                    .padding(d(8f))
+            ) {
+                Column(
+                    modifier = Modifier.align(Alignment.BottomStart)
+                ) {
+                    Text(
+                        "Subtitle preview",
+                        color = Color.White,
+                        fontSize = s(10f),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(d(6f)))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(d(4f))
+                            .clip(RoundedCornerShape(d(2f)))
+                            .background(Color.White.copy(alpha = 0.3f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(d(4f))
+                                .clip(RoundedCornerShape(d(2f)))
+                                .background(accent)
+                        )
+                    }
+                }
+                Text(
+                    "▶",
+                    color = accent,
+                    fontSize = s(16f),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+            Spacer(modifier = Modifier.height(d(6f)))
+            Text(
+                if (AppearanceStore.amoled && dark) {
+                    "AMOLED black"
+                } else if (dark) {
+                    "Dark"
+                } else {
+                    "Light"
+                },
+                color = mutedColor,
+                fontSize = s(11f),
+                maxLines = 1
             )
         }
     }

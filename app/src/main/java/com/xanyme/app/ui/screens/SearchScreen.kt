@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -150,6 +152,32 @@ private fun SourceHitCard(
     val cardShape = RoundedCornerShape(
         com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp
     )
+    // Patch D focus grow on the token spring (was an
+    // instant snap that also scaled in Reduced).
+    val hitFocusScale by androidx.compose.animation.core
+        .animateFloatAsState(
+            targetValue = if (isTv && focused &&
+                com.xanyme.app.ui.theme.XMotion.isOn
+            ) {
+                when (
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore.tvFocusStyle
+                ) {
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore
+                        .TV_FOCUS_BORDER_ONLY -> 1f
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore
+                        .TV_FOCUS_SCALE_UP -> 1.10f
+                    else -> 1.05f
+                }
+            } else {
+                1f
+            },
+            animationSpec = com.xanyme.app.ui.theme.XMotion
+                .springFocus(),
+            label = "sourceHitFocusScale"
+        )
     Column(
         modifier = modifier
             .width(width)
@@ -180,24 +208,9 @@ private fun SourceHitCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    // Patch F5 focus style + F1 animations
-                    // Off, as PosterCard.
-                    if (isTv && focused &&
-                        !com.xanyme.app.ui.theme
-                            .AppearanceStore.animationsOff
-                    ) {
-                        val focusScale = when (
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore.tvFocusStyle
-                        ) {
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore
-                                .TV_FOCUS_BORDER_ONLY -> 1f
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore
-                                .TV_FOCUS_SCALE_UP -> 1.10f
-                            else -> 1.05f
-                        }
+                    scaleX = hitFocusScale
+                    scaleY = hitFocusScale
+                }
                         scaleX = focusScale
                         scaleY = focusScale
                     }
@@ -751,9 +764,16 @@ fun SearchScreen(
         }
 
         if (searching || completedQuery != query.trim()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
+            // Patch D skeleton (shimmer On only, static
+            // Reduced/Off) at the results grid's geometry;
+            // results fade in over it via motionIncoming.
+            com.xanyme.app.ui.theme.MotionSkeletonGrid(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = sidePad, vertical = 16.dp),
+                columns = if (isTv) 6 else 3,
+                rows = 2
+            )
             return@Column
         }
         if (error) {
@@ -935,6 +955,9 @@ fun SearchScreen(
                 if (isTv) 24.dp else if (searchGlowRoom) 18.dp else 12.dp
             ),
             modifier = Modifier.fillMaxSize()
+                .motionIncoming(
+                    "search-results-$completedQuery", isTv
+                )
         ) {
             // The primary tracker's own section, named — its
             // results are the search; sources below are not.
@@ -971,9 +994,11 @@ fun SearchScreen(
                     }
                 }
             }
-            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { _, m ->
+            gridItemsIndexed(results, key = { i, it -> "search-${it.id}-$i" }) { index, m ->
                 PosterCard(
                     media = m, width = cardW, height = cardH,
+                    staggerIndex = index,
+                    staggerKey = "search:$completedQuery:${m.id}",
                     onClick = {
                         recordSearch(query)
                         onOpenDetails(m.id)
@@ -1485,7 +1510,7 @@ private fun TvSearchContent(
                         (query.isNotBlank() &&
                             completedQuery != query.trim()) -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = accent)
+                            com.xanyme.app.ui.theme.MotionProgressIndicator(color = accent)
                         }
                     }
 

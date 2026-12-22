@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 import androidx.compose.foundation.background
@@ -298,7 +300,7 @@ internal fun BrowseBody(
                         .padding(bottom = if (isTv) 0.dp else navClearance),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
             error -> {
@@ -418,9 +420,11 @@ internal fun BrowseBody(
                     ),
                     modifier = Modifier.fillMaxSize().testTag("browse_grid")
                 ) {
-                    gridItemsIndexed(items, key = { i, it -> "browse-${it.id}-$i" }) { _, m ->
+                    gridItemsIndexed(items, key = { i, it -> "browse-${it.id}-$i" }) { index, m ->
                         PosterCard(
                             media = m, width = gridCardW, height = gridCardH,
+                            staggerIndex = index,
+                            staggerKey = "browse:${m.id}",
                             onClick = { onOpenDetails(m.id) },
                             onLongClick = { onActionMedia(m) },
                             isTv = isTv,
@@ -434,7 +438,7 @@ internal fun BrowseBody(
                     if (loadingMore) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }

@@ -1,5 +1,7 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
+
 
 import android.content.Context
 import android.content.Intent
@@ -64,8 +66,6 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -76,6 +76,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -157,6 +160,51 @@ internal enum class TvSettingsPage(val title: String) {
     ADVANCED("Advanced"),
     ABOUT("About")
 }
+
+/**
+ * Patch C sub-page focus restore: the hub provides the
+ * page gate plus the STABLE ROW ID of the row it should
+ * land on (the remembered focused row, or the first row
+ * on a fresh open) and a fallback gate on the first row.
+ * Rows matching the id attach the gate; every sub-page
+ * row reports its id on focus so the next return lands
+ * on the same row at the same scroll. Id, not title
+ * (fresh review P1-3): twin titles — two installed
+ * sources with the same name — both attached the gate
+ * under title matching, and the claim landed on
+ * whichever twin composed last.
+ */
+internal class TvSettingsRestore(
+    val gate: FocusGate,
+    val rowId: String?,
+    val fallbackGate: FocusGate,
+    val fallbackRowId: String?,
+    val onFocused: () -> Unit
+)
+
+/** Bounded restore claim (P1-3): the remembered row gets
+ *  at most this long to attach + take focus; the first
+ *  row is the fallback. The old claim() default waited
+ *  10 s on a row that no longer exists (source removed,
+ *  conditional row gone) with focus nowhere. */
+internal const val TV_SETTINGS_RESTORE_CLAIM_MS = 600L
+
+internal val LocalTvSettingsRestore =
+    compositionLocalOf<TvSettingsRestore?> { null }
+
+/** First focusable row id per sub-page (fresh open). */
+internal fun tvSettingsFirstRowId(page: TvSettingsPage): String =
+    when (page) {
+        TvSettingsPage.ACCOUNT -> "Back up my data"
+        TvSettingsPage.SOURCES ->
+            LoadedExtensions.all().firstOrNull()
+                ?.let { "source:${it.id}" }
+                ?: "sources-empty"
+        TvSettingsPage.PLAYBACK -> "Player"
+        TvSettingsPage.INTERFACE -> "Theme"
+        TvSettingsPage.ADVANCED -> "DNS-over-HTTPS"
+        TvSettingsPage.ABOUT -> "Update"
+    }
 
 /** One pending frame option-picker request (title, value→label
  *  options, the current value, and where the pick goes). */
@@ -302,9 +350,14 @@ internal fun TvSettingsHub(
 ) {
     val context = LocalContext.current
     val hubScope = rememberCoroutineScope()
-    var page by remember { mutableStateOf<TvSettingsPage?>(null) }
+    // Patch B Settings place: saveable, so the tab
+    // saveState/restoreState helper returns to this
+    // exact sub-page after a Home check (was plain
+    // remember — discarded with the entry).
+    var page by rememberSaveable {
+        mutableStateOf<TvSettingsPage?>(null)
+    }
     var picker by remember { mutableStateOf<TvPickerRequest?>(null) }
-    BackHandler(enabled = page != null) { page = null }
 
     // Playback additions (C-B8): the buffer preset and the cache
     // size are read from Worker E's PlaybackSettings / PlaybackCache
@@ -433,6 +486,8 @@ internal fun TvSettingsHub(
 
     val hubGate = remember { FocusGate() }
     val pageGate = remember { FocusGate() }
+    // First-row fallback for the bounded restore (P1-3).
+    val pageFallbackGate = remember { FocusGate() }
     // 1.22.13 row-by-row hub chain: one counted gate per
     // hub stop, in visual order — AniList actions, MAL
     // actions, primary-tracker segments, then the six
@@ -457,11 +512,110 @@ internal fun TvSettingsHub(
     // far down the hub the viewer had travelled). Null until
     // a sub-page is opened; overwritten on every open.
     var hubReturnGate by remember { mutableStateOf<FocusGate?>(null) }
+    val hubListState = androidx.compose.runtime.saveable
+        .rememberSaveable(
+            saver = androidx.compose.foundation.lazy
+                .LazyListState.Saver
+        ) {
+            androidx.compose.foundation.lazy.LazyListState()
+        }
+    // Patch C place memory: each sub-page remembers its
+    // scroll and focused row; leaving Settings records
+    // the exact page, and returning inside 20 minutes
+    // lands back there — after that, the hub.
+    val pageListState = androidx.compose.runtime.saveable
+        .rememberSaveable(
+            saver = androidx.compose.foundation.lazy
+                .LazyListState.Saver
+        ) {
+            androidx.compose.foundation.lazy.LazyListState()
+        }
+    var tvRestoreRowId by remember {
+        mutableStateOf(
+            page?.let { restored ->
+                SettingsPlaceMemory
+                    .tvFocusedRowIdByPage[restored.name]
+                    ?: tvSettingsFirstRowId(restored)
+            }
+        )
+    }
+    var pendingPageScroll by remember {
+        mutableStateOf(
+            page?.let { restored ->
+                SettingsPlaceMemory.tvPageScroll[restored.name]
+            }
+        )
+    }
+    fun savePagePlace() {
+        val current = page ?: return
+        SettingsPlaceMemory.tvPageScroll[current.name] =
+            pageListState.firstVisibleItemIndex to
+                pageListState.firstVisibleItemScrollOffset
+    }
     fun openHubPage(target: TvSettingsPage, openingGate: FocusGate) {
         hubReturnGate = openingGate
+        tvRestoreRowId = SettingsPlaceMemory
+            .tvFocusedRowIdByPage[target.name]
+            ?: tvSettingsFirstRowId(target)
+        pendingPageScroll =
+            SettingsPlaceMemory.tvPageScroll[target.name]
+                ?: (0 to 0)
         page = target
     }
-    val hubListState = rememberLazyListState()
+    fun closeHubPage() {
+        savePagePlace()
+        page = null
+    }
+    BackHandler(enabled = page != null) { closeHubPage() }
+    val currentTvPage by rememberUpdatedState(page)
+    DisposableEffect(Unit) {
+        onDispose {
+            savePagePlace()
+            SettingsPlaceMemory.tvPageName =
+                currentTvPage?.name
+            SettingsPlaceMemory.tvHubScrollIndex =
+                hubListState.firstVisibleItemIndex
+            SettingsPlaceMemory.tvHubScrollOffset =
+                hubListState.firstVisibleItemScrollOffset
+            SettingsPlaceMemory.tvPageScrollIndex =
+                pageListState.firstVisibleItemIndex
+            SettingsPlaceMemory.tvPageScrollOffset =
+                pageListState.firstVisibleItemScrollOffset
+            SettingsPlaceMemory.noteLeft(
+                System.currentTimeMillis()
+            )
+        }
+    }
+    LaunchedEffect(Unit) {
+        val now = System.currentTimeMillis()
+        if (SettingsPlaceMemory.isExpired(now)) {
+            SettingsPlaceMemory.clear()
+            page = null
+            tvRestoreRowId = null
+            pendingPageScroll = null
+            hubListState.scrollToItem(0)
+            pageListState.scrollToItem(0)
+        } else if (page == null &&
+            SettingsPlaceMemory.tvPageName != null
+        ) {
+            // The saveable entry was discarded but the
+            // place is still fresh: restore it whole.
+            val restored = runCatching {
+                TvSettingsPage.valueOf(
+                    SettingsPlaceMemory.tvPageName!!
+                )
+            }.getOrNull()
+            if (restored != null) {
+                tvRestoreRowId = SettingsPlaceMemory
+                    .tvFocusedRowIdByPage[restored.name]
+                    ?: tvSettingsFirstRowId(restored)
+                pendingPageScroll =
+                    SettingsPlaceMemory.tvPageScrollIndex to
+                        SettingsPlaceMemory.tvPageScrollOffset
+                page = restored
+            }
+        }
+    }
     // Restore liveness (1.22.15, the Home alive-holder
     // pattern): the hub gates below can outlive this page
     // in the coordinator's place memory; after a tab switch
@@ -504,8 +658,32 @@ internal fun TvSettingsHub(
         restore(aboutGate, 8)
     }
     LaunchedEffect(page) {
+        SettingsPlaceMemory.tvPageName = page?.name
         if (page != null) {
-            pageGate.claim()
+            pendingPageScroll?.let { place ->
+                pageListState.scrollToItem(
+                    place.first, place.second
+                )
+                pendingPageScroll = null
+            }
+            if (tvRestoreRowId != null) {
+                // Bounded restore (P1-3): the remembered
+                // row claims inside 600 ms (the claim waits
+                // for its attach); a row that is gone (or
+                // never lands) falls back to the page's
+                // FIRST row — scrolled back to the top so
+                // it actually composes — also bounded.
+                // Focus is never nowhere for 10 s.
+                val landed = pageGate.claim(
+                    TV_SETTINGS_RESTORE_CLAIM_MS
+                )
+                if (!landed) {
+                    runCatching { pageListState.scrollToItem(0) }
+                    pageFallbackGate.claim(
+                        TV_SETTINGS_RESTORE_CLAIM_MS
+                    )
+                }
+            }
         } else {
             // Hub entry AND sub-page return (1.22.11 fresh
             // review): Back from a sub-page disposed the
@@ -561,6 +739,13 @@ internal fun TvSettingsHub(
             .fillMaxSize()
             .tvSettingsExitStops()
             .background(TvColors.Bg)
+            // Patch D Settings subpages (TV): incoming
+            // hub/sub-page fades only, one tree, D-pad
+            // live from frame one. Reduced 80, Off cut.
+            .motionIncoming(
+                page, isTv = true,
+                animateFirst = false
+            )
     ) {
         val currentPage = page
         if (currentPage == null) {
@@ -711,7 +896,7 @@ internal fun TvSettingsHub(
                             primaryAniGate,
                             Modifier.tvHubLink(
                                 up = malGate,
-                                down = backupGate,
+                                down = appearanceGate,
                                 right = primaryMalGate
                             )
                         ),
@@ -719,45 +904,33 @@ internal fun TvSettingsHub(
                             primaryMalGate,
                             Modifier.tvHubLink(
                                 up = malGate,
-                                down = backupGate,
+                                down = appearanceGate,
                                 left = primaryAniGate,
                                 rightCancel = true
                             )
                         )
                     )
                 }
+                // Patch C: Appearance first after the account
+                // cards (was fourth in this card); the focus
+                // chain above/below follows the new order.
                 item { TvGroupLabel("Settings") }
                 item {
                     TvSettingsCard {
                         TvSettingRow(
-                            icon = Icons.Filled.CloudUpload,
-                            title = "Backup & restore",
-                            subtitle = "Your library, progress and settings in one file",
+                            icon = Icons.Filled.Palette,
+                            title = "Appearance",
+                            subtitle = "Theme, accent, cards and Home rows",
                             modifier = hubStop(
-                                backupGate,
+                                appearanceGate,
                                 Modifier.tvHubLink(
                                     up = primaryAniGate,
-                                    down = sourcesGate,
-                                    left = shellFocus?.railGateFor("settings"),
-                                    rightCancel = true
-                                )
-                            )
-                        ) { openHubPage(TvSettingsPage.ACCOUNT, backupGate) }
-                        TvSettingDivider()
-                        TvSettingRow(
-                            icon = Icons.Filled.Extension,
-                            title = "Sources",
-                            subtitle = "Installed sources and how each one is doing",
-                            modifier = hubStop(
-                                sourcesGate,
-                                Modifier.tvHubLink(
-                                    up = backupGate,
                                     down = playbackGate,
                                     left = shellFocus?.railGateFor("settings"),
                                     rightCancel = true
                                 )
                             )
-                        ) { openHubPage(TvSettingsPage.SOURCES, sourcesGate) }
+                        ) { openHubPage(TvSettingsPage.INTERFACE, appearanceGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.PlayArrow,
@@ -766,8 +939,8 @@ internal fun TvSettingsHub(
                             modifier = hubStop(
                                 playbackGate,
                                 Modifier.tvHubLink(
-                                    up = sourcesGate,
-                                    down = appearanceGate,
+                                    up = appearanceGate,
+                                    down = sourcesGate,
                                     left = shellFocus?.railGateFor("settings"),
                                     rightCancel = true
                                 )
@@ -775,19 +948,34 @@ internal fun TvSettingsHub(
                         ) { openHubPage(TvSettingsPage.PLAYBACK, playbackGate) }
                         TvSettingDivider()
                         TvSettingRow(
-                            icon = Icons.Filled.Palette,
-                            title = "Appearance",
-                            subtitle = "Accent colour, screen edges and poster size",
+                            icon = Icons.Filled.Extension,
+                            title = "Sources",
+                            subtitle = "Installed sources and how each one is doing",
                             modifier = hubStop(
-                                appearanceGate,
+                                sourcesGate,
                                 Modifier.tvHubLink(
                                     up = playbackGate,
+                                    down = backupGate,
+                                    left = shellFocus?.railGateFor("settings"),
+                                    rightCancel = true
+                                )
+                            )
+                        ) { openHubPage(TvSettingsPage.SOURCES, sourcesGate) }
+                        TvSettingDivider()
+                        TvSettingRow(
+                            icon = Icons.Filled.CloudUpload,
+                            title = "Backup & restore",
+                            subtitle = "Your library, progress and settings in one file",
+                            modifier = hubStop(
+                                backupGate,
+                                Modifier.tvHubLink(
+                                    up = sourcesGate,
                                     down = advancedGate,
                                     left = shellFocus?.railGateFor("settings"),
                                     rightCancel = true
                                 )
                             )
-                        ) { openHubPage(TvSettingsPage.INTERFACE, appearanceGate) }
+                        ) { openHubPage(TvSettingsPage.ACCOUNT, backupGate) }
                         TvSettingDivider()
                         TvSettingRow(
                             icon = Icons.Filled.Tune,
@@ -796,7 +984,7 @@ internal fun TvSettingsHub(
                             modifier = hubStop(
                                 advancedGate,
                                 Modifier.tvHubLink(
-                                    up = appearanceGate,
+                                    up = backupGate,
                                     down = aboutGate,
                                     left = shellFocus?.railGateFor("settings"),
                                     rightCancel = true
@@ -827,9 +1015,41 @@ internal fun TvSettingsHub(
         } else {
             TvSettingsPageScaffold(
                 title = currentPage.title,
-                onBack = { page = null }
+                onBack = { closeHubPage() }
             ) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                // Patch C: Appearance preview pinned above
+                // the list (the list viewport starts below
+                // it, so no row ever hides behind it — the
+                // TV sticky-top lesson), recolours live.
+                Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(
+                    LocalTvSettingsRestore provides
+                        TvSettingsRestore(
+                            gate = pageGate,
+                            rowId = tvRestoreRowId,
+                            fallbackGate = pageFallbackGate,
+                            fallbackRowId =
+                                tvSettingsFirstRowId(currentPage),
+                            onFocused = {
+                                focusReporter?.invoke(pageGate)
+                            }
+                        )
+                ) {
+                LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = if (
+                                currentPage ==
+                                    TvSettingsPage.INTERFACE
+                            ) {
+                                du(150f)
+                            } else {
+                                du(0f)
+                            }
+                        )
+                ) {
                     when (currentPage) {
                         TvSettingsPage.ACCOUNT -> {
                             // Backup only: the account cards on
@@ -845,15 +1065,12 @@ internal fun TvSettingsHub(
                                         subtitle = "Library, progress, source picks and settings in one file, at ${com.xanyme.app.data.BackupStore.displayPath(context)}",
                                         value = "Back up",
                                         showChevron = false,
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                            if (state.isFocused) focusReporter?.invoke(pageGate)
-                                        }
                                     ) { onBackup() }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.CloudDownload,
                                         title = "Restore from backup",
-                                        subtitle = "Restoring adds what's in the backup and overwrites the same shows here — it never deletes anything",
+                                        subtitle = "Adds the backup here — never deletes anything",
                                         value = "Restore",
                                         showChevron = false
                                     ) { onRestore() }
@@ -886,13 +1103,11 @@ internal fun TvSettingsHub(
                                         TvSettingRow(
                                             icon = Icons.Filled.Extension,
                                             title = "No sources installed yet",
-                                            subtitle = "Add one from the Sources tab — installed sources and their health will be listed here",
+                                            rowId = "sources-empty",
+                                            subtitle = "Add one from the Sources tab",
                                             value = "Back",
                                             showChevron = false,
-                                            modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                                if (state.isFocused) focusReporter?.invoke(pageGate)
-                                            }
-                                        ) { page = null }
+                                        ) { closeHubPage() }
                                     } else {
                                         loaded.forEachIndexed { index, source ->
                                             if (index > 0) TvSettingDivider()
@@ -906,16 +1121,13 @@ internal fun TvSettingsHub(
                                             TvSettingRow(
                                                 icon = Icons.Filled.Extension,
                                                 title = source.name,
+                                                // Stable id, not the
+                                                // name: twin sources
+                                                // share a name (P1-3).
+                                                rowId = "source:${source.id}",
                                                 subtitle = words.second,
                                                 value = words.first,
                                                 showChevron = false,
-                                                modifier = if (index == 0) {
-                                                    Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
-                                                } else {
-                                                    Modifier
-                                                }
                                             ) {
                                                 // A source row's action is
                                                 // its own re-check: the
@@ -953,7 +1165,11 @@ internal fun TvSettingsHub(
                             }
                         }
                         TvSettingsPage.PLAYBACK -> {
-                            item { TvGroupLabel("Playback") }
+                            // Patch C grouped Playback: small groups (max 8
+                            // rows), seek moved here from Appearance, downloads
+                            // and subtitles in their own groups. Same rows,
+                            // same stores — only order and grouping changed.
+                            item { TvGroupLabel("Playing") }
                             item {
                                 TvSettingsCard {
                                     TvSettingRow(
@@ -967,9 +1183,6 @@ internal fun TvSettingsHub(
                                             } else {
                                                 ""
                                             },
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
@@ -992,7 +1205,7 @@ internal fun TvSettingsHub(
                                         TvSettingRow(
                                             icon = Icons.Filled.PlayArrow,
                                             title = "Remembered player",
-                                            subtitle = "${tvRememberedPlayerLabel} opens directly for External player. Select to forget it — the next external play asks you to pick again.",
+                                            subtitle = "${tvRememberedPlayerLabel} opens directly — select to forget",
                                             value = "Forget",
                                             showChevron = false
                                         ) {
@@ -1003,8 +1216,16 @@ internal fun TvSettingsHub(
                                             // Player row above
                                             // (pageGate's node on
                                             // this page), never lost.
+                                            tvRestoreRowId = "Player"
                                             hubScope.launch {
-                                                pageGate.claim(2_000L)
+                                                if (!pageGate.claim(
+                                                        TV_SETTINGS_RESTORE_CLAIM_MS
+                                                    )
+                                                ) {
+                                                    pageFallbackGate.claim(
+                                                        TV_SETTINGS_RESTORE_CLAIM_MS
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1016,10 +1237,64 @@ internal fun TvSettingsHub(
                                         checked = autoplay
                                     ) { onAutoplayChange(it) }
                                     TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Speed,
+                                        title = "Default playback speed",
+                                        subtitle = "Speed new shows start at",
+                                        value = "${tvDefaultSpeed}x"
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Default playback speed",
+                                                options = listOf("0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x", "1.75" to "1.75x", "2.0" to "2x"),
+                                                current = tvDefaultSpeed.toString(),
+                                                onPick = { tvDefaultSpeed = it.toFloat()
+                                                    @Suppress("DEPRECATION")
+                                                    android.preference.PreferenceManager
+                                                        .getDefaultSharedPreferences(context)
+                                                        .edit().putFloat(
+                                                            PlayerPrefs.KEY_SPEED,
+                                                            tvDefaultSpeed
+                                                        ).apply() }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Subtitles,
+                                        title = "Preferred server",
+                                        subtitle = "Server type new episodes try first",
+                                        value = when (tvPreferredSubType) {
+                                            "soft" -> "Soft sub first"
+                                            "dub" -> "Dub first"
+                                            else -> "Hard sub first"
+                                        }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Preferred server",
+                                                options = listOf(
+                                                    "hard" to "Hard sub first",
+                                                    "soft" to "Soft sub first",
+                                                    "dub" to "Dub first"
+                                                ),
+                                                current = tvPreferredSubType,
+                                                onPick = {
+                                                    tvPreferredSubType = it
+                                                    PlaybackSettings.setPreferredSubType(context, it)
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Skipping") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.SkipNext,
                                         title = "Auto-skip openings",
-                                        subtitle = "Skip openings automatically when their times are known — off keeps the manual Skip button",
+                                        subtitle = "Skip openings automatically when times are known",
                                         checked = autoSkipOp
                                     ) {
                                         onAutoSkipOpChange(it)
@@ -1038,7 +1313,7 @@ internal fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.SkipNext,
                                         title = "Auto-skip endings",
-                                        subtitle = "Skip endings automatically when their times are known — off keeps the manual Skip button",
+                                        subtitle = "Skip endings automatically when times are known",
                                         checked = autoSkipEd
                                     ) {
                                         onAutoSkipEdChange(it)
@@ -1051,17 +1326,10 @@ internal fun TvSettingsHub(
                                         }
                                     }
                                     TvSettingDivider()
-                                    TvSettingSwitchRow(
-                                        icon = Icons.Filled.Delete,
-                                        title = "Delete watched downloads",
-                                        subtitle = "Remove a downloaded episode after you finish watching it",
-                                        checked = deleteWatchedDownloads
-                                    ) { onDeleteWatchedDownloadsChange(it) }
-                                    TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.SkipNext,
                                         title = "Skip Intro/Outro",
-                                        subtitle = "Button shows the Skip button; Auto skips every time; Auto once skips the first time each episode; Off shows no button. The two switches above choose openings/endings.",
+                                        subtitle = "Button, Auto, Auto once or Off for intro/outro",
                                         value = PlayerPrefs.SKIP_MODE_LABELS.getOrElse(
                                             PlayerPrefs.SKIP_MODE_CHOICES.indexOf(tvSkipMode)
                                         ) { "Button" }
@@ -1099,6 +1367,29 @@ internal fun TvSettingsHub(
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
+                                        icon = Icons.Filled.SkipNext,
+                                        title = "Left/Right seek",
+                                        subtitle = "How far Left/Right jumps in the player",
+                                        value = "$tvSeekSec seconds"
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Left/Right seek",
+                                                options = PlayerPrefs.TV_SEEK_CHOICES.map { it.toString() to "$it seconds" },
+                                                current = tvSeekSec.toString(),
+                                                onPick = {
+                                                    tvSeekSec = it.toInt()
+                                                    tvPlayerPrefs.edit().putInt(PlayerPrefs.KEY_TV_SEEK_SEC, tvSeekSec).apply()
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Watching") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
                                         icon = Icons.Filled.Check,
                                         title = "Mark watched at",
                                         subtitle = "An episode counts as watched after this much of it",
@@ -1120,7 +1411,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Settings,
                                         title = "Default screen fit",
-                                        subtitle = "New episodes start with this — changing fit inside the player remembers it",
+                                        subtitle = "New episodes start with this fit",
                                         value = listOf("Fit", "Fill (zoom)", "Stretch").getOrElse(tvDefaultFit) { "Fit" }
                                     ) {
                                         openPicker(
@@ -1154,11 +1445,15 @@ internal fun TvSettingsHub(
                                             )
                                         )
                                     }
-                                    TvSettingDivider()
+                                }
+                            }
+                            item { TvGroupLabel("Player buttons") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Settings,
                                         title = "Episodes button",
-                                        subtitle = "Show Episodes in the player. Lock, Speed, Fit, Previous, Next, Audio, Subtitles, Quality and External always stay.",
+                                        subtitle = "Show Episodes in the player",
                                         checked = AppearanceStore.showEpisodesButton
                                     ) { AppearanceStore.setShowEpisodesButton(context, it) }
                                     TvSettingDivider()
@@ -1175,7 +1470,11 @@ internal fun TvSettingsHub(
                                         subtitle = "Show Source in the player top row",
                                         checked = AppearanceStore.showSourceButton
                                     ) { AppearanceStore.setShowSourceButton(context, it) }
-                                    TvSettingDivider()
+                                }
+                            }
+                            item { TvGroupLabel("Streaming") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingRow(
                                         icon = Icons.Filled.Speed,
                                         title = "Buffer",
@@ -1257,59 +1556,20 @@ internal fun TvSettingsHub(
                                             )
                                         }
                                     }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Speed,
-                                        title = "Default playback speed",
-                                        subtitle = "Speed new shows start at — a speed picked in the player is remembered for that show only",
-                                        value = "${tvDefaultSpeed}x"
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Default playback speed",
-                                                options = listOf("0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1x", "1.25" to "1.25x", "1.5" to "1.5x", "1.75" to "1.75x", "2.0" to "2x"),
-                                                current = tvDefaultSpeed.toString(),
-                                                onPick = { tvDefaultSpeed = it.toFloat()
-                                                    @Suppress("DEPRECATION")
-                                                    android.preference.PreferenceManager
-                                                        .getDefaultSharedPreferences(context)
-                                                        .edit().putFloat(
-                                                            PlayerPrefs.KEY_SPEED,
-                                                            tvDefaultSpeed
-                                                        ).apply() }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Subtitles,
-                                        title = "Preferred server",
-                                        subtitle = "Server type new episodes try first — you can still switch server inside the player",
-                                        value = when (tvPreferredSubType) {
-                                            "soft" -> "Soft sub first"
-                                            "dub" -> "Dub first"
-                                            else -> "Hard sub first"
-                                        }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Preferred server",
-                                                options = listOf(
-                                                    "hard" to "Hard sub first",
-                                                    "soft" to "Soft sub first",
-                                                    "dub" to "Dub first"
-                                                ),
-                                                current = tvPreferredSubType,
-                                                onPick = {
-                                                    tvPreferredSubType = it
-                                                    PlaybackSettings.setPreferredSubType(context, it)
-                                                }
-                                            )
-                                        )
-                                    }
                                 }
                             }
-                            item { TvGroupLabel("Tracks") }
+                            item { TvGroupLabel("Downloads") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Delete,
+                                        title = "Delete watched downloads",
+                                        subtitle = "Remove a downloaded episode after you finish watching it",
+                                        checked = deleteWatchedDownloads
+                                    ) { onDeleteWatchedDownloadsChange(it) }
+                                }
+                            }
+                            item { TvGroupLabel("Subtitles") }
                             item {
                                 TvSettingsCard {
                                     TvSettingSwitchRow(
@@ -1322,7 +1582,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.VolumeUp,
                                         title = "Audio language",
-                                        subtitle = "The dub language new episodes try first, when the source offers it",
+                                        subtitle = "Dub language new episodes try first",
                                         value = audioLang.ifBlank { "Any" }
                                     ) {
                                         openPicker(
@@ -1340,7 +1600,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle language",
-                                        subtitle = "The subtitle language new episodes try first, when the source offers it",
+                                        subtitle = "Subtitle language new episodes try first",
                                         value = subLang.ifBlank { "English first" }
                                     ) {
                                         openPicker(
@@ -1387,7 +1647,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle style",
-                                        subtitle = "Hard is bold with a black outline and no box — player subtitles only",
+                                        subtitle = "Hard is bold, outlined, no box",
                                         value = AppearanceStore.SUBTITLE_PRESET_LABELS.getOrElse(AppearanceStore.subtitlePreset) { "Hard" }
                                     ) {
                                         openPicker(
@@ -1412,22 +1672,6 @@ internal fun TvSettingsHub(
                                                 options = AppearanceStore.subtitleColorOptions.map { it.first to it.first },
                                                 current = AppearanceStore.subtitleColorName,
                                                 onPick = { AppearanceStore.setSubtitleColorName(context, it) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Image,
-                                        title = "Player background",
-                                        subtitle = "The sides of the video and the loading screen — Ambient is a soft poster colour wash",
-                                        value = AppearanceStore.PLAYER_BG_LABELS.getOrElse(AppearanceStore.playerBackground) { "Black" }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Player background",
-                                                options = AppearanceStore.PLAYER_BG_LABELS.mapIndexed { i, label -> i.toString() to label },
-                                                current = AppearanceStore.playerBackground.toString(),
-                                                onPick = { AppearanceStore.setPlayerBackground(context, it.toInt()) }
                                             )
                                         )
                                     }
@@ -1473,11 +1717,31 @@ internal fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Remember subtitle timing",
-                                        subtitle = "Keep each series' subtitle delay. Off: timing resets to on-time every episode (set it in the player).",
+                                        subtitle = "Keep each series' subtitle delay",
                                         checked = tvSubDelayRemember
                                     ) {
                                         tvSubDelayRemember = it
                                         tvPlayerPrefs.edit().putBoolean(PlayerPrefs.KEY_SUB_DELAY_REMEMBER_SERIES, it).apply()
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Player screen") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Player background",
+                                        subtitle = "Sides of the video and the loading screen",
+                                        value = AppearanceStore.PLAYER_BG_LABELS.getOrElse(AppearanceStore.playerBackground) { "Black" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Player background",
+                                                options = AppearanceStore.PLAYER_BG_LABELS.mapIndexed { i, label -> i.toString() to label },
+                                                current = AppearanceStore.playerBackground.toString(),
+                                                onPick = { AppearanceStore.setPlayerBackground(context, it.toInt()) }
+                                            )
+                                        )
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
@@ -1499,109 +1763,40 @@ internal fun TvSettingsHub(
                             }
                         }
                         TvSettingsPage.INTERFACE -> {
-                            item { TvGroupLabel("Appearance") }
+                            // Patch C grouped Appearance: small groups (max 8
+                            // rows), Theme / Accent / Look preset / Animations /
+                            // AMOLED first under the pinned live preview above
+                            // the list. Same rows, same stores.
+                            item { TvGroupLabel("Theme") }
                             item {
                                 TvSettingsCard {
-                                    // Live preview (Patch F1):
-                                    // sample card wearing the
-                                    // current accent, corners,
-                                    // card style and glow.
-                                    // Not a focus stop.
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                horizontal = du(16f),
-                                                vertical = du(12f)
-                                            ),
-                                        verticalAlignment =
-                                            Alignment.CenterVertically
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "Theme",
+                                        subtitle = "Light, dark, or follow the device",
+                                        value = when (AppearanceStore.themeMode) { "light" -> "Light"; "system" -> "System"; else -> "Dark" }
                                     ) {
-                                        val previewShape =
-                                            RoundedCornerShape(
-                                                AppearanceStore
-                                                    .cardRoundnessDp.dp
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Theme",
+                                                options = listOf("dark" to "Dark", "light" to "Light", "system" to "System"),
+                                                current = AppearanceStore.themeMode,
+                                                onPick = { AppearanceStore.setThemeMode(context, it) }
                                             )
-                                        Column {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(
-                                                        du(54f),
-                                                        du(81f)
-                                                    )
-                                                    .clip(previewShape)
-                                                    .background(
-                                                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                                                            listOf(
-                                                                AccentStore.current.color.copy(alpha = 0.85f),
-                                                                AccentStore.current.color.copy(alpha = 0.35f)
-                                                            )
-                                                        )
-                                                    )
-                                                    .then(
-                                                        if (AppearanceStore.cardGlowRing) {
-                                                            Modifier.border(
-                                                                2.dp,
-                                                                AccentStore.current.color,
-                                                                previewShape
-                                                            )
-                                                        } else {
-                                                            Modifier
-                                                        }
-                                                    )
-                                            ) {
-                                                if (AppearanceStore.cardStyle ==
-                                                    AppearanceStore.CARD_STYLE_ON_POSTER
-                                                ) {
-                                                    com.xanyme.app.ui.components.CardTitleOverlay(
-                                                        title = "Sample show",
-                                                        meta = "★ 8.5  24 Ep",
-                                                        titleFontSize = su(10f),
-                                                        metaFontSize = su(8f),
-                                                        modifier = Modifier.align(Alignment.BottomStart)
-                                                    )
-                                                }
-                                            }
-                                            if (AppearanceStore.cardStyle !=
-                                                AppearanceStore.CARD_STYLE_ON_POSTER
-                                            ) {
-                                                Text(
-                                                    "Sample show",
-                                                    color = MaterialTheme.colorScheme.onBackground,
-                                                    fontSize = su(10f),
-                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(top = du(4f))
-                                                )
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier
-                                                .padding(start = du(16f))
-                                        ) {
-                                            Text(
-                                                AppearanceStore.LOOK_LABELS[AppearanceStore.lookPreset],
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                fontSize = su(16f),
-                                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                            )
-                                            Text(
-                                                when (AppearanceStore.lookPreset) {
-                                                    AppearanceStore.LOOK_PREMIUM_GLASS -> "Frosted glass, soft glow, rounder corners."
-                                                    AppearanceStore.LOOK_AMOLED_PURE -> "Pure black, violet glow."
-                                                    AppearanceStore.LOOK_CUSTOM -> "Your own mix — pick a look below to reset it."
-                                                    else -> "Simple, readable, fast on every device."
-                                                },
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                fontSize = su(11f)
-                                            )
-                                        }
+                                        )
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Palette,
+                                        title = "Accent colour",
+                                        subtitle = "Buttons, focus rings and progress",
+                                        value = AccentStore.current.name,
+                                    ) { onOpenAccent() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
                                         title = "Look",
-                                        subtitle = "One pick sets glass, glow, corners and card style together — accent and theme stay. Changing those rows later reads Custom.",
+                                        subtitle = "Glass, glow, corners and cards in one pick",
                                         value = AppearanceStore.LOOK_LABELS[AppearanceStore.lookPreset]
                                     ) {
                                         openPicker(
@@ -1619,19 +1814,40 @@ internal fun TvSettingsHub(
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
-                                        icon = Icons.Filled.Palette,
-                                        title = "Accent colour",
-                                        subtitle = "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring",
-                                        value = AccentStore.current.name,
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
-                                    ) { onOpenAccent() }
+                                        icon = Icons.Filled.Tune,
+                                        title = "Animations",
+                                        subtitle = "On, Reduced or Off — calmer and lighter",
+                                        value = AppearanceStore.ANIMATION_LABELS.getOrElse(AppearanceStore.animationMode) { "On" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Animations",
+                                                options = AppearanceStore.ANIMATION_LABELS.mapIndexed { i, label -> i.toString() to label },
+                                                current = AppearanceStore.animationMode.toString(),
+                                                onPick = { AppearanceStore.setAnimationMode(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
                                     TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "AMOLED pure black",
+                                        subtitle = "True-black backgrounds in Dark theme",
+                                        value = if (AppearanceStore.amoled) "On" else "Off"
+                                    ) {
+                                        AppearanceStore.setAmoled(
+                                            context, !AppearanceStore.amoled
+                                        )
+                                    }
+                                }
+                            }
+                            item { TvGroupLabel("Cards") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Poster size",
-                                        subtitle = "Poster cards on Home and in your library, phone and TV",
+                                        subtitle = "Poster cards on Home and in your library",
                                         value = PosterSizeSetting.label(posterSizeValue)
                                     ) {
                                         openPicker(
@@ -1651,126 +1867,8 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
-                                        title = "App size",
-                                        subtitle = "How big everything in Xanyme is. The device text size does not change Xanyme — pick Large or Extra large here if you want it bigger.",
-                                        value = AppearanceStore.appSizeLabel()
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "App size",
-                                                options = AppearanceStore.APP_SIZE_OPTIONS.map { value ->
-                                                    value.toString() to AppearanceStore.appSizeLabel(value)
-                                                },
-                                                current = AppearanceStore.appSizePercent.toString(),
-                                                onPick = { value ->
-                                                    AppearanceStore.setAppSizePercent(context, value.toInt())
-                                                }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Settings,
-                                        title = "Screen edges",
-                                        subtitle = "Show a test frame and set the margin your TV actually displays — it applies across the app",
-                                        value = "${SafeMargins.storedDp(context)}dp"
-                                    ) { onOpenEdges() }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Settings,
-                                        title = "Screen edge size",
-                                        subtitle = "Quick margin size — Screen edges above fine-tunes it with a test frame",
-                                        value = when (SafeMargins.storedDp(context)) {
-                                            48 -> "Smaller"
-                                            62 -> "Normal"
-                                            78 -> "Bigger"
-                                            else -> "Custom (${SafeMargins.storedDp(context)}dp)"
-                                        }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Screen edge size",
-                                                options = listOf("48" to "Smaller", "62" to "Normal", "78" to "Bigger"),
-                                                current = SafeMargins.storedDp(context).toString(),
-                                                onPick = { SafeMargins.save(context, it.toInt()) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Palette,
-                                        title = "AMOLED pure black",
-                                        subtitle = "True-black backgrounds in Dark theme (no effect in Light)",
-                                        value = if (AppearanceStore.amoled) "On" else "Off"
-                                    ) {
-                                        AppearanceStore.setAmoled(
-                                            context, !AppearanceStore.amoled
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Image,
-                                        title = "Show score on cards",
-                                        subtitle = "Star rating on poster cards and library rows, where a score is known",
-                                        value = if (AppearanceStore.cardScore) "On" else "Off"
-                                    ) {
-                                        AppearanceStore.setCardScore(
-                                            context, !AppearanceStore.cardScore
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Palette,
-                                        title = "Theme",
-                                        subtitle = "Light, dark, or follow the device",
-                                        value = when (AppearanceStore.themeMode) { "light" -> "Light"; "system" -> "System"; else -> "Dark" }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Theme",
-                                                options = listOf("dark" to "Dark", "light" to "Light", "system" to "System"),
-                                                current = AppearanceStore.themeMode,
-                                                onPick = { AppearanceStore.setThemeMode(context, it) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Tune,
-                                        title = "Animations",
-                                        subtitle = "Reduced stops hero auto-advance and springs; Off also stops focus scaling",
-                                        value = AppearanceStore.ANIMATION_LABELS.getOrElse(AppearanceStore.animationMode) { "On" }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Animations",
-                                                options = AppearanceStore.ANIMATION_LABELS.mapIndexed { i, label -> i.toString() to label },
-                                                current = AppearanceStore.animationMode.toString(),
-                                                onPick = { AppearanceStore.setAnimationMode(context, it.toInt()) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Image,
-                                        title = "Corner radius",
-                                        subtitle = "Corners of poster cards, library rows and main buttons, phone and TV",
-                                        value = when (AppearanceStore.cardRoundnessDp) { 8 -> "Sharp"; 28 -> "Round"; else -> "Soft" }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Corner radius",
-                                                options = listOf("8" to "Sharp", "18" to "Soft", "28" to "Round"),
-                                                current = AppearanceStore.cardRoundnessDp.toString(),
-                                                onPick = { AppearanceStore.setCardRoundnessDp(context, it.toInt()) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Image,
                                         title = "Card style",
-                                        subtitle = "Poster cards: title below, title on the poster, or compact rows (same text size)",
+                                        subtitle = "Title below, on the poster, or compact rows",
                                         value = AppearanceStore.CARD_STYLE_LABELS.getOrElse(AppearanceStore.cardStyle) { "Title below" }
                                     ) {
                                         openPicker(
@@ -1785,33 +1883,28 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
-                                        title = "Details background",
-                                        subtitle = "Behind a show's page, phone and TV — the poster itself never changes size",
-                                        value = AppearanceStore.DETAILS_BG_LABELS.getOrElse(AppearanceStore.detailsBackground) { "Blurred poster" }
+                                        title = "Corner radius",
+                                        subtitle = "Corners of cards, rows and main buttons",
+                                        value = when (AppearanceStore.cardRoundnessDp) { 8 -> "Sharp"; 28 -> "Round"; else -> "Soft" }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
-                                                title = "Details background",
-                                                options = AppearanceStore.DETAILS_BG_LABELS.mapIndexed { i, label -> i.toString() to label },
-                                                current = AppearanceStore.detailsBackground.toString(),
-                                                onPick = { AppearanceStore.setDetailsBackground(context, it.toInt()) }
+                                                title = "Corner radius",
+                                                options = listOf("8" to "Sharp", "18" to "Soft", "28" to "Round"),
+                                                current = AppearanceStore.cardRoundnessDp.toString(),
+                                                onPick = { AppearanceStore.setCardRoundnessDp(context, it.toInt()) }
                                             )
                                         )
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
-                                        title = "Details blur",
-                                        subtitle = "Blurred poster background only — Strong is the shipped look",
-                                        value = AppearanceStore.DETAILS_BLUR_LABELS.getOrElse(AppearanceStore.detailsBlur) { "Strong" }
+                                        title = "Show score on cards",
+                                        subtitle = "Star rating on poster cards and library rows",
+                                        value = if (AppearanceStore.cardScore) "On" else "Off"
                                     ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Details blur",
-                                                options = AppearanceStore.DETAILS_BLUR_LABELS.mapIndexed { i, label -> i.toString() to label },
-                                                current = AppearanceStore.detailsBlur.toString(),
-                                                onPick = { AppearanceStore.setDetailsBlur(context, it.toInt()) }
-                                            )
+                                        AppearanceStore.setCardScore(
+                                            context, !AppearanceStore.cardScore
                                         )
                                     }
                                     TvSettingDivider()
@@ -1825,17 +1918,28 @@ internal fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Show episode count on cards",
-                                        subtitle = "Episode numbers where known — source cards carry no episode count",
+                                        subtitle = "Episode numbers on cards, where known",
                                         checked = AppearanceStore.cardEpisodes
                                     ) { AppearanceStore.setCardEpisodes(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
-                                        icon = Icons.Filled.Image,
-                                        title = "Hero genre chips",
-                                        subtitle = "Genre pills on the home hero (off shows genres in the line under the title)",
-                                        checked = AppearanceStore.heroChips
-                                    ) { AppearanceStore.setHeroChips(context, it) }
+                                        icon = Icons.Filled.Tune,
+                                        title = "Card glow",
+                                        subtitle = "Coloured glow on poster cards",
+                                        checked = AppearanceStore.cardGlow
+                                    ) { AppearanceStore.setCardGlow(context, it) }
                                     TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Card glow ring",
+                                        subtitle = "Coloured ring around poster cards",
+                                        checked = AppearanceStore.cardGlowRing
+                                    ) { AppearanceStore.setCardGlowRing(context, it) }
+                                }
+                            }
+                            item { TvGroupLabel("Home") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Home hero",
@@ -1845,7 +1949,7 @@ internal fun TvSettingsHub(
                                         // proven as-is and a style
                                         // rebuild risks it (Patch
                                         // F2, deferred named).
-                                        subtitle = "Featured shows at the top of Home — big banner card, or none",
+                                        subtitle = "Featured shows at the top of Home",
                                         value = if (AppearanceStore.heroEnabled) "Big card" else "No hero"
                                     ) {
                                         openPicker(
@@ -1864,6 +1968,13 @@ internal fun TvSettingsHub(
                                             )
                                         )
                                     }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Hero genre chips",
+                                        subtitle = "Genre pills on the home hero",
+                                        checked = AppearanceStore.heroChips
+                                    ) { AppearanceStore.setHeroChips(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
@@ -1906,32 +2017,79 @@ internal fun TvSettingsHub(
                                         subtitle = "Show this row on Home",
                                         checked = AppearanceStore.homeRowRecommendations
                                     ) { AppearanceStore.setHomeRowRecommendations(context, it) }
-                                    TvSettingDivider()
+                                }
+                            }
+                            item { TvGroupLabel("Discovery") }
+                            item {
+                                TvSettingsCard {
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Genre rows",
-                                        subtitle = "Action, Romance, Comedy and the other genre rows on Home",
+                                        subtitle = "Action, Romance, Comedy and more on Home",
                                         checked = AppearanceStore.homeRowGenre
                                     ) { AppearanceStore.setHomeRowGenre(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Hide watched in recommendations",
-                                        subtitle = "Completed and started shows leave Recommended on Home and show pages",
+                                        subtitle = "Watched shows leave Recommended",
                                         checked = AppearanceStore.hideWatchedRecommendations
                                     ) { AppearanceStore.setHideWatchedRecommendations(context, it) }
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
                                         title = "Hide adult titles",
-                                        subtitle = "AniList and MyAnimeList lists and search — your installed sources are not changed",
+                                        subtitle = "AniList/MyAnimeList lists and search only",
                                         checked = AppearanceStore.hideAdult
                                     ) { AppearanceStore.setHideAdult(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Palette,
+                                        title = "Dynamic poster colour",
+                                        subtitle = "Hero and glow use the poster's colour",
+                                        checked = AppearanceStore.dynamicPosterColor
+                                    ) { AppearanceStore.setDynamicPosterColor(context, it) }
+                                }
+                            }
+                            item { TvGroupLabel("Details & library") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Details background",
+                                        subtitle = "Behind a show's page — poster size never changes",
+                                        value = AppearanceStore.DETAILS_BG_LABELS.getOrElse(AppearanceStore.detailsBackground) { "Blurred poster" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Details background",
+                                                options = AppearanceStore.DETAILS_BG_LABELS.mapIndexed { i, label -> i.toString() to label },
+                                                current = AppearanceStore.detailsBackground.toString(),
+                                                onPick = { AppearanceStore.setDetailsBackground(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "Details blur",
+                                        subtitle = "For the blurred poster background",
+                                        value = AppearanceStore.DETAILS_BLUR_LABELS.getOrElse(AppearanceStore.detailsBlur) { "Strong" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Details blur",
+                                                options = AppearanceStore.DETAILS_BLUR_LABELS.mapIndexed { i, label -> i.toString() to label },
+                                                current = AppearanceStore.detailsBlur.toString(),
+                                                onPick = { AppearanceStore.setDetailsBlur(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Episode style",
-                                        subtitle = "Cards with thumbnails, or a compact list (same text size, same buttons)",
+                                        subtitle = "Cards with thumbnails, or a compact list",
                                         value = AppearanceStore.EPISODE_LABELS.getOrElse(AppearanceStore.episodeStyle) { "Cards" }
                                     ) {
                                         openPicker(
@@ -1944,47 +2102,10 @@ internal fun TvSettingsHub(
                                         )
                                     }
                                     TvSettingDivider()
-                                    TvSettingSwitchRow(
-                                        icon = Icons.Filled.Tune,
-                                        title = "Card glow",
-                                        subtitle = "Coloured glow on poster cards — every poster on phone, the focused one on TV",
-                                        checked = AppearanceStore.cardGlow
-                                    ) { AppearanceStore.setCardGlow(context, it) }
-                                    TvSettingDivider()
-                                    TvSettingSwitchRow(
-                                        icon = Icons.Filled.Tune,
-                                        title = "Card glow ring",
-                                        subtitle = "Coloured ring around poster cards — every poster on phone, the focused one on TV. Works with or without Card glow",
-                                        checked = AppearanceStore.cardGlowRing
-                                    ) { AppearanceStore.setCardGlowRing(context, it) }
-                                    TvSettingDivider()
-                                    TvSettingSwitchRow(
-                                        icon = Icons.Filled.Palette,
-                                        title = "Dynamic poster colour",
-                                        subtitle = "Hero Play and poster glow use the poster's colour where known; other cards keep your accent",
-                                        checked = AppearanceStore.dynamicPosterColor
-                                    ) { AppearanceStore.setDynamicPosterColor(context, it) }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.Tune,
-                                        title = "Glass intensity",
-                                        subtitle = "Navigation bar/rail only — blur on strong devices, tint on light ones",
-                                        value = listOf("Soft", "Standard", "Strong").getOrElse(AppearanceStore.glassIntensity) { "Standard" }
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Glass intensity",
-                                                options = listOf("0" to "Soft", "1" to "Standard", "2" to "Strong"),
-                                                current = AppearanceStore.glassIntensity.toString(),
-                                                onPick = { AppearanceStore.setGlassIntensity(context, it.toInt()) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Image,
                                         title = "Library view",
-                                        subtitle = "Grid or list in your library — Default is list on phone, grid on TV",
+                                        subtitle = "Grid or list in your library",
                                         value = when (AppearanceStore.libraryView) { "grid" -> "Grid"; "list" -> "List"; else -> "Default" }
                                     ) {
                                         openPicker(
@@ -2000,7 +2121,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Library sort",
-                                        subtitle = "Order your library opens in, phone and TV",
+                                        subtitle = "Order your library opens in",
                                         value = when (AppearanceStore.librarySort) { "az" -> "A to Z"; "score" -> "Score"; else -> "Recently updated" }
                                     ) {
                                         openPicker(
@@ -2012,11 +2133,79 @@ internal fun TvSettingsHub(
                                             )
                                         )
                                     }
+                                }
+                            }
+                            item { TvGroupLabel("Screen") }
+                            item {
+                                TvSettingsCard {
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Image,
+                                        title = "App size",
+                                        subtitle = "How big everything in Xanyme is",
+                                        value = AppearanceStore.appSizeLabel()
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "App size",
+                                                options = AppearanceStore.APP_SIZE_OPTIONS.map { value ->
+                                                    value.toString() to AppearanceStore.appSizeLabel(value)
+                                                },
+                                                current = AppearanceStore.appSizePercent.toString(),
+                                                onPick = { value ->
+                                                    AppearanceStore.setAppSizePercent(context, value.toInt())
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Settings,
+                                        title = "Screen edges",
+                                        subtitle = "Test frame for the margin your TV displays",
+                                        value = "${SafeMargins.storedDp(context)}dp"
+                                    ) { onOpenEdges() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Settings,
+                                        title = "Screen edge size",
+                                        subtitle = "Quick margin size",
+                                        value = when (SafeMargins.storedDp(context)) {
+                                            48 -> "Smaller"
+                                            62 -> "Normal"
+                                            78 -> "Bigger"
+                                            else -> "Custom (${SafeMargins.storedDp(context)}dp)"
+                                        }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Screen edge size",
+                                                options = listOf("48" to "Smaller", "62" to "Normal", "78" to "Bigger"),
+                                                current = SafeMargins.storedDp(context).toString(),
+                                                onPick = { SafeMargins.save(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Glass intensity",
+                                        subtitle = "Navigation bar/rail blur strength",
+                                        value = listOf("Soft", "Standard", "Strong").getOrElse(AppearanceStore.glassIntensity) { "Standard" }
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Glass intensity",
+                                                options = listOf("0" to "Soft", "1" to "Standard", "2" to "Strong"),
+                                                current = AppearanceStore.glassIntensity.toString(),
+                                                onPick = { AppearanceStore.setGlassIntensity(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "TV focus style",
-                                        subtitle = "Poster cards and buttons. Border + glow glows when Card glow is on; rows and pills keep their ring.",
+                                        subtitle = "Focus look on poster cards and buttons",
                                         value = AppearanceStore.TV_FOCUS_LABELS.getOrElse(AppearanceStore.tvFocusStyle) { "Border + glow" }
                                     ) {
                                         openPicker(
@@ -2025,25 +2214,6 @@ internal fun TvSettingsHub(
                                                 options = AppearanceStore.TV_FOCUS_LABELS.mapIndexed { i, label -> i.toString() to label },
                                                 current = AppearanceStore.tvFocusStyle.toString(),
                                                 onPick = { AppearanceStore.setTvFocusStyle(context, it.toInt()) }
-                                            )
-                                        )
-                                    }
-                                    TvSettingDivider()
-                                    TvSettingRow(
-                                        icon = Icons.Filled.SkipNext,
-                                        title = "Left/Right seek",
-                                        subtitle = "How far Left/Right jumps in the player",
-                                        value = "$tvSeekSec seconds"
-                                    ) {
-                                        openPicker(
-                                            TvPickerRequest(
-                                                title = "Left/Right seek",
-                                                options = PlayerPrefs.TV_SEEK_CHOICES.map { it.toString() to "$it seconds" },
-                                                current = tvSeekSec.toString(),
-                                                onPick = {
-                                                    tvSeekSec = it.toInt()
-                                                    tvPlayerPrefs.edit().putInt(PlayerPrefs.KEY_TV_SEEK_SEC, tvSeekSec).apply()
-                                                }
                                             )
                                         )
                                     }
@@ -2057,11 +2227,8 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Dns,
                                         title = "DNS-over-HTTPS",
-                                        subtitle = "Encrypted DNS for the app and its sources — bypasses ISP DNS blocking of source sites",
+                                        subtitle = "Encrypted DNS for the app and its sources",
                                         value = tvDnsLabel(dnsMode),
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
@@ -2090,7 +2257,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.BugReport,
                                         title = "Report a problem",
-                                        subtitle = "Recent problems — newest first, copy a report to share",
+                                        subtitle = "Recent problems, newest first",
                                         value = "View",
                                         showChevron = false
                                     ) { onOpenDiagnostics() }
@@ -2098,7 +2265,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.FactCheck,
                                         title = "Check sources",
-                                        subtitle = "Runs the four-leg check — search, episodes, video links, play link — on every switched-on source",
+                                        subtitle = "Checks every switched-on source",
                                         value = selfTestStatus ?: "Run",
                                         showChevron = false
                                     ) {
@@ -2144,7 +2311,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.SystemUpdate,
                                         title = "Update",
-                                        subtitle = "Xanyme checks GitHub for a newer version, at most once a day",
+                                        subtitle = "Checks GitHub for a newer version",
                                         value = when {
                                             updateChecking ->
                                                 "Checking…"
@@ -2153,9 +2320,6 @@ internal fun TvSettingsHub(
                                                 ?: "Up to date"
                                         },
                                         showChevron = false,
-                                        modifier = Modifier.focusGate(pageGate).onFocusChanged { state ->
-                                    if (state.isFocused) focusReporter?.invoke(pageGate)
-                                }
                                     ) {
                                         if (updateChecking) {
                                             return@TvSettingRow
@@ -2219,6 +2383,20 @@ internal fun TvSettingsHub(
                     item {
                         Box(modifier = Modifier.height(du(48f)))
                     }
+                }
+                }
+                if (currentPage == TvSettingsPage.INTERFACE) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(
+                                start = du(28f), end = du(20f),
+                                top = du(12f)
+                            )
+                    ) {
+                        AppearancePreviewMock(isTv = true)
+                    }
+                }
                 }
             }
         }
@@ -2442,6 +2620,7 @@ internal fun TvAccountCard(
                 )
             },
             text = {
+                com.xanyme.app.ui.theme.MotionDialogWindow()
                 Text(
                     "Your library stays on this TV. Xanyme will stop reading and updating your $trackerName list.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2722,11 +2901,41 @@ internal fun TvSettingRow(
     value: String? = null,
     showChevron: Boolean = true,
     modifier: Modifier = Modifier,
+    // Stable restore identity (P1-3); defaults to the
+    // title, which is unique for every fixed row. Rows
+    // whose title can twin (installed sources) pass an
+    // explicit id.
+    rowId: String = title,
     onClick: () -> Unit
 ) {
     val accent = AccentStore.current.color
+    // Patch C restore: sub-page rows report their row id
+    // on focus and the remembered row carries the gate;
+    // the first row carries the fallback gate.
+    val restore = LocalTvSettingsRestore.current
     Row(
         modifier = modifier
+            .then(
+                when {
+                    restore != null && rowId == restore.rowId ->
+                        Modifier.focusGate(restore.gate)
+                    restore != null &&
+                        rowId == restore.fallbackRowId ->
+                        Modifier.focusGate(restore.fallbackGate)
+                    else -> Modifier
+                }
+            )
+            .onFocusChanged { state ->
+                if (state.isFocused && restore != null) {
+                    SettingsPlaceMemory.tvPageName?.let { name ->
+                        SettingsPlaceMemory
+                            .tvFocusedRowIdByPage[name] = rowId
+                    }
+                    if (rowId == restore.rowId) {
+                        restore.onFocused()
+                    }
+                }
+            }
             .fillMaxWidth()
             .tvFrameRowFocus(accent)
             .clickable { onClick() }
@@ -2871,11 +3080,34 @@ internal fun TvSettingSwitchRow(
     subtitle: String? = null,
     checked: Boolean,
     modifier: Modifier = Modifier,
+    rowId: String = title,
     onChange: (Boolean) -> Unit
 ) {
     val accent = AccentStore.current.color
+    val restore = LocalTvSettingsRestore.current
     Row(
         modifier = modifier
+            .then(
+                when {
+                    restore != null && rowId == restore.rowId ->
+                        Modifier.focusGate(restore.gate)
+                    restore != null &&
+                        rowId == restore.fallbackRowId ->
+                        Modifier.focusGate(restore.fallbackGate)
+                    else -> Modifier
+                }
+            )
+            .onFocusChanged { state ->
+                if (state.isFocused && restore != null) {
+                    SettingsPlaceMemory.tvPageName?.let { name ->
+                        SettingsPlaceMemory
+                            .tvFocusedRowIdByPage[name] = rowId
+                    }
+                    if (rowId == restore.rowId) {
+                        restore.onFocused()
+                    }
+                }
+            }
             .fillMaxWidth()
             .tvFrameRowFocus(accent)
             .clickable { onChange(!checked) }
@@ -2919,17 +3151,10 @@ internal fun TvSettingSwitchRow(
                 )
             }
         }
-        Switch(
+        com.xanyme.app.ui.theme.MotionSwitch(
             checked = checked,
             onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = accent,
-                checkedTrackColor = accent.copy(alpha = 0.35f),
-                checkedBorderColor = accent.copy(alpha = 0.55f),
-                uncheckedThumbColor = TvColors.Tertiary,
-                uncheckedTrackColor = TvColors.Surface2,
-                uncheckedBorderColor = TvColors.Tertiary
-            ),
+            
             modifier = Modifier.padding(start = du(12f))
         )
     }
@@ -3010,11 +3235,18 @@ internal fun TvOptionPicker(
     val accent = AccentStore.current.color
     val currentGate = remember { FocusGate() }
     LaunchedEffect(Unit) {
-        currentGate.claim()
+        // Bounded like the page restore (P1-3): the
+        // claimant row is composed with the dialog, so
+        // 600 ms is generous; an empty option list must
+        // not wait out the 10 s claim default.
+        currentGate.claim(TV_SETTINGS_RESTORE_CLAIM_MS)
     }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
+                .motionIncoming(
+                    title, isTv = true
+                )
                 .width(du(400f))
                 .clip(RoundedCornerShape(du(16f)))
                 .background(TvColors.Surface)

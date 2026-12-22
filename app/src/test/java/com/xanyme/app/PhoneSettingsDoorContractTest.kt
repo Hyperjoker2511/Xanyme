@@ -137,8 +137,9 @@ class PhoneSettingsDoorContractTest {
         composeRule.waitForIdle()
         val list = composeRule.onNode(hasScrollAction())
 
-        // Phone Settings is section doors (1.22.6):
-        // Appearance carries the accent entry.
+        // Phone Settings is section doors (1.22.6);
+        // Patch C moved Appearance second, right after
+        // Account, and it carries the accent entry.
         list.performScrollToNode(hasText("Appearance"))
         composeRule.onNodeWithText("Appearance").performClick()
         composeRule.waitForIdle()
@@ -146,7 +147,7 @@ class PhoneSettingsDoorContractTest {
             .performScrollToNode(hasText("Accent colour"))
         composeRule.onNodeWithText("Accent colour").assertIsDisplayed()
         composeRule.onNodeWithText(
-            "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring"
+            "Buttons, focus rings and progress"
         ).assertIsDisplayed()
         composeRule.onNode(hasScrollAction())
             .performScrollToNode(hasText("‹ All settings"))

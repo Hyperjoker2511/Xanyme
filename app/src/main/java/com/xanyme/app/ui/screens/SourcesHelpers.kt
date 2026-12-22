@@ -435,7 +435,10 @@ internal fun PhonePullToRefresh(
     onRefresh: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    if (isTv) {
+    // Patch D: Reduced/Off render content only — no
+    // pull-indicator animation; the refresh button on
+    // the page remains the door in those modes.
+    if (isTv || !com.xanyme.app.ui.theme.XMotion.isOn) {
         content()
     } else {
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(

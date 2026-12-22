@@ -141,8 +141,7 @@ fun Modifier.tvFloatFocus(
     val scale = animateFloatAsState(
         targetValue = if (focused) {
             when {
-                com.xanyme.app.ui.theme.AppearanceStore
-                    .animationsOff -> 1f
+                TvMotion.reduced -> 1f
                 focusStyle ==
                     com.xanyme.app.ui.theme.AppearanceStore
                         .TV_FOCUS_BORDER_ONLY -> 1f
@@ -270,7 +269,8 @@ fun Modifier.tvPillFocus(
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1f,
+        // Patch D: Reduced/Off never scale (fade-only/static).
+        targetValue = if (focused && !TvMotion.reduced) 1.05f else 1f,
         animationSpec = if (focused) TvMotion.FocusIn else TvMotion.FocusOut,
         label = "tvPillScale"
     )
@@ -328,7 +328,7 @@ fun Modifier.tvBoxFocus(
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
     val scale = animateFloatAsState(
-        targetValue = if (focused) {
+        targetValue = if (focused && !TvMotion.reduced) {
             if (focusedScale <= 1f) 1f else 1.05f
         } else {
             1f
@@ -388,7 +388,7 @@ fun Modifier.tvRowFocus(accent: Color): Modifier {
     )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .background(accent.copy(alpha = 0.10f * haloAlpha.value), RowShape)
+        .background(accent.copy(alpha = com.xanyme.app.ui.theme.DesignTokens.StateFocus * haloAlpha.value), RowShape)
         .border(
             2.dp,
             accent.copy(alpha = haloAlpha.value),

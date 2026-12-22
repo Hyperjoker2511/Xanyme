@@ -1,5 +1,8 @@
 package com.xanyme.app.ui.screens
 
+import com.xanyme.app.ui.theme.motionIncoming
+import com.xanyme.app.ui.theme.motionStagger
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,7 +119,9 @@ fun SourcePosterCard(
     // results landed (Seanime background fills).
     // Provider-stated art on the anime itself
     // always wins; this only fills a blank.
-    posterOverride: String? = null
+    posterOverride: String? = null,
+    staggerIndex: Int = -1,
+    staggerKey: String? = null
 ) {
     var focused by remember { mutableStateOf(false) }
     // Card roundness reaches source cards too (was fixed
@@ -126,8 +131,45 @@ fun SourcePosterCard(
     )
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val cardScope = rememberCoroutineScope()
+    // Patch D focus grow on the token spring (was an
+    // instant snap that also scaled in Reduced).
+    val focusScale by androidx.compose.animation.core
+        .animateFloatAsState(
+            targetValue = if (isTv && focused &&
+                com.xanyme.app.ui.theme.XMotion.isOn
+            ) {
+                when (
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore.tvFocusStyle
+                ) {
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore
+                        .TV_FOCUS_BORDER_ONLY -> 1f
+                    com.xanyme.app.ui.theme
+                        .AppearanceStore
+                        .TV_FOCUS_SCALE_UP -> 1.10f
+                    else -> 1.05f
+                }
+            } else {
+                1f
+            },
+            animationSpec = com.xanyme.app.ui.theme.XMotion
+                .springFocus(),
+            label = "sourcePosterFocusScale"
+        )
     Column(
         modifier = modifier
+            .then(
+                if (staggerIndex >= 0) {
+                    Modifier.motionStagger(
+                        staggerIndex,
+                        staggerKey ?: "src:${anime.url}",
+                        isTv
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .width(width)
             .then(
                 // The backed block is the TV treatment, exactly
@@ -206,27 +248,8 @@ fun SourcePosterCard(
                 .width(width)
                 .height(height)
                 .graphicsLayer {
-                    // Patch F5 focus style + F1 animations
-                    // Off, as PosterCard.
-                    if (isTv && focused &&
-                        !com.xanyme.app.ui.theme
-                            .AppearanceStore.animationsOff
-                    ) {
-                        val focusScale = when (
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore.tvFocusStyle
-                        ) {
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore
-                                .TV_FOCUS_BORDER_ONLY -> 1f
-                            com.xanyme.app.ui.theme
-                                .AppearanceStore
-                                .TV_FOCUS_SCALE_UP -> 1.10f
-                            else -> 1.05f
-                        }
-                        scaleX = focusScale
-                        scaleY = focusScale
-                    }
+                    scaleX = focusScale
+                    scaleY = focusScale
                 }
                 .then(
                     // Patch E ring replaces the plain focus
@@ -857,13 +880,18 @@ fun SourceBrowseScreen(
 
         when {
             loading -> {
-                Box(
+                // Patch D skeleton at grid geometry
+                // (shimmer On only); results fade in.
+                com.xanyme.app.ui.theme.MotionSkeletonGrid(
                     modifier = Modifier.fillMaxSize()
-                        .padding(bottom = if (isTv) 0.dp else navClearance),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
+                        .padding(
+                            start = sidePad, end = sidePad,
+                            top = 16.dp,
+                            bottom = if (isTv) 0.dp else navClearance
+                        ),
+                    columns = if (isTv) 6 else 3,
+                    rows = 2
+                )
             }
             loadError != null -> {
                 Column(
@@ -1494,7 +1522,9 @@ internal fun SourceResultsGrid(
                 ad.dp(if (sourceGlowRoom) 18f else 12f)
             }
         ),
-        modifier = Modifier.fillMaxSize().testTag("source_grid")
+        modifier = Modifier.fillMaxSize()
+            .motionIncoming("source-grid-$sourceName", isTv)
+            .testTag("source_grid")
     ) {
         gridItemsIndexed(items, key = { i, anime -> "srcbrowse-${anime.url}-$i" }) { index, anime ->
             // Pagination, composed-side trigger (investigation
@@ -1516,6 +1546,8 @@ internal fun SourceResultsGrid(
                 width = gridCardW,
                 height = gridCardH,
                 isTv = isTv,
+                staggerIndex = index,
+                staggerKey = "srcbrowse:$sourceName:${anime.url}",
                 onClick = { onOpenShow(anime) },
                 onLongClick = { onLongClick(anime) },
                 posterOverride = posterArt[
@@ -1535,7 +1567,7 @@ internal fun SourceResultsGrid(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
