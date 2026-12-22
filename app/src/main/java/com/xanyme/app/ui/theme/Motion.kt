@@ -103,8 +103,11 @@ import androidx.navigation.NavBackStackEntry
  *    instant cut. Drills stay in NavHost with the same
  *    three feels. One tab composed at rest, max two
  *    during a Full/Veil switch; no pager.
- *  - Reduced: veil only. No rise, no scale, no stagger,
- *    no shimmer, no pulse, no auto-rotation.
+ *  - Reduced: veil + one tiny uniform whole-page rise.
+ *    No scale, no stagger, no shimmer, no pulse, no
+ *    auto-rotation. On adds the curtain, the full
+ *    uniform rise and the tiny first-visible stagger;
+ *    inner elements never offset against neighbours.
  *  - Off: truly static. Every spec snaps, loops rest,
  *    spinners draw a still arc, ripples are disabled in
  *    the theme, sheets/dialogs appear without travel.
@@ -181,13 +184,26 @@ object MotionPolicy {
     const val REDUCED_FADE_MS = 80
     const val CURTAIN_MS = 320
     const val VEIL_MS = 160
-    // Premium Spring (1.22.73): inner life runs on the
-    // curtain's own clock, transform only, alpha never
-    // drops — old/new text can never blend.
-    const val RISE_HERO_DP = 26f
+    // Premium Spring, displacement fix (post-1.22.73):
+    // alpha staying 1 stopped print-through but unequal
+    // downward offsets inside dense lists still drew
+    // cards/headers SOLID over neighbours. Life now
+    // moves as ONE uniform whole-page rise on the
+    // curtain/veil clock (hero/header/rows ride it
+    // together, nothing inside adds its own offset),
+    // plus a tiny first-visible-cards stagger whose
+    // 6 dp fits inside the list gaps. Transform only,
+    // alpha never drops.
+    const val RISE_PAGE_DP = 18f
+    const val RISE_HERO_DP = RISE_PAGE_DP
     const val RISE_HEADER_DP = 14f
-    const val RISE_CARD_DP = 18f
+    const val RISE_CARD_DP = 6f
     const val RISE_REDUCED_DP = 8f
+    // A card may stagger only if it first composes
+    // inside this window after the switch/gate starts
+    // (visible at the switch). Composing later — by
+    // scroll, recycle or async arrival — rests at 0.
+    const val ENTRANCE_WINDOW_MS = MAX_MS.toLong()
     const val STAGGER_STEP_FRACTION = 0.045f
     const val VEIL_HALF_MS = VEIL_MS / 2
     const val PRESS_MS = 90
@@ -202,8 +218,11 @@ object MotionPolicy {
     const val HERO_MS = 320
     const val SKELETON_MS = 220
     const val STAGGER_STEP_MS = 24
-    const val STAGGER_CAP_PHONE = 8
-    const val STAGGER_CAP_TV = 6
+    // Cap = cards actually visible at the switch
+    // (~3 phone posters across, ~4 on TV), never a
+    // screenful-plus that first composes mid-scroll.
+    const val STAGGER_CAP_PHONE = 3
+    const val STAGGER_CAP_TV = 4
 
     // Entrance alpha floors (fresh review P1-4): an
     // entrance used to start at alpha 0 while focus/D-pad
@@ -461,28 +480,68 @@ object MotionPolicy {
     fun staggerCap(isTv: Boolean): Int =
         if (isTv) STAGGER_CAP_TV else STAGGER_CAP_PHONE
 
-    /** Delay for a first-screenful card; 0 past the cap and
-     *  in Reduced/Off (no stagger there, ever). */
-    fun staggerDelayMs(mode: MotionMode, index: Int, isTv: Boolean): Int =
-        if (mode == MotionMode.On && index in 0 until staggerCap(isTv)) {
+    /** Delay for a first-visible card; 0 past the
+     *  effective (weak-aware) cap and in Reduced/Off. */
+    fun staggerDelayMs(
+        mode: MotionMode,
+        index: Int,
+        isTv: Boolean,
+        weak: Boolean = false
+    ): Int =
+        if (staggerAllowed(mode, index, isTv, weak)) {
             index * STAGGER_STEP_MS
         } else {
             0
         }
 
-    fun staggerAllowed(mode: MotionMode, index: Int, isTv: Boolean): Boolean =
-        // Premium Spring: stagger is back, but ONLY as a
-        // transform offset derived from the one entrance
-        // clock (no per-card clocks, no alpha). Weak
-        // devices keep the hard cap even on manual On:
-        // stagger cap halved there, never full.
+    fun staggerAllowed(
+        mode: MotionMode,
+        index: Int,
+        isTv: Boolean,
+        weak: Boolean = false
+    ): Boolean =
+        // Stagger is ONLY a transform offset derived
+        // from the one entrance clock (no per-card
+        // clocks, no alpha, no own spring). The weak
+        // hard cap binds in EVERY branch, manual On
+        // included — there is no branch left that can
+        // spring the full cap on a weak device.
         mode == MotionMode.On &&
-            index in 0 until staggerCap(isTv)
+            index in 0 until staggerCapEffective(isTv, weak)
 
     /** Effective stagger cap: halved on weak devices. */
     fun staggerCapEffective(isTv: Boolean, weak: Boolean): Int =
         if (weak) (staggerCap(isTv) / 2).coerceAtLeast(2)
         else staggerCap(isTv)
+
+    /**
+     * Full stagger eligibility at first composition.
+     * Every condition must hold: On, inside the weak-
+     * aware cap, a running Curtain entrance (veil/
+     * instant/rest never stagger), first composed
+     * within [ENTRANCE_WINDOW_MS] of the switch start
+     * (visible at the switch — a lazy item composed
+     * later by scroll/recycle/async arrival rests at
+     * 0, however it arrived), the clock allows stagger
+     * (incoming/drill side, never the reversing/base
+     * side), and this generation's key was claimed
+     * first by this composition. Pure.
+     */
+    fun staggerEligible(
+        mode: MotionMode,
+        index: Int,
+        isTv: Boolean,
+        weak: Boolean,
+        kind: TabTransitionKind?,
+        elapsedMs: Long?,
+        allowStagger: Boolean,
+        claimed: Boolean
+    ): Boolean =
+        claimed && allowStagger &&
+            kind == TabTransitionKind.Curtain &&
+            elapsedMs != null &&
+            elapsedMs in 0..ENTRANCE_WINDOW_MS &&
+            staggerAllowed(mode, index, isTv, weak)
 
     /** One card's local progress from the shared entrance
      *  clock: later cards start a fraction later, all end
@@ -541,6 +600,15 @@ object MotionPolicy {
         val eased = 1f - (1f - p) * (1f - p) * (1f - p)
         return full * (1f - eased)
     }
+
+    /** THE uniform whole-page rise (dp): TabStage
+     *  applies exactly this one offset to the whole
+     *  incoming page — hero, header, rows and cards
+     *  move together, so nothing can draw over a
+     *  neighbour. Curtain = full, veil = tiny,
+     *  instant = 0; modes stay clearly distinct. */
+    fun pageRiseDp(clock: Float, kind: TabTransitionKind): Float =
+        innerRiseDp(clock, kind, RISE_PAGE_DP)
 
     /** Card fade length after the cap: delay + fade never
      *  runs past [MAX_MS] (the last phone card would
@@ -771,38 +839,54 @@ object XMotion {
 }
 
 /**
- * The ONE entrance clock (Premium Spring, 1.22.73).
- * TabStage provides it per slot: the incoming slot's
- * clock runs 0 -> 1 with the curtain/veil, the settled
- * base sits at 1. Hero/header/card modifiers read it
- * inside graphicsLayer (draw phase only — no per-frame
- * recomposition) and derive transform-only offsets.
- * No second clock, no alpha: text can never blend.
- * Null outside the stage (drills) — those surfaces run
- * their own single keyed rise in [motionIncoming].
+ * The ONE entrance clock (Premium Spring). TabStage /
+ * the drill gate provide it REMEMBERED BY TRANSITION:
+ * a new transition (including every rapid-tap
+ * retarget) gets a fresh clock whose [bornAtMs] is
+ * that switch's start, never the last recomposition.
+ * The incoming slot's clock runs 0 -> 1 with the
+ * curtain/veil; the settled base rests at 1. The
+ * whole page rises uniformly on it (TabStage); the
+ * only inner offset left is the tiny first-visible
+ * card stagger, read inside graphicsLayer (draw
+ * phase only). No second clock, no alpha, no
+ * per-card spring: a lazy item composing after the
+ * entrance window rests exactly in place.
  */
 class EntranceClock(
     val progress: Animatable<Float, *>,
     val kind: TabTransitionKind,
     val generation: Int = 0,
-    // Plain field (no snapshot read): async content
-    // composing long after the switch must stagger on
-    // its own once-per-key spring, not rest dead.
-    val bornAtMs: Long = android.os.SystemClock.uptimeMillis()
+    // Plain field (no snapshot read): stagger
+    // eligibility is decided once, at first
+    // composition, from the switch start.
+    val bornAtMs: Long = android.os.SystemClock.uptimeMillis(),
+    // Stagger only on the arriving side (incoming tab
+    // / drill page). Base and reversing sides rest,
+    // so a reverse never sinks cards unevenly.
+    val allowStagger: Boolean = true
 )
 
 val LocalEntranceClock =
     compositionLocalOf<EntranceClock?> { null }
 
 /**
- * In-place content swaps (Settings subpages, Details tab
- * body, skeleton -> content) + hero/header arrival:
- * transform-only rise on the shared entrance clock when
- * inside TabStage; otherwise one keyed spring rise when
- * [key] changes (drills). Alpha stays 1 always, so the
- * 1.22.69 smear / 1.22.71 black flash cannot return.
- * Reduced = tiny rise, Off = nothing. Player panels
- * never move (playback chrome is instant).
+ * In-place content swaps + hero/header arrival.
+ *
+ * Displacement law (post-1.22.73): a single element
+ * inside a page NEVER carries its own vertical
+ * offset — hero/header/section/poster over static
+ * neighbours is solid overlap by construction. Inside
+ * TabStage / the drill gate the uniform whole-page
+ * rise (or depth push) already moves it with
+ * everything else, so this rests. The one remaining
+ * own-spring is a WHOLE-BLOCK container swap
+ * ([wholeBlock] = true, e.g. Settings section list):
+ * the entire block rises as one, nothing inside it
+ * adds a second offset (the old Settings double-rise
+ * was list 14 dp + header 14 dp). Alpha stays 1
+ * always. Reduced = tiny rise, Off = nothing.
+ * Player panels never move.
  */
 @Composable
 fun Modifier.motionIncoming(
@@ -810,73 +894,110 @@ fun Modifier.motionIncoming(
     isTv: Boolean,
     riseDp: Dp = 14.dp,
     animateFirst: Boolean = false,
-    instant: Boolean = false
+    instant: Boolean = false,
+    wholeBlock: Boolean = false
 ): Modifier {
-    if (instant) return this
-    val keyText = key?.toString().orEmpty()
-    if (keyText.contains("player") ||
-        keyText.contains("external")
-    ) {
-        return this
-    }
-    val clock = LocalEntranceClock.current
     val density = LocalDensity.current
-    // Same key as first composition = page arrival: ride
-    // the shared clock. Key changed later (Settings
-    // section, Details tab, search results) while the
-    // clock rests at 1: run the own keyed spring below.
-    val initialKey = remember { key }
-    if (clock != null && key == initialKey) {
-        if (clock.kind == TabTransitionKind.Instant) {
-            return this
-        }
-        return this.graphicsLayer {
-            val rise = MotionPolicy.innerRiseDp(
-                clock.progress.value, clock.kind, riseDp.value
-            )
-            // Rise only, NO scale: nested page x header x
-            // card scale read as zoom (TV audit P0-3).
-            // Focus grow is the one scale in the app.
-            translationY = with(density) { rise.dp.toPx() }
-        }
-    }
-    // Drill / in-place swap: one keyed spring, transform
-    // only. First composition rests unless animateFirst.
     val mode = XMotion.mode
-    if (mode == MotionMode.Off) return this
+    // State is remembered unconditionally so branch
+    // changes (clock arriving/leaving, key swaps)
+    // never disturb the slot table.
     val progress = remember {
         Animatable(if (animateFirst) 0f else 1f)
     }
-    var firstKey by remember { mutableStateOf(initialKey) }
+    var seenKey by remember { mutableStateOf(key) }
+    var firstRun by remember { mutableStateOf(true) }
+    // True only while the whole-block spring runs, so
+    // composition never reads the animating progress
+    // (that would recompose the whole list per frame;
+    // progress is read in the graphicsLayer only).
+    var swapping by remember {
+        mutableStateOf(animateFirst && wholeBlock)
+    }
+    val keyText = key?.toString().orEmpty()
+    val blocked = instant ||
+        keyText.contains("player") ||
+        keyText.contains("external")
+    // Whole-block swap spring: first composition rests
+    // (the page entrance carried it) unless animateFirst;
+    // only a LATER key change rises, once, as one block.
+    // Returning to a tab with a section already open is
+    // a first composition again — it must not replay.
     LaunchedEffect(key) {
-        if (key == firstKey && !animateFirst) {
-            progress.snapTo(1f)
-        } else {
-            firstKey = key
-            progress.snapTo(0f)
-            when (mode) {
-                MotionMode.On -> progress.animateTo(
-                    1f,
-                    spring(
-                        dampingRatio = 0.86f,
-                        stiffness = 380f
+        if (firstRun) {
+            firstRun = false
+            seenKey = key
+            if (wholeBlock && animateFirst && !blocked) {
+                swapping = true
+                when (mode) {
+                    MotionMode.On -> progress.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 380f
+                        )
                     )
-                )
-                MotionMode.Reduced -> progress.animateTo(
-                    1f,
-                    tween(
-                        MotionPolicy.VEIL_MS,
-                        easing = XMotion.Decelerate
+                    MotionMode.Reduced -> progress.animateTo(
+                        1f,
+                        tween(
+                            MotionPolicy.VEIL_MS,
+                            easing = XMotion.Decelerate
+                        )
                     )
-                )
-                MotionMode.Off -> progress.snapTo(1f)
+                    MotionMode.Off -> progress.snapTo(1f)
+                }
+                swapping = false
+            } else {
+                swapping = false
+                progress.snapTo(1f)
+            }
+        } else if (key != seenKey) {
+            seenKey = key
+            if (wholeBlock && !blocked &&
+                mode != MotionMode.Off
+            ) {
+                swapping = true
+                progress.snapTo(0f)
+                when (mode) {
+                    MotionMode.On -> progress.animateTo(
+                        1f,
+                        spring(
+                            dampingRatio = 0.86f,
+                            stiffness = 380f
+                        )
+                    )
+                    MotionMode.Reduced -> progress.animateTo(
+                        1f,
+                        tween(
+                            MotionPolicy.VEIL_MS,
+                            easing = XMotion.Decelerate
+                        )
+                    )
+                    MotionMode.Off -> progress.snapTo(1f)
+                }
+                swapping = false
+            } else {
+                swapping = false
+                progress.snapTo(1f)
             }
         }
+    }
+    if (blocked || !wholeBlock) {
+        // Single element / player chrome: rest exactly
+        // in place; the uniform page motion is the life.
+        return this
+    }
+    if (!swapping || mode == MotionMode.Off) {
+        // Page arrival inside the stage/gate rests:
+        // the uniform whole-page rise owns the
+        // entrance; a second offset here was the
+        // Settings double-rise.
+        return this
     }
     val fullRise = if (mode == MotionMode.Reduced) {
         MotionPolicy.RISE_REDUCED_DP
     } else {
-        riseDp.value
+        riseDp.value.coerceAtMost(MotionPolicy.RISE_PAGE_DP)
     }
     return this.graphicsLayer {
         val p = progress.value.coerceIn(0f, 1f)
@@ -896,31 +1017,47 @@ fun Modifier.motionIncoming(
  */
 val LocalTabStageInteractive = compositionLocalOf { true }
 
-/** Cards that already staggered once this process — a
- *  scroll-away-and-back never replays the entrance.
- *  Bounded so a long session cannot grow it forever. */
-private object MotionSeen {
+/** Stagger keys already claimed — scoped by entrance
+ *  generation inside a stage/gate, plain outside one.
+ *  Claimed in EVERY branch (eligible, late, past cap,
+ *  Reduced/Off) so no later recycle can replay. When
+ *  full, the OLDEST keys are evicted one by one —
+ *  never clear-all, which replayed everything. */
+internal object MotionSeen {
+    const val MAX_KEYS = 384
     private val seen = LinkedHashSet<String>()
+    val size: Int get() = synchronized(seen) { seen.size }
     fun claim(key: String): Boolean = synchronized(seen) {
         if (key in seen) {
             false
         } else {
-            if (seen.size >= 384) seen.clear()
+            while (seen.size >= MAX_KEYS) {
+                seen.remove(seen.first())
+            }
             seen.add(key)
             true
         }
     }
+    internal fun clearForTest() = synchronized(seen) {
+        seen.clear()
+    }
 }
 
 /**
- * First-screenful card stagger (Premium Spring):
- * transform-only rise derived from the ONE entrance
- * clock — later cards start a fraction later, all end
- * with the curtain. Alpha stays 1, past the cap cards
- * rest exactly in place, scroll-back never replays
- * (clock already at 1). Outside the stage (Details
- * rows) a single keyed spring runs once per key.
- * Reduced/Off: no stagger. Weak: cap halved.
+ * First-visible card stagger (Premium Spring): a tiny
+ * transform-only rise (<= [MotionPolicy.RISE_CARD_DP],
+ * inside the list gaps) derived from the ONE entrance
+ * clock, only for the first ~3 phone / ~4 TV cards
+ * that first compose during the switch itself. There
+ * is NO async-arrival own spring any more: a lazy
+ * item first composing after the entrance window —
+ * sideways scroll, vertical scroll, recycle, late
+ * catalogue — rests at exactly 0. That spring was
+ * the 1.22.73 row-overlap defect. Alpha stays 1,
+ * past the cap cards rest, scroll-back never replays
+ * (generation-scoped claim), Reduced/Off never
+ * stagger, weak devices keep the halved cap in
+ * every branch including manual On.
  */
 @Composable
 fun Modifier.motionStagger(
@@ -929,48 +1066,40 @@ fun Modifier.motionStagger(
     isTv: Boolean
 ): Modifier {
     val mode = XMotion.mode
-    if (!MotionPolicy.staggerAllowed(mode, index, isTv)) {
-        return this
-    }
     val clock = LocalEntranceClock.current
     val density = LocalDensity.current
     val weak = DeviceTier.weak
-    val asyncArrival = remember(key) {
-        clock != null &&
-            android.os.SystemClock.uptimeMillis() -
-            clock.bornAtMs > 700L
-    }
-    if (clock != null && !asyncArrival) {
-        if (clock.kind != TabTransitionKind.Curtain) {
-            return this
-        }
-        return this.graphicsLayer {
-            val rise = MotionPolicy.staggerRiseDp(
-                clock.progress.value, index, isTv, weak
-            )
-            translationY = with(density) { rise.dp.toPx() }
-        }
-    }
-    // Drill rows: once per key, capped, transform only.
-    val claim = remember(key) { MotionSeen.claim(key) }
-    if (!claim) return this
-    val progress = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) {
-        val delay = MotionPolicy.staggerDelayMs(mode, index, isTv)
-        if (delay > 0) {
-            kotlinx.coroutines.delay(delay.toLong())
-        }
-        progress.animateTo(
-            1f,
-            spring(dampingRatio = 0.86f, stiffness = 380f)
+    val generation = clock?.generation ?: -1
+    // Eligibility + claim decided ONCE per key per
+    // generation, at first composition. The claim is
+    // burned even when ineligible, so a card that
+    // arrived late/scrolled can never stagger later
+    // in this generation; the next switch is a new
+    // generation and visible cards may stagger again.
+    val eligible = remember(key, generation, mode, index, isTv, weak) {
+        val claimed = MotionSeen.claim(
+            if (clock != null) "$generation:$key" else key
+        )
+        MotionPolicy.staggerEligible(
+            mode = mode,
+            index = index,
+            isTv = isTv,
+            weak = weak,
+            kind = clock?.kind,
+            elapsedMs = clock?.let {
+                android.os.SystemClock.uptimeMillis() -
+                    it.bornAtMs
+            },
+            allowStagger = clock?.allowStagger == true,
+            claimed = claimed
         )
     }
+    if (!eligible || clock == null) return this
     return this.graphicsLayer {
-        val p = progress.value.coerceIn(0f, 1f)
-        val eased = 1f - (1f - p) * (1f - p)
-        translationY = with(density) {
-            (MotionPolicy.RISE_CARD_DP * (1f - eased)).dp.toPx()
-        }
+        val rise = MotionPolicy.staggerRiseDp(
+            clock.progress.value, index, isTv, weak
+        )
+        translationY = with(density) { rise.dp.toPx() }
     }
 }
 

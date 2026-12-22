@@ -179,14 +179,29 @@ class PatchDMotionContractTest {
 
     @Test
     fun staggerFirstScreenfulOnly() {
-        // Premium Spring (1.22.73): stagger back as a
-        // transform offset on the one entrance clock,
-        // first screenful only.
+        // Displacement fix: cap = cards visible at the
+        // switch (~3 phone / ~4 TV), weak cap halved in
+        // every branch including manual On.
         assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 0, false))
-        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 7, false))
-        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 8, false))
-        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 5, true))
-        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 6, true))
+        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 2, false))
+        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 3, false))
+        assertTrue(MotionPolicy.staggerAllowed(MotionMode.On, 3, true))
+        assertFalse(MotionPolicy.staggerAllowed(MotionMode.On, 4, true))
+        assertTrue(
+            MotionPolicy.staggerAllowed(
+                MotionMode.On, 1, false, weak = true
+            )
+        )
+        assertFalse(
+            MotionPolicy.staggerAllowed(
+                MotionMode.On, 2, false, weak = true
+            )
+        )
+        assertFalse(
+            MotionPolicy.staggerAllowed(
+                MotionMode.On, 2, true, weak = true
+            )
+        )
         assertFalse(
             MotionPolicy.staggerAllowed(MotionMode.Reduced, 0, false)
         )
@@ -194,21 +209,21 @@ class PatchDMotionContractTest {
             MotionPolicy.staggerAllowed(MotionMode.Off, 0, true)
         )
         assertEquals(
-            7 * MotionPolicy.STAGGER_STEP_MS,
-            MotionPolicy.staggerDelayMs(MotionMode.On, 7, false)
+            2 * MotionPolicy.STAGGER_STEP_MS,
+            MotionPolicy.staggerDelayMs(MotionMode.On, 2, false)
         )
-        // Stagger delay + card fade still inside the cap:
-        // the raw 168 + 220 would finish at 388 ms, so
-        // the effective fade is clamped by the cap.
+        // Past the weak cap the delay is 0 too — no
+        // branch keeps the full-cap timing on weak.
         assertEquals(
-            MotionPolicy.MAX_MS -
-                MotionPolicy.staggerDelayMs(MotionMode.On, 7, false),
-            MotionPolicy.staggerDurationMs(MotionMode.On, 7, false)
+            0,
+            MotionPolicy.staggerDelayMs(
+                MotionMode.On, 2, false, weak = true
+            )
         )
         assertTrue(
-            MotionPolicy.staggerDelayMs(MotionMode.On, 7, false) +
+            MotionPolicy.staggerDelayMs(MotionMode.On, 2, false) +
                 MotionPolicy.staggerDurationMs(
-                    MotionMode.On, 7, false
+                    MotionMode.On, 2, false
                 ) <= MotionPolicy.MAX_MS
         )
         assertEquals(

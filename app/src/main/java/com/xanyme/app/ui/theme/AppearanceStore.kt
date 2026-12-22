@@ -479,7 +479,7 @@ object AppearanceStore {
     fun homeRowVisible(key: String): Boolean = when {
         key == "cw" -> homeRowContinue
         key == "trending" -> homeRowTrending
-        key == "airing" -> homeRowAiring
+        key == "airing" || key == "airingToday" -> homeRowAiring
         key == "season" -> homeRowSeason
         key == "upcoming" -> homeRowUpcoming
         key == "recommend" -> homeRowRecommendations

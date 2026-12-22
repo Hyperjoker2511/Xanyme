@@ -364,6 +364,8 @@ fun SourceDetailsScreen(
                     )
                     pairedMedia = best
                     resolvedId = best.id
+                    com.xanyme.app.data.DetailsPartialSeedCache
+                        .put(best)
                     onOpenDetails(best.id)
                 } else {
                     openDetailsNote =

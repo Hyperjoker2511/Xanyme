@@ -129,6 +129,18 @@ fun HistoryScreen(
         androidx.compose.runtime.rememberCoroutineScope()
     fun openEntry(entry: HistoryEntry) {
         if (entry.mediaId > 0) {
+            // Instant shell (1.22.74): history row stub.
+            com.xanyme.app.data.DetailsPartialSeedCache.put(
+                com.xanyme.app.data.Media(
+                    id = entry.mediaId,
+                    title = com.xanyme.app.data.MediaTitle(
+                        english = entry.title
+                    ),
+                    coverImage = com.xanyme.app.data.CoverImage(
+                        large = entry.coverUrl
+                    )
+                )
+            )
             onOpenDetails(entry.mediaId)
             return
         }

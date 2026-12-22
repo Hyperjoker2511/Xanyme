@@ -128,9 +128,12 @@ fun Modifier.packPress(onClick: () -> Unit): Modifier {
 
 @Composable
 fun MobileSpringIn(content: @Composable () -> Unit) {
-    // Premium Spring header rise on the tab entrance
-    // clock (transform only, alpha 1). Covers Library /
-    // History / Downloads / Settings headers in one place.
+    // Header wrapper: the header itself carries NO
+    // offset (a header rising over static rows was the
+    // 1.22.73 overlap) — TabStage's uniform whole-page
+    // rise moves header and rows together. Kept as the
+    // one place Library/History/Downloads/Settings
+    // headers pass through.
     Box(
         modifier = Modifier.motionIncoming(
             "mobile-header", isTv = false, riseDp = 14.dp

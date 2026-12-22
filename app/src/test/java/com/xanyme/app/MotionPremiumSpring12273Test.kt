@@ -78,26 +78,29 @@ class MotionPremiumSpring12273Test {
                 0.001f
             )
         }
-        // Start: first card full rise, later cards wait.
-        assertTrue(
-            MotionPolicy.staggerRiseDp(0f, 0, false) > 17f
-        )
+        // Start: first visible cards carry only the
+        // tiny 6 dp rise (inside the list gaps).
         assertEquals(
-            18f,
-            MotionPolicy.staggerRiseDp(0f, 7, false),
+            6f,
+            MotionPolicy.staggerRiseDp(0f, 0, false),
             0.001f
         )
-        // Past cap: never moves.
+        assertEquals(
+            6f,
+            MotionPolicy.staggerRiseDp(0f, 2, false),
+            0.001f
+        )
+        // Past the visible-at-switch cap: never moves.
         assertEquals(
             0f,
-            MotionPolicy.staggerRiseDp(0f, 8, false),
+            MotionPolicy.staggerRiseDp(0f, 3, false),
             0.001f
         )
-        // Weak cap halved: index 4 rests on weak phone.
+        // Weak cap halved: index 2 rests on weak phone.
         assertEquals(
             0f,
             MotionPolicy.staggerRiseDp(
-                0f, 4, false, weak = true
+                0f, 2, false, weak = true
             ),
             0.001f
         )
@@ -107,7 +110,7 @@ class MotionPremiumSpring12273Test {
             val rise = MotionPolicy.staggerRiseDp(
                 step / 10f, 2, false
             )
-            assertTrue(rise in 0f..18f)
+            assertTrue(rise in 0f..6f)
             assertTrue(rise <= prev + 0.001f)
             prev = rise
         }
@@ -116,7 +119,7 @@ class MotionPremiumSpring12273Test {
     @Test
     fun innerRiseByKind() {
         assertEquals(
-            26f,
+            18f,
             MotionPolicy.innerRiseDp(
                 0f, TabTransitionKind.Curtain, hero = true
             ),
@@ -150,6 +153,10 @@ class MotionPremiumSpring12273Test {
         val stage = src("ui/components/TabStage.kt")
         assertTrue(stage.contains("LocalEntranceClock provides"))
         assertTrue(stage.contains("REST_CLOCK"))
+        // Uniform whole-page rise + clock remembered
+        // by transition (displacement fix).
+        assertTrue(stage.contains("MotionPolicy.pageRiseDp"))
+        assertTrue(stage.contains("remember(state.transitionId)"))
         assertTrue(stage.contains("B Depth Push"))
         val motion = src("ui/theme/Motion.kt")
         assertTrue(motion.contains("class EntranceClock"))

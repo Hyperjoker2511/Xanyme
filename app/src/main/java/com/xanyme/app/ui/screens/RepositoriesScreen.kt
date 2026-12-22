@@ -89,6 +89,40 @@ fun RepositoriesScreen(
         )
     }
     var customTick by remember { mutableStateOf(0) }
+    // KuroX use-now (1.22.74): plain Refresh repositories
+    // action on this page too — same RepoIndex.fetchAll
+    // road Manage/pull-refresh already use, honest status,
+    // nothing deleted or auto-seeded by a refresh.
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshStatus by remember { mutableStateOf<String?>(null) }
+    val refreshRequester = remember { FocusRequester() }
+    fun refreshRepositories() {
+        if (refreshing) return
+        scope.launch {
+            refreshing = true
+            refreshStatus = "Refreshing repositories…"
+            val outcome = kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.IO
+            ) {
+                com.xanyme.app.data.RepoIndex.fetchAll(
+                    com.xanyme.app.data.CustomRepos.list(context),
+                    context
+                )
+            }
+            refreshStatus = when {
+                outcome.answeredRepos == 0 ->
+                    "Couldn't refresh — check the connection and try again."
+                outcome.failedRepoUrls.isEmpty() ->
+                    "Checked — ${outcome.rows.size} sources listed. " +
+                        "Opening a repository loads its list."
+                else ->
+                    "Checked ${outcome.answeredRepos} of " +
+                        "${outcome.totalRepos} repositories — " +
+                        "the rest didn't answer."
+            }
+            refreshing = false
+        }
+    }
     val repoRowCount = RepoId.entries.size + customRepos.size
     val nameRequesters = remember(repoRowCount) {
         List(repoRowCount) { FocusRequester() }
@@ -144,8 +178,57 @@ fun RepositoriesScreen(
                 "on — nothing is deleted.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp,
-            modifier = Modifier.padding(top = 6.dp, bottom = 20.dp)
+            modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
         )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(SurfaceVariantDark)
+                .then(
+                    if (isTv) {
+                        Modifier
+                            .focusRequester(refreshRequester)
+                            .focusProperties {
+                                down = nameRequesters.firstOrNull()
+                                    ?: FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                left = shellFocus
+                                    ?.railGateFor("installed")
+                                    ?.requester
+                                    ?: FocusRequester.Cancel
+                            }
+                            .tvFocus(
+                                true,
+                                RoundedCornerShape(16.dp),
+                                focusedScale = 1f
+                            )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable {
+                    refreshRepositories()
+                }
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Refresh repositories",
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = if (isTv) 18.sp else 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    refreshStatus
+                        ?: "Check every repository list again.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.padding(top = 3.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
         for ((repoIndex, repo) in RepoId.entries.withIndex()) {
             val isOn = repo in enabled
             val count = installed.count {
@@ -196,7 +279,7 @@ fun RepositoriesScreen(
                                     up = if (repoIndex > 0) {
                                         switchRequesters[repoIndex - 1]
                                     } else {
-                                        FocusRequester.Cancel
+                                        refreshRequester
                                     }
                                     // Left from the name
                                     // goes to the rail

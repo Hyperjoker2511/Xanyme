@@ -855,7 +855,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     "search"
                 },
                 isTv = false,
-                animateFirst = false
+                animateFirst = false,
+                // Whole list rises as ONE block on a
+                // section swap; the header inside adds
+                // no second offset (double-rise fix).
+                wholeBlock = true
             )
             .padding(horizontal = sidePad),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -974,6 +978,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     primaryTracker = it
                     MalAuth.setPrimaryTracker(context, it)
                 }
+            )
+        }
+        if (settingsMatches("accounts sync local progress offline sign out") && sectionVisible("account")) item {
+            // KuroX use-now (1.22.74): say plainly what
+            // already holds — sign-out clears only the
+            // account token; library/history/progress in
+            // the local database are never deleted, and
+            // progress keeps saving on this device.
+            Text(
+                "Your library, history and progress stay " +
+                    "on this device — signing out or " +
+                    "losing connection never deletes " +
+                    "them, and progress keeps saving " +
+                    "here on this device.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.5.sp,
+                modifier = Modifier.padding(vertical = 6.dp)
             )
         }
         if (settingsMatches("player external autoplay remembered playback") && sectionVisible("playback")) item { SettingGroup("Playing") }

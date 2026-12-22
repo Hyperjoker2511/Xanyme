@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xanyme.app.data.AniListApi
+import com.xanyme.app.data.DetailsPartialSeedCache
 import com.xanyme.app.data.Media
 import com.xanyme.app.ui.components.ErrorView
 import com.xanyme.app.ui.components.PosterActionsDialog
@@ -478,7 +479,10 @@ internal fun BrowseBody(
                 title = am.titleText(),
                 isTv = isTv,
                 onDismiss = onDismissAction,
-                onDetails = { onOpenDetails(am.id) }
+                onDetails = {
+                    DetailsPartialSeedCache.put(am)
+                    onOpenDetails(am.id)
+                }
             )
         }
     }

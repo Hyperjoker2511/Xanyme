@@ -27,6 +27,15 @@ import kotlinx.coroutines.sync.withLock
  *
  * Clock and delay are injectable (internal constructor params
  * with real defaults) so unit tests can drive a fake clock.
+ *
+ * Priority lane (Details instant shell): a user-tap request
+ * ([acquire] with priority = true) jumps ahead of queued
+ * background work — Home rows, sync pulls, franchise walks
+ * — instead of queueing behind all of it at 2.1 s a head
+ * (the ~20 s black-spinner diagnosis). Priority NEVER
+ * violates the spacing or a 429/header pause: it only
+ * decides WHO takes the next legal slot. A request already
+ * started is never preempted.
  */
 class AniListRateGate internal constructor(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
@@ -41,13 +50,19 @@ class AniListRateGate internal constructor(
     private var notBeforeMs: Long = 0L
     private val windowStartsMs = ArrayDeque<Long>()
 
-    /** When the acquire currently waiting inside the
-     *  gate expects to start (0 = nobody waiting).
-     *  Read by [peekWaitMs] so a caller with a short
-     *  budget can see the queue ahead of it, not
-     *  just the spacing clock. */
+    /** One queued acquire. Ordering: priority tickets
+     *  first, then arrival order within each lane. Guarded
+     *  by [mutex] (held only for short state checks, never
+     *  across a delay — a sleeping waiter must not block a
+     *  priority tap from even registering). */
+    private class Ticket(val seq: Long, val priority: Boolean)
+
+    private var nextSeq = 0L
+    private val waiters = mutableListOf<Ticket>()
+
+    /** Mirror of waiters.size for the lock-free peek. */
     @Volatile
-    private var waitingUntilMs: Long = 0L
+    private var waiterCount = 0
 
     /** How long a new acquire would wait before its
      *  request may start, WITHOUT joining the queue:
@@ -63,38 +78,88 @@ class AniListRateGate internal constructor(
         val now = nowMs()
         val spacingReady =
             lastStartMs?.let { it + MIN_SPACING_MS } ?: now
-        val queueReady = if (waitingUntilMs > now) {
-            waitingUntilMs + MIN_SPACING_MS
+        val baseReady = maxOf(spacingReady, notBeforeMs)
+        // Every queued waiter ahead takes one spacing slot
+        // before a new normal acquire may start.
+        val queued = waiterCount
+        val ready = if (queued > 0) {
+            maxOf(baseReady, now) + queued * MIN_SPACING_MS
         } else {
-            now
+            baseReady
         }
-        val ready = maxOf(spacingReady, notBeforeMs, queueReady)
         return (ready - now).coerceAtLeast(0L)
     }
 
-    suspend fun acquire() {
-        mutex.withLock {
+    /** Background lane: FIFO behind everything queued. */
+    suspend fun acquire() = acquire(priority = false)
+
+    /**
+     * Take the next legal start slot. [priority] (a user
+     * tap — opening Details) jumps queued background
+     * waiters; spacing and any 429/header pause still
+     * apply in full. Waiters sleep OUTSIDE the mutex and
+     * re-check eligibility atomically, so a priority tap
+     * registering while background waiters sleep wins the
+     * slot they were sleeping toward: when they wake, the
+     * priority ticket is ahead of them (or has already
+     * claimed and moved the spacing clock), and they
+     * re-space behind it.
+     */
+    suspend fun acquire(priority: Boolean) {
+        val ticket = mutex.withLock {
+            Ticket(nextSeq++, priority).also {
+                waiters.add(it)
+                waiterCount = waiters.size
+            }
+        }
+        try {
             while (true) {
-                val now = nowMs()
-                pruneWindow(now)
-                val spacingReady = lastStartMs?.let { it + MIN_SPACING_MS } ?: now
-                val ready = maxOf(spacingReady, notBeforeMs)
-                if (ready <= now) {
-                    waitingUntilMs = 0L
-                    lastStartMs = now
-                    windowStartsMs.addLast(now)
-                    return
+                val waitMs = mutex.withLock {
+                    val now = nowMs()
+                    pruneWindow(now)
+                    val spacingReady =
+                        lastStartMs?.let { it + MIN_SPACING_MS } ?: now
+                    val ready = maxOf(spacingReady, notBeforeMs)
+                    // Tickets that must start before this one:
+                    // every priority ticket ahead of a normal
+                    // one, plus earlier arrivals in its lane.
+                    val ahead = waiters.count { other ->
+                        other !== ticket && when {
+                            ticket.priority && !other.priority -> false
+                            !ticket.priority && other.priority -> true
+                            else -> other.seq < ticket.seq
+                        }
+                    }
+                    if (ahead == 0 && ready <= now) {
+                        waiters.remove(ticket)
+                        waiterCount = waiters.size
+                        lastStartMs = now
+                        windowStartsMs.addLast(now)
+                        return
+                    }
+                    // Sleep until this ticket's earliest legal
+                    // slot: the ready instant plus one spacing
+                    // per waiter ahead. Waking early (a
+                    // priority jump, a cancellation ahead)
+                    // only costs a re-check loop.
+                    val slot = maxOf(ready, now) +
+                        ahead * MIN_SPACING_MS
+                    (slot - now).coerceAtLeast(1L)
                 }
-                waitingUntilMs = ready
-                try {
-                    delayMs(ready - now)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    // A cancelled waiter must not leave a
-                    // phantom queue behind for peekWaitMs.
-                    waitingUntilMs = 0L
-                    throw e
+                delayMs(waitMs)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // A cancelled waiter leaves no phantom queue
+            // behind for peekWaitMs or the next slot.
+            kotlinx.coroutines.withContext(
+                kotlinx.coroutines.NonCancellable
+            ) {
+                mutex.withLock {
+                    waiters.remove(ticket)
+                    waiterCount = waiters.size
                 }
             }
+            throw e
         }
     }
 

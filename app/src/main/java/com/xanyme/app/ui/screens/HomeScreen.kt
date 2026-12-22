@@ -133,6 +133,7 @@ import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.CoverImage
 import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
+import com.xanyme.app.data.DetailsPartialSeedCache
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.CwDismissals
@@ -1548,7 +1549,7 @@ fun HomeScreen(
             val phoneHeroEnabled =
                 com.xanyme.app.ui.theme.AppearanceStore.heroEnabled
             val phoneVisibleRows: Set<String> = (
-                listOf("cw", "trending", "airing", "season",
+                listOf("cw", "trending", "airing", "airingToday", "season",
                     HomeLoads.KEY_UPCOMING, HomeLoads.KEY_RECOMMEND) +
                     HOME_GENRES.map { HomeLoads.genreRowKey(it) }
                 ).filter {
@@ -1661,7 +1662,10 @@ fun HomeScreen(
                             media = pageMedia,
                             isTv = tv,
                             onPlay = { onPlay(pageMedia.id, 1) },
-                            onMoreInfo = { onOpenDetails(pageMedia.id) },
+                            onMoreInfo = {
+                                DetailsPartialSeedCache.put(pageMedia)
+                                onOpenDetails(pageMedia.id)
+                            },
                             pageCount = trending.size,
                             currentPage = safeIndex,
                             inList = heroInList,
@@ -1786,7 +1790,10 @@ fun HomeScreen(
                         }
                     }
                 },
-                onDetails = { onOpenDetails(am.id) },
+                onDetails = {
+                    DetailsPartialSeedCache.put(am)
+                    onOpenDetails(am.id)
+                },
                 onRemoveFromContinueWatching = if (actionFromCw) {
                     {
                         scope.launch {
@@ -3107,7 +3114,10 @@ private fun TvHomeScreen(
                                     index = heroIndex,
                                     count = heroList.size,
                                     onPlay = { onPlay(h.id, 1) },
-                                    onMoreInfo = { onOpenDetails(h.id) },
+                                    onMoreInfo = {
+                                        DetailsPartialSeedCache.put(h)
+                                        onOpenDetails(h.id)
+                                    },
                                     onToggleList = {
                                         scope.launch {
                                             if (heroInList) {
@@ -3361,8 +3371,17 @@ private fun TvHomeScreen(
                         // keys, so the skeleton test below is
                         // the same key the loader publishes.
                         val genreByName = genreRows.toMap()
+                        // KuroX use-now (1.22.74): Airing
+                        // today derived from rows already
+                        // loaded (nextAiringAt today, local
+                        // day) — no extra AniList request
+                        // competing with a Details tap.
+                        val airingToday = remember(topAiring, trending, popularSeason) {
+                            airingTodayOf(topAiring + trending + popularSeason)
+                        }
                         val orderedRows: List<Triple<String, String, List<Media>>> =
                             listOf(
+                                Triple("airingToday", "Airing today", airingToday),
                                 Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
                                 Triple(
                                     HomeLoads.genreRowKey(HOME_GENRES[0]),
@@ -4689,7 +4708,14 @@ private fun TvPosterCard(
                     leftTarget = leftTarget,
                     rightCancel = rightCancel
                 )
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(
+                    onClick = {
+                        // Instant shell stash (see PosterCard).
+                        DetailsPartialSeedCache.put(media)
+                        onClick()
+                    },
+                    onLongClick = onLongClick
+                )
                 .onFocusChanged { state ->
                     if (state.isFocused) {
                         focusReporter?.invoke(focusTarget)
@@ -5090,7 +5116,14 @@ private fun TvContinueWatchingCard(
                     leftTarget = leftTarget,
                     rightCancel = rightCancel
                 )
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .combinedClickable(
+                    onClick = {
+                        // Instant shell stash (see PosterCard).
+                        DetailsPartialSeedCache.put(media)
+                        onClick()
+                    },
+                    onLongClick = onLongClick
+                )
                 .onFocusChanged { state ->
                     if (state.isFocused) {
                         focusReporter?.invoke(focusTarget)
@@ -6260,7 +6293,10 @@ fun ContinueWatchingRow(
                             .clip(cwShape)
                             .background(com.xanyme.app.ui.theme.SurfaceFill)
                             .combinedClickable(
-                                onClick = { onOpen(m.id) },
+                                onClick = {
+                                    DetailsPartialSeedCache.put(m)
+                                    onOpen(m.id)
+                                },
                                 onLongClick = { onPosterLongClick(m) }
                             )
                     ) {
@@ -6658,6 +6694,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
             item(key = "row-$key-error-gap") { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
+    phoneRow(
+        "airingToday", "Airing today",
+        airingTodayOf(topAiring + trending + popularSeason)
+    )
     phoneRow("trending", "Trending Now", trending)
     phoneRow("airing", "Top Airing", topAiring)
     phoneRow("season", "Popular This Season", popularSeason)
@@ -6681,4 +6721,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
         }
     }
     item { Spacer(modifier = Modifier.height(16.dp)) }
+}
+
+/** KuroX use-now (1.22.74): shows whose next episode
+ *  airs today (device-local day), from Media already
+ *  loaded for Home rows — pure, deduped, soonest first.
+ *  No new network request. */
+internal fun airingTodayOf(
+    items: List<Media>,
+    nowSec: Long = System.currentTimeMillis() / 1000,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault()
+): List<Media> {
+    val today = java.time.Instant.ofEpochSecond(nowSec)
+        .atZone(zone).toLocalDate()
+    return items.distinctBy { it.id }
+        .filter { m ->
+            val at = m.nextAiringEpisode?.airingAt ?: return@filter false
+            at > 0 && java.time.Instant.ofEpochSecond(at)
+                .atZone(zone).toLocalDate() == today
+        }
+        .sortedBy { it.nextAiringEpisode?.airingAt ?: Long.MAX_VALUE }
 }

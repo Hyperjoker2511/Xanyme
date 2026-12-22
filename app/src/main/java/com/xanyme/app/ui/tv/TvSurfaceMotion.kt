@@ -207,9 +207,12 @@ fun Modifier.tvPlaceholderPulse(): Modifier {
  * appear instantly, so scrolling is never delayed.
  */
 @Composable
-fun Modifier.tvEnterStagger(index: Int, replayKey: Any? = Unit, maxSteps: Int = 6): Modifier {
-    // Patch D: one stagger system (fade only on TV, cap 6,
-    // once per key, none in Reduced/Off).
+fun Modifier.tvEnterStagger(index: Int, replayKey: Any? = Unit, maxSteps: Int = 4): Modifier {
+    // One stagger system: tiny rise on the entrance
+    // clock, first visible cards only (cap 4 TV, halved
+    // weak), once per generation, none in Reduced/Off,
+    // and never for items composed later by D-pad
+    // scroll — those rest exactly in place.
     if (index >= maxSteps) return this
     return motionStagger(index, "tv:$replayKey:$index", isTv = true)
 }

@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
@@ -240,6 +241,13 @@ fun TabStage(
                 ) {
                     CurtainRetarget.AlreadyTarget -> Unit
                     CurtainRetarget.ReverseToBase -> {
+                        // Entrance re-derives from the
+                        // curtain progress on EVERY
+                        // retarget, so the uniform page
+                        // rise can never lag/snap behind
+                        // the clip edge.
+                        state.entrance =
+                            Animatable(state.progress.value)
                         state.target = state.base
                         state.reversing = true
                         state.transitioning = true
@@ -248,7 +256,11 @@ fun TabStage(
                     CurtainRetarget.ResumeIncoming -> {
                         // Re-tap of the incoming tab during a
                         // reverse: head back to it from the
-                        // current progress, same edge.
+                        // current progress, same edge, and
+                        // the entrance resets to that same
+                        // progress (no stale reverse value).
+                        state.entrance =
+                            Animatable(state.progress.value)
                         state.target = selectedRoute
                         state.reversing = false
                         state.transitioning = true
@@ -257,6 +269,7 @@ fun TabStage(
                     CurtainRetarget.SwapIncomingUnderClip -> {
                         if (state.incoming == null) {
                             state.progress = Animatable(0f)
+                            state.entrance = Animatable(0f)
                         } else if (state.progress.value > 0.85f) {
                             // Near-fully revealed: promote
                             // incoming to base (invisible)
@@ -267,6 +280,21 @@ fun TabStage(
                             state.settled = state.base
                             state.progress = Animatable(0f)
                             state.entrance = Animatable(0f)
+                        }
+                        if (state.incoming != null &&
+                            state.progress.value > 0f
+                        ) {
+                            // Mid-flight swap to a third
+                            // tab: the NEW page's entrance
+                            // resets to the curtain's
+                            // current progress instead of
+                            // inheriting the old page's
+                            // near-settled clock (which
+                            // left it with no rise, or a
+                            // snap when the clock rested).
+                            state.entrance = Animatable(
+                                state.progress.value
+                            )
                         }
                         // Direction is decided only at
                         // progress 0; mid-flight the running
@@ -290,7 +318,23 @@ fun TabStage(
                 // Veil: only the pending target changes; the
                 // driver re-covers from the current alpha, so
                 // a rapid tap never snaps the veil.
+                // Rest until the driver snaps entrance
+                // at the atomic swap; a stale 0 left by
+                // a curtain reverse would sink the old
+                // page during the cover. A veil retarget
+                // mid-reveal keeps its current rise value
+                // instead — resetting it would snap the
+                // still-visible page upward.
+                val veilRetarget = state.transitioning &&
+                    state.kind == TabTransitionKind.Veil
                 state.kind = kind
+                state.entrance = Animatable(
+                    if (veilRetarget) {
+                        state.entrance.value.coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
+                )
                 state.veilPending = selectedRoute
                 state.target = selectedRoute
                 state.reversing = false
@@ -313,7 +357,6 @@ fun TabStage(
             TabTransitionKind.Instant -> Unit
             TabTransitionKind.Curtain -> {
                 val anim = state.progress
-                val entrance = state.entrance
                 if (state.reversing) {
                     // Spring back on the same edge; inner
                     // life reverses with it, nothing snaps.
@@ -381,10 +424,13 @@ fun TabStage(
         }
     }
 
-    // Inner life runs PARALLEL to the switch and may
-    // finish after settle: D-pad/touch never wait on
-    // decoration (TV audit). Retarget cancels and
-    // re-aims from the current value, never snaps.
+    // Uniform whole-page life runs PARALLEL to the
+    // switch on the SAME spring as the curtain, so it
+    // settles with the clip edge instead of finishing
+    // after it and snapping to rest. Retarget cancels
+    // and re-aims from the reset entrance value (see
+    // the retarget block); D-pad/touch never wait on
+    // decoration (TV audit).
     LaunchedEffect(state.transitionId) {
         if (state.transitionId == 0 || !state.transitioning) {
             return@LaunchedEffect
@@ -392,6 +438,11 @@ fun TabStage(
         when (state.kind) {
             TabTransitionKind.Curtain -> {
                 if (state.reversing) {
+                    // Page sinks uniformly as the edge
+                    // retreats. No snap back to 1: the
+                    // next retarget resets entrance, and
+                    // snapping here could jump a still-
+                    // visible sliver of the incoming page.
                     state.entrance.animateTo(
                         0f,
                         spring(
@@ -399,26 +450,24 @@ fun TabStage(
                             stiffness = 460f
                         )
                     )
-                    state.entrance.snapTo(1f)
                 } else {
-                    if (state.progress.value == 0f &&
-                        state.entrance.value >= 1f
-                    ) {
-                        state.entrance.snapTo(0f)
-                    }
                     state.entrance.animateTo(
                         1f,
                         spring(
-                            dampingRatio = 0.86f,
-                            stiffness = 380f
+                            dampingRatio = 0.92f,
+                            stiffness = 420f
                         )
                     )
                 }
             }
             TabTransitionKind.Veil -> {
-                // Wait for the driver to snap entrance at
-                // the atomic swap, then rise with reveal.
-                while (state.entrance.value > 0f &&
+                // Wait for the atomic swap (driver snaps
+                // entrance to 0 and clears veilPending),
+                // then the tiny uniform rise runs with
+                // the reveal. Waiting on the pending flag
+                // — not the entrance value — survives a
+                // stale entrance left by a prior reverse.
+                while (state.veilPending != null &&
                     state.transitioning
                 ) {
                     kotlinx.coroutines.delay(8L)
@@ -449,7 +498,10 @@ fun TabStage(
     val blocked = state.transitioning
     val progressAnim = state.progress
     val veilAnim = state.veil
+    val entranceAnim = state.entrance
+    val stageKind = state.kind
     val direction = state.direction
+    val density = LocalDensity.current
 
     Box(
         modifier = Modifier
@@ -473,6 +525,33 @@ fun TabStage(
         for (route in slotRoutes) {
             key(route) {
                 val isIncoming = route == state.incoming
+                // Entrance clock REMEMBERED BY TRANSITION:
+                // bornAtMs is this switch's start, not the
+                // last recomposition (the unremembered
+                // clock made the stagger window timing
+                // luck). A retarget bumps transitionId and
+                // every slot gets a fresh clock; settle
+                // keeps the same clock at rest, so nothing
+                // snaps or replays on scroll-back.
+                val entranceClock = remember(state.transitionId) {
+                    EntranceClock(
+                        progress = if (
+                            isIncoming ||
+                            stageKind == TabTransitionKind.Veil
+                        ) {
+                            entranceAnim
+                        } else {
+                            // Settled base rests at 1.
+                            REST_CLOCK
+                        },
+                        kind = stageKind,
+                        generation = state.transitionId,
+                        // Stagger only on the arriving
+                        // side, never base/reversing.
+                        allowStagger = isIncoming &&
+                            !state.reversing
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -487,28 +566,48 @@ fun TabStage(
                             }
                         }
                         .background(background)
+                        .clipToBounds()
                         .tabSlotBlocked(blocked)
                 ) {
-                    holder.SaveableStateProvider(route) {
-                        CompositionLocalProvider(
-                            LocalTabStageInteractive provides !blocked,
-                            LocalEntranceClock provides EntranceClock(
-                                progress = if (
+                    // ONE uniform whole-page rise: hero,
+                    // header, rows and cards move together
+                    // inside the opaque clipped slot, so
+                    // nothing inside can draw over a
+                    // neighbour (the 1.22.73 defect was
+                    // unequal inner offsets). The slot
+                    // background fills the strip the page
+                    // rises from; clipToBounds keeps the
+                    // pushed-down bottom inside the slot.
+                    // Base page during a curtain rests;
+                    // veil page rises tiny after the swap.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val rise = if (
                                     isIncoming ||
-                                    state.kind ==
+                                    stageKind ==
                                     TabTransitionKind.Veil
                                 ) {
-                                    state.entrance
+                                    MotionPolicy.pageRiseDp(
+                                        entranceAnim.value,
+                                        stageKind
+                                    )
                                 } else {
-                                    // Settled base rests at 1:
-                                    // no replay on scroll-back.
-                                    REST_CLOCK
-                                },
-                                kind = state.kind,
-                                generation = state.transitionId
-                            )
-                        ) {
-                            content(route)
+                                    0f
+                                }
+                                translationY = with(density) {
+                                    rise.dp.toPx()
+                                }
+                            }
+                    ) {
+                        holder.SaveableStateProvider(route) {
+                            CompositionLocalProvider(
+                                LocalTabStageInteractive provides !blocked,
+                                LocalEntranceClock provides entranceClock
+                            ) {
+                                content(route)
+                            }
                         }
                     }
                 }
@@ -701,11 +800,19 @@ fun DrillTransitionGate(
                 .tabSlotBlocked(blocked)
         ) {
             CompositionLocalProvider(
-                LocalEntranceClock provides EntranceClock(
-                    progress = progressAnim,
-                    kind = gateKind,
-                    generation = state.gateId
-                ),
+                // Remembered by gate: bornAtMs is the
+                // push/pop start, so drill-row stagger
+                // eligibility is measured from the gate,
+                // not from a later recomposition.
+                LocalEntranceClock provides remember(
+                    state.gateId, progressAnim
+                ) {
+                    EntranceClock(
+                        progress = progressAnim,
+                        kind = gateKind,
+                        generation = state.gateId
+                    )
+                },
                 // Claim pause (TV audit P0-2): while the
                 // gate blocks focus entry, the page host
                 // claim must not burn its rung budget or

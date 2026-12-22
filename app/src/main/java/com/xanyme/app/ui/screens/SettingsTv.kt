@@ -744,7 +744,8 @@ internal fun TvSettingsHub(
             // live from frame one. Reduced 80, Off cut.
             .motionIncoming(
                 page, isTv = true,
-                animateFirst = false
+                animateFirst = false,
+                wholeBlock = true
             )
     ) {
         val currentPage = page
@@ -908,6 +909,21 @@ internal fun TvSettingsHub(
                                 left = primaryAniGate,
                                 rightCancel = true
                             )
+                        )
+                    )
+                }
+                item {
+                    Text(
+                        "Your library, history and progress " +
+                            "stay on this TV — signing out " +
+                            "or losing connection never " +
+                            "deletes them, and progress " +
+                            "keeps saving here on this device.",
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = 13.5.sp,
+                        modifier = Modifier.padding(
+                            vertical = du(6f)
                         )
                     )
                 }

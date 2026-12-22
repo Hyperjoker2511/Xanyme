@@ -119,6 +119,9 @@ import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.AniListSync
 import com.xanyme.app.data.AnimeSourcePick
 import com.xanyme.app.data.AppDatabase
+import com.xanyme.app.data.DETAILS_SHELL_TIMEOUT_MS
+import com.xanyme.app.data.DetailsLoadFailure
+import com.xanyme.app.data.DetailsPartialSeedCache
 import com.xanyme.app.data.DownloadEngine
 import com.xanyme.app.data.DownloadItem
 import com.xanyme.app.data.DownloadState
@@ -129,6 +132,9 @@ import com.xanyme.app.data.LibraryEntry
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.Media
+import com.xanyme.app.data.detailsSeasonChips
+import com.xanyme.app.data.detailsShellBannerText
+import com.xanyme.app.data.isFullDetailsMedia
 import com.xanyme.app.data.PlaybackRequest
 import com.xanyme.app.data.PlaybackStore
 import com.xanyme.app.data.SourceHealth
@@ -163,7 +169,9 @@ import com.xanyme.app.ui.tv.tvPillFocus
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -329,6 +337,305 @@ internal object DetailsSeedCache {
 
     fun put(seed: DetailsSeed) {
         this.seed = seed
+    }
+}
+
+/**
+ * Instant-shell pieces (1.22.73 diagnosis): the no-shell
+ * skeleton, the inline Retry banner, the loading pill and
+ * the Overview season chips. Skeleton/bars are NEVER
+ * focusable; the banner's Retry is a real focus stop on
+ * TV. None of them claims focus — Play's one frame-0
+ * claim in the TV pane stands, and the full-payload swap
+ * re-claims nothing.
+ */
+@Composable
+internal fun DetailsSkeletonBar(
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(SurfaceVariantDark)
+    )
+}
+
+/** No partial seed at all: skeleton in the exact hero
+ *  geometry of each face (TV poster 120x180du + title
+ *  column; phone 372dp hero + poster frame), so the real
+ *  page lands without a jump. */
+@Composable
+internal fun DetailsShellSkeleton(
+    isTv: Boolean,
+    sidePad: androidx.compose.ui.unit.Dp
+) {
+    if (isTv) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .background(TvColors.Bg)
+                .testTag("details-shell-skeleton")
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize()
+                    .padding(
+                        start = du(48f), end = du(48f),
+                        top = du(31f)
+                    )
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(du(22f))
+                ) {
+                    DetailsSkeletonBar(
+                        Modifier.size(du(120f), du(180f))
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        DetailsSkeletonBar(
+                            Modifier.fillMaxWidth(0.55f)
+                                .height(du(26f))
+                        )
+                        Spacer(Modifier.height(du(10f)))
+                        DetailsSkeletonBar(
+                            Modifier.fillMaxWidth(0.35f)
+                                .height(du(12f))
+                        )
+                        Spacer(Modifier.height(du(16f)))
+                        repeat(3) {
+                            DetailsSkeletonBar(
+                                Modifier.fillMaxWidth(0.92f)
+                                    .height(du(11f))
+                            )
+                            Spacer(Modifier.height(du(6f)))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(du(18f)))
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(du(14f))
+                ) {
+                    DetailsSkeletonBar(
+                        Modifier.width(du(120f)).height(du(32f))
+                    )
+                    DetailsSkeletonBar(
+                        Modifier.width(du(110f)).height(du(32f))
+                    )
+                    DetailsSkeletonBar(
+                        Modifier.width(du(110f)).height(du(32f))
+                    )
+                }
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .background(BackgroundDark)
+                .testTag("details-shell-skeleton")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .height(372.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                DetailsSkeletonBar(
+                    Modifier.fillMaxHeight()
+                        .padding(vertical = 14.dp)
+                        .aspectRatio(2f / 3f)
+                )
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 4.dp)
+            ) {
+                DetailsSkeletonBar(
+                    Modifier.fillMaxWidth(0.7f).height(29.dp)
+                )
+                Spacer(Modifier.height(10.dp))
+                DetailsSkeletonBar(
+                    Modifier.fillMaxWidth(0.45f).height(14.dp)
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(10.dp)
+                ) {
+                    DetailsSkeletonBar(
+                        Modifier.weight(1f).height(48.dp)
+                    )
+                    DetailsSkeletonBar(
+                        Modifier.width(120.dp).height(48.dp)
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                repeat(3) {
+                    DetailsSkeletonBar(
+                        Modifier.fillMaxWidth().height(14.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Plain loading pill over the shell while the full
+ *  payload is in flight. Non-focusable, overlays the
+ *  bottom edge so hero geometry never shifts. */
+@Composable
+internal fun DetailsShellLoadingPill(isTv: Boolean) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(SurfaceVariantDark)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .testTag("details-shell-loading"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        com.xanyme.app.ui.theme.MotionProgressIndicator(
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            "Loading full details…",
+            color = TextPrimary,
+            fontSize = if (isTv) su(11f) else 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+/** Inline Retry banner over a usable shell: the page
+ *  stays, the failure is said plainly, Retry is one tap
+ *  (TV: one D-pad stop, never auto-claimed). */
+@Composable
+internal fun DetailsShellBanner(
+    failure: DetailsLoadFailure,
+    isTv: Boolean,
+    onRetry: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(if (isTv) du(12f) else 16.dp))
+            .background(SurfaceVariantDark)
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                RoundedCornerShape(if (isTv) du(12f) else 16.dp)
+            )
+            .padding(
+                horizontal = if (isTv) du(16f) else 16.dp,
+                vertical = if (isTv) du(10f) else 12.dp
+            )
+            .testTag("details-shell-banner"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            detailsShellBannerText(failure),
+            color = TextPrimary,
+            fontSize = if (isTv) su(12f) else 14.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(MaterialTheme.colorScheme.primary)
+                .then(
+                    if (isTv) {
+                        Modifier.tvBoxFocus(
+                            RoundedCornerShape(999.dp),
+                            focusedScale = 1.03f
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clickable { onRetry() }
+                .padding(horizontal = 18.dp, vertical = 9.dp)
+                .testTag("details-shell-retry"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "Retry",
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = if (isTv) su(12f) else 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+/**
+ * Overview season/sequel chips (KuroX pattern): visible
+ * navigation to the prequel/sequel season straight from
+ * Overview. Tap stashes that season's partial seed, then
+ * opens its Details (route stays ID-only). TV chips are
+ * real D-pad stops in the genre-chip language.
+ */
+@Composable
+internal fun DetailsSeasonChips(
+    chips: List<com.xanyme.app.data.DetailsSeasonChip>,
+    isTv: Boolean,
+    onOpenDetails: (Int) -> Unit
+) {
+    if (chips.isEmpty()) return
+    LazyRow(
+        modifier = Modifier.testTag("details-season-chips"),
+        horizontalArrangement = Arrangement.spacedBy(
+            if (isTv) du(6f) else 8.dp
+        ),
+        contentPadding =
+            androidx.compose.foundation.layout.PaddingValues(
+                end = if (isTv) du(24f) else 20.dp
+            )
+    ) {
+        itemsIndexed(
+            chips,
+            key = { _, chip -> "season-chip-${chip.media.id}" }
+        ) { _, chip ->
+            Box(
+                modifier = Modifier
+                    .clip(
+                        RoundedCornerShape(
+                            if (isTv) du(12f) else 14.dp
+                        )
+                    )
+                    .background(
+                        if (isTv) TvColors.Surface2
+                        else SurfaceVariantDark
+                    )
+                    .then(
+                        if (isTv) {
+                            Modifier.tvBoxFocus(
+                                RoundedCornerShape(du(12f))
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clickable {
+                        DetailsPartialSeedCache.put(chip.media)
+                        onOpenDetails(chip.media.id)
+                    }
+                    .testTag("details-season-chip-${chip.media.id}")
+                    .padding(
+                        horizontal = if (isTv) du(12f) else 16.dp,
+                        vertical = if (isTv) du(5f) else 9.dp
+                    )
+            ) {
+                Text(
+                    chip.label,
+                    color = TextPrimary,
+                    fontSize = if (isTv) su(11f) else 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -552,11 +859,38 @@ fun DetailsScreen(
     val detailsContext =
         androidx.compose.ui.platform.LocalContext.current
     val seed = remember(mediaId) { DetailsSeedCache.get(mediaId) }
+    // Instant shell: the tapped card's Media, stashed
+    // before navigation (route stays ID-only). With no
+    // full seed it paints hero/title/synopsis at frame 0
+    // in the exact shipped geometry; the full payload
+    // refreshes in place behind it. A partial NEVER runs
+    // source matching and never overwrites a full seed.
+    val partialSeed = remember(mediaId) {
+        if (seed == null) DetailsPartialSeedCache.get(mediaId)
+        else null
+    }
     val lastPlayed = remember(mediaId) {
         LastPlayedStore.load(detailsContext, mediaId)
     }
-    var media by remember { mutableStateOf<Media?>(seed?.media) }
-    var loading by remember { mutableStateOf(seed == null) }
+    var media by remember {
+        mutableStateOf<Media?>(seed?.media ?: partialSeed)
+    }
+    // True only when the on-screen media is the full
+    // DETAILS payload (relations/synonyms/…). Matching,
+    // Related/Recommendations and season chips wait for it.
+    var fullLoaded by remember {
+        mutableStateOf(
+            seed?.media?.let { isFullDetailsMedia(it) } == true
+        )
+    }
+    // Full-payload fetch in flight (shell or skeleton is
+    // already painted; this never blanks the page).
+    var detailsLoading by remember { mutableStateOf(true) }
+    // Inline Retry banner over a usable shell when the
+    // full payload times out / is rate-limited / fails.
+    var shellFailure by remember {
+        mutableStateOf<DetailsLoadFailure?>(null)
+    }
     var error by remember { mutableStateOf(false) }
     var retryTick by remember { mutableStateOf(0) }
     var inLibrary by remember { mutableStateOf(false) }
@@ -728,7 +1062,11 @@ fun DetailsScreen(
     // labels, and the fetch never blocks the page.
     var fillerEpisodes by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val fillerContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(media?.id) {
+    // Full payload only: slug candidates read synonyms,
+    // and a partial attempt could cache a negative the
+    // full title set would not have earned.
+    LaunchedEffect(media?.id, fullLoaded) {
+        if (!fullLoaded) return@LaunchedEffect
         val m = media ?: return@LaunchedEffect
         fillerEpisodes = FillerGuide.load(fillerContext, m)
     }
@@ -789,6 +1127,12 @@ fun DetailsScreen(
     // watched/status refresh without leaving the page, and
     // no layout or focus work is touched.
     LaunchedEffect(mediaId) {
+        // Delayed behind the tap's own priority details
+        // fetch (instant shell): the sync pull is
+        // background gate traffic and must not take the
+        // slot the viewer is waiting on. It still lands
+        // on this page through the library observation.
+        kotlinx.coroutines.delay(2_500L)
         com.xanyme.app.data.AniListSync.onDetailsOpen(markContext)
     }
     // Watched/completed ids for Hide-watched
@@ -854,9 +1198,15 @@ fun DetailsScreen(
     // Seed retention (Patch A): keep the retained copy in
     // step with what is on screen, so backing out of the
     // player and returning repaints this exact state.
-    LaunchedEffect(media, matches, pickChoice) {
+    LaunchedEffect(media, matches, pickChoice, fullLoaded) {
         val m = media ?: return@LaunchedEffect
-        if (m.id == mediaId) {
+        // Full payload only: a partial shell must never
+        // overwrite the retained full seed (or become one
+        // — its matches would be empty and Resume would
+        // wait on a re-match it never needed).
+        if (m.id == mediaId && fullLoaded &&
+            isFullDetailsMedia(m)
+        ) {
             DetailsSeedCache.put(
                 DetailsSeed(
                     media = m,
@@ -876,6 +1226,11 @@ fun DetailsScreen(
         // their fresh answer replaces them.
         preserveHas: Boolean = true
     ) {
+        // No source matching on a partial shell, ever:
+        // synonyms are missing, so a title search could
+        // conclude a false NoMatch and poison the picker.
+        // Matching starts when the full payload lands.
+        if (!isFullDetailsMedia(mm)) return
         val enabled = LoadedExtensions.enabled()
         // Order (Patch A): manual pick first, then the
         // last-played source, then the rest — the first
@@ -1042,7 +1397,7 @@ fun DetailsScreen(
     }
 
     LaunchedEffect(pairTick) {
-        if (pairTick > 0) {
+        if (pairTick > 0 && fullLoaded) {
             // Pairing changed: the old entry must not
             // stand behind the seed-preserve road.
             media?.let { runMatching(it, preserveHas = false) }
@@ -1050,20 +1405,77 @@ fun DetailsScreen(
     }
 
     LaunchedEffect(mediaId, retryTick) {
-        // Patch A: with a seed on screen this load is a
-        // background refresh — never blank back to a
-        // spinner, and a failed refresh keeps the seed.
-        // An explicit retry bypasses the media cache.
-        if (media == null) loading = true
+        // Instant shell: whatever is on screen (full seed,
+        // partial shell, or the skeleton) STAYS painted;
+        // this fetch refreshes in place. It rides the
+        // rate gate's priority lane (a user tap jumps
+        // queued background work; spacing/429 still hold)
+        // under a plain UI timeout — past it the shell
+        // stays with an inline Retry banner, never a
+        // black spinner. An explicit retry bypasses the
+        // media cache.
+        detailsLoading = true
+        shellFailure = null
         error = false
-        val fetched = AniListApi.mediaById(
-            mediaId, forceRefresh = retryTick > 0
-        )
-        val m = fetched ?: media
-        if (fetched != null) media = fetched
-        loading = false
-        error = m == null
-        if (m == null) return@LaunchedEffect
+        var timedOut = false
+        val outcome = try {
+            withTimeout(DETAILS_SHELL_TIMEOUT_MS) {
+                AniListApi.mediaByIdOutcome(
+                    mediaId,
+                    forceRefresh = retryTick > 0,
+                    priority = true
+                )
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            // External cancellation (leaving the page)
+            // is not a timeout: never swallow it.
+            if (!isActive) throw e
+            timedOut = true
+            null
+        }
+        detailsLoading = false
+        val fetched = outcome?.media
+        if (fetched != null && isFullDetailsMedia(fetched)) {
+            // Full payload refreshes in place: same id,
+            // same poster URL, no geometry jump. It also
+            // becomes the warm seed for the next tap.
+            media = fetched
+            fullLoaded = true
+            shellFailure = null
+            DetailsPartialSeedCache.put(fetched)
+        } else if (media != null) {
+            // Shell (or full seed) stays usable; say why
+            // the full payload did not land, in plain
+            // words, with Retry. A fetched-but-partial
+            // shape is treated as not landed: matching
+            // must never run on it.
+            shellFailure = if (timedOut) {
+                DetailsLoadFailure.TIMEOUT
+            } else {
+                outcome?.failure ?: DetailsLoadFailure.FAILED
+            }
+            if (!fullLoaded) {
+                // Library/pick identity still lands from
+                // the local DB (watched/progress already
+                // did, above); matching waits for full.
+                val entry = db.library().get(mediaId)
+                inLibrary = entry != null
+                libraryStatus = entry?.status
+                libraryScore = entry?.score
+                if (pickChoice == seed?.pickChoice) {
+                    pickChoice =
+                        db.source().pick(mediaId)?.sourceId
+                }
+                return@LaunchedEffect
+            }
+            // Full seed on screen + failed refresh: fall
+            // through and re-match the seed exactly as
+            // before; the banner offers Retry.
+        } else {
+            error = true
+            return@LaunchedEffect
+        }
+        val m = media ?: return@LaunchedEffect
         val entry = db.library().get(mediaId)
         inLibrary = entry != null
         libraryStatus = entry?.status
@@ -1078,6 +1490,7 @@ fun DetailsScreen(
         val savedPick = db.source().pick(mediaId)?.sourceId
         // Match every installed source against this title (plan
         // Step 1; 1.1.9 matching rules live in runMatching).
+        // Full payload only — runMatching guards it too.
         runMatching(m, savedPick)
         // Load the saved Watch-from choice for this title — and ONLY
         // that. The previous shape silently fell back to the first
@@ -1092,14 +1505,17 @@ fun DetailsScreen(
         }
     }
 
-    if (loading) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
+    if (media == null) {
+        // No shell at all (deep link / process death /
+        // nothing stashed): a skeleton in the exact hero
+        // geometry while the priority fetch runs, then
+        // the plain error with Retry. Never a spinner on
+        // black. Back works throughout (handler above).
+        if (error) {
+            ErrorView("Couldn't load this anime.") { retryTick++ }
+        } else {
+            DetailsShellSkeleton(isTv = isTv, sidePad = sidePad)
         }
-        return
-    }
-    if (error || media == null) {
-        ErrorView("Couldn't load this anime.") { retryTick++ }
         return
     }
     val m = media!!
@@ -1190,6 +1606,13 @@ fun DetailsScreen(
         val n = e.node ?: return@mapNotNull null
         if (n.id == 0 || n.id == mediaId || n.type != "ANIME") null else e to n
     }
+    // Overview season/sequel chips (KuroX pattern): direct
+    // PREQUEL/SEQUEL relations, tap opens that season.
+    // Empty on a partial shell (relations not landed yet);
+    // they appear in place when the full payload lands.
+    val seasonChips = remember(m.relations, m.id) {
+        detailsSeasonChips(m)
+    }
     // The full season chain (1.17.11, audit B2): the direct edges
     // alone show only the immediate neighbour season — season 1's
     // page never saw season 3. The walk fetches each season's own
@@ -1199,9 +1622,24 @@ fun DetailsScreen(
     var walkedSeasons by remember(mediaId) {
         mutableStateOf<List<com.xanyme.app.data.Media>?>(null)
     }
-    LaunchedEffect(mediaId) {
-        walkedSeasons =
-            com.xanyme.app.data.AniListApi.franchiseSeasonChain(m)
+    // Deferred (instant shell): the season-chain walk is
+    // sequential background gate traffic and must never
+    // compete with the tap's own fetch or the next tap.
+    // It starts only after the full payload has painted,
+    // sooner when the viewer actually opens Overview /
+    // Related, and the direct relations above stand until
+    // it lands. Once walked, tab switches never re-walk.
+    LaunchedEffect(mediaId, fullLoaded, tab) {
+        if (!fullLoaded || walkedSeasons != null) {
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(
+            if (tab == 0 || tab == 3) 600L else 4_000L
+        )
+        if (walkedSeasons == null) {
+            walkedSeasons =
+                com.xanyme.app.data.AniListApi.franchiseSeasonChain(m)
+        }
     }
     val related = remember(directRelated, walkedSeasons, m.id) {
         val chain = walkedSeasons
@@ -1416,46 +1854,6 @@ fun DetailsScreen(
         }
     }
 
-    // An unavailable episode tapped (1.17.1, Defect 6): the
-    // episode is on AniList's list — the list is the truth —
-    // but the effective source doesn't carry this number
-    // (some sources skip episodes). Under Auto the tap
-    // itself resolves: the first OTHER source in match
-    // order that has this episode number plays it, and the
-    // saved pick stays Auto. Under a specific pick the app
-    // says so in plain words and points at the Watch from
-    // road. It never renumbers AniList's list and never
-    // silently drops the episode.
-    fun onUnavailableEpisode(epNum: Int) {
-        val auto = pickChoice == null || pickChoice == "auto"
-        if (auto) {
-            val alt = hasList.firstOrNull { match ->
-                match.source.id != selected?.source?.id &&
-                    match.episodes.any {
-                        it.episode_number % 1f == 0f && it.episode_number.toInt() == epNum
-                    }
-            }
-            if (alt != null) {
-                val token = PlaybackStore.put(
-                    PlaybackRequest(
-                        source = alt.source,
-                        anime = alt.anime,
-                        episodes = alt.episodes,
-                        mediaId = mediaId,
-                        title = m.titleText(),
-                        coverUrl = m.coverUrl()
-                    )
-                )
-                onPlaySession(token, epNum)
-            } else {
-                epTapNote = "No installed source has episode $epNum."
-            }
-        } else {
-            epTapNote = "${selected?.source?.name ?: "This source"} doesn't have episode $epNum — " +
-                "you can pick another source in Watch from."
-        }
-    }
-
     var pendingPlayEp by remember { mutableStateOf<Int?>(null) }
     var pendingPlaySinceMs by remember {
         mutableStateOf(0L)
@@ -1544,6 +1942,23 @@ fun DetailsScreen(
                 )
             )
             onPlaySession(token, cappedEp)
+        } else if (!fullLoaded &&
+            LoadedExtensions.enabled().isNotEmpty()
+        ) {
+            // Partial shell, no last-played road: Play is
+            // focusable/tappable at frame 0 and queues
+            // plainly — matching starts when the full
+            // payload lands, then the pending tap fires.
+            // Never dead, never a guessed source.
+            pendingPlayEp = epNum
+            pendingPlaySinceMs = System.currentTimeMillis()
+            epTapNote = if (shellFailure != null) {
+                "Couldn't load full details yet — " +
+                    "tap Retry below, then Play."
+            } else {
+                "Loading full details… Play will start " +
+                    "as soon as your source is found."
+            }
         } else if (LoadedExtensions.enabled().isEmpty()) {
             // Nothing is installed at all: route to Sources with
             // the start-here guidance instead of ending on a bare
@@ -1573,14 +1988,32 @@ fun DetailsScreen(
             focusPickerTick++
         }
     }
-    LaunchedEffect(selected?.source?.id, pendingPlayEp, matches) {
+    LaunchedEffect(
+        selected?.source?.id, pendingPlayEp, matches,
+        fullLoaded, shellFailure
+    ) {
         val ep = pendingPlayEp ?: return@LaunchedEffect
+        // Shell failed to land full: un-park plainly
+        // beside the Retry banner instead of sending the
+        // viewer to a picker that has checked nothing.
+        if (!fullLoaded && shellFailure != null &&
+            selected == null
+        ) {
+            pendingPlayEp = null
+            epTapNote = "Couldn't load full details yet — " +
+                "tap Retry below, then Play."
+            return@LaunchedEffect
+        }
         while (pendingPlayEp == ep) {
             val waited = System.currentTimeMillis() -
                 pendingPlaySinceMs
             when (com.xanyme.app.data.pendingPlayDecision(
                 hasSelected = selected != null,
-                anyChecking = matches.any {
+                // Still loading the full payload counts as
+                // checking: matching has not even started,
+                // so an empty match list must not read as
+                // "every source answered no".
+                anyChecking = !fullLoaded || matches.any {
                     it is SourceMatch.Checking
                 },
                 waitedMs = waited
@@ -1608,6 +2041,53 @@ fun DetailsScreen(
                 com.xanyme.app.data.PendingPlayDecision.WAIT ->
                     kotlinx.coroutines.delay(500L)
             }
+        }
+    }
+
+    // An unavailable episode tapped (1.17.1, Defect 6): the
+    // episode is on AniList's list — the list is the truth —
+    // but the effective source doesn't carry this number
+    // (some sources skip episodes). Under Auto the tap
+    // itself resolves: the first OTHER source in match
+    // order that has this episode number plays it, and the
+    // saved pick stays Auto. Under a specific pick the app
+    // says so in plain words and points at the Watch from
+    // road. It never renumbers AniList's list and never
+    // silently drops the episode.
+    fun onUnavailableEpisode(epNum: Int) {
+        // Partial shell: no source has been checked yet,
+        // so "unavailable" would be a lie. Queue the tap
+        // through Play's plain waiting road instead.
+        if (!fullLoaded) {
+            playEpisode(epNum)
+            return
+        }
+        val auto = pickChoice == null || pickChoice == "auto"
+        if (auto) {
+            val alt = hasList.firstOrNull { match ->
+                match.source.id != selected?.source?.id &&
+                    match.episodes.any {
+                        it.episode_number % 1f == 0f && it.episode_number.toInt() == epNum
+                    }
+            }
+            if (alt != null) {
+                val token = PlaybackStore.put(
+                    PlaybackRequest(
+                        source = alt.source,
+                        anime = alt.anime,
+                        episodes = alt.episodes,
+                        mediaId = mediaId,
+                        title = m.titleText(),
+                        coverUrl = m.coverUrl()
+                    )
+                )
+                onPlaySession(token, epNum)
+            } else {
+                epTapNote = "No installed source has episode $epNum."
+            }
+        } else {
+            epTapNote = "${selected?.source?.name ?: "This source"} doesn't have episode $epNum — " +
+                "you can pick another source in Watch from."
         }
     }
 
@@ -1950,6 +2430,26 @@ fun DetailsScreen(
                 }
             }
         }
+        // Fresh review P1 (1.22.74): Retry banner exit
+        // must not strand D-pad focus nowhere — when the
+        // banner leaves (retry tapped or success) and no
+        // list focus survived, claim Play/host once.
+        val tvBannerWasShown = remember { booleanArrayOf(false) }
+        LaunchedEffect(shellFailure) {
+            val shown = shellFailure != null
+            val wasShown = tvBannerWasShown[0]
+            tvBannerWasShown[0] = shown
+            if (wasShown && !shown && tvFocusClaimed) {
+                kotlinx.coroutines.delay(80)
+                if (!tvListHostGate.isFocused) {
+                    if (tvPlayGate.isAttached) {
+                        tvPlayGate.claim(1_000L)
+                    } else {
+                        tvListHostGate.claim(1_000L)
+                    }
+                }
+            }
+        }
         // Back leaves download select mode first; the
         // screen's own Back (pop) is next. Registered after
         // the outer handler, so it wins while selecting.
@@ -2001,10 +2501,20 @@ fun DetailsScreen(
             nextEp = nextEp,
             nextPositionMs = epProgress[nextEp]?.positionMs ?: 0L
         )
-        val synopsisChunks = remember(mediaId, cleanSynopsis) {
-            tvSynopsisChunks(
-                cleanSynopsis ?: "No synopsis available."
-            )
+        val synopsisChunks = remember(
+            mediaId, cleanSynopsis, fullLoaded
+        ) {
+            when {
+                cleanSynopsis != null ->
+                    tvSynopsisChunks(cleanSynopsis)
+                // Partial shell without a description yet:
+                // skeleton lines below, never a false
+                // "No synopsis available."
+                !fullLoaded -> emptyList()
+                else -> tvSynopsisChunks(
+                    "No synopsis available."
+                )
+            }
         }
         // Auto's failover, when it happened: the sources Auto
         // passed over because they couldn't load. Shown on the
@@ -2669,6 +3179,31 @@ fun DetailsScreen(
                 }
                 // ---- Overview ----
                 if (tab == 0) {
+                    // Season/sequel chips (KuroX pattern):
+                    // prequel/sequel navigation at the top of
+                    // Overview, D-pad focusable, tap opens
+                    // that season's Details.
+                    if (seasonChips.isNotEmpty()) {
+                        item(key = "tv-overview-seasons-$mediaId") {
+                            Column {
+                                TvDetailsSectionLabel("Seasons")
+                                CompositionLocalProvider(
+                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = du(6f))
+                                    ) {
+                                        DetailsSeasonChips(
+                                            chips = seasonChips,
+                                            isTv = true,
+                                            onOpenDetails = onOpenDetails
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (!m.genres.isNullOrEmpty()) {
                         item {
                             Column {
@@ -2782,6 +3317,30 @@ fun DetailsScreen(
                     item(key = "tv-overview-synopsis-label-$mediaId") {
                         TvDetailsSectionLabel("Synopsis")
                     }
+                    if (synopsisChunks.isEmpty() && !fullLoaded) {
+                        item(
+                            key = "tv-overview-synopsis-skeleton-$mediaId"
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .padding(vertical = du(4f))
+                                    .testTag(
+                                        "details-synopsis-skeleton"
+                                    )
+                            ) {
+                                repeat(3) {
+                                    DetailsSkeletonBar(
+                                        Modifier.fillMaxWidth()
+                                            .height(du(11f))
+                                    )
+                                    Spacer(
+                                        Modifier.height(du(6f))
+                                    )
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(
                         synopsisChunks,
                         key = { index, _ ->
@@ -2844,16 +3403,26 @@ fun DetailsScreen(
                                     Column {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                if (LoadedExtensions.enabled().isEmpty()) {
-                                                    "This anime isn't in your installed sources — no sources are installed yet."
-                                                } else {
-                                                    "This anime isn't in your installed sources."
+                                                when {
+                                                    LoadedExtensions.enabled().isEmpty() ->
+                                                        "This anime isn't in your installed sources — no sources are installed yet."
+                                                    // Partial shell:
+                                                    // nothing has been
+                                                    // checked yet — never
+                                                    // claim no source
+                                                    // has it.
+                                                    !fullLoaded ->
+                                                        "Loading full details — your sources check right after."
+                                                    else ->
+                                                        "This anime isn't in your installed sources."
                                                 },
                                                 color = TvColors.Text.copy(alpha = 0.75f),
                                                 fontSize = su(11f),
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Box(
+                                            if (fullLoaded ||
+                                                LoadedExtensions.enabled().isEmpty()
+                                            ) Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(du(12f)))
                                                     .background(TvColors.Text.copy(alpha = 0.10f))
@@ -3085,10 +3654,13 @@ fun DetailsScreen(
                                 item {
                                     TvSourceCard(
                                         title = "Auto",
-                                        line = if (autoResolvedMatch != null) {
-                                            "Auto · playing ${autoResolvedMatch.source.name}"
-                                        } else {
-                                            "Auto · no source has this anime"
+                                        line = when {
+                                            autoResolvedMatch != null ->
+                                                "Auto · playing ${autoResolvedMatch.source.name}"
+                                            !fullLoaded ->
+                                                "Auto · checking after details load"
+                                            else ->
+                                                "Auto · no source has this anime"
                                         },
                                         sub = if (showFailover) {
                                             "Skipped ${autoSkippedNames(displayMatches, autoResolvedMatch).joinToString(", ")}"
@@ -3147,6 +3719,14 @@ fun DetailsScreen(
                                         title = match.source.name,
                                         line = line,
                                         sub = when {
+                                            // KuroX use-now (1.22.74):
+                                            // plain pin wording —
+                                            // a manual pick already
+                                            // persists per anime.
+                                            match is SourceMatch.Has && match.checkFailed ->
+                                                "Didn't pass its check — you can still try it"
+                                            pickChoice == match.source.id.toString() ->
+                                                "Always used for this anime"
                                             pickChoice == "auto" &&
                                                 autoResolvedMatch?.source?.id == match.source.id ->
                                                 "In use by Auto"
@@ -3157,7 +3737,7 @@ fun DetailsScreen(
                                             match is SourceMatch.Errored ||
                                                 match is SourceMatch.NoMatch ||
                                                 match is SourceMatch.HealthFailed ->
-                                                "Select to try this source"
+                                                "Select to try — kept for this anime if it works"
                                             else -> null
                                         },
                                         selected = pickChoice == match.source.id.toString(),
@@ -3272,7 +3852,10 @@ fun DetailsScreen(
                                             )
                                             .clip(RoundedCornerShape(du(8f)))
                                             .background(TvColors.Surface2)
-                                            .clickable { onOpenDetails(node.id) }
+                                            .clickable {
+                                                DetailsPartialSeedCache.put(node)
+                                                onOpenDetails(node.id)
+                                            }
                                     ) {
                                         ArtImageWithFallback(
                                             urls = listOf(
@@ -3359,7 +3942,10 @@ fun DetailsScreen(
                                             )
                                             .clip(RoundedCornerShape(du(12f)))
                                             .background(TvColors.Surface2)
-                                            .clickable { onOpenDetails(rec.id) }
+                                            .clickable {
+                                                DetailsPartialSeedCache.put(rec)
+                                                onOpenDetails(rec.id)
+                                            }
                                     ) {
                                         ArtImageWithFallback(
                                             urls = listOf(
@@ -3408,6 +3994,41 @@ fun DetailsScreen(
                 }
                 }
             }
+            }
+            // Instant-shell overlay: loading pill while the
+            // full payload is in flight, inline Retry banner
+            // if it did not land. Bottom overlay — hero /
+            // actions / tabs geometry never shifts, Play's
+            // one frame-0 focus claim is never re-claimed,
+            // and the pill is non-focusable (Retry is the
+            // only new D-pad stop, only on failure).
+            if (shellFailure != null && !selectMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(
+                            start = maxOf(du(48f), safeFrame.insetHDp.dp),
+                            end = maxOf(du(48f), safeFrame.insetHDp.dp),
+                            bottom = maxOf(du(20f), safeFrame.insetVDp.dp)
+                        )
+                ) {
+                    DetailsShellBanner(
+                        failure = shellFailure!!,
+                        isTv = true,
+                        onRetry = { retryTick++ }
+                    )
+                }
+            } else if (detailsLoading && !fullLoaded) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            bottom = maxOf(du(20f), safeFrame.insetVDp.dp)
+                        )
+                ) {
+                    DetailsShellLoadingPill(isTv = true)
+                }
             }
             // ---- Download select bar (spec §3) ----
             if (selectMode && tab == 1) {
@@ -4103,6 +4724,26 @@ fun DetailsScreen(
             }
         }
         if (tab == 0) {
+        // Season/sequel chips (KuroX pattern, phone twin):
+        // prequel/sequel navigation at the top of Overview.
+        if (seasonChips.isNotEmpty()) {
+            item(key = "phone-overview-seasons-${m.id}") {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .detailsSheet(sheetColor)
+                        .padding(start = sidePad, top = 20.dp)
+                ) {
+                    DetailsSectionTitle("Seasons", isTv)
+                    Box(modifier = Modifier.padding(top = 10.dp)) {
+                        DetailsSeasonChips(
+                            chips = seasonChips,
+                            isTv = false,
+                            onOpenDetails = onOpenDetails
+                        )
+                    }
+                }
+            }
+        }
         // Genres — solid label pills on the sheet (1.1.8). They are
         // labels, not controls: the old FilterChip carried a dead
         // no-op click, a touch-shaped target that did nothing when
@@ -4199,6 +4840,30 @@ fun DetailsScreen(
                                 Text(if (expanded) "Show less" else "Read more", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Partial shell with no description yet: skeleton
+        // lines in the synopsis place, never a blank gap
+        // or a false "no synopsis".
+        if (cleanSynopsis.isNullOrBlank() && !fullLoaded) {
+            item(key = "phone-overview-synopsis-skeleton-${m.id}") {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .detailsSheet(sheetColor)
+                        .padding(
+                            start = sidePad, end = sidePad, top = 24.dp
+                        )
+                        .testTag("details-synopsis-skeleton")
+                ) {
+                    DetailsSectionTitle("Synopsis", isTv)
+                    Spacer(Modifier.height(12.dp))
+                    repeat(3) {
+                        DetailsSkeletonBar(
+                            Modifier.fillMaxWidth().height(14.dp)
+                        )
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
             }
@@ -4321,10 +4986,12 @@ fun DetailsScreen(
                             maxLines = 1
                         )
                         Text(
-                            if (autoResolved != null) {
-                                "Plays from ${autoResolved.source.name} — the first source that has this anime"
-                            } else {
-                                "No match found yet"
+                            when {
+                                autoResolved != null ->
+                                    "Plays from ${autoResolved.source.name} — the first source that has this anime"
+                                !fullLoaded ->
+                                    "Checking sources after full details load…"
+                                else -> "No match found yet"
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 15.sp,
@@ -4442,6 +5109,14 @@ fun DetailsScreen(
                             }
                         }
                         Text(stateText, color = stateColor, fontSize = 15.sp, modifier = Modifier.padding(top = 2.dp))
+                        if (!isSelected) {
+                            Text(
+                                "Tap to try — kept for this anime if it works",
+                                color = TextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                         // The source's own title for this show,
                         // shown when it differs from AniList's
                         // (owner ruling, 1.1.9): "some have
@@ -4471,7 +5146,7 @@ fun DetailsScreen(
                         }
                     }
                     if (isSelected) {
-                        DetailsTag("Selected")
+                        DetailsTag("Always for this anime")
                     }
                     if (pickChoice == "auto" && selected?.source?.id == match.source.id) {
                         DetailsTag("Auto's pick")
@@ -4551,6 +5226,10 @@ fun DetailsScreen(
                         "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}"
                     } else if (LoadedExtensions.enabled().isEmpty()) {
                         "Episodes  •  ${anchoredEps.size} from AniList — install a source to watch"
+                    } else if (!fullLoaded) {
+                        // Partial shell: sources not checked
+                        // yet — never claim none has it.
+                        "Episodes  •  ${anchoredEps.size} from AniList — loading full details…"
                     } else {
                         "Episodes  •  ${anchoredEps.size} from AniList — no installed source has this anime"
                     },
@@ -4575,7 +5254,9 @@ fun DetailsScreen(
                     )
                 }
             }
-            if (selected == null) {
+            if (selected == null && (fullLoaded ||
+                    LoadedExtensions.enabled().isEmpty())
+            ) {
                 item(key = "phone-episodes-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
                         displayMatches = displayMatches,
@@ -4932,7 +5613,9 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
-            if (selected == null) {
+            if (selected == null && (fullLoaded ||
+                    LoadedExtensions.enabled().isEmpty())
+            ) {
                 item(key = "phone-episodes-empty-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
                         displayMatches = displayMatches,
@@ -5005,6 +5688,31 @@ fun DetailsScreen(
             }
         }
         item(key = "phone-details-end-${m.id}") { Spacer(modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).height(48.dp)) }
+    }
+    // Instant-shell overlay (phone twin of the TV pane):
+    // loading pill / inline Retry banner over the usable
+    // shell, bottom-anchored so hero geometry never shifts.
+    if (shellFailure != null) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(start = sidePad, end = sidePad, bottom = 20.dp)
+        ) {
+            DetailsShellBanner(
+                failure = shellFailure!!,
+                isTv = false,
+                onRetry = { retryTick++ }
+            )
+        }
+    } else if (detailsLoading && !fullLoaded) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 20.dp)
+        ) {
+            DetailsShellLoadingPill(isTv = false)
+        }
     }
     }
     // Episode actions (1.2.0, R2): Play, or mark this episode

@@ -412,6 +412,24 @@ fun LibraryScreen(
                 )
                 onOpenSourceShow(token)
             } else {
+                // Instant shell (1.22.74): stash the
+                // library row as a partial seed so
+                // Details paints poster/title frame 0.
+                if (e.mediaId > 0) {
+                    com.xanyme.app.data.DetailsPartialSeedCache.put(
+                        com.xanyme.app.data.Media(
+                            id = e.mediaId,
+                            title = com.xanyme.app.data.MediaTitle(
+                                english = e.title
+                            ),
+                            coverImage = com.xanyme.app.data.CoverImage(
+                                large = e.coverUrl
+                            ),
+                            episodes = e.totalEpisodes,
+                            averageScore = e.score
+                        )
+                    )
+                }
                 onOpenDetails(e.mediaId)
             }
         }
@@ -929,6 +947,17 @@ fun LibraryScreen(
                                     .then(
                                         if (h.mediaId > 0) {
                                             Modifier.clickable {
+                                                com.xanyme.app.data.DetailsPartialSeedCache.put(
+                                                    com.xanyme.app.data.Media(
+                                                        id = h.mediaId,
+                                                        title = com.xanyme.app.data.MediaTitle(
+                                                            english = h.title
+                                                        ),
+                                                        coverImage = com.xanyme.app.data.CoverImage(
+                                                            large = h.coverUrl
+                                                        )
+                                                    )
+                                                )
                                                 onOpenDetails(h.mediaId)
                                             }
                                         } else Modifier

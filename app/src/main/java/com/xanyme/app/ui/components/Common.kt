@@ -86,6 +86,7 @@ import coil.compose.rememberAsyncImagePainter
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
+import com.xanyme.app.data.DetailsPartialSeedCache
 import com.xanyme.app.data.Media
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
@@ -1295,7 +1296,14 @@ fun PosterCard(
                             interactionSource = pressInteraction,
                             indication = androidx.compose.foundation
                                 .LocalIndication.current,
-                            onClick = onClick,
+                            onClick = {
+                                // Instant shell: stash the
+                                // tapped Media before the
+                                // ID-only navigation, so
+                                // Details paints frame 0.
+                                DetailsPartialSeedCache.put(media)
+                                onClick()
+                            },
                             onLongClick = onLongClick
                         )
                 } else {
@@ -1303,7 +1311,10 @@ fun PosterCard(
                         interactionSource = pressInteraction,
                         indication = androidx.compose.foundation
                             .LocalIndication.current
-                    ) { onClick() }
+                    ) {
+                        DetailsPartialSeedCache.put(media)
+                        onClick()
+                    }
                 }
             )
     ) {

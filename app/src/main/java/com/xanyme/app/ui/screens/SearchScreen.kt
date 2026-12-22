@@ -82,6 +82,7 @@ import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalApi
 import com.xanyme.app.data.MalAuth
+import com.xanyme.app.data.DetailsPartialSeedCache
 import com.xanyme.app.data.Media
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
@@ -620,6 +621,7 @@ fun SearchScreen(
                 onClearRecents = { clearRecents() },
                 onOpenDetails = { m ->
                     recordSearch(query)
+                    DetailsPartialSeedCache.put(m)
                     onOpenDetails(m.id)
                 },
                 onOpenSourceHit = { (source, anime) ->
@@ -633,7 +635,10 @@ fun SearchScreen(
                 actionSourceHit = actionSourceHit,
                 onDismissActions = { actionMedia = null; actionSourceHit = null },
                 onActionOpenMedia = {
-                    actionMedia?.let { m -> onOpenDetails(m.id) }
+                    actionMedia?.let { m ->
+                        DetailsPartialSeedCache.put(m)
+                        onOpenDetails(m.id)
+                    }
                 },
                 onActionOpenSource = {
                     actionSourceHit?.let { (source, anime) ->
@@ -867,6 +872,7 @@ fun SearchScreen(
                                 .background(com.xanyme.app.ui.theme.SurfaceFill)
                                 .clickable {
                                     recordSearch(query)
+                                    DetailsPartialSeedCache.put(m)
                                     onOpenDetails(m.id)
                                 }
                                 .padding(12.dp),
@@ -1104,7 +1110,10 @@ fun SearchScreen(
                 title = am.titleText(),
                 isTv = isTv,
                 onDismiss = { actionMedia = null },
-                onDetails = { onOpenDetails(am.id) }
+                onDetails = {
+                    DetailsPartialSeedCache.put(am)
+                    onOpenDetails(am.id)
+                }
             )
         }
         actionSourceHit?.let { (src, anime) ->

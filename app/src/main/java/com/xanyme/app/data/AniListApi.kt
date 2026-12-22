@@ -822,16 +822,40 @@ object AniListApi {
     private val mediaCache =
         java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Media>>()
 
+    /** Outcome of a details fetch: the media, or WHY it
+     *  did not land (rate-limited vs plain failure) so
+     *  Details can say it in plain words over its shell
+     *  instead of spinning. */
+    data class MediaByIdOutcome(
+        val media: Media?,
+        val failure: DetailsLoadFailure?
+    )
+
     suspend fun mediaById(
         id: Int,
-        forceRefresh: Boolean = false
-    ): Media? {
+        forceRefresh: Boolean = false,
+        priority: Boolean = false
+    ): Media? = mediaByIdOutcome(id, forceRefresh, priority).media
+
+    /**
+     * The full DETAILS payload for one show. [priority] is
+     * the user-tap lane (opening Details): it jumps queued
+     * background AniList work at the rate gate, never the
+     * 2.1 s spacing or a 429 pause. A 429 here now feeds
+     * the gate's backoff like every other public road
+     * (it silently did not before).
+     */
+    suspend fun mediaByIdOutcome(
+        id: Int,
+        forceRefresh: Boolean = false,
+        priority: Boolean = false
+    ): MediaByIdOutcome {
         if (!forceRefresh && id > 0) {
             mediaCache[id]?.let { (atMs, media) ->
                 val now = System.currentTimeMillis()
                 if (now - atMs in 0..MEDIA_CACHE_TTL_MS) {
                     mediaCache[id] = now to media
-                    return media
+                    return MediaByIdOutcome(media, null)
                 }
                 mediaCache.remove(id)
             }
@@ -839,10 +863,40 @@ object AniListApi {
         val q = """query(${'$'}id: Int) {
             Media(id: ${'$'}id, type: ANIME) { $DETAILS_FIELDS }
         }"""
-        val fetched = runCatching {
-            AniListRateGate.shared.acquire()
-            service.media(GraphQlRequest(q, mapOf("id" to id))).data?.Media
-        }.getOrNull()
+        var failure: DetailsLoadFailure? = null
+        val fetched = try {
+            AniListRateGate.shared.acquire(priority = priority)
+            val res = service.media(
+                GraphQlRequest(q, mapOf("id" to id))
+            )
+            if (!res.errors.isNullOrEmpty()) {
+                failure = DetailsLoadFailure.FAILED
+                null
+            } else {
+                res.data?.Media.also {
+                    if (it == null) {
+                        failure = DetailsLoadFailure.FAILED
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 429) {
+                val headers = e.response()?.headers()
+                AniListRateGate.shared.noteRateLimited(
+                    headers?.get("Retry-After")?.toLongOrNull(),
+                    headers?.get("X-RateLimit-Reset")?.toLongOrNull()
+                )
+                failure = DetailsLoadFailure.RATE_LIMITED
+            } else {
+                failure = DetailsLoadFailure.FAILED
+            }
+            null
+        } catch (e: Exception) {
+            failure = DetailsLoadFailure.FAILED
+            null
+        }
         if (fetched != null && id > 0) {
             if (mediaCache.size > 8) {
                 mediaCache.entries
@@ -853,7 +907,7 @@ object AniListApi {
             mediaCache[id] =
                 System.currentTimeMillis() to fetched
         }
-        return fetched
+        return MediaByIdOutcome(fetched, failure)
     }
 
     /**
@@ -895,7 +949,10 @@ object AniListApi {
     // The most neighbours one chain walk will fetch (1.17.11).
     // Season chains are short; the cap only bites on pathological
     // graphs, and a capped walk still returns everything it found.
-    private const val SEASON_CHAIN_MAX = 24
+    // Lowered 24 -> 12 (Details instant shell): the walk
+    // is background gate traffic behind the viewer's tap;
+    // real season chains are far shorter than 12.
+    private const val SEASON_CHAIN_MAX = 12
 
     /**
      * The full season chain of a franchise (1.17.11, audit B2):

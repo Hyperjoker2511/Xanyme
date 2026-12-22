@@ -1538,6 +1538,10 @@ fun XanymeApp(db: AppDatabase) {
                         db = db,
                         onBack = { navController.popBackStack() },
                         onOpenDetails = { media ->
+                            // Instant shell stash; route
+                            // stays ID-only.
+                            com.xanyme.app.data
+                                .DetailsPartialSeedCache.put(media)
                             openDetails(media.id)
                         }
                     )
