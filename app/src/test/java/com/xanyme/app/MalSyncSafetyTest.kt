@@ -12,6 +12,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * P0 sync safety: a MAL page that is partial or malformed
@@ -19,6 +22,8 @@ import org.junit.Test
  * and absence-deletion passes a completeness sanity
  * threshold before it may clear anything.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30])
 class MalSyncSafetyTest {
 
     private fun row(id: Int, status: String = "watching", progress: Int = 3) =

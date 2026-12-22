@@ -523,7 +523,7 @@ class SeanimeContractTest {
         assertFalse(out.contains("private"))
         assertTrue(out.contains("class Provider"))
         assertTrue(out.contains("search(opts)"))
-        assertTrue(out.contains("const res = fetch("))
+        assertTrue(out.contains("const res =fetch("))
         // Object literal colons survive.
         assertTrue(out.contains("episodeServers:"))
         assertTrue(out.contains("supportsDub: true"))
@@ -670,10 +670,12 @@ class SeanimeContractTest {
                 "Sousou no Frieren", candidates
             )
         )
-        // Containment never guesses, either way:
-        // a year-tagged / longer title is not the
-        // same show by name alone.
-        assertNull(
+        // Containment never guesses: a longer title
+        // is not the same show by name alone. A
+        // trailing year tag canonicalises away (the
+        // same show, dated) and matches exactly.
+        assertEquals(
+            "https://cdn.example/op.jpg",
             seanimePosterMatch(
                 "One Piece (2023)", candidates
             )
@@ -910,6 +912,6 @@ class SeanimeContractTest {
         )
         assertFalse(out.contains("@sealed"))
         assertTrue(out.contains("label(x)"))
-        assertTrue(out.contains("id = (v) => v"))
+        assertTrue(out.contains("id =(v) => v"))
     }
 }

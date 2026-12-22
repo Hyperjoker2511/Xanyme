@@ -50,7 +50,7 @@ class DomainProfileContractTest {
             rateLimited = false, redirectToOld = false,
             stillCallsOldApi = false
         )
-        assertTrue(v.contains("needs Unlock on new site"))
+        assertTrue(v.contains("need Unlock on new site"))
         assertTrue(v.contains("does not yet mean stream"))
     }
 
@@ -107,7 +107,10 @@ class DomainProfileContractTest {
             "see https://anichan.to/watch?sig=secret"
         )
         assertFalse(report.contains("secret"))
-        assertTrue(report.contains("anichan.to"))
+        // Scrub removes the URL/host entirely (safer);
+        // the source name stays for the report reader.
+        assertFalse(report.contains("anichan.to"))
+        assertTrue(report.contains("AniChan"))
     }
 
     @Test

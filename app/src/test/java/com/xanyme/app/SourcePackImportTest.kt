@@ -165,15 +165,16 @@ class SourcePackImportTest {
     @Test
     fun originDerivationAndOursTest() {
         assertEquals(
-            SourceOrigin.BUILTIN,
+            SourceOrigin.PRESERVED,
             SourceOrigin.derive(
                 REPO_BUILTIN,
                 "eu.kanade.tachiyomi.animeextension.all.kickassanime"
             )
         )
-        // Healed built-in row that lost its repoUrl.
+        // Healed built-in row that lost its repoUrl:
+        // zero built-ins era derives PRESERVED.
         assertEquals(
-            SourceOrigin.BUILTIN,
+            SourceOrigin.PRESERVED,
             SourceOrigin.derive(
                 "",
                 "eu.kanade.tachiyomi.animeextension.all.miruro"
@@ -193,6 +194,7 @@ class SourcePackImportTest {
         )
         assertTrue(SourceOrigin.isOurs(SourceOrigin.PACK))
         assertTrue(SourceOrigin.isOurs(SourceOrigin.BUILTIN))
+        assertTrue(SourceOrigin.isOurs(SourceOrigin.PRESERVED))
         assertFalse(SourceOrigin.isOurs(SourceOrigin.FILE))
         assertFalse(SourceOrigin.isOurs(SourceOrigin.REPO))
     }
@@ -214,7 +216,7 @@ class SourcePackImportTest {
         )
         assertEquals("", languageFromPackage("com.example.plugin"))
         assertEquals(
-            "f6a61adb…afc6408",
+            "f6a61adb…fafc6408",
             signerShort(SourcePackImport.PACK_SIGNER_SHA256)
         )
         assertEquals(

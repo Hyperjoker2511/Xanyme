@@ -77,8 +77,9 @@ class Row184ContractTest {
 
     @Test fun navHomeCentreFreshRightRestore() {
         val routes = listOf("home", "search", "installed", "library")
+        // 1.22.36 owner rule: Centre on showing Home stays.
         assertEquals(
-            TvRailAction.EnterPage("home", TvEnterIntent.FRESH_TOP),
+            TvRailAction.Stay,
             tvRailAction(routes, "home", 0, TvRailKey.CENTRE)
         )
         assertEquals(
@@ -86,7 +87,7 @@ class Row184ContractTest {
             tvRailAction(routes, "home", 2, TvRailKey.RIGHT)
         )
         assertEquals(
-            TvRailAction.Navigate("home", armFreshTop = true),
+            TvRailAction.Navigate("home", armFreshTop = false),
             tvRailAction(routes, "library", 0, TvRailKey.CENTRE)
         )
     }

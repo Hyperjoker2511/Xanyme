@@ -6,6 +6,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import com.xanyme.app.data.AniListAuth
 import com.xanyme.app.data.SoftwareAniListKeyProvider
@@ -135,28 +136,44 @@ class PhoneSettingsDoorContractTest {
         composeRule.waitForIdle()
         val list = composeRule.onNode(hasScrollAction())
 
-        // Theme group: the accent entry, under its shipped label.
-        list.performScrollToNode(hasText("Accent colour"))
+        // Phone Settings is section doors (1.22.6):
+        // Appearance carries the accent entry.
+        list.performScrollToNode(hasText("Appearance"))
+        composeRule.onNodeWithText("Appearance").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("Accent colour"))
         composeRule.onNodeWithText("Accent colour").assertIsDisplayed()
-        composeRule.onNodeWithText("The colour used for buttons, focus and progress")
-            .assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Buttons, focus rings and progress — accent-filled controls keep a contrasting ring"
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("‹ All settings").performClick()
+        composeRule.waitForIdle()
 
-        // Help group: the Diagnostics entry.
-        list.performScrollToNode(hasText("Report a problem"))
+        // About carries Report a problem + backup/restore.
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("About"))
+        composeRule.onNodeWithText("About").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("Report a problem"))
         composeRule.onNodeWithText("Report a problem").assertIsDisplayed()
-
-        // Your data group: the backup entry, then the restore
-        // entry directly under it (each scrolled to in turn —
-        // a scrolled-to row can land at the viewport's edge,
-        // leaving its neighbour just off screen).
-        list.performScrollToNode(hasText("Back up my data"))
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("Back up my data"))
         composeRule.onNodeWithText("Back up my data").assertIsDisplayed()
-        list.performScrollToNode(hasText("Restore from backup"))
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("Restore from backup"))
         composeRule.onNodeWithText("Restore from backup").assertIsDisplayed()
+        composeRule.onNodeWithText("‹ All settings").performClick()
+        composeRule.waitForIdle()
 
-        // The AniList door (signed out, seeded in setUp): its
-        // entry row and the sign-in value it offers.
-        list.performScrollToNode(hasText("AniList"))
+        // Account carries the AniList door (signed out).
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("Account"))
+        composeRule.onNodeWithText("Account").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasScrollAction())
+            .performScrollToNode(hasText("AniList"))
         composeRule.onNodeWithText("AniList").assertIsDisplayed()
         composeRule.onNodeWithText("Sync your library with your AniList list")
             .assertIsDisplayed()

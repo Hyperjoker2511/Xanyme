@@ -44,15 +44,17 @@ class FixRound1171ContractTest {
         // A chosen value sticks.
         prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, 30).commit()
         assertEquals(30, PlayerPrefs.skipAmountSec(prefs))
-        // A value outside the choices (85 — the removed
-        // pill's baked-in number) falls back to the default:
-        // no control may resurrect it.
+        // 85 is a chosen value now (choices are 5..90
+        // step 5) and sticks; a value outside the
+        // choices falls back to the default.
         prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, 85).commit()
+        assertEquals(85, PlayerPrefs.skipAmountSec(prefs))
+        prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, 87).commit()
         assertEquals(10, PlayerPrefs.skipAmountSec(prefs))
-        // The choices carry the owner's examples and not 85.
         assertTrue(PlayerPrefs.SKIP_AMOUNT_CHOICES.contains(10))
         assertTrue(PlayerPrefs.SKIP_AMOUNT_CHOICES.contains(30))
-        assertFalse(PlayerPrefs.SKIP_AMOUNT_CHOICES.contains(85))
+        assertTrue(PlayerPrefs.SKIP_AMOUNT_CHOICES.contains(85))
+        assertFalse(PlayerPrefs.SKIP_AMOUNT_CHOICES.contains(87))
         // The MegaSkip key is gone from the prefs surface.
         assertFalse(
             PlayerPrefs::class.java.fields.any { it.name.contains("MEGASKIP") } ||

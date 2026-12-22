@@ -23,8 +23,8 @@ import org.junit.Test
 class Patch4UnlockContractTest {
 
     private val exact =
-        "https://video.example/embed/abc123"
-    private val home = "https://video.example/"
+        "https://video.example.com/embed/abc123"
+    private val home = "https://video.example.com/"
 
     // ---- Replay judge ----
 
@@ -42,7 +42,7 @@ class Patch4UnlockContractTest {
             UnlockReplay.Verdict.PASSED,
             UnlockReplay.judge(
                 exact,
-                "https://www.video.example/embed/abc123",
+                "https://www.video.example.com/embed/abc123",
                 200, null, "<html>ok</html>"
             )
         )
@@ -111,7 +111,7 @@ class Patch4UnlockContractTest {
         assertEquals(
             UnlockReplay.Verdict.FAILED,
             UnlockReplay.judge(
-                exact, "https://login.other.example/",
+                exact, "https://login.other.example.com/",
                 200, null, "<html>login</html>"
             )
         )
@@ -166,7 +166,7 @@ class Patch4UnlockContractTest {
 
     @Test
     fun planSessionEpisodePageIsExact() {
-        val episode = "https://site.example/watch/ep-1"
+        val episode = "https://site.example.com/watch/ep-1"
         val plan = UnlockReplay.plan(
             exactTargetUrl = null,
             openedUrl = episode,
@@ -179,7 +179,7 @@ class Patch4UnlockContractTest {
         // site): homepage road, never exact.
         val root = UnlockReplay.plan(
             exactTargetUrl = null,
-            openedUrl = "https://site.example/",
+            openedUrl = "https://site.example.com/",
             sessionDoor = true,
             looksSigned = { false }
         )

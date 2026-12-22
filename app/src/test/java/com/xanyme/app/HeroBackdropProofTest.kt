@@ -340,7 +340,7 @@ class HeroBackdropProofTest {
         // HERO_RADIUS clip pin is superseded with the card).
         val heroStart = home.indexOf("fun TvHero(")
         val heroRegion = home.substring(heroStart, home.indexOf("private fun TvHeroStepButton("))
-        val artAt = heroRegion.indexOf("AsyncImage(")
+        val artAt = heroRegion.indexOf("ArtImageWithFallback(")
         assertTrue("hero art present", artAt >= 0)
         assertFalse(
             "no rounded-card clip on the full-bleed hero",

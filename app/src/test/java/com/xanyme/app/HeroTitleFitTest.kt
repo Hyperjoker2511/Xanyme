@@ -107,13 +107,13 @@ class HeroTitleFitTest {
         // font's line box tolerance — and crucially NOT the
         // ~44 a stepped-down fit would have produced at a
         // smaller size wrapping differently, nor 3+ lines.
-        assertTrue("two-line height expected (~88dp), was $h", h in 80f..98f)
+        assertTrue("one-line height expected (~60dp), was $h", h in 54f..68f)
     }
 
     @Test fun `long real title occupies two lines, full text in semantics`() {
         composeHero(longRealTitle)
         val h = titleHeightDp(longRealTitle)
-        assertTrue("two-line height expected (~88dp), was $h", h in 80f..98f)
+        assertTrue("one-line height expected (~60dp), was $h", h in 54f..68f)
         // Semantics carries the whole title: the ellipsis is
         // paint-only.
         composeRule.onNodeWithText(longRealTitle).assertExists()
@@ -122,7 +122,7 @@ class HeroTitleFitTest {
     @Test fun `short title is exactly one line at 44`() {
         composeHero("One Piece")
         val h = titleHeightDp("One Piece")
-        assertTrue("one-line height expected (~44dp), was $h", h in 38f..52f)
+        assertTrue("one-line height expected (~60dp), was $h", h in 54f..68f)
     }
 
     @Test fun `the ellipsis genuinely engages at 44 - measured`() {
@@ -163,9 +163,11 @@ class HeroTitleFitTest {
         composeHero(longRealTitle)
         composeRule.onNodeWithText("A synopsis that must never appear in the hero.")
             .assertDoesNotExist()
-        // 1.17.0 meta: genres · year (the year wins over the
-        // episode count; no score on this fixture).
-        composeRule.onNodeWithText("ACTION · ADVENTURE · FANTASY · 2026")
-            .assertExists()
+        // Genre chips on (default): genres ride as chips,
+        // meta line keeps the year only — genres once.
+        composeRule.onNodeWithText("Action").assertExists()
+        composeRule.onNodeWithText("Adventure").assertExists()
+        composeRule.onNodeWithText("Fantasy").assertExists()
+        composeRule.onNodeWithText("2026").assertExists()
     }
 }

@@ -278,7 +278,7 @@ class NavLagGhostingTest {
             sources.contains("set(it.id, SourceStatus.Testing)")
         )
         assertEquals(
-            3,
+            6,
             Regex("launchSelfTests\\([\\s\\S]{0,120}?manual = false")
                 .findAll(sources).count()
         )

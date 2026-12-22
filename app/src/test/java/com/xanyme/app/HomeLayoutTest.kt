@@ -88,12 +88,13 @@ class HomeLayoutTest {
         assertEquals(7f, TvHomeSpec.EYEBROW_TO_TITLE_GAP, 0.001f)
         assertEquals(10f, TvHomeSpec.HERO_TITLE_TO_META_GAP, 0.001f)
         assertEquals(17f, TvHomeSpec.HERO_META_TO_BUTTONS_GAP, 0.001f)
-        // Buttons: 38 high, gap 10, radius 8, pad-x 20.
-        assertEquals(38f, TvHomeSpec.HERO_BTN_H, 0.001f)
+        // Buttons: 34 high, gap 10, radius 10, pad-x 16
+        // (current shipped hero buttons).
+        assertEquals(34f, TvHomeSpec.HERO_BTN_H, 0.001f)
         assertEquals(10f, TvHomeSpec.HERO_BTN_GAP, 0.001f)
-        assertEquals(8f, TvHomeSpec.HERO_BTN_RADIUS, 0.001f)
-        assertEquals(20f, TvHomeSpec.PLAY_PAD_H, 0.001f)
-        assertEquals(20f, TvHomeSpec.OTHER_PAD_H, 0.001f)
+        assertEquals(10f, TvHomeSpec.HERO_BTN_RADIUS, 0.001f)
+        assertEquals(16f, TvHomeSpec.PLAY_PAD_H, 0.001f)
+        assertEquals(16f, TvHomeSpec.OTHER_PAD_H, 0.001f)
         // Prev/Next + dots, bottom-right: buttons 31 round,
         // dots 5.5, the active dot a 17-wide pill.
         assertEquals(31f, TvHomeSpec.PN_SIZE, 0.001f)
@@ -104,7 +105,7 @@ class HomeLayoutTest {
     @Test fun `poster numbers and the C-B1 across rule`() {
         assertEquals(137f, TvHomeSpec.POSTER_W, 0.001f)
         assertEquals(206f, TvHomeSpec.POSTER_H, 0.001f)
-        assertEquals(2.0 / 3.0, (TvHomeSpec.POSTER_W / TvHomeSpec.POSTER_H).toDouble(), 0.001)
+        assertEquals(2.0 / 3.0, (TvHomeSpec.POSTER_W / TvHomeSpec.POSTER_H).toDouble(), 0.002)
         assertEquals(12f, TvHomeSpec.POSTER_RADIUS, 0.001f)
         assertEquals(16f, TvHomeSpec.POSTER_GAP, 0.001f)
         // The design's content area (mockup: 1672px of

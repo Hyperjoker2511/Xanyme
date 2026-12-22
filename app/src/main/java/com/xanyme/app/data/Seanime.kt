@@ -141,7 +141,8 @@ data class SeanimeEntry(
 private val SEANIME_NSFW_ID_WORDS = listOf(
     "hentai", "hanime", "nsfw", "porn", "eporner",
     "cornhub", "oppai", "rule34", "nhentai", "xxx",
-    "jav", "ecchi-haven", "adult-"
+    "jav", "ecchi-haven", "adult-anime",
+    "adult-hentai", "adultvideo"
 )
 private val SEANIME_NSFW_DESC_WORDS = listOf(
     "hentai", "porn", "nsfw", "xxx videos",

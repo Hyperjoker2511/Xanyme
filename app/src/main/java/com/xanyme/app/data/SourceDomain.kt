@@ -2302,8 +2302,13 @@ object SourceDomain {
                 hostOf(it)?.removePrefix("www.") !=
                     newHost
             }
+        // Evidence for a different typed mirror never
+        // carries its observed base into this profile.
         val observed = usableObserved(next.observedBase)
-            ?: usableObserved(evidence?.observedBase)
+            ?: usableObserved(
+                evidence?.takeIf { it.mirror == mirror }
+                    ?.observedBase
+            )
             ?: usableObserved(stored.observedBase)
         val auditMappings = if (evidence != null &&
             evidence.mirror == mirror

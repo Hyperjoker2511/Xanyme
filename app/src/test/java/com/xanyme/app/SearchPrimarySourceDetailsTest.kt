@@ -8,6 +8,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * 1.22.13 owner fixes, pure contracts:
@@ -16,6 +19,8 @@ import org.junit.Test
  *  - source metadata that only says "unknown" is hidden;
  *  - an unknown source status has no label to show.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30])
 class SearchPrimarySourceDetailsTest {
 
     @Test

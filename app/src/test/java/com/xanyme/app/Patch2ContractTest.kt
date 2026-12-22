@@ -7,6 +7,7 @@ import com.xanyme.app.data.RepoIndex
 import com.xanyme.app.data.SourceInfo
 import com.xanyme.app.data.mergePartialCatalogue
 import com.xanyme.app.data.REPO_SALMAN
+import com.xanyme.app.data.REPO_SEANIME
 import com.xanyme.app.data.REPO_YUZONO
 import com.xanyme.app.data.RepoId
 import com.xanyme.app.data.RepoSettings
@@ -336,7 +337,9 @@ class Patch2ContractTest {
         assertTrue(RepoId.YUZONO.defaultEnabled)
         assertTrue(RepoId.SALMAN.defaultEnabled)
         assertFalse(RepoId.SEANIME.defaultEnabled)
-        assertNull(RepoId.SEANIME.repoUrl)
+        // Seanime marketplace URL is set; the repo
+        // stays OFF by default (owner rule).
+        assertEquals(REPO_SEANIME, RepoId.SEANIME.repoUrl)
         assertEquals(
             RepoId.YUZONO, RepoSettings.repoOfUrl(REPO_YUZONO)
         )

@@ -268,7 +268,8 @@ class AccentSettingsContractTest {
         )
         assertTrue(
             "with autoplay off the up-next card must be born stopped (no countdown)",
-            player.contains("nextCardStopped = !prefAutoplayNext")
+            player.contains("nextCardStopped = true") &&
+                player.contains("Next episode — playing now")
         )
         val settings = settingsSource()
         assertTrue(

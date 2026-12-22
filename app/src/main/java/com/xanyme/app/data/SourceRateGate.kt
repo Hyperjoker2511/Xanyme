@@ -898,20 +898,47 @@ object SourceRateGate {
                 gate.lastStartAt = System.currentTimeMillis()
             }
             try {
-                val result = block()
-                if (clearOnSuccess && sideEffectGuard()) {
-                    clearBreaker(gate, road)
+                // Manual 429: retry ONCE after the
+                // server's stated wait (<= 60 s; 3 s
+                // when none stated) — the viewer's own
+                // tap, never a hammer loop. A longer
+                // stated wait is not waited out in-line.
+                var attempt = 0
+                while (true) {
+                    try {
+                        val result = block()
+                        if (clearOnSuccess &&
+                            sideEffectGuard()
+                        ) {
+                            clearBreaker(gate, road)
+                        }
+                        return result
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        val retryMs = if (attempt == 0 &&
+                            isRateLimited(t) &&
+                            cloudflareCode(t) == null
+                        ) {
+                            manualRetryDelayMs(
+                                serverWaitSeconds(t)
+                            )
+                        } else {
+                            null
+                        }
+                        if (retryMs == null) {
+                            classify(
+                                gate, t, source.id, road,
+                                strikeAllowed =
+                                    sideEffectGuard(),
+                                manualOrigin = true
+                            )?.let { throw it }
+                            throw t
+                        }
+                        attempt++
+                        delay(retryMs)
+                    }
                 }
-                return result
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                classify(
-                    gate, t, source.id, road,
-                    strikeAllowed = sideEffectGuard(),
-                    manualOrigin = true
-                )?.let { throw it }
-                throw t
             } finally {
                 synchronized(gate) { gate.manualActive-- }
             }
@@ -944,7 +971,8 @@ object SourceRateGate {
                             throw SourceRateLimitedException(
                             ((until - now) / 1000)
                                 .coerceAtLeast(1),
-                            statedBySite = false
+                            statedBySite = false,
+                            fromOurGate = true
                         )
                         now < gate.serverWaitUntil &&
                             !breakerManualTry -> throw SourceRateLimitedException(

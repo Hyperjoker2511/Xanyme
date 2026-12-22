@@ -85,14 +85,20 @@ class TvNavLogicTest {
 
     @Test
     fun centreOnShowingDoorEntersHomeFreshOthersRestore() {
+        // 1.22.36 owner rule: Centre on the showing Home
+        // door stays (never arms hero Play under the next
+        // OK); Centre on another showing door enters it
+        // with RESTORE. Right still enters with RESTORE.
         for (i in routes.indices) {
-            val expectedIntent = if (routes[i] == "home") {
-                TvEnterIntent.FRESH_TOP
+            val expected = if (routes[i] == "home") {
+                TvRailAction.Stay
             } else {
-                TvEnterIntent.RESTORE
+                TvRailAction.EnterPage(
+                    routes[i], TvEnterIntent.RESTORE
+                )
             }
             assertEquals(
-                TvRailAction.EnterPage(routes[i], expectedIntent),
+                expected,
                 tvRailAction(
                     routes, routes[i], i, TvRailKey.CENTRE
                 )
@@ -108,7 +114,9 @@ class TvNavLogicTest {
                 assertEquals(
                     TvRailAction.Navigate(
                         routes[i],
-                        armFreshTop = routes[i] == "home"
+                        // 1.22.36: Centre navigation never
+                        // arms fresh-top (hero Play safety).
+                        armFreshTop = false
                     ),
                     tvRailAction(
                         routes, current, i, TvRailKey.CENTRE

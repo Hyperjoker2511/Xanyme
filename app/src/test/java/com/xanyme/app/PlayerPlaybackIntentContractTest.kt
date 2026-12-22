@@ -307,7 +307,7 @@ class PlayerPlaybackIntentContractTest {
         val unstated = videoLinkDetail(
             dub("Reanime", 1080, subs = emptyList()), "dub"
         )
-        assertTrue(unstated.contains("no subtitles from source"))
+        assertTrue(unstated.contains("subtitles not stated by source"))
         val hardDetail = videoLinkDetail(
             hard("Reanime", 1080), "hard"
         )

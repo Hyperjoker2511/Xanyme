@@ -31,6 +31,8 @@ class Proof12239ContractTest {
 
     @Test fun externalAutoNextDirect() {
         val s = src("ui/screens/PlayerScreen.kt")
-        assertTrue(s.contains("opening next episode in external player"))
+        assertTrue(s.contains("Finished — next episode opening."))
+        assertTrue(s.contains("continueExternalOnAutoNext("))
+        assertTrue(s.contains("continueExternalNext(mediaId)"))
     }
 }

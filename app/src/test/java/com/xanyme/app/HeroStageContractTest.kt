@@ -24,6 +24,7 @@ import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.HomeStateCache
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.io.File
@@ -132,6 +133,7 @@ class HeroStageContractTest {
 
     @Before
     fun setUp() {
+        HomeStateCache.clear()
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
                 .components { add(NullInterceptor()) }
@@ -154,6 +156,7 @@ class HeroStageContractTest {
 
     @After
     fun tearDown() {
+        HomeStateCache.clear()
         TvFocusMemory.lastDetailsId = null
         if (::db.isInitialized) db.close()
     }
@@ -401,7 +404,7 @@ class HeroStageContractTest {
             Regex("rowFocusScrollOffset\\(").findAll(home).count() >= 3
         )
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
-        assertTrue(home.contains(".tvImageReveal(artLoaded)"))
+        assertTrue(home.contains("Modifier.tvImageReveal(loaded)"))
         assertTrue(home.contains(".tvEnterStagger(index, replayKey)"))
         // Rows in the 1.17.0 order (Home v2 spec §1): the CW
         // item is emitted first, then the orderedRows loop
@@ -440,8 +443,8 @@ class HeroStageContractTest {
                 trending < restGenres
         )
         // The new AniList seams feed the rows (1.17.0).
-        assertTrue(home.contains("AniListApi.upcoming(1, 12)"))
-        assertTrue(home.contains("AniListApi.recommendations(12)"))
-        assertTrue(home.contains("AniListApi.byGenre(g, 1, 12)"))
+        assertTrue(home.contains("AniListApi.upcomingDetailed(1, 12)"))
+        assertTrue(home.contains("AniListApi.recommendationsDetailed(12)"))
+        assertTrue(home.contains("AniListApi.byGenreDetailed(g, 1, 12)"))
     }
 }

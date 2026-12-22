@@ -132,17 +132,17 @@ class LibraryFocusClaimContractTest {
         val bodyRegion = source.substring(0, source.indexOf("private fun LibraryRow"))
         // The latch and the requester registry live in the body.
         assertTrue(bodyRegion.contains("var focusClaimed by remember"))
-        assertTrue(bodyRegion.contains("mutableStateMapOf<Int, FocusRequester>()"))
+        assertTrue(bodyRegion.contains("mutableStateMapOf<Int, FocusGate>()"))
         // The body routes its decision through the pure function.
         assertTrue(bodyRegion.contains("libraryFocusClaimKey(rememberedFocusKey, cardKeysInOrder, focusClaimed)"))
-        // The body's single requestFocus is gated by the latch.
-        assertEquals(1, bodyRegion.split("requestFocus()").size - 1)
+        // The body's single gate claim is gated by the latch.
+        assertEquals(1, bodyRegion.split(".claim()").size - 1)
         assertTrue(bodyRegion.contains("if (!isTv || focusClaimed) return@LaunchedEffect"))
         // The memory snapshot is taken once, at entry.
         assertTrue(bodyRegion.contains("remember { TvFocusMemory.lastDetailsId }"))
         // Rows only REGISTER requesters for the body to claim.
         val rowRegion = source.substring(source.indexOf("private fun LibraryRow"))
-        assertTrue(rowRegion.contains("cardFocusRequesters[e.mediaId] = cardRequester"))
-        assertTrue(rowRegion.contains("Modifier.focusRequester(cardRequester)"))
+        assertTrue(rowRegion.contains("cardFocusGates[e.mediaId] = cardGate"))
+        assertTrue(rowRegion.contains("Modifier.focusGate(cardGate)"))
     }
 }

@@ -34,6 +34,7 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.ui.components.SafeMargins
 import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.HomeStateCache
 import com.xanyme.app.ui.theme.BackgroundDark
 import com.xanyme.app.ui.theme.XanymeTheme
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
@@ -151,6 +152,7 @@ class Round1172ProofTest {
 
     @Before
     fun setUp() {
+        HomeStateCache.clear()
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
                 .components { add(ArtInterceptor()) }
@@ -164,6 +166,7 @@ class Round1172ProofTest {
 
     @After
     fun tearDown() {
+        HomeStateCache.clear()
         if (::db.isInitialized) db.close()
     }
 
@@ -303,7 +306,7 @@ class Round1172ProofTest {
             "hero title must start at the content line 288px (got ${title.left})",
             title.left in 282f..294f
         )
-        val meta = composeRule.onAllNodesWithText("FANTASY", substring = true)
+        val meta = composeRule.onAllNodesWithText("Fantasy", substring = true)
             .fetchSemanticsNodes().first().boundsInRoot
         assertTrue(
             "hero meta must start at the content line 288px (got ${meta.left})",

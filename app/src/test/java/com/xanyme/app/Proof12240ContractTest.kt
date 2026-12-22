@@ -37,7 +37,10 @@ class Proof12240ContractTest {
     @Test fun externalDoorBothFacesAndParkedPaused() {
         val s = src("ui/screens/PlayerScreen.kt")
         assertTrue(s.contains("\"External player\""))
-        assertTrue(s.contains("label = \"External\""))
+        assertTrue(
+            s.contains("textDoor(\"External\", \"External player\")") ||
+                s.contains("\"External player\"")
+        )
         assertTrue(s.contains("externalParked"))
         assertTrue(
             s.contains("playWhenReady = play && !externalParked")

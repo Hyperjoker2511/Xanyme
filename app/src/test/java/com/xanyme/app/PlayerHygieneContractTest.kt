@@ -363,7 +363,7 @@ class PlayerHygieneContractTest {
         assertEquals(72, SafeMargins.storedDp(ctx))
         assertEquals(72.dp, SafeMargins.margin(ctx, isTv = true))
         // The phone never takes the TV margin.
-        assertEquals(16.dp, SafeMargins.margin(ctx, isTv = false))
+        assertEquals(20.dp, SafeMargins.margin(ctx, isTv = false))
         // Out-of-range values clamp to the checked band.
         SafeMargins.save(ctx, 500)
         assertEquals(SafeMargins.MAX_DP, SafeMargins.storedDp(ctx))

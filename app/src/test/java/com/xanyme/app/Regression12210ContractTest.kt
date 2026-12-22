@@ -9,6 +9,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * 1.22.10 guards (pure seams): skip auto-window rule,
@@ -16,6 +19,8 @@ import org.junit.Test
  * character by character. Device behaviour is owner
  * phone+box proof; NOT run in the slim [skip-tests] gate.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30])
 class Regression12210ContractTest {
 
     @Test

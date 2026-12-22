@@ -7,11 +7,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Rows 191-193: external-player black cone (query HLS + headers
  *  VLC ignores), TV handler resolution, source pick during
  *  loading. Pure seams only; the proxy fetch, chooser and
  *  D-pad paths are owner phone+box proof. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30])
 class Row191ContractTest {
 
     private fun link(

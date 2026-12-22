@@ -511,6 +511,22 @@ internal object HomeStateCache {
     // in the back stack, never on a restored tab (row 100:
     // "stuck on sources page" after exit + reopen).
 
+    /** Test seam: gates composing Home with fixture
+     *  loaders must not inherit another gate's cached
+     *  rows (the fresh-cache stand-down would hide the
+     *  fixtures entirely). Production never calls this. */
+    fun clear() {
+        trending = emptyList(); topAiring = emptyList()
+        popularSeason = emptyList(); upcoming = emptyList()
+        recommendations = emptyList(); genreRows = emptyList()
+        continueItems = emptyList(); cwLoaded = false
+        primariesLoaded = false; deferredComplete = false
+        allPrimaryEmpty = false; loadedAtMs = 0L
+        loadedWanted = emptySet(); scrollIndex = 0
+        scrollOffset = 0; lastFocusRowKey = null
+        lastFocusMediaId = null
+    }
+
     fun fresh(wanted: Set<String> = loadedWanted): Boolean =
         primariesLoaded && deferredComplete &&
             loadedWanted.containsAll(wanted) &&
@@ -564,7 +580,16 @@ fun HomeScreen(
     // Batched CW enrichment (row 184). Nullable so existing
     // tests injecting only loadMediaById keep their seam;
     // production (MainActivity) passes AniListApi.mediaByIds.
-    loadMediaByIds: (suspend (List<Int>) -> Map<Int, Media>)? = null
+    loadMediaByIds: (suspend (List<Int>) -> Map<Int, Media>)? = null,
+    // Fast path seam (1.22.68 test honesty): the one-request
+    // AniList home load. Production (MainActivity) passes
+    // AniListApi.homeRows; gates composing Home with fixture
+    // row loaders pass nothing and take the staged loader
+    // road, so a gate never fires a real network request
+    // (the old unconditional fast path starved every hero
+    // gate for its full 15 s deadline, then fell back).
+    loadHomeRows: (suspend (List<String>, Set<String>) ->
+        AniListApi.HomeRowsResult?)? = null
 ) {
     // TV-class hardening: MainActivity decides isTv from the UI mode
     // alone, and some TV boxes (the Jio box is the primary target)
@@ -798,12 +823,14 @@ fun HomeScreen(
                 com.xanyme.app.data.AniListApi.HomeRowsResult(
                     emptyMap(), emptySet()
                 )
-            } else {
+            } else if (loadHomeRows != null) {
                 withTimeoutOrNull(HomeLoads.ROW_TIMEOUT_MS) {
-                    com.xanyme.app.data.AniListApi.homeRows(
-                        HOME_GENRES, wantedRows
-                    )
+                    loadHomeRows(HOME_GENRES, wantedRows)
                 }
+            } else {
+                // No fast seam (fixture gates): the staged
+                // loader below is the road.
+                null
             }
             if (fast != null) {
                 val rows = fast.rows

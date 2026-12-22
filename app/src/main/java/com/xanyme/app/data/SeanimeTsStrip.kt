@@ -524,6 +524,26 @@ object SeanimeTsStrip {
      * install. Runs after annotations, so a signature
      * reads `name(params);` by the time it gets here.
      */
+    /** Like nextSig/prevSig but also skips tokens
+     *  earlier passes dropped (annotations between
+     *  `)` and the overload `;` are still in the
+     *  list, marked drop). */
+    private fun nextLive(toks: List<Tok>, from: Int): Int {
+        var i = from
+        while (i < toks.size &&
+            (toks[i].kind == Kind.COMMENT || toks[i].drop)
+        ) i++
+        return i
+    }
+
+    private fun prevLive(toks: List<Tok>, from: Int): Int {
+        var i = from
+        while (i >= 0 &&
+            (toks[i].kind == Kind.COMMENT || toks[i].drop)
+        ) i--
+        return i
+    }
+
     private fun stripSignatures(toks: MutableList<Tok>) {
         val (braceAt, parenAt) = contexts(toks)
         val memberStarters = setOf(
@@ -542,7 +562,7 @@ object SeanimeTsStrip {
                 braceAt[i] == BraceKind.CLASS &&
                 parenAt[i] == null
             ) {
-                val prev = prevSig(toks, i - 1)
+                val prev = prevLive(toks, i - 1)
                 val prevText = toks.getOrNull(prev)?.text
                 val close = matchBracket(toks, i)
                 val inside = toks.subList(
@@ -550,7 +570,7 @@ object SeanimeTsStrip {
                 )
                 if ((prev < 0 || prevText in memberStarters) &&
                     inside.any { it.text == ":" } &&
-                    toks.getOrNull(nextSig(toks, close))
+                    toks.getOrNull(nextLive(toks, close))
                         ?.text == ":"
                 ) {
                     val end = statementEnd(toks, i)
@@ -563,18 +583,18 @@ object SeanimeTsStrip {
                 i++
                 continue
             }
-            val prev = prevSig(toks, i - 1)
+            val prev = prevLive(toks, i - 1)
             val prevText = toks.getOrNull(prev)?.text
             // Function overload signature.
             if (t.text == "function" && prevText != ".") {
-                var name = nextSig(toks, i + 1)
+                var name = nextLive(toks, i + 1)
                 if (toks.getOrNull(name)?.text == "*") {
-                    name = nextSig(toks, name + 1)
+                    name = nextLive(toks, name + 1)
                 }
                 var open = if (toks.getOrNull(name)?.isWord ==
                     true
                 ) {
-                    nextSig(toks, name + 1)
+                    nextLive(toks, name + 1)
                 } else {
                     name
                 }
@@ -586,7 +606,7 @@ object SeanimeTsStrip {
                 }
                 if (toks.getOrNull(open)?.text == "(") {
                     val close = matchBracket(toks, open)
-                    val after = nextSig(toks, close)
+                    val after = nextLive(toks, close)
                     if (toks.getOrNull(after)?.text == ";") {
                         val from = if (prevText == "async") {
                             prev
@@ -605,7 +625,7 @@ object SeanimeTsStrip {
                 (prev < 0 || prevText in memberStarters ||
                     prevText == "#")
             ) {
-                var open = nextSig(toks, i + 1)
+                var open = nextLive(toks, i + 1)
                 // Generic signature: name<T>(...);
                 if (toks.getOrNull(open)?.text == "<") {
                     open = nextSig(
@@ -614,11 +634,11 @@ object SeanimeTsStrip {
                 }
                 if (toks.getOrNull(open)?.text == "(") {
                     val close = matchBracket(toks, open)
-                    val after = nextSig(toks, close)
+                    val after = nextLive(toks, close)
                     if (toks.getOrNull(after)?.text == ";") {
                         var from = i
                         while (true) {
-                            val p = prevSig(toks, from - 1)
+                            val p = prevLive(toks, from - 1)
                             val pText = toks.getOrNull(p)?.text
                             if (p >= 0 &&
                                 (pText in memberStarters ||

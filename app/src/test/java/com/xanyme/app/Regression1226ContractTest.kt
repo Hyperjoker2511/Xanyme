@@ -94,7 +94,7 @@ class Regression1226ContractTest {
         // While installed, only the other twin is available;
         // after uninstall both return without key collision.
         assertEquals(
-            listOf("pkg.b", "pkg.multi", "pkg.multi"),
+            listOf("pkg.multi", "pkg.b", "pkg.multi"),
             catalogueAvailable(merged, listOf(installed)).map { it.pkg }
         )
         assertEquals(4, catalogueAvailable(merged, emptyList()).size)

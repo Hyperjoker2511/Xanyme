@@ -1310,8 +1310,19 @@ object AniListSync {
             // remembered remote status maps to. A healed
             // push (pushLocalStatus != local status) always
             // sends its status explicitly.
-            val sendStatus = baselineMapped == null ||
-                baselineMapped != pushLocalStatus ||
+            // A REPEATING remote row whose local face is
+            // WATCHING is progress-only: sending CURRENT
+            // would destroy the repeating state (§5.2).
+            val baselineForCompare =
+                if (state.remoteStatus == "REPEATING" &&
+                    pushLocalStatus == "WATCHING"
+                ) {
+                    "WATCHING"
+                } else {
+                    baselineMapped
+                }
+            val sendStatus = baselineForCompare == null ||
+                baselineForCompare != pushLocalStatus ||
                 pushLocalStatus != localRow.status
             val result = authClient.saveEntry(
                 entryId = state.anilistEntryId,

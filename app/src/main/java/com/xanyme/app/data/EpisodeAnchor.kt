@@ -258,7 +258,12 @@ fun anchorEpisodes(
             isExtra = false
         )
     }
-    val chosen = mainPick.values.filterNotNull().toSet()
+    // Only in-range picks are chosen: an out-of-range
+    // whole episode (13 when AniList says 12) must
+    // ride as an extra, never vanish.
+    val chosen = mainPick.entries
+        .filter { it.key in 1..anilistCount }
+        .mapNotNull { it.value }.toSet()
     val extras = deduped
         .filter { ep -> ep !in chosen }
         .sortedWith(

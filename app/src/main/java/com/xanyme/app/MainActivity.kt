@@ -1338,6 +1338,13 @@ fun XanymeApp(db: AppDatabase) {
                         // AniList query, local cards first.
                         loadMediaByIds = { ids ->
                             com.xanyme.app.data.AniListApi.mediaByIds(ids)
+                        },
+                        // One-request Home fast path
+                        // (production only; fixture gates
+                        // take the staged loader road).
+                        loadHomeRows = { genres, wanted ->
+                            com.xanyme.app.data.AniListApi
+                                .homeRows(genres, wanted)
                         }
                     )
                 }

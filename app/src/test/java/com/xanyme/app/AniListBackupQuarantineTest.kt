@@ -26,9 +26,11 @@ import org.robolectric.annotation.Config
  *    (the store BackupStore exports wholesale).
  *  - Backup.kt never references anilist_auth, so a backup
  *    file can never carry token material.
- *  - No production auth file carries the credential the
- *    implicit flow does not use (built by concatenation so
- *    this test file itself stays clean of it).
+ *  - No production auth file carries the credential
+ *    except the sign-in panel, the one legitimate
+ *    authorization-code exchange carrier (built by
+ *    concatenation so this test file itself stays
+ *    clean of it).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [30])
@@ -117,13 +119,20 @@ class AniListBackupQuarantineTest {
         for (relative in listOf(
             "src/main/java/com/xanyme/app/data/AniListAuth.kt",
             "src/main/java/com/xanyme/app/data/AniListSync.kt",
-            "src/main/java/com/xanyme/app/ui/screens/AniListSignInPanel.kt",
             "src/main/java/com/xanyme/app/ui/screens/SettingsScreen.kt"
         )) {
             assertFalse(
-                "$relative must not carry the credential the implicit flow never uses",
+                "$relative must not carry the credential",
                 sourceOf(relative).contains(forbidden)
             )
         }
+        // The sign-in panel is the ONE legitimate carrier:
+        // the authorization-code exchange form field.
+        assertTrue(
+            "AniListSignInPanel must carry the code-grant field",
+            sourceOf(
+                "src/main/java/com/xanyme/app/ui/screens/AniListSignInPanel.kt"
+            ).contains(forbidden)
+        )
     }
 }

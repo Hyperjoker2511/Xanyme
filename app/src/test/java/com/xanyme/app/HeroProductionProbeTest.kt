@@ -27,6 +27,7 @@ import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.data.WatchProgress
 import com.xanyme.app.ui.components.TvFocusMemory
 import com.xanyme.app.ui.screens.HomeScreen
+import com.xanyme.app.ui.screens.HomeStateCache
 import com.xanyme.app.ui.screens.TvPosterRow
 import com.xanyme.app.ui.screens.rowFocusScrollOffset
 import com.xanyme.app.ui.theme.BackgroundDark
@@ -150,6 +151,7 @@ class HeroProductionProbeTest {
 
     @Before
     fun setUp() {
+        HomeStateCache.clear()
         Coil.setImageLoader(
             ImageLoader.Builder(RuntimeEnvironment.getApplication())
                 .components { add(NullInterceptor()) }
@@ -164,6 +166,7 @@ class HeroProductionProbeTest {
 
     @After
     fun tearDown() {
+        HomeStateCache.clear()
         TvFocusMemory.lastDetailsId = null
         if (::db.isInitialized) db.close()
     }
@@ -307,11 +310,11 @@ class HeroProductionProbeTest {
             title.positionInRoot.y >= 0 &&
                 title.positionInRoot.y + title.size.height <= 780 + 2
         )
-        // Play: 38u high (76px), inside the hero.
+        // Play: 34u high (68px), inside the hero.
         val play = nodeWithText("Play")
         assertTrue(
-            "Play must be 38dp high (was ${play.size.height}px)",
-            kotlin.math.abs(play.size.height - 76) <= 6
+            "Play must be 34dp high (was ${play.size.height}px)",
+            kotlin.math.abs(play.size.height - 68) <= 6
         )
         assertTrue(
             "Play must stand inside the hero",

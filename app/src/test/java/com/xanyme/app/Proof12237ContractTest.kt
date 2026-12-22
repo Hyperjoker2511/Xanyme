@@ -180,9 +180,10 @@ class Proof12237ContractTest {
         assertTrue(detail.contains("Audio"))
         assertTrue(detail.contains("Hindi"))
         assertTrue(detail.contains("English"))
-        assertTrue(
-            detail.contains("No Hindi subtitles on this server")
-        )
+        // Plain detail: audio + subtitle languages named,
+        // no invented missing-language claim.
+        assertTrue(detail.contains("Subtitles: English, Japanese"))
+        assertFalse(detail.contains("No Hindi subtitles"))
     }
 
     @Test fun separateLanguageVideosNotCollapsed() {
