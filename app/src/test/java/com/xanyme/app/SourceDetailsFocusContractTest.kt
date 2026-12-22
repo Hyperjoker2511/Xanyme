@@ -22,6 +22,8 @@ import com.xanyme.app.ui.screens.SourceEpisodeRow
 import com.xanyme.app.ui.theme.XanymeTheme
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,6 +83,22 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [30], qualifiers = "w960dp-h540dp-xhdpi")
 class SourceDetailsFocusContractTest {
+    // Hero-subset order flake (1.22.68): these screens'
+    // entrance/focus springs can keep Compose non-idle
+    // for the full 60s under Robolectric depending on
+    // which classes ran before; reduced motion snaps
+    // TvMotion specs so waitForIdle measures layout,
+    // not animation. Restored after each test.
+    @Before
+    fun reduceMotion() {
+        com.xanyme.app.ui.tv.TvMotion.systemReduced = true
+    }
+
+    @After
+    fun restoreMotion() {
+        com.xanyme.app.ui.tv.TvMotion.systemReduced = false
+    }
+
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
