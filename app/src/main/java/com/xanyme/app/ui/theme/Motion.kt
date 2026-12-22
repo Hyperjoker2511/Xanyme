@@ -324,13 +324,11 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = MotionPolicy
-                .ENTRANCE_ALPHA_FLOOR_PHONE
+            initialAlpha = 1f
         )
         MotionMode.On -> fadeIn(
             enter(MotionPolicy.PAGE_PHONE_MS),
-            initialAlpha = MotionPolicy
-                .ENTRANCE_ALPHA_FLOOR_PHONE
+            initialAlpha = 1f
         ) +
             slideInVertically(move(MotionPolicy.PAGE_PHONE_MS)) {
                 minOf(it / 40, 48)
@@ -343,7 +341,7 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         else -> fadeIn(
             enter(MotionPolicy.PAGE_TV_MS),
-            initialAlpha = MotionPolicy.ENTRANCE_ALPHA_FLOOR_TV
+            initialAlpha = 1f
         )
     }
 
@@ -367,19 +365,17 @@ object XMotion {
         MotionMode.Off -> EnterTransition.None
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = MotionPolicy.entranceAlphaFloor(isTv)
+            initialAlpha = 1f
         )
         MotionMode.On -> if (isTv) {
             fadeIn(
                 enter(MotionPolicy.MEDIUM_MS),
-                initialAlpha = MotionPolicy
-                    .ENTRANCE_ALPHA_FLOOR_TV
+                initialAlpha = 1f
             )
         } else {
             fadeIn(
                 enter(MotionPolicy.SHEET_MS),
-                initialAlpha = MotionPolicy
-                    .ENTRANCE_ALPHA_FLOOR_PHONE
+                initialAlpha = 1f
             ) +
                 slideInVertically(move(MotionPolicy.SHEET_MS)) { it / 3 }
         }
@@ -403,11 +399,11 @@ object XMotion {
         // the focused control + ring readable at once.
         MotionMode.Reduced -> fadeIn(
             enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = MotionPolicy.ENTRANCE_ALPHA_FLOOR_TV
+            initialAlpha = 1f
         )
         MotionMode.On -> fadeIn(
             enter(MotionPolicy.MEDIUM_MS),
-            initialAlpha = MotionPolicy.ENTRANCE_ALPHA_FLOOR_TV
+            initialAlpha = 1f
         )
     }
 
@@ -483,8 +479,15 @@ fun Modifier.motionIncoming(
     }
     val risePx = with(LocalDensity.current) { riseDp.toPx() }
     return graphicsLayer {
-        alpha = MotionPolicy.entranceAlpha(progress.value, isTv)
-        translationY = if (isTv || mode != MotionMode.On) {
+        // 1.22.70 owner video: alpha fades ghosted — the
+        // old page printed through the incoming one on
+        // phone and TV. Incoming content is fully OPAQUE
+        // from frame one; motion is a small rise only
+        // (TV: a shorter rise, D-pad live throughout).
+        alpha = 1f
+        // TV never translates (focus bounds = drawn bounds);
+        // phone keeps a small opaque rise.
+        translationY = if (mode != MotionMode.On || isTv) {
             0f
         } else {
             (1f - progress.value) * risePx
@@ -546,11 +549,12 @@ fun Modifier.motionStagger(
     }
     val risePx = with(LocalDensity.current) { 8.dp.toPx() }
     return graphicsLayer {
-        // Visible floor (P1-4): a staggered card is dim
-        // while it waits its turn, never invisible under
-        // a live focus ring / OK press.
-        alpha = MotionPolicy.staggerAlpha(progress.value)
-        translationY = if (isTv) 0f else (1f - progress.value) * risePx
+        // Opaque stagger (1.22.70 ghosting cure): cards
+        // rise into place, never fade through what is
+        // beneath them. Focus ring readable frame one.
+        alpha = 1f
+        translationY = if (isTv) 0f
+            else (1f - progress.value) * risePx
     }
 }
 

@@ -172,7 +172,7 @@ class PatchCSettingsContractTest {
             components.contains("AccentStore.current.color")
         )
         val phone = src("ui/screens/SettingsScreen.kt")
-        assertTrue(phone.contains("stickyHeader"))
+        assertTrue(!phone.contains("stickyHeader"))
         assertTrue(
             phone.contains("AppearancePreviewMock(isTv = false)")
         )

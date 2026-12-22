@@ -4496,14 +4496,12 @@ internal fun PlayerCore(
             sourceSwitching = false
             controlsVisible = true
             if (videos.isEmpty() && !localMode) {
-                playerNote = "Staying on " +
-                    (activeSourceName ?: "this source") +
-                    ". Trying the first source again."
+                playerNote =
+                    "Staying here. Trying again."
                 retryTick++
             } else {
                 loading = false
-                playerNote = "Staying on " +
-                    (activeSourceName ?: "this source")
+                playerNote = "Staying here"
             }
             return
         }
@@ -4672,8 +4670,7 @@ internal fun PlayerCore(
                         loading = false
                         // Dropped servers: Quality panel
                         // only, no toast (owner, 1.22.27).
-                        playerNote =
-                            "Switched to ${outcome.sourceName}"
+                        playerNote = "Switched source"
                         recordLinkList(
                             ranked, outcome.dropped,
                             outcome.sourceName
@@ -11495,16 +11492,14 @@ internal fun PlayerCore(
                                     if (goesExternal) {
                                         settingsOpen = false
                                         playerNote =
-                                            "Opening $name in " +
-                                                "the other player"
+                                            "Opening in the other player"
                                         launchExternalPlayer(
                                             fromStart = false,
                                             resumeOverrideMs =
                                                 pickResumeMs
                                         )
                                     } else {
-                                        playerNote =
-                                            "Playing $name"
+                                        playerNote = "Playing"
                                     }
                                 }
                             }
@@ -11757,9 +11752,7 @@ internal fun PlayerCore(
                                 recordManualQualityIntent(
                                     link, pickedType
                                 )
-                                playerNote =
-                                    "${videoLinkLabel(link, pickedType)}" +
-                                        " saved for this show"
+                                playerNote = "Saved for this show"
                             } else {
                             currentIndex = idx
                             applyServerAudioIntent(link, dubLang)

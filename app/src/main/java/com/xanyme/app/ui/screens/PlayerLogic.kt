@@ -2209,18 +2209,22 @@ internal fun failoverNote(
     toType: String = effectiveSubType(to)
 ): String {
     val verb = if (stall) "stopped loading" else "wouldn't play"
-    // Server + language named on both sides ("Dub · Hindi ·
-    // VidStream wouldn't play — trying Dub · English · …"):
-    // type alone hid WHICH dub died and which replaced it.
+    // Clean note (1.22.70): type + language only, never a
+    // server/source name over the picture.
+    fun cleanLabel(link: VideoLink, type: String): String =
+        listOfNotNull(
+            subTypeLabel(type),
+            titleLanguageOf(link)
+        ).joinToString(" · ")
     val toPart = if (fromType.isNotEmpty() &&
         fromType == toType &&
         titleLanguageOf(from) == titleLanguageOf(to)
     ) {
-        "another ${videoLinkLabel(to, toType)} server"
+        "another ${cleanLabel(to, toType)} server"
     } else {
-        videoLinkLabel(to, toType)
+        cleanLabel(to, toType)
     }
-    return "${videoLinkLabel(from, fromType)} $verb — trying $toPart"
+    return "${cleanLabel(from, fromType)} $verb — trying $toPart"
 }
 
 /** Simple playing note (owner, 1.22.27): "Playing VidStream
@@ -2233,10 +2237,11 @@ internal fun playingNote(
     playing: VideoLink,
     playingType: String = effectiveSubType(playing)
 ): String? {
-    val server = videoLinkServerName(playing, playingType).trim()
+    // Clean note (1.22.70 owner video: "Playing Yuki"):
+    // no server/source name in the toast, ever — names
+    // live in Quality/Diagnostics only.
     val res = videoLinkResolution(playing)
     val parts = listOfNotNull(
-        server.takeIf { it.isNotBlank() },
         res?.let { "${it}p" }
     )
     return if (parts.isEmpty()) {
@@ -2388,23 +2393,39 @@ object VideoResolver {
                     url = identity.animeUrl
                     title = identity.animeTitle
                 }
-            val episodes = withTimeoutOrNull(
-                com.xanyme.app.data.StreamWalkPolicy
-                    .TITLE_MATCH_MS
-            ) {
-                ExtensionBridge.episodes(source, anime, manual)
-                    .sortedBy { it.episode_number }
-            } ?: return null
-            // Exact episode only on the direct road: the
-            // played episode object itself when resuming
-            // it (variant/playlist identity), else the
-            // whole-number match. No index guessing — a
-            // missing episode falls to matching, where
-            // another source may carry it.
-            val ep = episodes.firstOrNull {
-                it.url == identity.episodeUrl &&
-                    episode == identity.episodeNumber
-            } ?: episodes.firstOrNull {
+            // Instant Resume (1.22.70 owner video: ~11 s):
+            // resuming the SAME episode needs no episode
+            // list fetch — the identity already carries
+            // that episode's own URL. Go straight to its
+            // videos; only a different episode (next ep)
+            // fetches the list. Failure falls through to
+            // matching exactly as before.
+            val knownEp =
+                if (episode == identity.episodeNumber &&
+                    identity.episodeUrl.isNotBlank()
+                ) {
+                    eu.kanade.tachiyomi.animesource.model
+                        .SEpisode.create().apply {
+                            url = identity.episodeUrl
+                            episode_number = episode.toFloat()
+                            name = "Episode $episode"
+                        }
+                } else {
+                    null
+                }
+            val episodes = if (knownEp != null) {
+                listOf(knownEp)
+            } else {
+                withTimeoutOrNull(
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .TITLE_MATCH_MS
+                ) {
+                    ExtensionBridge.episodes(
+                        source, anime, manual
+                    ).sortedBy { it.episode_number }
+                } ?: return null
+            }
+            val ep = knownEp ?: episodes.firstOrNull {
                 it.episode_number % 1f == 0f &&
                     it.episode_number.toInt() == episode
             } ?: return null
@@ -2462,7 +2483,15 @@ object VideoResolver {
                 links, source.name, source.id, dropped,
                 episodeUrl = ep.url,
                 anime = anime,
-                episodes = episodes
+                // Known-episode road carries NO list: a
+                // one-episode list would poison the session
+                // episode picker (fresh review P1-4). The
+                // consumer keeps its real list on empty.
+                episodes = if (knownEp != null) {
+                    emptyList()
+                } else {
+                    episodes
+                }
             )
         } catch (e: CancellationException) {
             throw e

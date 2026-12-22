@@ -1017,10 +1017,8 @@ internal fun TvSettingsHub(
                 title = currentPage.title,
                 onBack = { closeHubPage() }
             ) {
-                // Patch C: Appearance preview pinned above
-                // the list (the list viewport starts below
-                // it, so no row ever hides behind it — the
-                // TV sticky-top lesson), recolours live.
+                // Appearance preview is a small scroll-away
+                // list item (1.22.70), never pinned.
                 Box(modifier = Modifier.fillMaxSize()) {
                 CompositionLocalProvider(
                     LocalTvSettingsRestore provides
@@ -1037,18 +1035,7 @@ internal fun TvSettingsHub(
                 ) {
                 LazyColumn(
                     state = pageListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            top = if (
-                                currentPage ==
-                                    TvSettingsPage.INTERFACE
-                            ) {
-                                du(150f)
-                            } else {
-                                du(0f)
-                            }
-                        )
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     when (currentPage) {
                         TvSettingsPage.ACCOUNT -> {
@@ -1763,10 +1750,19 @@ internal fun TvSettingsHub(
                             }
                         }
                         TvSettingsPage.INTERFACE -> {
-                            // Patch C grouped Appearance: small groups (max 8
-                            // rows), Theme / Accent / Look preset / Animations /
-                            // AMOLED first under the pinned live preview above
-                            // the list. Same rows, same stores.
+                            // Grouped Appearance; small live preview
+                            // first, scrolls away (1.22.70: the
+                            // pinned overlay preview stuck ugly).
+                            item {
+                                Box(
+                                    modifier = Modifier.padding(
+                                        start = du(28f), end = du(20f),
+                                        top = du(8f), bottom = du(4f)
+                                    )
+                                ) {
+                                    AppearancePreviewMock(isTv = true)
+                                }
+                            }
                             item { TvGroupLabel("Theme") }
                             item {
                                 TvSettingsCard {
@@ -2384,18 +2380,6 @@ internal fun TvSettingsHub(
                         Box(modifier = Modifier.height(du(48f)))
                     }
                 }
-                }
-                if (currentPage == TvSettingsPage.INTERFACE) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(
-                                start = du(28f), end = du(20f),
-                                top = du(12f)
-                            )
-                    ) {
-                        AppearancePreviewMock(isTv = true)
-                    }
                 }
                 }
             }

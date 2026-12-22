@@ -1232,7 +1232,7 @@ internal object SettingsPlaceMemory {
 }
 
 /**
- * Live appearance preview (Patch C): a pinned mini mock of
+ * Live appearance preview: a small scroll-away mini mock of
  * Home, Details and the player that recolours with the
  * accent the moment it changes. AMOLED is black with the
  * accent on the controls only — never a blue-purple wash
@@ -1301,7 +1301,7 @@ internal fun AppearancePreviewMock(isTv: Boolean) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(d(62f))
+                    .height(d(44f))
                     .clip(posterShape)
                     .background(cardBg)
                     .then(
@@ -1366,7 +1366,7 @@ internal fun AppearancePreviewMock(isTv: Boolean) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(d(62f))
+                    .height(d(44f))
                     .clip(posterShape)
                     .background(cardBg)
                     .padding(d(8f))
@@ -1429,7 +1429,7 @@ internal fun AppearancePreviewMock(isTv: Boolean) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(d(62f))
+                    .height(d(44f))
                     .clip(RoundedCornerShape(d(10f)))
                     .background(Color.Black)
                     .padding(d(8f))

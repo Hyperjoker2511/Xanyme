@@ -138,15 +138,14 @@ object TvMotion {
      * has two titles readable together.
      */
     fun <S> heroText(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        val enterTransition = if (mode == MotionMode.On) {
-            fadeIn(enter(MotionPolicy.MEDIUM_MS, 60)) +
-                slideInVertically(move(MotionPolicy.MEDIUM_MS, 60)) { it / 24 }
-        } else {
-            // Reduced/Off: fade only, nothing translates.
-            fadeIn(enter(MotionPolicy.MEDIUM_MS))
-        }
+        // Opaque incoming (1.22.70 ghost cure): old title
+        // cuts in 1 ms, new title is never half-alpha over
+        // it. TV text does not translate.
+        val enterTransition = fadeIn(
+            enter(MotionPolicy.MEDIUM_MS), initialAlpha = 1f
+        )
         enterTransition togetherWith
-            fadeOut(exit(MotionPolicy.EXIT_MS)) using
+            fadeOut(tween(1)) using
             SizeTransform(clip = false) { _, _ -> snap() }
     }
 
@@ -154,14 +153,13 @@ object TvMotion {
      *  travel: Reduced/Off fade/snap via the spec helpers. */
     fun <S> swap(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
         if (mode == MotionMode.On) {
-            (fadeIn(enter(MotionPolicy.FOCUS_MS)) +
+            (fadeIn(enter(MotionPolicy.FOCUS_MS), initialAlpha = 1f) +
                 scaleIn(move(MotionPolicy.FOCUS_MS), initialScale = 0.8f)) togetherWith
-                (fadeOut(exit(90)) +
-                    scaleOut(move(90), targetScale = 0.8f)) using
+                fadeOut(tween(1)) using
                 SizeTransform(clip = false) { _, _ -> snap() }
         } else {
-            fadeIn(enter(MotionPolicy.FOCUS_MS)) togetherWith
-                fadeOut(exit(90)) using
+            fadeIn(enter(MotionPolicy.FOCUS_MS), initialAlpha = 1f) togetherWith
+                fadeOut(tween(1)) using
                 SizeTransform(clip = false) { _, _ -> snap() }
         }
     }

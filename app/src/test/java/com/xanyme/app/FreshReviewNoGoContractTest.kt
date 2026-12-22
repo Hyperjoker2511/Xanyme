@@ -184,15 +184,15 @@ class FreshReviewNoGoContractTest {
             1f, MotionPolicy.staggerAlpha(1f), 0.001f
         )
         val motion = src("ui/theme/Motion.kt")
-        assertTrue(motion.contains("initialAlpha = MotionPolicy"))
+        assertTrue(motion.contains("initialAlpha = 1f"))
         assertTrue(
             motion.contains(
-                "MotionPolicy.entranceAlpha(progress.value, isTv)"
+                "alpha = 1f"
             )
         )
         assertTrue(
             motion.contains(
-                "MotionPolicy.staggerAlpha(progress.value)"
+                "alpha = 1f"
             )
         )
         // Home face: OK consumed only while fully covered,

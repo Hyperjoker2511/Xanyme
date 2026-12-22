@@ -931,21 +931,18 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = false
             ) { openPhoneSection(null) }
         }
-        // Patch C sticky live preview: pinned while the
-        // Appearance rows scroll under it, recolours with
-        // the accent the moment it changes. Appearance
-        // section only — search results stay a plain list.
+        // Live preview (1.22.70 owner: sticky preview was
+        // ugly and stuck over the rows): a small preview
+        // at the top that scrolls away normally.
+        // Appearance section only.
         if (settingsQuery.isBlank() &&
             phoneSection == "appearance"
         ) {
-            stickyHeader {
+            item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            com.xanyme.app.ui.components.Pack.Bg
-                        )
-                        .padding(vertical = ad.dp(8f))
+                        .padding(vertical = ad.dp(4f))
                 ) {
                     AppearancePreviewMock(isTv = false)
                 }
