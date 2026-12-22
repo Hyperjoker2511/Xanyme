@@ -173,7 +173,7 @@ class NavLagGhostingTest {
         assertFalse(main.contains("Semaphore(if (isTv()) 1 else 2)"))
 
         val rail = mainSource("ui/tv/TvRail.kt")
-        assertTrue(rail.contains("frozen = false"))
+        assertTrue(rail.contains("frozen = glassFrozen"))
 
         // Focus critically damped (row 330: no overshoot
         // catch-frame), press 0.75 — bounce kept there.
