@@ -412,7 +412,7 @@ object StreamWalkPolicy {
     ): String {
         val canonical = buildString {
             append(fullUrl.trim())
-            headers.orEmpty()
+            (headers?.toList()).orEmpty()
                 .map { (name, value) ->
                     name.trim().lowercase() to value
                 }
