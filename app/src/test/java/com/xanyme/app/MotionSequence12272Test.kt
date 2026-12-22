@@ -117,13 +117,18 @@ class MotionSequence12272Test {
         stage.tap("library")
         stage.settle()
         assertEquals("library", stage.base)
-        // And a fresh tap after settle starts clean.
-        stage.tap("history")
-        assertEquals("history", stage.incoming)
+        // And a fresh tap after settle starts clean:
+        // home is LEFT of library, so direction must be
+        // recomputed to -1, not leak the stale +1 from
+        // the reversed settings switch. (History sits
+        // right of library and would read +1 either way,
+        // proving nothing.)
+        stage.tap("home")
+        assertEquals("home", stage.incoming)
         assertEquals(0f, stage.progress, 0.0001f)
         assertEquals(-1, stage.direction)
         stage.settle()
-        assertEquals("history", stage.base)
+        assertEquals("home", stage.base)
     }
 
     @Test
@@ -365,7 +370,10 @@ class MotionSequence12272Test {
         )
         val sheet = motion.substringAfter("fun MotionBottomSheet")
         assertTrue(sheet.contains("clearAndSetSemantics"))
-        assertTrue(sheet.contains("cancelFocusChange()"))
+        // Focus entry refused while travelling, and focus
+        // already inside drops when leaving starts.
+        assertTrue(sheet.contains("FocusRequester.Cancel"))
+        assertTrue(sheet.contains("dialogFocusManager.clearFocus()"))
         assertTrue(sheet.contains("else -> size.height"))
 
         val details = src("ui/screens/DetailsScreen.kt")

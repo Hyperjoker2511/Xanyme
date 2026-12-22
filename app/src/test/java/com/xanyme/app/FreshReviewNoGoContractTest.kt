@@ -183,23 +183,25 @@ class FreshReviewNoGoContractTest {
         assertEquals(
             1f, MotionPolicy.staggerAlpha(1f), 0.001f
         )
+        // 1.22.72 deleted the nested entrances outright:
+        // in-place swaps and card stagger are identity
+        // modifiers, so content is opaque (alpha 1) from
+        // frame one — stronger than the old visible floor,
+        // and no initialAlpha ramp remains to print
+        // through. (Overlay/HUD fade is a different
+        // surface, over video/page, not a page entrance.)
         val motion = src("ui/theme/Motion.kt")
-        assertTrue(motion.contains("initialAlpha = 1f"))
-        assertTrue(
-            motion.contains(
-                "alpha = 1f"
-            )
-        )
-        assertTrue(
-            motion.contains(
-                "alpha = 1f"
-            )
-        )
+        assertTrue(motion.contains("fun Modifier.motionIncoming("))
+        assertTrue(motion.contains("): Modifier = this"))
+        assertTrue(motion.contains("Nested entrances deleted"))
         // Home face: OK consumed only while fully covered,
-        // content rests at the floor.
+        // content rests opaque under the face (only the
+        // face fades), so the reveal is readable at once.
         val home = src("ui/screens/HomeScreen.kt")
         assertTrue(home.contains("isOk && showFace && !faceFading"))
-        assertTrue(home.contains("ENTRANCE_ALPHA_FLOOR_TV"))
+        assertTrue(
+            home.contains("content rests opaque under the opaque")
+        )
     }
 
     // ---- P2 set ----

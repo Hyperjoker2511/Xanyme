@@ -280,10 +280,20 @@ class Motion12272ContractTest {
     fun stageBlocksOutgoingAndHoldsSaveableState() {
         val stage = src("ui/components/TabStage.kt")
         assertTrue(stage.contains("rememberSaveableStateHolder()"))
-        assertTrue(stage.contains("SaveableStateProvider(state.base)"))
-        assertTrue(stage.contains("SaveableStateProvider(incoming)"))
+        // Keyed slots in one parent: base + incoming share
+        // the one provider call, so settle moves the keyed
+        // group instead of remounting the incoming page.
+        assertTrue(
+            stage.contains(
+                "val slotRoutes = listOfNotNull(state.base, state.incoming)"
+            )
+        )
+        assertTrue(stage.contains("holder.SaveableStateProvider(route)"))
         assertTrue(stage.contains("clearAndSetSemantics"))
-        assertTrue(stage.contains("cancelFocusChange()"))
+        // Focus entry refused while blocked (the
+        // focusProperties Cancel road, plus clearFocus
+        // for focus already inside the leaving page).
+        assertTrue(stage.contains("FocusRequester.Cancel"))
         assertTrue(stage.contains("PointerEventPass.Initial"))
         assertTrue(stage.contains("LocalTabStageInteractive provides !blocked"))
         assertTrue(stage.contains("BackHandler(enabled = state.transitioning)"))
@@ -306,14 +316,18 @@ class Motion12272ContractTest {
         assertTrue(sheet.contains("TabTransitionKind.Instant"))
         assertTrue(sheet.contains("MotionPolicy.VEIL_MS"))
         // Bottom sheet: opaque travel, alpha stays 1.
-        assertTrue(motion.contains("alpha stays 1 always"))
+        assertTrue(motion.contains("Alpha stays 1 always"))
     }
 
     @Test
     fun tvSynopsisDialogReachable() {
         val details = src("ui/screens/DetailsScreen.kt")
         assertTrue(details.contains("dialogOpen"))
-        assertTrue(details.contains("if (isTv && overflowing)"))
+        // Reserved TV More slot shows only on real
+        // overflow; tapping it opens the TV dialog.
+        assertTrue(details.contains("if (overflowing) {"))
+        assertTrue(details.contains(".clickable { dialogOpen = true }"))
+        assertTrue(details.contains("if (isTv && dialogOpen)"))
         assertTrue(details.contains("MotionDialogWindow()"))
     }
 }

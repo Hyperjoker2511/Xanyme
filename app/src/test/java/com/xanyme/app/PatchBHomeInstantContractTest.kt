@@ -130,17 +130,27 @@ class PatchBHomeInstantContractTest {
             "src/main/java/com/xanyme/app/MainActivity.kt"
         )
         assertTrue(main.contains("fun navigateTab(route: String)"))
+        // 1.22.72: doors live in TabStage, out of NavHost.
+        // A door tap retargets the stage; from a drill it
+        // first pops back to the stage. Each tab's place
+        // is kept by the stage's SaveableStateHolder, not
+        // by NavHost saveState/restoreState any more.
+        assertTrue(main.contains("if (route !in TAB_ROUTES)"))
+        assertTrue(main.contains("selectedTab = route"))
         assertTrue(
+            main.contains("navController.popBackStack(\"tabs\", false)")
+        )
+        assertTrue(main.contains("launchSingleTop = true"))
+        assertFalse(
             main.contains("popUpTo(\"home\") { saveState = true }")
         )
-        assertTrue(main.contains("restoreState = true"))
-        assertTrue(main.contains("launchSingleTop = true"))
-        // No tab door still discards state the old way.
-        assertFalse(
-            main.contains(
-                "popUpTo(\"home\") { inclusive = false }"
-            )
+        assertFalse(main.contains("restoreState = true"))
+        val stage = sourceText(
+            "src/main/java/com/xanyme/app/ui/components/" +
+                "TabStage.kt"
         )
+        assertTrue(stage.contains("rememberSaveableStateHolder()"))
+        assertTrue(stage.contains("holder.SaveableStateProvider(route)"))
         // Settings place foundation rides the helper.
         val settingsTv = sourceText(
             "src/main/java/com/xanyme/app/ui/screens/" +

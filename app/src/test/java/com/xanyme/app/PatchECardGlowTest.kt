@@ -49,9 +49,15 @@ class PatchECardGlowTest {
             )
         )
         assertTrue(store.contains("fun setCardGlowRing("))
+        // Weak-device hard cap (1.22.72): the glow shadow
+        // (and its room) is capped on Weak even when Card
+        // glow is picked by hand — Common.cardGlowShadow
+        // gates the same way — while the cheap ring and
+        // its headroom always apply.
         assertTrue(
             store.contains(
-                "val glowRoom: Boolean get() = cardGlow || cardGlowRing"
+                "val glowRoom: Boolean get() = " +
+                    "cardGlowRing || (cardGlow && !DeviceTier.weak)"
             )
         )
     }
