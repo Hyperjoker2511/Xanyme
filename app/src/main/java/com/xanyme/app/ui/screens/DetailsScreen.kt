@@ -26,6 +26,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.border
@@ -6390,8 +6392,15 @@ internal fun DetailsEpisodeRow(
  * Episode synopsis (1.18.3, owner: cut at two lines with
  * no way to read the rest). Phone: two lines + a plain
  * "More" tap that opens the full text in place ("Less"
- * folds it). TV: a fixed three-line reserved block —
- * focus never resizes it (ghosting fix).
+ * folds it). TV (1.22.72): a fixed three-line reserved
+ * block — focus never resizes it (ghosting fix) — plus,
+ * only when the text really overflows those three lines,
+ * a focusable "More" (in a reserved slot, so measuring
+ * overflow never grows the row) that opens the full
+ * synopsis in an opaque dialog: the text area itself is
+ * focused on entry and Up/Down scroll it, Down at the
+ * bottom reaches Close, Back closes and focus returns
+ * to More. The row itself never grows.
  */
 @Composable
 internal fun EpisodeSynopsis(
@@ -6400,16 +6409,27 @@ internal fun EpisodeSynopsis(
     focused: Boolean = false
 ) {
     var expanded by remember(text) { mutableStateOf(false) }
+    var dialogOpen by remember(text) { mutableStateOf(false) }
     // More by REAL overflow, not a length guess: a short
     // synopsis can still wrap past two lines on a narrow
     // phone (owner: ep3+ cut with no More).
     var overflowing by remember(text) { mutableStateOf(false) }
     val longEnough = overflowing || expanded
+    // Focus returns to this exact More when the TV dialog
+    // closes (it used to land nowhere).
+    val moreGate = remember(text) { FocusGate() }
+    val scope = rememberCoroutineScope()
+    fun closeDialog() {
+        dialogOpen = false
+        scope.launch { moreGate.claim(1_500L) }
+    }
     // Ghosting fix: NO animateContentSize and NO font/maxLines
     // change on TV focus — the row growing under the D-pad
     // printed its text over the rows below. TV synopsis is a
     // fixed 3-line reserved block at one font size, focused
-    // or not; phone expand/fold stays instant (More/Less).
+    // or not, PLUS a reserved More slot of fixed height, so
+    // discovering overflow after first layout never grows
+    // the row either; phone expand/fold stays instant.
     Column {
         Text(
             text,
@@ -6426,7 +6446,7 @@ internal fun EpisodeSynopsis(
                     overflowing = result.hasVisualOverflow
                 }
             },
-            minLines = if (isTv) 2 else 1,
+            minLines = if (isTv) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .padding(top = 3.dp)
@@ -6449,6 +6469,164 @@ internal fun EpisodeSynopsis(
                     .clickable { expanded = !expanded }
                     .padding(vertical = 4.dp, horizontal = 2.dp)
             )
+        }
+        if (isTv) {
+            // Reserved slot: same height whether or not
+            // More exists, so rows below never shift when
+            // overflow is measured.
+            Box(
+                modifier = Modifier.height(28.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (overflowing) {
+                    Text(
+                        "More",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .focusGate(moreGate)
+                            .tvFocus(true, RoundedCornerShape(8.dp))
+                            .clickable { dialogOpen = true }
+                            .padding(vertical = 4.dp, horizontal = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+    if (isTv && dialogOpen) {
+        val textGate = remember { FocusGate() }
+        val scrollState = rememberScrollState()
+        val scrollStepPx = with(
+            androidx.compose.ui.platform.LocalDensity.current
+        ) { 120.dp.toPx() }
+        // Focus lands on the TEXT first: reading is the
+        // job here, and Up/Down scroll it (the old dialog
+        // focused Close and the text could not scroll at
+        // all — no focusable scroll area existed). Down
+        // at the very bottom moves on to Close; Back
+        // closes from anywhere and focus returns to More.
+        LaunchedEffect(Unit) { textGate.claim(1_500L) }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { closeDialog() }
+        ) {
+            com.xanyme.app.ui.theme.MotionDialogWindow()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(SurfaceDark)
+                    .padding(24.dp)
+            ) {
+                Text(
+                    "Synopsis",
+                    color = TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Up and Down to read · Back to close",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .focusGate(textGate)
+                        .tvFocus(
+                            true,
+                            RoundedCornerShape(12.dp),
+                            focusedScale = 1f
+                        )
+                        .onPreviewKeyEvent { event ->
+                            if (event.type !=
+                                KeyEventType.KeyDown
+                            ) {
+                                return@onPreviewKeyEvent false
+                            }
+                            when (event.key) {
+                                Key.DirectionDown,
+                                Key.DirectionCenter,
+                                Key.Enter -> {
+                                    if (scrollState
+                                            .canScrollForward
+                                    ) {
+                                        scope.launch {
+                                            if (com.xanyme.app
+                                                    .ui.theme
+                                                    .XMotion.isOn
+                                            ) {
+                                                scrollState
+                                                    .animateScrollBy(
+                                                        scrollStepPx
+                                                    )
+                                            } else {
+                                                scrollState
+                                                    .scrollBy(
+                                                        scrollStepPx
+                                                    )
+                                            }
+                                        }
+                                        true
+                                    } else {
+                                        // Bottom reached: let
+                                        // Down move to Close.
+                                        false
+                                    }
+                                }
+                                Key.DirectionUp -> {
+                                    if (scrollState
+                                            .canScrollBackward
+                                    ) {
+                                        scope.launch {
+                                            if (com.xanyme.app
+                                                    .ui.theme
+                                                    .XMotion.isOn
+                                            ) {
+                                                scrollState
+                                                    .animateScrollBy(
+                                                        -scrollStepPx
+                                                    )
+                                            } else {
+                                                scrollState
+                                                    .scrollBy(
+                                                        -scrollStepPx
+                                                    )
+                                            }
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                        .focusable()
+                        .verticalScroll(scrollState)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text,
+                        color = TextSecondary,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = { closeDialog() },
+                    modifier = Modifier
+                        .tvFocus(true, RoundedCornerShape(12.dp))
+                ) {
+                    Text("Close")
+                }
+            }
         }
     }
 }

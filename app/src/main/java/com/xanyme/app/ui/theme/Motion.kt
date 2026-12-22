@@ -4,7 +4,6 @@ import android.os.Build
 import android.content.Context
 import android.app.ActivityManager
 import androidx.compose.animation.AnimatedContentTransitionScope
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
@@ -27,6 +26,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -51,13 +51,16 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -68,6 +71,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -77,7 +82,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.navigation.NavBackStackEntry
-import kotlinx.coroutines.delay
 
 /**
  * Patch D — ONE motion token system for phone + TV.
@@ -88,12 +92,19 @@ import kotlinx.coroutines.delay
  *    (350 ms), delay included. Springs are stiff enough to
  *    settle inside that budget and always interruptible —
  *    a D-pad press retargets, it never waits.
- *  - Pages are INCOMING-ONLY: the old page leaves in the
- *    same frame (ExitTransition.None, one tree, no ghost,
- *    no zoom), the new page fades in over the opaque root.
- *    Phone adds a small rise; TV never rises or scales.
- *  - Reduced: 80 ms fades only. No rise, no scale, no
- *    stagger, no shimmer, no pulse, no auto-rotation.
+ *  - Pages are NEVER faded (1.22.72): a whole-page alpha
+ *    ramp over the root read as black flash / overlap in
+ *    the owner's 1.22.71 video, and Auto/On/Reduced/Off
+ *    felt the same. Tabs live in a two-slot stage
+ *    (TabStage): Full = directional opaque curtain
+ *    (stationary content, moving clip edge, ~270 ms),
+ *    Reduced = stationary opaque veil with an atomic
+ *    swap under full cover (~140 ms), Off and TV Auto =
+ *    instant cut. Drills stay in NavHost with the same
+ *    three feels. One tab composed at rest, max two
+ *    during a Full/Veil switch; no pager.
+ *  - Reduced: veil only. No rise, no scale, no stagger,
+ *    no shimmer, no pulse, no auto-rotation.
  *  - Off: truly static. Every spec snaps, loops rest,
  *    spinners draw a still arc, ripples are disabled in
  *    the theme, sheets/dialogs appear without travel.
@@ -107,6 +118,17 @@ import kotlinx.coroutines.delay
  * only unbounded animations and they exist only in On.
  */
 enum class MotionMode { On, Reduced, Off }
+
+/** 1.22.72 page-switch feel, resolved per surface. */
+enum class TabTransitionKind { Curtain, Veil, Instant }
+
+/** How a rapid tap retargets a running curtain. */
+enum class CurtainRetarget {
+    SwapIncomingUnderClip,
+    ReverseToBase,
+    ResumeIncoming,
+    AlreadyTarget
+}
 
 enum class DeviceTierKind { Strong, Weak }
 
@@ -157,6 +179,9 @@ object DeviceTier {
 object MotionPolicy {
     const val MAX_MS = 350
     const val REDUCED_FADE_MS = 80
+    const val CURTAIN_MS = 270
+    const val VEIL_MS = 140
+    const val VEIL_HALF_MS = VEIL_MS / 2
     const val PRESS_MS = 90
     const val EXIT_MS = 120
     const val FOCUS_MS = 160
@@ -200,6 +225,191 @@ object MotionPolicy {
     fun staggerAlpha(progress: Float): Float =
         STAGGER_ALPHA_FLOOR + (1f - STAGGER_ALPHA_FLOOR) *
             progress.coerceIn(0f, 1f)
+
+    /**
+     * Tab-switch plan (1.22.72). Full curtain only in On;
+     * Reduced (incl. Auto on a weak phone) is the veil;
+     * Off is instant, and TV Auto is ALWAYS an instant cut
+     * (focus ring + D-pad never wait on page motion on the
+     * box — the owner picks On/Reduced by hand if he wants
+     * travel there). Manual On on a weak device still gets
+     * the curtain, but every hard cap below stays on.
+     */
+    fun tabPlan(
+        mode: MotionMode,
+        animationMode: Int,
+        isTv: Boolean
+    ): TabTransitionKind = when {
+        mode == MotionMode.Off -> TabTransitionKind.Instant
+        isTv && animationMode == AppearanceStore.ANIMATIONS_AUTO ->
+            TabTransitionKind.Instant
+        mode == MotionMode.Reduced -> TabTransitionKind.Veil
+        else -> TabTransitionKind.Curtain
+    }
+
+    /** Drills share the tab feels, except the player,
+     *  which is always an instant cut (playback first). */
+    fun drillPlan(
+        mode: MotionMode,
+        animationMode: Int,
+        isTv: Boolean,
+        isPlayer: Boolean
+    ): TabTransitionKind =
+        if (isPlayer) TabTransitionKind.Instant
+        else tabPlan(mode, animationMode, isTv)
+
+    fun planDurationMs(kind: TabTransitionKind): Int = when (kind) {
+        TabTransitionKind.Curtain -> CURTAIN_MS
+        TabTransitionKind.Veil -> VEIL_MS
+        TabTransitionKind.Instant -> 0
+    }
+
+    /** Hard caps (stagger/shimmer/glow/blur/spring travel)
+     *  bind on Weak even when the owner picks On by hand:
+     *  the curtain/veil clock is the only travel he buys. */
+    fun hardCapsApply(weakDevice: Boolean): Boolean = weakDevice
+
+    /**
+     * Rapid-tap retarget for a running curtain. The clip
+     * edge never snaps and never flips side mid-flight:
+     * reversing to the base animates the same progress
+     * back to 0; re-tapping the incoming tab DURING that
+     * reverse resumes it from the same progress (the
+     * fresh-review P0: this used to read AlreadyTarget
+     * and the stage settled on the base while the pill
+     * showed the incoming tab); a third tab swaps the
+     * incoming content under the existing clip at ANY
+     * progress — edge, direction and progress untouched.
+     * (Promoting the incoming page to base past half
+     * reset progress to 0, teleporting the edge and
+     * flipping direction; the revealed content changing
+     * under a continuous edge is the smaller artefact.)
+     * [currentTarget] is where the stage is currently
+     * heading (base while reversing, incoming otherwise).
+     */
+    fun curtainRetarget(
+        base: String,
+        incoming: String?,
+        target: String,
+        progress: Float,
+        currentTarget: String = incoming ?: base,
+        reversing: Boolean = false
+    ): CurtainRetarget = when {
+        target == currentTarget -> CurtainRetarget.AlreadyTarget
+        target == incoming && reversing ->
+            CurtainRetarget.ResumeIncoming
+        target == base -> CurtainRetarget.ReverseToBase
+        else -> CurtainRetarget.SwapIncomingUnderClip
+    }
+
+    /**
+     * Curtain direction for a (re)target: a fresh switch
+     * (progress 0, nothing revealed yet) takes the sign
+     * of travel; a mid-flight swap KEEPS the running
+     * direction even when the new tab sits on the other
+     * side of the base — flipping it teleported the clip
+     * edge to the opposite side of the screen.
+     */
+    fun curtainDirection(
+        currentDirection: Int,
+        progress: Float,
+        baseIndex: Int,
+        targetIndex: Int
+    ): Int = if (progress > 0f) {
+        if (currentDirection < 0) -1 else 1
+    } else {
+        when {
+            targetIndex > baseIndex -> 1
+            targetIndex < baseIndex -> -1
+            else -> if (currentDirection < 0) -1 else 1
+        }
+    }
+
+    /**
+     * Drill gate decision (push/pop over the tab stage):
+     * the gate carries the Reduced veil / Full curtain
+     * reveal ONLY between drill pages and from the stage
+     * into a drill. Returning to the stage is carried by
+     * the stage itself (gating it too was the double
+     * veil), the player always cuts, and leaving the
+     * player cuts cleanly back to the page under it.
+     * [prevRoute] null = first composition, never gated.
+     */
+    fun drillGateKind(
+        kind: TabTransitionKind,
+        prevRoute: String?,
+        route: String
+    ): TabTransitionKind = when {
+        prevRoute == null -> TabTransitionKind.Instant
+        route == "tabs" -> TabTransitionKind.Instant
+        route.startsWith("player") -> TabTransitionKind.Instant
+        prevRoute.startsWith("player") ->
+            TabTransitionKind.Instant
+        else -> kind
+    }
+
+    /** Curtain clip rect (left, right) in px for a page
+     *  [widthPx] wide: content stationary, edge travels.
+     *  Direction > 0 (tab to the right) reveals from the
+     *  right edge leftwards; < 0 mirrors it. */
+    fun curtainClip(
+        progress: Float,
+        direction: Int,
+        widthPx: Float
+    ): Pair<Float, Float> {
+        val p = progress.coerceIn(0f, 1f)
+        return if (direction >= 0) {
+            (widthPx * (1f - p)) to widthPx
+        } else {
+            0f to (widthPx * p)
+        }
+    }
+
+    /**
+     * Nav-pill width solver (1.22.72): ONE clock drives a
+     * share vector between one-hot selections; cell weight
+     * = 1 + 1.3 * share, so tab-to-tab the weights always
+     * sum to count + 1.3 (conservation — the old per-cell
+     * springs each retargeted alone and the sum wandered,
+     * squeezing labels). Label alpha follows the same
+     * share and only appears once the cell is wide enough
+     * that the label is never ellipsised/clipped mid-grow.
+     */
+    fun pillShares(
+        from: List<Float>,
+        toIndex: Int,
+        progress: Float
+    ): List<Float> {
+        val p = progress.coerceIn(0f, 1f)
+        return from.mapIndexed { i, share ->
+            val target = if (i == toIndex) 1f else 0f
+            share + (target - share) * p
+        }
+    }
+
+    /**
+     * Capture the pill's CURRENT shares before retargeting
+     * (fresh-review P0): the capture must interpolate
+     * toward the tab the pill was ALREADY heading to
+     * ([currentTargetIndex]), never toward the new tap.
+     * At rest the clock sits at 1, so capturing toward
+     * the new destination returned the destination
+     * itself and the morph was dead — the pill teleported
+     * while the curtain travelled. -1 = no door selected
+     * (a drill is showing): shares settle to all-zero.
+     */
+    fun pillCapture(
+        from: List<Float>,
+        currentTargetIndex: Int,
+        clockProgress: Float
+    ): List<Float> =
+        pillShares(from, currentTargetIndex, clockProgress)
+
+    fun pillWeights(shares: List<Float>): List<Float> =
+        shares.map { 1f + 1.3f * it.coerceIn(0f, 1f) }
+
+    fun pillLabelAlpha(share: Float): Float =
+        ((share - 0.72f) / 0.28f).coerceIn(0f, 1f)
 
     fun resolveMode(
         animationMode: Int,
@@ -374,88 +584,84 @@ object XMotion {
     fun <T> springSettle(): FiniteAnimationSpec<T> =
         if (isOn) spring(dampingRatio = 1f, stiffness = 300f) else snap()
 
-    // ── Page transitions (incoming-only, one tree) ──────────
+    // ── Page transitions (1.22.72, never a page fade) ───
 
-    /** Phone page: fade + small rise. Reduced: 80 ms fade.
-     *  Off: none. The rise is capped in px so a tall page
-     *  never travels far enough to print over anything —
-     *  and there is nothing beneath it but the opaque root. */
-    fun phonePageEnter(): EnterTransition = when (mode) {
-        MotionMode.Off -> EnterTransition.None
-        MotionMode.Reduced -> fadeIn(
-            enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = 0f
-        )
-        MotionMode.On -> fadeIn(
-            enter(MotionPolicy.PAGE_PHONE_MS),
-            initialAlpha = 0f
-        )
-    }
+    /** The resolved tab/drill feel for this device+mode. */
+    fun tabKind(isTv: Boolean): TabTransitionKind =
+        MotionPolicy.tabPlan(mode, AppearanceStore.animationMode, isTv)
 
-    /** TV page (Patch B refined): 120 ms fade only — no
-     *  scale, no rise, no dual tree. Reduced 80, Off none. */
-    fun tvPageEnter(): EnterTransition = when (mode) {
-        MotionMode.Off -> EnterTransition.None
-        else -> fadeIn(
-            enter(MotionPolicy.PAGE_TV_MS),
-            initialAlpha = 0f
+    fun drillKind(isTv: Boolean, isPlayer: Boolean = false): TabTransitionKind =
+        MotionPolicy.drillPlan(
+            mode, AppearanceStore.animationMode, isTv, isPlayer
         )
-    }
 
-    fun pageEnter(isTv: Boolean): EnterTransition =
-        if (isTv) tvPageEnter() else phonePageEnter()
+    /**
+     * Drill push/pop (Details/Search/Manage/… stay in
+     * NavHost): NavHost itself always cuts — exit is
+     * None, so no frame ever composes two pages. The
+     * feel is carried by the stationary gate overlay
+     * (DrillTransitionGate in TabStage.kt): Full reveals
+     * the stationary opaque page with a travelling clip
+     * edge (the old it/3 slide displaced the whole page
+     * and left a background band down its left side),
+     * Reduced reveals under the opaque veil, Off/TV-Auto
+     * cuts. Tabs do not use this — they live in TabStage.
+     */
+    fun drillEnter(isTv: Boolean, isPlayer: Boolean = false): EnterTransition =
+        EnterTransition.None
+
+    /** Drill pop: same cut; the gate mirrors its edge. */
+    fun drillPopEnter(isTv: Boolean, isPlayer: Boolean = false): EnterTransition =
+        EnterTransition.None
 
     /** The old page always leaves in the same frame. */
     fun pageExit(): ExitTransition = ExitTransition.None
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.navEnter(
         isTv: Boolean
-    ): EnterTransition = pageEnter(isTv)
+    ): EnterTransition = drillEnter(isTv)
 
     fun AnimatedContentTransitionScope<NavBackStackEntry>.navExit(): ExitTransition =
         pageExit()
 
     // ── Overlays / sheets / HUD ─────────────────────────────
 
-    /** Picker sheet: phone rises + fades, TV fades only. */
-    fun sheetEnter(isTv: Boolean): EnterTransition = when (mode) {
-        MotionMode.Off -> EnterTransition.None
-        MotionMode.Reduced -> fadeIn(
-            enter(MotionPolicy.REDUCED_FADE_MS),
-            initialAlpha = 0f
-        )
-        MotionMode.On -> if (isTv) {
-            fadeIn(
-                enter(MotionPolicy.MEDIUM_MS),
-                initialAlpha = 0f
-            )
-        } else {
-            fadeIn(
-                enter(MotionPolicy.SHEET_MS),
-                initialAlpha = 0f
-            ) +
-                slideInVertically(move(MotionPolicy.SHEET_MS)) { it / 3 }
+    /**
+     * Picker sheet (opaque surface, 1.22.72): Full slides
+     * it up its FULL height with no fade (nothing prints
+     * through it, and it never pops in already two-thirds
+     * visible the way the old it/3 travel did); Reduced
+     * makes the same full travel on the short veil clock
+     * so the mode is felt but nothing fades; Off/TV-Auto
+     * appears instantly. TV Full slides too — the sheet
+     * is a surface, not a page, and focus lands after.
+     */
+    fun sheetEnter(isTv: Boolean): EnterTransition =
+        when (tabKind(isTv)) {
+            TabTransitionKind.Instant -> EnterTransition.None
+            TabTransitionKind.Veil -> slideInVertically(
+                tween(MotionPolicy.VEIL_MS, easing = Decelerate)
+            ) { it }
+            TabTransitionKind.Curtain -> slideInVertically(
+                tween(MotionPolicy.SHEET_MS, easing = Decelerate)
+            ) { it }
         }
-    }
 
-    fun sheetExit(isTv: Boolean): ExitTransition = when (mode) {
-        MotionMode.Off -> ExitTransition.None
-        MotionMode.Reduced -> fadeOut(exit(MotionPolicy.REDUCED_FADE_MS))
-        MotionMode.On -> if (isTv) {
-            fadeOut(exit(MotionPolicy.EXIT_MS))
-        } else {
-            fadeOut(exit(MotionPolicy.EXIT_MS + 40)) +
-                slideOutVertically(move(MotionPolicy.EXIT_MS + 40)) { it / 3 }
+    fun sheetExit(isTv: Boolean): ExitTransition =
+        when (tabKind(isTv)) {
+            TabTransitionKind.Instant -> ExitTransition.None
+            TabTransitionKind.Veil -> slideOutVertically(
+                tween(MotionPolicy.VEIL_HALF_MS, easing = Accelerate)
+            ) { it }
+            TabTransitionKind.Curtain -> slideOutVertically(
+                tween(MotionPolicy.EXIT_MS + 40, easing = Accelerate)
+            ) { it }
         }
-    }
 
     fun overlayEnter(): EnterTransition = when (mode) {
         MotionMode.Off -> EnterTransition.None
-        // Overlay/HUD entrances are TV-first surfaces
-        // (player chrome, dialogs): the TV floor keeps
-        // the focused control + ring readable at once.
         MotionMode.Reduced -> fadeIn(
-            enter(MotionPolicy.REDUCED_FADE_MS),
+            tween(MotionPolicy.VEIL_MS, easing = Decelerate),
             initialAlpha = 0f
         )
         MotionMode.On -> fadeIn(
@@ -466,7 +672,9 @@ object XMotion {
 
     fun overlayExit(): ExitTransition = when (mode) {
         MotionMode.Off -> ExitTransition.None
-        MotionMode.Reduced -> fadeOut(exit(MotionPolicy.REDUCED_FADE_MS))
+        MotionMode.Reduced -> fadeOut(
+            tween(MotionPolicy.VEIL_HALF_MS, easing = Accelerate)
+        )
         MotionMode.On -> fadeOut(exit(MotionPolicy.EXIT_MS + 40))
     }
 
@@ -477,14 +685,13 @@ object XMotion {
 }
 
 /**
- * Incoming-only content motion for in-place swaps (Settings
- * subpages, Details tab body, skeleton → content): the old
- * content is already gone, this fades the new content in
- * over the opaque page — phone adds a small rise, TV fade
- * only. Keyed: a new [key] restarts from the visible
- * alpha floor (P1-4 — never alpha 0: focus and D-pad OK
- * are live throughout, and the ring/row must be seen)
- * in the same composition (no full-opacity flash frame).
+ * In-place content swaps (Settings subpages, Details tab
+ * body, skeleton → content): 1.22.72 keeps these OPAQUE
+ * and stationary — the old alpha ramp is what printed as
+ * ghost/black-flash, and the page-level curtain/veil is
+ * the one switch clock. The swap itself is instant; the
+ * surrounding surface never shows through the new
+ * content. Signature kept for every existing caller.
  */
 @Composable
 fun Modifier.motionIncoming(
@@ -493,59 +700,16 @@ fun Modifier.motionIncoming(
     riseDp: Dp = 12.dp,
     animateFirst: Boolean = false,
     instant: Boolean = false
-): Modifier {
-    val mode = XMotion.mode
-    // animateFirst=false: the first key rests (the page
-    // wrapper already carried the entry); later keys —
-    // including a return to the first — animate.
-    val firstHolder = remember { booleanArrayOf(true) }
-    val progress = remember(key) {
-        Animatable(
-            if (mode == MotionMode.Off || isTv || instant ||
-                (!animateFirst && firstHolder[0])
-            ) {
-                1f
-            } else {
-                0f
-            }
-        )
-    }
-    LaunchedEffect(Unit) { firstHolder[0] = false }
-    LaunchedEffect(key, mode) {
-        when (mode) {
-            MotionMode.Off -> progress.snapTo(1f)
-            MotionMode.Reduced -> {
-                if (progress.value < 1f) {
-                    progress.animateTo(
-                        1f, tween(MotionPolicy.REDUCED_FADE_MS)
-                    )
-                }
-            }
-            MotionMode.On -> {
-                if (progress.value < 1f) {
-                    progress.animateTo(
-                        1f,
-                        tween(
-                            if (isTv) MotionPolicy.PAGE_TV_MS
-                            else MotionPolicy.PAGE_PHONE_MS,
-                            easing = XMotion.Decelerate
-                        )
-                    )
-                }
-            }
-        }
-    }
-    return graphicsLayer {
-        // Xreader sequenced alpha, ONE page-motion owner:
-        // NavHost cuts the old tree first, only then does
-        // this alpha rise over the opaque root. Old and
-        // new are never visible together (old*new = 0),
-        // and nothing translates, so text cannot smear.
-        alpha = if (isTv || instant) 1f else
-            MotionPolicy.sequencedAlphas(progress.value).second
-        translationY = 0f
-    }
-}
+): Modifier = this
+
+/**
+ * False while this tab slot is the outgoing (or not yet
+ * settled incoming) side of a TabStage switch: Back
+ * handlers inside tab screens stand down so a press
+ * during the curtain/veil cannot act on a page that is
+ * leaving or not yet arrived. True everywhere else.
+ */
+val LocalTabStageInteractive = compositionLocalOf { true }
 
 /** Cards that already staggered once this process — a
  *  scroll-away-and-back never replays the entrance.
@@ -758,114 +922,168 @@ fun MotionSwitch(
 /**
  * Picker bottom sheet on the motion tokens (replaces the
  * M3 ModalBottomSheet, whose internal travel ignored
- * Reduced/Off): phone rise+fade ≤280 ms, TV fade, Reduced
- * 80 ms fade, Off appears. Scrim tap / Back animate out
- * then dismiss; picking closes at once (the result never
- * waits on an exit). Content keeps its own focus stops.
+ * Reduced/Off). 1.22.72: the sheet is an OPAQUE surface
+ * that never fades — Full slides it up its full height
+ * (~280 ms), Reduced makes the same travel on the veil
+ * clock (140 ms, felt but calm), Off/TV-Auto appears
+ * instantly with its scrim already up. Scrim follows
+ * the same clock. Scrim tap / Back reverse the travel
+ * then dismiss; picking closes at once (the result
+ * never waits on an exit). Content keeps its own focus
+ * stops at rest; while travelling, taps/D-pad/semantics
+ * are all blocked so nothing picks unseen.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MotionBottomSheet(
     isTv: Boolean,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    var visible by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        visible = true
-        started = true
+    val kind = XMotion.tabKind(isTv)
+    // 0 = parked below / scrim clear, 1 = arrived. Off /
+    // TV-Auto STARTS arrived: starting at 0 and snapping
+    // in an effect painted one frame with no scrim, then
+    // the scrim popped in (fresh review).
+    val progress = remember {
+        Animatable(
+            if (kind == TabTransitionKind.Instant) 1f else 0f
+        )
     }
-    LaunchedEffect(visible) {
-        if (started && !visible) {
-            val wait = when (XMotion.mode) {
-                MotionMode.On -> MotionPolicy.EXIT_MS + 40L
-                MotionMode.Reduced -> MotionPolicy.REDUCED_FADE_MS.toLong()
-                MotionMode.Off -> 0L
+    var leaving by remember { mutableStateOf(false) }
+    var arrived by remember {
+        mutableStateOf(kind == TabTransitionKind.Instant)
+    }
+    LaunchedEffect(Unit) {
+        when (kind) {
+            TabTransitionKind.Instant -> progress.snapTo(1f)
+            TabTransitionKind.Veil -> progress.animateTo(
+                1f, tween(MotionPolicy.VEIL_MS, easing = XMotion.Decelerate)
+            )
+            TabTransitionKind.Curtain -> progress.animateTo(
+                1f, tween(MotionPolicy.SHEET_MS, easing = XMotion.Decelerate)
+            )
+        }
+        if (!leaving) arrived = true
+    }
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            arrived = false
+            when (kind) {
+                TabTransitionKind.Instant -> progress.snapTo(0f)
+                TabTransitionKind.Veil -> progress.animateTo(
+                    0f,
+                    tween(MotionPolicy.VEIL_HALF_MS, easing = XMotion.Accelerate)
+                )
+                TabTransitionKind.Curtain -> progress.animateTo(
+                    0f,
+                    tween(
+                        MotionPolicy.EXIT_MS + 40,
+                        easing = XMotion.Accelerate
+                    )
+                )
             }
-            if (wait > 0) delay(wait)
             onDismiss()
         }
     }
     Dialog(
-        onDismissRequest = { visible = false },
+        onDismissRequest = { leaving = true },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         MotionDialogWindow()
+        // The dialog window's OWN focus manager: D-pad
+        // must not keep picking on the way out, so focus
+        // inside the sheet drops the moment it starts
+        // leaving (the blocked modifier below also
+        // refuses re-entry and clears semantics).
+        val dialogFocusManager = LocalFocusManager.current
+        LaunchedEffect(leaving) {
+            if (leaving) dialogFocusManager.clearFocus()
+        }
         Box(modifier = Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visible = visible,
-                enter = XMotion.overlayEnter(),
-                exit = XMotion.overlayExit(),
-                modifier = Modifier.fillMaxSize()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = progress.value }
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null
+                    ) { leaving = true }
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    // While travelling (in or out) the sheet
+                    // is not pickable by ANY road: taps are
+                    // consumed below, D-pad focus cannot
+                    // enter, and semantics are cleared so
+                    // accessibility never acts on a sheet
+                    // that is not at rest.
+                    .then(
+                        if (!arrived) {
+                            Modifier
+                                .clearAndSetSemantics { }
+                                .focusProperties {
+                                    onEnter = {
+                                        cancelFocusChange()
+                                    }
+                                }
+                                .focusGroup()
+                        } else {
+                            Modifier
+                        }
+                    )
+                    // Tap-through guard: the sheet's empty
+                    // areas must not fall through to the
+                    // scrim's dismiss click behind it, and
+                    // while travelling every tap is consumed.
+                    .pointerInput(arrived) {
+                        if (!arrived) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent()
+                                        .changes.forEach { it.consume() }
+                                }
+                            }
+                        } else {
+                            detectTapGestures { }
+                        }
+                    }
+                    .graphicsLayer {
+                        // Opaque travel only, the FULL height
+                        // in both travelling modes (clocks
+                        // differ): a partial travel popped
+                        // the sheet in already mostly visible.
+                        // Alpha stays 1 always.
+                        val travel = when (kind) {
+                            TabTransitionKind.Instant -> 0f
+                            else -> size.height
+                        }
+                        translationY = (1f - progress.value) * travel
+                    }
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = DesignTokens.RadiusSheet,
+                            topEnd = DesignTokens.RadiusSheet
+                        )
+                    )
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(top = DesignTokens.Space2)
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .clickable(
-                            interactionSource = remember {
-                                MutableInteractionSource()
-                            },
-                            indication = null
-                        ) { visible = false }
+                        .align(Alignment.CenterHorizontally)
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(TextFaint.copy(alpha = 0.6f))
                 )
-            }
-            AnimatedVisibility(
-                visible = visible,
-                enter = XMotion.sheetEnter(isTv),
-                exit = XMotion.sheetExit(isTv),
-                modifier = Modifier.align(Alignment.BottomCenter)
-            ) {
-                Column(
-                    modifier = Modifier
-                        // Tap-through guard (fresh review
-                        // P2): the sheet's empty areas used
-                        // to fall through to the scrim's
-                        // dismiss click behind it — tapping
-                        // the sheet itself closed it. The
-                        // sheet now consumes taps that no
-                        // child handled (children still win
-                        // their own areas; no focus stop or
-                        // semantics is added, so TV D-pad
-                        // travel is untouched). While the
-                        // exit fade runs, every tap is
-                        // consumed here too — nothing picks
-                        // unseen on the way out.
-                        .pointerInput(visible) {
-                            if (!visible) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        awaitPointerEvent()
-                                            .changes.forEach {
-                                                it.consume()
-                                            }
-                                    }
-                                }
-                            } else {
-                                detectTapGestures { }
-                            }
-                        }
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .clip(
-                            RoundedCornerShape(
-                                topStart = DesignTokens.RadiusSheet,
-                                topEnd = DesignTokens.RadiusSheet
-                            )
-                        )
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(top = DesignTokens.Space2)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(TextFaint.copy(alpha = 0.6f))
-                    )
-                    content()
-                }
+                content()
             }
         }
     }

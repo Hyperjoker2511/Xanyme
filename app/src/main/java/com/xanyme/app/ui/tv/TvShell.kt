@@ -110,6 +110,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun TvShell(
     currentRoute: String,
+    // True while the two-slot tab stage is showing: each
+    // slot carries its own final inset, so the shell must
+    // not apply its route-dependent inset on top — it
+    // flipped at settle (settled route) and jumped the
+    // arrived page (fresh review).
+    stageActive: Boolean = false,
     onNavigate: (String) -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -400,7 +406,9 @@ fun TvShell(
                         }
                     )
                     .then(
-                        if (isTabRoute && currentRoute != "home") {
+                        if (isTabRoute && !stageActive &&
+                            currentRoute != "home"
+                        ) {
                             // 1.17.1: the spec insets stack on
                             // the safe frame (they are preserved
                             // relative to it) — a cropping TV

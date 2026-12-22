@@ -225,15 +225,18 @@ class PatchDMotionContractTest {
     @Test
     fun pagesIncomingOnlyOneTree() {
         val main = src("MainActivity.kt")
-        // NavHost cuts; the wrapper carries incoming motion.
+        // 1.22.72: tabs live in TabStage (curtain/veil/
+        // instant, no page fade); NavHost holds drills
+        // only and its exit always cuts.
         assertTrue(main.contains("{ EnterTransition.None }"))
         assertTrue(main.contains("{ ExitTransition.None }"))
-        assertTrue(main.contains(".motionIncoming("))
-        assertTrue(main.contains("backStack?.id"))
+        assertTrue(main.contains("TabStage("))
+        assertTrue(main.contains("startDestination = \"tabs\""))
+        assertFalse(main.contains(".motionIncoming("))
         // No dual-tree fade-through page specs remain.
         assertFalse(main.contains("fadeOut(tween(50"))
-        // Nav pill springs on every glass tier.
-        assertTrue(main.contains("XMotion.springNav()"))
+        // Nav pill rides the one share clock.
+        assertTrue(main.contains("MotionPolicy.pillShares("))
         // Accent target, never the animated value (no loop).
         assertTrue(main.contains("AccentStore.targetColor"))
         // System animator scale published before composition.
@@ -251,8 +254,8 @@ class PatchDMotionContractTest {
         assertTrue(motion.contains("fun MotionBottomSheet"))
         assertTrue(motion.contains("fun MotionDialogWindow"))
         assertTrue(motion.contains("setWindowAnimations(0)"))
-        // TV incoming never rises.
-        assertTrue(motion.contains("if (isTv || mode != MotionMode.On)"))
+        // In-place swaps are opaque/stationary now.
+        assertTrue(motion.contains("LocalTabStageInteractive"))
         val theme = src("ui/theme/Theme.kt")
         assertTrue(theme.contains("object DesignTokens"))
         assertTrue(theme.contains("val MinTouch = 48.dp"))

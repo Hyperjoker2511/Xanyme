@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,7 +51,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -87,12 +90,16 @@ import com.xanyme.app.ui.screens.SearchScreen
 import com.xanyme.app.ui.screens.SettingsScreen
 import com.xanyme.app.ui.screens.SourcesScreen
 import com.xanyme.app.ui.theme.XanymeTheme
-import com.xanyme.app.ui.theme.motionIncoming
+import com.xanyme.app.ui.components.DrillTransitionGate
+import com.xanyme.app.ui.components.TabStage
+import com.xanyme.app.ui.theme.MotionPolicy
 import com.xanyme.app.ui.components.NavGlassTier
 import com.xanyme.app.ui.components.PhoneAdaptiveScope
 import com.xanyme.app.ui.components.rememberPhoneAdaptive
 import com.xanyme.app.ui.components.navGlass
 import com.xanyme.app.ui.components.navGlassTier
+import com.xanyme.app.ui.tv.LocalTvSafeFrame
+import com.xanyme.app.ui.tv.du
 import dev.chrisbanes.haze.hazeSource
 
 private fun Modifier.androidxClickable(onClick: () -> Unit): Modifier =
@@ -134,6 +141,12 @@ val BOTTOM_NAV = listOf(
 )
 val TOP_NAV = BOTTOM_NAV
 
+/** The six doors that live in the two-slot TabStage
+ *  (1.22.72), out of NavHost. Everything else — Details,
+ *  Search, Browse, Schedule, Manage/Repositories, source
+ *  pages, players — is a drill pushed over the stage. */
+val TAB_ROUTES: List<String> = BOTTOM_NAV.map { it.route }
+
 /**
  * The route bases the phone top bar covers (1.11.0): the
  * phone's tab screens. Before 1.11.0 the phone had NO way to
@@ -157,6 +170,22 @@ internal val PHONE_BAR_ROUTES = setOf("home", "browse", "search", "library", "so
  */
 internal fun phoneBarVisible(routeBase: String, isPlayer: Boolean, isDetails: Boolean): Boolean =
     !isPlayer && !isDetails && routeBase in PHONE_BAR_ROUTES
+
+/**
+ * Phone Back on the tab stage (fresh-review P0): the six
+ * doors are not NavHost destinations any more, so Back
+ * on a non-Home tab had no handler and exited the app.
+ * It goes Home instead, exactly like the TV shell. Home
+ * itself keeps the system exit; drills keep NavHost
+ * Back; TV keeps the shell's handler. Tab screens' own
+ * Back handlers (Settings section, Installed) register
+ * later in composition and still win over this one.
+ */
+internal fun phoneTabBackGoesHome(
+    isTv: Boolean,
+    onTabs: Boolean,
+    selectedTab: String
+): Boolean = !isTv && onTabs && selectedTab != "home"
 
 /**
  * The portrait return (phone only), pure so the contract
@@ -896,10 +925,30 @@ fun XanymeApp(db: AppDatabase) {
     val hazeState = remember { dev.chrisbanes.haze.HazeState() }
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
-    val currentRoute = backStack?.destination?.route ?: "home"
+    val currentRoute = backStack?.destination?.route ?: "tabs"
     // The pattern for routes with optional arguments (sources'
     // highlight flag) — nav selected-state compares against this.
     val currentRouteBase = currentRoute.substringBefore('?')
+    // 1.22.72 two-slot tab stage: the six doors are NOT
+    // NavHost destinations any more. NavHost's start
+    // destination "tabs" hosts TabStage; drills push over
+    // it. selectedTab is the viewer's latest door (pill and
+    // curtain start from it in the same frame); settledTab
+    // is published by the stage only when a switch finishes
+    // — on TV the shell/coordinator route flips then, so
+    // focus timing starts from a fully shown page and the
+    // shell inset never jumps the outgoing page mid-curtain.
+    var selectedTab by rememberSaveable { mutableStateOf("home") }
+    var settledTab by remember { mutableStateOf(selectedTab) }
+    val onTabs = currentRouteBase == "tabs"
+    // The route every consumer means: the selected door on
+    // the stage, the drill route above it otherwise.
+    val effectiveRoute = if (onTabs) selectedTab else currentRouteBase
+    val shellRoute = when {
+        onTabs && isTv -> settledTab
+        onTabs -> selectedTab
+        else -> currentRouteBase
+    }
     // Home auto-play jump guard (owner 2026-12-18): going
     // Home from another page once opened/played the
     // recently viewed anime by itself. The navigating
@@ -920,16 +969,16 @@ fun XanymeApp(db: AppDatabase) {
     // Armed synchronously in composition (before the
     // NavHost below composes Home), never in an effect
     // the leaked press could beat.
-    androidx.compose.runtime.remember(currentRouteBase) {
-        if (currentRouteBase == "home" &&
+    androidx.compose.runtime.remember(effectiveRoute) {
+        if (effectiveRoute == "home" &&
             homeEntryGuard.prevRoute != null &&
             homeEntryGuard.prevRoute != "home"
         ) {
             homeEntryGuard.enteredAtMs =
                 android.os.SystemClock.uptimeMillis()
         }
-        homeEntryGuard.prevRoute = currentRouteBase
-        homeEntryGuard.route = currentRouteBase
+        homeEntryGuard.prevRoute = effectiveRoute
+        homeEntryGuard.route = effectiveRoute
         // Patch B: incoming TV page's focus grow snaps
         // during the swap (no zoom read, Sources -> any).
         if (isTv) {
@@ -939,8 +988,8 @@ fun XanymeApp(db: AppDatabase) {
         // Row 307: background self-tests pace against
         // navigation (idle window + drill/player pause).
         com.xanyme.app.data.SelfTestPacing
-            .noteNavigation(currentRouteBase)
-        currentRouteBase
+            .noteNavigation(effectiveRoute)
+        effectiveRoute
     }
     fun homeActivationAllowed(): Boolean =
         homeEntryGuard.route == "home" &&
@@ -957,88 +1006,70 @@ fun XanymeApp(db: AppDatabase) {
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
 
-    // Nav transitions. 1.16.0 gave TV TvMotion's fade-through
-    // tab specs and drill specs; 1.17.10 (the nav-trap round)
-    // turns TV transitions OFF entirely: for the length of
-    // any animated transition both destinations stay composed
-    // (a dual tree), and the exiting tree's disposal is one
-    // of the focus trap's convicted-adjacent mechanisms —
-    // entry claims raced it, attach signals overlapped
-    // inside it, and focus could snap back to the rail when
-    // the old tree finally left. With no transition there is
-    // exactly one tree at a time, and the removal also drops
-    // the animation load from a 2 GB box. The phone keeps
-    // the NavHost defaults untouched — off TV every spec is
-    // null, and a null transition parameter IS the default.
-    // Motion (1.18.2, owner: "Don't forget about
-    // transitions and animations" — ColorOS 17-style
-    // bouncy spring taste): PHONE tab switches fade +
-    // rise with a spring; drill-ins slide + fade. TV
-    // stays transition-free (1.17.10 focus-trap rule
-    // above — dual trees strand focus on the box, and
-    // the 2 GB tier stays light). Frosted-tier phones
-    // (low devices) get a short plain fade instead.
-    // Patch D incoming-only pages, both faces: NavHost
-    // itself CUTS (enter/exit None — exactly one tree at
-    // a time, the 1.17.10 focus rule and the ghosting
-    // cure), and ONE wrapper around the NavHost (below)
-    // fades the incoming page in over the opaque root:
-    // phone fade + small rise 260 ms, TV fade only
-    // 120 ms (Patch B refined), Reduced 80 ms fade, Off
-    // static. No dual tree ever, so no frame can show
-    // two pages, and focus/D-pad/taps are live from
-    // frame one (phone keeps a 90 ms invisible-tap guard
-    // while alpha is still low; the nav stays tappable).
-    val motionMode = com.xanyme.app.ui.theme.XMotion.mode
-    val tabEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
+    // 1.22.72 motion architecture (owner 1.22.71 video:
+    // overlap / black flash / not smooth, and Auto/On/
+    // Reduced/Off felt no different — the old shape cut
+    // NavHost then faded the whole incoming page in from
+    // transparent over the root). Now: the six tabs live
+    // in TabStage (Full = directional opaque curtain
+    // ~270 ms, Reduced = stationary opaque veil with an
+    // atomic swap ~140 ms, Off/TV-Auto = instant cut, one
+    // tab at rest, max two mid-switch, no pager, no page
+    // fade anywhere). Drills stay in NavHost on the same
+    // three feels, carried by the stationary drill gate
+    // cover (Full curtain reveal, Reduced veil).
+    // Players always cut instantly. Exit is always None,
+    // so no frame ever composes two NavHost pages.
+    val tabKind = com.xanyme.app.ui.theme.XMotion.tabKind(isTv)
+    val drillEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
+        { com.xanyme.app.ui.theme.XMotion.drillEnter(isTv) }
+    val drillPopEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
+        { com.xanyme.app.ui.theme.XMotion.drillPopEnter(isTv) }
+    val playerEnterSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition) =
         { EnterTransition.None }
     val tabExitSpec: (AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition) =
         { ExitTransition.None }
-    val tabPopEnterSpec = tabEnterSpec
+    val tabEnterSpec = drillEnterSpec
+    val tabPopEnterSpec = drillPopEnterSpec
     val tabPopExitSpec = tabExitSpec
-    val drillEnterSpec = tabEnterSpec
     val drillExitSpec = tabExitSpec
-    val drillPopEnterSpec = tabEnterSpec
     val drillPopExitSpec = tabExitSpec
     // No-source routing (1.1.1): any play attempt with no WORKING
     // source lands on Sources with its start-here guidance visible,
     // never on a bare player error.
-    // Tab navigation (Patch B): ONE helper, phone + TV.
-    // popUpTo home WITH saveState + restoreState keeps
-    // each tab's place — Settings section/page/scroll,
-    // Home scroll, list places — instead of discarding
-    // the entry on every switch (owner: Settings forgot
-    // its page after a Home check; Home reloaded).
-    // Home itself is the popUpTo anchor: navigating to
-    // it pops (and saves) whatever tab sat above it and
-    // single-tops the held Home entry, so Home is always
-    // reachable from every door.
+    // Tab navigation (1.22.72): a door tap retargets the
+    // stage (rapid taps included — the stage retargets
+    // from its current progress, never snaps); from a
+    // drill it first pops back to the stage. Non-door
+    // routes handed here by older callers (Library ->
+    // Browse, History -> Search, TV rail -> Schedule) are
+    // drills and push normally. Each tab's place is kept
+    // by the stage's SaveableStateHolder, not by NavHost
+    // saveState/restoreState any more.
     fun navigateTab(route: String) {
-        // Sources door routing: Manage/Repositories are
-        // pushed over the Installed door. Tapping Sources
-        // there returns to Installed, never stacks a
-        // second tab copy over the pushed page.
-        if (route == "installed" &&
-            (currentRouteBase == "sources" ||
-                currentRouteBase == "repositories")
-        ) {
-            if (!navController.popBackStack("installed", false)) {
-                navController.navigate("installed") {
-                    popUpTo("home") { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            }
+        if (route !in TAB_ROUTES) {
+            if (effectiveRoute == route) return
+            navController.navigate(route) { launchSingleTop = true }
             return
         }
-        if (currentRouteBase == route) return
-        navController.navigate(route) {
-            popUpTo("home") { saveState = true }
-            launchSingleTop = true
-            // Sources door always lands Installed; other
-            // doors keep their saved place.
-            restoreState = route != "installed"
+        if (!onTabs) {
+            // Manage/Repositories/Search/Details/… sit over
+            // the stage: return to it, then switch doors.
+            navController.popBackStack("tabs", false)
         }
+        selectedTab = route
+    }
+
+    // Phone Back from a non-Home tab goes Home (P0: it
+    // exited the app once tabs left NavHost). Registered
+    // here, BEFORE the stage content composes, so a tab
+    // screen's own Back handler (Settings section,
+    // Installed, Home's press-twice) and the stage's
+    // mid-switch swallow — all registered later — win.
+    BackHandler(
+        enabled = phoneTabBackGoesHome(isTv, onTabs, selectedTab)
+    ) {
+        navigateTab("home")
     }
 
     fun openSourcesGuided() {
@@ -1052,7 +1083,9 @@ fun XanymeApp(db: AppDatabase) {
     // Guided stays only for guardedPlay's no-enabled-source
     // route; every manual door opens Sources plainly.
     fun openSourcesPlain() {
-        navController.navigate("installed") { launchSingleTop = true } // 1.22.24 manual door = installed-only; guided no-source opens Manage
+        // Manual door = the Installed tab on the stage
+        // (1.22.24 ruling; guided no-source opens Manage).
+        navigateTab("installed")
     }
 
     // Same-Details guard: a double tap (or a Related tap
@@ -1201,111 +1234,245 @@ fun XanymeApp(db: AppDatabase) {
             ) {
             TvShellOrPlain(
                 isTv = isTv,
-                currentRoute = currentRouteBase,
+                currentRoute = shellRoute,
+                // While the stage shows, each tab slot
+                // carries its OWN final inset (below), so
+                // the shell must not also apply a
+                // route-dependent one that flips at settle
+                // and jumps the arrived page.
+                stageActive = onTabs,
                 onNavigate = { route -> navigateTab(route) }
             ) {
-            // Wrapper is a plain OPAQUE box (owner ghosting
-            // proof): the old 0.995->1 / 18px rise moved the
-            // whole page under the viewer's eye and read as
-            // overlap on text-heavy screens. Patch D keeps
-            // one tree and adds ONLY the incoming fade below
-            // (TV: no scale, no rise; phone: small rise);
-            // focus/taps live from frame one.
+            // Opaque root (1.22.72): no whole-page fade
+            // wrapper any more. Tabs switch inside
+            // TabStage (curtain/veil/instant); drills cut
+            // over this root, revealed by the stationary
+            // drill gate (curtain/veil, never a fade).
             Box(
                 modifier = Modifier.fillMaxSize()
                     .background(
                         if (isTv) com.xanyme.app.ui.tv.TvColors.Bg
                         else com.xanyme.app.ui.theme.BackgroundDark
                     )
-                    // Patch D incoming-only page motion:
-                    // keyed by back-stack entry, so every
-                    // tab/drill/pop arrival fades (phone
-                    // +rise) over this opaque root while
-                    // the NavHost cut keeps one tree.
-                    .motionIncoming(
-                        backStack?.id ?: currentRouteBase,
-                        isTv,
-                        animateFirst = true,
-                        instant = isDetails || isPlayer
-                    )
             ) {
-            NavHost(navController = navController, startDestination = "home") {
+            // Drill gate wraps the NavHost: stationary
+            // curtain/veil reveal for drills, input/focus/
+            // semantics blocked under the cover, never
+            // gated back into the stage or around the
+            // player (no double veil).
+            DrillTransitionGate(
+                routeKey = backStack?.id ?: effectiveRoute,
+                route = currentRoute,
+                stackDepth =
+                    navController.currentBackStack.value.size,
+                kind = tabKind,
+                background = if (isTv) {
+                    com.xanyme.app.ui.tv.TvColors.Bg
+                } else {
+                    com.xanyme.app.ui.theme.BackgroundDark
+                }
+            ) {
+            NavHost(navController = navController, startDestination = "tabs") {
                 composable(
-                    "home",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
+                    "tabs",
+                    enterTransition = playerEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = playerEnterSpec, popExitTransition = tabPopExitSpec
                 ) {
-                    HomeScreen(
-                        isTv = isTv,
-                        db = db,
-                        onOpenDetails = { id ->
-                            if (homeActivationAllowed()) {
+                    TabStage(
+                        selectedRoute = selectedTab,
+                        order = TAB_ROUTES,
+                        kind = tabKind,
+                        background = if (isTv) {
+                            com.xanyme.app.ui.tv.TvColors.Bg
+                        } else {
+                            com.xanyme.app.ui.theme.BackgroundDark
+                        },
+                        onSettledRoute = { settledTab = it }
+                    ) { route ->
+                        // TV inset per SLOT (fresh review):
+                        // Home carries none (hero bleeds),
+                        // every other door carries the shell
+                        // inset — applied to the slot from
+                        // its first frame, so the incoming
+                        // page is revealed already at its
+                        // final geometry and nothing jumps
+                        // when the settled route flips. The
+                        // shell stands its own inset down
+                        // while the stage shows (stageActive).
+                        val safeFrame = LocalTvSafeFrame.current
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (isTv && route != "home") {
+                                        Modifier.padding(
+                                            start = du(78f) +
+                                                safeFrame.insetHDp.dp,
+                                            top = du(24f) +
+                                                safeFrame.insetVDp.dp,
+                                            end = du(24f) +
+                                                safeFrame.insetHDp.dp,
+                                            bottom = du(16f) +
+                                                safeFrame.insetVDp.dp
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        ) {
+                        when (route) {
+                            "home" -> {
+                        HomeScreen(
+                            isTv = isTv,
+                            db = db,
+                            onOpenDetails = { id ->
+                                if (homeActivationAllowed()) {
+                                    openDetails(id)
+                                }
+                            },
+                            onPlay = { id, ep ->
+                                // 1.17.1 (Defect 4): Home's Play
+                                // goes STRAIGHT to the player. The
+                                // 1.17.0 wiring ran it through
+                                // guardedPlay, whose in-memory
+                                // SourceHealth gate silently dumped
+                                // the viewer on the Sources page
+                                // whenever the startup self-test
+                                // hadn't marked a source working —
+                                // the hero's Play "opened sources
+                                // instead of playing". The player
+                                // resolves through Auto itself and
+                                // its error view carries the plain
+                                // explanation + the Sources door
+                                // when no source can play. (Details
+                                // keeps guardedPlay — its own rule.)
+                                if (homeActivationAllowed()) {
+                                    navController.navigate("player/$id/$ep")
+                                }
+                            },
+                            onOpenDiagnostics = { navController.navigate("diagnostics") },
+                            // A source page opened from the
+                            // Sources catalogue (1.17.9): a PLAIN
+                            // push, deliberately NOT the tab
+                            // navigator below — the tab lambda's
+                            // popUpTo("home") made Home the entry
+                            // under the source page, so Back from a
+                            // source landed on Home instead of back
+                            // on the catalogue the viewer came from
+                            // (owner's 1.17.8 box test).
+                            onOpenSourcePage = { sourceId ->
+                                navController.navigate("source/$sourceId")
+                            },
+                            // The current route's identity + the
+                            // navigate lambda (kept for the Home
+                            // screen's own chrome during the 1.15.0
+                            // transition; the shell's rail carries
+                            // TV navigation now).
+                            selectedRoute = effectiveRoute,
+                            onNavigate = { route ->
+                                navigateTab(route)
+                            },
+                            onOpenSearch = {
+                                navController.navigate("search") { launchSingleTop = true }
+                            },
+                            onBrowseGenre = { genre ->
+                                navController.navigate(
+                                    "browse?genre=${android.net.Uri.encode(genre)}"
+                                )
+                            },
+                            // Row 184: CW enrichment is one batched
+                            // AniList query, local cards first.
+                            loadMediaByIds = { ids ->
+                                com.xanyme.app.data.AniListApi.mediaByIds(ids)
+                            },
+                            // One-request Home fast path
+                            // (production only; fixture gates
+                            // take the staged loader road).
+                            loadHomeRows = { genres, wanted, lean ->
+                                com.xanyme.app.data.AniListApi
+                                    .homeRows(genres, wanted, lean)
+                            }
+                        )
+                            }
+                            "library" -> {
+                        LibraryScreen(
+                            isTv = isTv,
+                            db = db,
+                            onOpenDetails = { id ->
                                 openDetails(id)
+                            },
+                            onBrowse = { navigateTab("browse") },
+                            onOpenSourceShow = { token -> openSourceDetails(token) },
+                            onPlay = { id, ep -> navController.navigate("player/$id/$ep") },
+                            onOpenSchedule = { navController.navigate("schedule") }
+                        )
                             }
-                        },
-                        onPlay = { id, ep ->
-                            // 1.17.1 (Defect 4): Home's Play
-                            // goes STRAIGHT to the player. The
-                            // 1.17.0 wiring ran it through
-                            // guardedPlay, whose in-memory
-                            // SourceHealth gate silently dumped
-                            // the viewer on the Sources page
-                            // whenever the startup self-test
-                            // hadn't marked a source working —
-                            // the hero's Play "opened sources
-                            // instead of playing". The player
-                            // resolves through Auto itself and
-                            // its error view carries the plain
-                            // explanation + the Sources door
-                            // when no source can play. (Details
-                            // keeps guardedPlay — its own rule.)
-                            if (homeActivationAllowed()) {
-                                navController.navigate("player/$id/$ep")
+                            "history" -> {
+                        // History (1.17.9): a tab route on both
+                        // faces — the TV rail's new door and the
+                        // phone's bottom bar both land here.
+                        PhoneAdaptiveScope(isTv) {
+                        com.xanyme.app.ui.screens.HistoryScreen(
+                            isTv = isTv,
+                            db = db,
+                            onOpenDetails = { id ->
+                                openDetails(id)
+                            },
+                            // The empty page's way out (1.17.10):
+                            // its anchor button goes to Search.
+                            onBrowse = { navigateTab("search") },
+                            // Patch 5 sweep: source-only
+                            // history rows open their source
+                            // page, like Library entries.
+                            onOpenSourceShow = { token ->
+                                openSourceDetails(token)
                             }
-                        },
-                        onOpenDiagnostics = { navController.navigate("diagnostics") },
-                        // A source page opened from the
-                        // Sources catalogue (1.17.9): a PLAIN
-                        // push, deliberately NOT the tab
-                        // navigator below — the tab lambda's
-                        // popUpTo("home") made Home the entry
-                        // under the source page, so Back from a
-                        // source landed on Home instead of back
-                        // on the catalogue the viewer came from
-                        // (owner's 1.17.8 box test).
-                        onOpenSourcePage = { sourceId ->
-                            navController.navigate("source/$sourceId")
-                        },
-                        // The current route's identity + the
-                        // navigate lambda (kept for the Home
-                        // screen's own chrome during the 1.15.0
-                        // transition; the shell's rail carries
-                        // TV navigation now).
-                        selectedRoute = currentRouteBase,
-                        onNavigate = { route ->
-                            navigateTab(route)
-                        },
-                        onOpenSearch = {
-                            navController.navigate("search") { launchSingleTop = true }
-                        },
-                        onBrowseGenre = { genre ->
-                            navController.navigate(
-                                "browse?genre=${android.net.Uri.encode(genre)}"
-                            )
-                        },
-                        // Row 184: CW enrichment is one batched
-                        // AniList query, local cards first.
-                        loadMediaByIds = { ids ->
-                            com.xanyme.app.data.AniListApi.mediaByIds(ids)
-                        },
-                        // One-request Home fast path
-                        // (production only; fixture gates
-                        // take the staged loader road).
-                        loadHomeRows = { genres, wanted, lean ->
-                            com.xanyme.app.data.AniListApi
-                                .homeRows(genres, wanted, lean)
+                        )
                         }
-                    )
+                            }
+                            "downloads" -> {
+                        // 1.16.0: the rail's Downloads door is the
+                        // real screen now — the queue, the storage
+                        // line, and offline Play through the local
+                        // route below. (1.15.0's placeholder page is
+                        // deleted with this build.)
+                        PhoneAdaptiveScope(isTv) {
+                        DownloadsScreen(
+                            isTv = isTv,
+                            db = db,
+                            onPlayLocal = { token ->
+                                navController.navigate("playerlocal/$token")
+                            },
+                            // The empty page's way out (1.17.10):
+                            // its anchor button goes Home.
+                            onBrowseHome = { navigateTab("home") }
+                        )
+                        }
+                            }
+                            "installed" -> {
+                        PhoneAdaptiveScope(isTv) {
+                        com.xanyme.app.ui.screens.InstalledSourcesScreen(
+                            isTv = isTv,
+                            db = db,
+                            onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
+                            onManageSources = { navController.navigate("sources") },
+                            onBack = { navigateTab("home") },
+                            onOpenRepositories = { navController.navigate("repositories") }
+                        )
+                        }
+                            }
+                            "settings" -> {
+                        PhoneAdaptiveScope(isTv) {
+                        SettingsScreen(
+                            isTv = isTv,
+                            onOpenDiagnostics = { navController.navigate("diagnostics") }
+                        )
+                        }
+                            }
+                            else -> Unit
+                        }
+                        }
+                    }
                 }
                 composable(
                     "browse?genre={genre}",
@@ -1343,50 +1510,6 @@ fun XanymeApp(db: AppDatabase) {
                     )
                 }
                 composable(
-                    "library",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    LibraryScreen(
-                        isTv = isTv,
-                        db = db,
-                        onOpenDetails = { id ->
-                            openDetails(id)
-                        },
-                        onBrowse = { navigateTab("browse") },
-                        onOpenSourceShow = { token -> openSourceDetails(token) },
-                        onPlay = { id, ep -> navController.navigate("player/$id/$ep") },
-                        onOpenSchedule = { navController.navigate("schedule") }
-                    )
-                }
-                composable(
-                    "history",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    // History (1.17.9): a tab route on both
-                    // faces — the TV rail's new door and the
-                    // phone's bottom bar both land here.
-                    PhoneAdaptiveScope(isTv) {
-                    com.xanyme.app.ui.screens.HistoryScreen(
-                        isTv = isTv,
-                        db = db,
-                        onOpenDetails = { id ->
-                            openDetails(id)
-                        },
-                        // The empty page's way out (1.17.10):
-                        // its anchor button goes to Search.
-                        onBrowse = { navigateTab("search") },
-                        // Patch 5 sweep: source-only
-                        // history rows open their source
-                        // page, like Library entries.
-                        onOpenSourceShow = { token ->
-                            openSourceDetails(token)
-                        }
-                    )
-                    }
-                }
-                composable(
                     "schedule",
                     enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
                     popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
@@ -1399,45 +1522,6 @@ fun XanymeApp(db: AppDatabase) {
                             openDetails(media.id)
                         }
                     )
-                }
-                composable(
-                    "downloads",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    // 1.16.0: the rail's Downloads door is the
-                    // real screen now — the queue, the storage
-                    // line, and offline Play through the local
-                    // route below. (1.15.0's placeholder page is
-                    // deleted with this build.)
-                    PhoneAdaptiveScope(isTv) {
-                    DownloadsScreen(
-                        isTv = isTv,
-                        db = db,
-                        onPlayLocal = { token ->
-                            navController.navigate("playerlocal/$token")
-                        },
-                        // The empty page's way out (1.17.10):
-                        // its anchor button goes Home.
-                        onBrowseHome = { navigateTab("home") }
-                    )
-                    }
-                }
-                composable(
-                    "installed",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    PhoneAdaptiveScope(isTv) {
-                    com.xanyme.app.ui.screens.InstalledSourcesScreen(
-                        isTv = isTv,
-                        db = db,
-                        onOpenSourcePage = { sourceId -> if (!isTv || com.xanyme.app.ui.tv.TvRailPressGuard.activationAllowed()) navController.navigate("source/$sourceId") },
-                        onManageSources = { navController.navigate("sources") },
-                        onBack = { navController.popBackStack() },
-                        onOpenRepositories = { navController.navigate("repositories") }
-                    )
-                    }
                 }
                 composable(
                     "sources?highlight={highlight}&repo={repo}&repoUrl={repoUrl}",
@@ -1508,18 +1592,6 @@ fun XanymeApp(db: AppDatabase) {
                                     android.net.Uri.encode(url)
                             )
                         }
-                    )
-                    }
-                }
-                composable(
-                    "settings",
-                    enterTransition = tabEnterSpec, exitTransition = tabExitSpec,
-                    popEnterTransition = tabPopEnterSpec, popExitTransition = tabPopExitSpec
-                ) {
-                    PhoneAdaptiveScope(isTv) {
-                    SettingsScreen(
-                        isTv = isTv,
-                        onOpenDiagnostics = { navController.navigate("diagnostics") }
                     )
                     }
                 }
@@ -1610,8 +1682,8 @@ fun XanymeApp(db: AppDatabase) {
                             defaultValue = null
                         }
                     ),
-                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
-                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
+                    enterTransition = playerEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = playerEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     val id = entry.arguments?.getInt("id") ?: 0
                     val ep = entry.arguments?.getInt("episode") ?: 1
@@ -1642,8 +1714,8 @@ fun XanymeApp(db: AppDatabase) {
                         navArgument("token") { type = NavType.StringType },
                         navArgument("episode") { type = NavType.IntType }
                     ),
-                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
-                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
+                    enterTransition = playerEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = playerEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     val token = entry.arguments?.getString("token") ?: ""
                     val ep = entry.arguments?.getInt("episode") ?: 1
@@ -1666,8 +1738,8 @@ fun XanymeApp(db: AppDatabase) {
                     arguments = listOf(
                         navArgument("token") { type = NavType.StringType }
                     ),
-                    enterTransition = drillEnterSpec, exitTransition = drillExitSpec,
-                    popEnterTransition = drillPopEnterSpec, popExitTransition = drillPopExitSpec
+                    enterTransition = playerEnterSpec, exitTransition = tabExitSpec,
+                    popEnterTransition = playerEnterSpec, popExitTransition = tabPopExitSpec
                 ) { entry ->
                     val token = entry.arguments?.getString("token") ?: ""
                     // Local playback (1.16.0, Downloads): the
@@ -1691,7 +1763,8 @@ fun XanymeApp(db: AppDatabase) {
                     )
                 }
             }
-            } // 1.22.18 TV route-enter Box
+            } // DrillTransitionGate
+            } // opaque root Box (1.22.72)
             }
             }
         }
@@ -1746,13 +1819,90 @@ fun XanymeApp(db: AppDatabase) {
             // -1 on pushed non-door routes (search/browse/
             // source page): no door falsely selected, every
             // door tappable (re-check H1).
-            val selectedRoute = when (currentRouteBase) {
-                "sources", "repositories" -> "installed"
+            val selectedRoute = when {
+                onTabs -> selectedTab
+                currentRouteBase == "sources" ||
+                    currentRouteBase == "repositories" -> "installed"
                 else -> currentRouteBase
             }
             val selectedIndex = BOTTOM_NAV.indexOfFirst {
                 it.route == selectedRoute
             }
+            // Pill on the SAME clock as the page switch
+            // (1.22.72): one Animatable drives a share
+            // vector between selections on the curtain/
+            // veil duration; weights are solved from the
+            // shares so their sum is conserved tab-to-tab
+            // (the old per-cell springs wandered and
+            // squeezed labels). Interruption captures the
+            // current shares and retargets from them — no
+            // snap. Off is instant; Reduced rides the veil
+            // clock so the mode is felt in the bar too.
+            // Pill morph state in a plain holder, retargeted
+            // SYNCHRONOUSLY in composition (the TabStage
+            // pattern): capture + clock restart must land in
+            // the tap's own frame. Doing it in an effect
+            // painted one frame at the destination (clock
+            // still 1, new index) and then snapped back.
+            // Capture interpolates toward the tab the pill
+            // was ALREADY heading to (pill.target), never
+            // toward the new tap — at rest that returned
+            // the destination itself and the morph was dead
+            // (fresh-review P0).
+            val pill = remember {
+                object {
+                    var from: List<Float> =
+                        BOTTOM_NAV.mapIndexed { i, _ ->
+                            if (i == selectedIndex) 1f else 0f
+                        }
+                    var target: Int = selectedIndex
+                    var clock =
+                        androidx.compose.animation.core
+                            .Animatable(1f)
+                    var begun: Boolean = false
+                }
+            }
+            remember(selectedIndex, tabKind) {
+                if (!pill.begun) {
+                    pill.begun = true
+                } else {
+                    pill.from = MotionPolicy.pillCapture(
+                        pill.from, pill.target, pill.clock.value
+                    )
+                    pill.target = selectedIndex
+                    pill.clock =
+                        androidx.compose.animation.core.Animatable(
+                            if (MotionPolicy.planDurationMs(
+                                    tabKind
+                                ) == 0
+                            ) {
+                                1f
+                            } else {
+                                0f
+                            }
+                        )
+                }
+                selectedIndex to tabKind
+            }
+            androidx.compose.runtime.LaunchedEffect(
+                selectedIndex, tabKind
+            ) {
+                val duration = MotionPolicy.planDurationMs(tabKind)
+                if (duration > 0) {
+                    pill.clock.animateTo(
+                        1f,
+                        androidx.compose.animation.core.tween(
+                            duration,
+                            easing = com.xanyme.app.ui.theme
+                                .XMotion.Decelerate
+                        )
+                    )
+                }
+            }
+            val pillShares = MotionPolicy.pillShares(
+                pill.from, pill.target, pill.clock.value
+            )
+            val pillWeights = MotionPolicy.pillWeights(pillShares)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1792,9 +1942,14 @@ fun XanymeApp(db: AppDatabase) {
                                     barShape
                                 )
                         } else {
+                            // No glass freeze during a switch:
+                            // swapping blur -> flat fill at tap
+                            // and back at settle popped at both
+                            // ends (fresh review). Liquid tier
+                            // is strong-device only; it blurs
+                            // the curtain backdrop live.
                             Modifier.navGlass(
-                                glassTier, hazeState, barShape,
-                                frozen = false
+                                glassTier, hazeState, barShape
                             )
                         }
                     )
@@ -1811,58 +1966,36 @@ fun XanymeApp(db: AppDatabase) {
                     for ((index, item) in BOTTOM_NAV.withIndex()) {
                         val selected = index == selectedIndex
                         // Patch D nav pill: spring on EVERY
-                        // glass tier (frosted phones no longer
-                        // get a lesser tween); Reduced/Off
-                        // snap the weight and rest the icon.
-                        val cellWeight by androidx.compose.animation.core.animateFloatAsState(
-                            targetValue = if (selected) 2.3f else 1f,
-                            animationSpec = com.xanyme.app.ui.theme
-                                .XMotion.springNav(),
-                            label = "navCell"
-                        )
-                        // Pill coverage law: label alpha is
-                        // driven by the same weight clock, so
-                        // it only appears once the cell is
-                        // wide enough — never full-size text
-                        // clipped inside a growing cell.
-                        val labelAlpha = ((cellWeight - 2.02f) / 0.28f)
-                            .coerceIn(0f, 1f)
-                        val pillColor by androidx.compose.animation.animateColorAsState(
-                            targetValue = if (selected) {
-                                com.xanyme.app.ui.theme.AccentStore.current.color
-                            } else {
-                                androidx.compose.ui.graphics.Color.Transparent
-                            },
-                            animationSpec = com.xanyme.app.ui.theme
-                                .XMotion.colorSpring(),
-                            label = "navPillColor"
-                        )
-                        val pillTextColor by androidx.compose.animation.animateColorAsState(
-                            targetValue = if (selected) {
-                                com.xanyme.app.ui.theme.AccentStore.onColor
-                            } else {
-                                com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.78f)
-                            },
-                            animationSpec = com.xanyme.app.ui.theme
-                                .XMotion.colorSpring(),
-                            label = "navPillText"
-                        )
-                        val iconScale by androidx.compose.animation.core.animateFloatAsState(
-                            targetValue = if (selected &&
+                        // Weight, label, colour and icon
+                        // scale all read the one pill share
+                        // (same clock as the curtain/veil).
+                        // Label alpha only rises once the
+                        // cell is wide enough — softWrap off,
+                        // clip, never an ellipsis.
+                        val share = pillShares.getOrElse(index) { 0f }
+                        val cellWeight = pillWeights.getOrElse(index) { 1f }
+                        val labelAlpha = MotionPolicy.pillLabelAlpha(share)
+                        val pillColor = com.xanyme.app.ui.theme
+                            .AccentStore.current.color
+                            .copy(alpha = share)
+                        val pillTextColor =
+                            androidx.compose.ui.graphics.lerp(
+                                com.xanyme.app.ui.theme.TextPrimary
+                                    .copy(alpha = 0.78f),
                                 com.xanyme.app.ui.theme
-                                    .XMotion.isOn
-                            ) {
-                                1.08f
-                            } else {
-                                1f
-                            },
-                            animationSpec = com.xanyme.app.ui.theme
-                                .XMotion.springPress(),
-                            label = "navIcon"
-                        )
+                                    .AccentStore.onColor,
+                                share
+                            )
+                        val iconScale = if (
+                            com.xanyme.app.ui.theme.XMotion.isOn
+                        ) {
+                            1f + 0.08f * share
+                        } else {
+                            1f
+                        }
                         Row(
                             modifier = Modifier
-                                .weight(cellWeight.coerceIn(1f, 2.3f))
+                                .weight(cellWeight)
                                 .fillMaxSize()
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(
                                     if (ad.compact) 21.dp else 24.dp
@@ -1973,12 +2106,14 @@ private fun PhoneTopBar() {
 private fun TvShellOrPlain(
     isTv: Boolean,
     currentRoute: String,
+    stageActive: Boolean = false,
     onNavigate: (String) -> Unit,
     content: @Composable () -> Unit
 ) {
     if (isTv) {
         com.xanyme.app.ui.tv.TvShell(
             currentRoute = currentRoute,
+            stageActive = stageActive,
             onNavigate = onNavigate,
             content = content
         )

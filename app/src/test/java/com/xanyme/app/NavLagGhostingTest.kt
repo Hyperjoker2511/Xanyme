@@ -160,14 +160,16 @@ class NavLagGhostingTest {
         // fades the incoming page over the opaque root.
         assertTrue(main.contains("{ EnterTransition.None }"))
         assertTrue(main.contains("{ ExitTransition.None }"))
-        assertTrue(main.contains(".motionIncoming("))
+        assertTrue(main.contains("TabStage("))
+        assertFalse(main.contains(".motionIncoming("))
         assertFalse(main.contains("durationMillis = 110, delayMillis = 50"))
         assertFalse(main.contains("durationMillis = 140, delayMillis = 70"))
-        // Haze frozen during the phone transition; route
-        // changes reported to pacing; startup 1-wide.
-        assertTrue(main.contains("frozen = phoneTransitionBlock"))
+        // Glass NOT frozen during the phone tab switch
+        // (fresh review: blur<->flat swap popped at both
+        // ends); route changes reported to pacing.
+        assertFalse(main.contains("frozen = tabKind !="))
         assertTrue(main.contains("SelfTestPacing"))
-        assertTrue(main.contains("noteNavigation(currentRouteBase)"))
+        assertTrue(main.contains("noteNavigation(effectiveRoute)"))
         assertFalse(main.contains("Semaphore(if (isTv()) 1 else 2)"))
 
         val rail = mainSource("ui/tv/TvRail.kt")
@@ -389,7 +391,7 @@ class NavLagGhostingTest {
         // TV's fade rides the incoming wrapper, no rise.
         assertTrue(main.contains("{ EnterTransition.None }"))
         assertTrue(main.contains("{ ExitTransition.None }"))
-        assertTrue(main.contains(".motionIncoming("))
+        assertTrue(main.contains("TabStage("))
         // Blur source only while its bar/rail composes.
         assertTrue(main.contains("!isPlayer && !isDetails"))
         val shell = mainSource("ui/tv/TvShell.kt")

@@ -396,13 +396,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // confirmed margin is adopted app-wide (SafeMargins).
     var edgesOpen by remember { mutableStateOf(false) }
     var edgesCandidate by remember { mutableStateOf(SafeMargins.storedDp(context)) }
-    BackHandler(enabled = edgesOpen) { edgesOpen = false }
+    BackHandler(enabled = edgesOpen && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { edgesOpen = false }
     // Accent picker (1.6.0): the row's value is AccentStore's
     // current preset NAME, read from its snapshot state — picking
     // a swatch in the dialog recolours the whole app live (the
     // theme is built from the same state in MainActivity).
     var accentOpen by remember { mutableStateOf(false) }
-    BackHandler(enabled = accentOpen) { accentOpen = false }
+    BackHandler(enabled = accentOpen && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { accentOpen = false }
     // AniList door (1.10.0, Package B): the sign-in panel is a
     // full-screen overlay in this screen's existing overlay
     // idiom (like the screen-edges overlay below). aniListAuthTick
@@ -411,14 +411,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // AniListAuth and re-renders in its new state.
     var aniListPanelOpen by remember { mutableStateOf(false) }
     var aniListAuthTick by remember { mutableStateOf(0) }
-    BackHandler(enabled = aniListPanelOpen) { aniListPanelOpen = false }
+    BackHandler(enabled = aniListPanelOpen && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { aniListPanelOpen = false }
     // MyAnimeList door (Round 1): the optional second tracker,
     // same overlay + auth-tick idiom as the AniList door above.
     // AniList stays the default primary tracker; the choice is
     // the viewer's, stored by MalAuth in the default prefs.
     var malPanelOpen by remember { mutableStateOf(false) }
     var malAuthTick by remember { mutableStateOf(0) }
-    BackHandler(enabled = malPanelOpen) { malPanelOpen = false }
+    BackHandler(enabled = malPanelOpen && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { malPanelOpen = false }
     // QR sign-in (1.22.15): no combined QR door here any
     // more — AniList sign-in and MyAnimeList sign-in each
     // carry their OWN QR option inside their panels, so a
@@ -831,7 +831,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             )
         }
     }
-    BackHandler(enabled = phoneSection != null || settingsQuery.isNotBlank()) {
+    BackHandler(enabled = (phoneSection != null || settingsQuery.isNotBlank()) && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) {
         // Back peels one layer: search first, then the section.
         if (settingsQuery.isNotBlank()) {
             settingsQuery = ""

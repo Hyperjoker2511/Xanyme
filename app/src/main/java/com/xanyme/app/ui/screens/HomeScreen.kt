@@ -2530,7 +2530,7 @@ private fun TvHomeScreen(
             exitHintAt = null
         }
     }
-    BackHandler(enabled = !dialogOpen) {
+    BackHandler(enabled = !dialogOpen && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) {
         val now = System.currentTimeMillis()
         val first = exitHintAt
         if (first != null && now - first < 2_000) {

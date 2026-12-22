@@ -209,14 +209,13 @@ class PatchBHomeInstantContractTest {
         val main = sourceText(
             "src/main/java/com/xanyme/app/MainActivity.kt"
         )
-        // Entering tab fades; exit stays None so the old
-        // page never prints through (Sources -> any).
-        // Patch D shape: the fade is the incoming wrapper
-        // keyed by back-stack entry (TV fade, no rise),
-        // the NavHost itself cuts both ways.
+        // 1.22.72: tabs switch in TabStage (TV Auto cuts
+        // instantly, focus ring never waits); NavHost
+        // holds drills and its exit always cuts, so the
+        // old page never prints through (Sources -> any).
         assertTrue(main.contains("{ EnterTransition.None }"))
         assertTrue(main.contains("{ ExitTransition.None }"))
-        assertTrue(main.contains(".motionIncoming("))
-        assertTrue(main.contains("backStack?.id"))
+        assertTrue(main.contains("TabStage("))
+        assertTrue(main.contains("startDestination = \"tabs\""))
     }
 }

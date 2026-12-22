@@ -307,9 +307,13 @@ object TvEntryMotionFreeze {
         routeChangedAtMs != 0L &&
             android.os.SystemClock.uptimeMillis() -
                 routeChangedAtMs <
-                com.xanyme.app.ui.theme.MotionPolicy.pageDurationMs(
-                    com.xanyme.app.ui.theme.XMotion.mode, isTv = true
-                )
+                // 1.22.72: freeze spans the whole tab
+                // curtain/veil, not the old page fade.
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .planDurationMs(
+                        com.xanyme.app.ui.theme.XMotion
+                            .tabKind(isTv = true)
+                    )
 }
 
 /**

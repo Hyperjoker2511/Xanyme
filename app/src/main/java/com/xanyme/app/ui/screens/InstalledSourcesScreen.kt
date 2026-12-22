@@ -131,7 +131,7 @@ fun InstalledSourcesScreen(
     // The uninstall dialog's own callback registers after
     // this one, so it still gets Back first while it is up.
     if (onBack != null) {
-        androidx.activity.compose.BackHandler { onBack() }
+        androidx.activity.compose.BackHandler(enabled = com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { onBack() }
     }
     val context = LocalContext.current
     val installedAll by db.source().all().collectAsState(initial = emptyList())

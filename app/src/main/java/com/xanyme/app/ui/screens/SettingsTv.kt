@@ -566,7 +566,7 @@ internal fun TvSettingsHub(
         savePagePlace()
         page = null
     }
-    BackHandler(enabled = page != null) { closeHubPage() }
+    BackHandler(enabled = page != null && com.xanyme.app.ui.theme.LocalTabStageInteractive.current) { closeHubPage() }
     val currentTvPage by rememberUpdatedState(page)
     DisposableEffect(Unit) {
         onDispose {
