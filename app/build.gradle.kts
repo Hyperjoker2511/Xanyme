@@ -346,6 +346,71 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
 }
 
+// ---- Robolectric android-all jars: Gradle-resolved, offline ----
+// CI run 51015252541 (67731db5) failed 317 of 936 unit tests,
+// every one with "Failed to fetch maven artifact
+// org.robolectric:android-all-instrumented:..." caused by
+// Maven Central answering HTTP 429. Robolectric normally
+// downloads its android-all runtime jars itself, at test
+// runtime, outside Gradle's dependency cache — so both
+// workflows (Build + Hero proof, running in parallel on
+// every push) re-fetched the same large jars from Maven
+// Central on every run, and a 429 failed every Robolectric
+// test while the other 619 tests passed.
+//
+// Fix: Gradle resolves the two android-all jars this suite
+// needs as ordinary dependencies (setup-gradle caches them
+// between runs; settings.gradle.kts serves the
+// org.robolectric group from Google's Maven Central mirror,
+// away from the rate-limited repo1), a Sync task stages
+// them, and the test JVMs run Robolectric offline against
+// that directory — no runtime fetch, ever.
+//
+// The two SDK levels in use: @Config(sdk = [30]) classes
+// need the Android 11 jar; classes with no @Config run at
+// targetSdk 35 and need the Android 15 jar. Bump these
+// versions together with the Robolectric version above
+// (and if targetSdk or an @Config sdk level changes, the
+// jar set changes with it — a missing jar fails offline
+// with "Path is not a file: ..." naming the jar it wanted).
+val robolectricAndroidAll by configurations.creating {
+    isTransitive = false
+}
+
+dependencies {
+    add(
+        "robolectricAndroidAll",
+        "org.robolectric:android-all-instrumented:11-robolectric-6757853-i7"
+    )
+    add(
+        "robolectricAndroidAll",
+        "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7"
+    )
+}
+
+val robolectricJarDir = layout.buildDirectory.dir("robolectric-jars")
+
+val stageRobolectricAndroidAll =
+    tasks.register<org.gradle.api.tasks.Sync>(
+        "stageRobolectricAndroidAll"
+    ) {
+        description = "Stages the Gradle-resolved Robolectric " +
+            "android-all jars for offline unit tests."
+        from(robolectricAndroidAll)
+        into(robolectricJarDir.get().asFile)
+    }
+
+tasks.withType<org.gradle.api.tasks.testing.Test>()
+    .configureEach {
+        dependsOn(stageRobolectricAndroidAll)
+        inputs.files(stageRobolectricAndroidAll)
+        systemProperty("robolectric.offline", "true")
+        systemProperty(
+            "robolectric.dependency.dir",
+            robolectricJarDir.get().asFile.absolutePath
+        )
+    }
+
 // ---- Built-in exclusion verification (all builds) ----
 // Two independent guards, armed unconditionally
 // since 1.22.45 (zero built-ins proof and public):
