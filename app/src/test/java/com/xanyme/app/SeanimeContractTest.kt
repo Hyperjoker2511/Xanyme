@@ -504,7 +504,7 @@ class SeanimeContractTest {
             class Provider {
                 private baseUrl: string = "https://example.com"
                 getSettings(): Settings {
-                    return { episodeServers: ["A"], supportsDub: true }
+                    return { episodeServers: ["A"], supportsDub:true }
                 }
                 async search(opts: SearchOptions): Promise<SearchResult[]> {
                     const res = await fetch(this.baseUrl + "/?s=" + opts.query)
