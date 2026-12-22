@@ -373,17 +373,35 @@ dependencies {
 // (and if targetSdk or an @Config sdk level changes, the
 // jar set changes with it — a missing jar fails offline
 // with "Path is not a file: ..." naming the jar it wanted).
-val robolectricAndroidAll by configurations.creating {
+//
+// One configuration PER JAR — do not merge these into one.
+// Both jars are the same module
+// (org.robolectric:android-all-instrumented) at two
+// versions, so in a single configuration Gradle's conflict
+// resolution keeps only the newest (the Android 15 jar)
+// and silently drops the Android 11 jar. That is exactly
+// what CI 7f655524 did: Build 51016751731 failed 253 of
+// 936 tests and Hero proof 51016751768 failed 202 of 321,
+// every failure "Path is not a file:
+// .../android-all-instrumented-11-robolectric-6757853-i7.jar"
+// (LocalDependencyResolver) — every @Config(sdk = [30])
+// test, while the Android 15 jar staged and ran fine.
+// Separate configurations resolve independently, so both
+// jars stage side by side.
+val robolectricAndroidAll11 by configurations.creating {
+    isTransitive = false
+}
+val robolectricAndroidAll15 by configurations.creating {
     isTransitive = false
 }
 
 dependencies {
     add(
-        "robolectricAndroidAll",
+        "robolectricAndroidAll11",
         "org.robolectric:android-all-instrumented:11-robolectric-6757853-i7"
     )
     add(
-        "robolectricAndroidAll",
+        "robolectricAndroidAll15",
         "org.robolectric:android-all-instrumented:15-robolectric-12650502-i7"
     )
 }
@@ -396,7 +414,7 @@ val stageRobolectricAndroidAll =
     ) {
         description = "Stages the Gradle-resolved Robolectric " +
             "android-all jars for offline unit tests."
-        from(robolectricAndroidAll)
+        from(robolectricAndroidAll11, robolectricAndroidAll15)
         into(robolectricJarDir.get().asFile)
     }
 
