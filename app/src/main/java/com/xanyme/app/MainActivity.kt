@@ -105,9 +105,7 @@ private fun Modifier.androidxScale(scale: Float): Modifier =
     this.then(scale(scale))
 
 private fun Modifier.androidxAlpha(alpha: Float): Modifier =
-    this.then(androidx.compose.ui.graphics.graphicsLayer {
-        this.alpha = alpha
-    })
+    this.then(androidx.compose.ui.draw.alpha(alpha))
 
 fun Context.isTv(): Boolean {
     val uiMode = (getSystemService(Context.UI_MODE_SERVICE) as UiModeManager).currentModeType
