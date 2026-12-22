@@ -3376,9 +3376,8 @@ private fun TvHomeScreen(
                         // loaded (nextAiringAt today, local
                         // day) — no extra AniList request
                         // competing with a Details tap.
-                        val airingToday = remember(topAiring, trending, popularSeason) {
+                        val airingToday =
                             airingTodayOf(topAiring + trending + popularSeason)
-                        }
                         val orderedRows: List<Triple<String, String, List<Media>>> =
                             listOf(
                                 Triple("airingToday", "Airing today", airingToday),
