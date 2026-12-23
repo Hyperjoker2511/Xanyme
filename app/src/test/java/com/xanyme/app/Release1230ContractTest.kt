@@ -8,6 +8,9 @@ import com.xanyme.app.ui.tv.TvClaimOrigin
 import com.xanyme.app.ui.tv.tvPreferredGraceMs
 import com.xanyme.app.ui.tv.tvRestorePendingMs
 import com.xanyme.app.ui.tv.tvShouldClaimHostLastResort
+import com.xanyme.app.ui.screens.heroIndexFor
+import com.xanyme.app.ui.tv.TV_ARRIVAL_DEADLINE_MS
+import com.xanyme.app.ui.tv.tvArrivalWindowOpen
 import com.xanyme.app.ui.tv.tvShouldPreemptEnterOnRepress
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -296,5 +299,68 @@ class Release1230ContractTest {
         assertTrue(sheet.contains("Download & Install"))
         assertTrue(sheet.contains("\"Later\""))
         assertTrue(sheet.contains("What's new"))
+    }
+
+    @Test fun heroPlaceSurvivesScrollAndTabReturn() {
+        val ids = listOf(10, 20, 30, 40)
+        // Same anime by id, even after the list reorders.
+        assertEquals(2, heroIndexFor(ids, 30, 0))
+        assertEquals(
+            0, heroIndexFor(listOf(30, 10, 20), 30, 2)
+        )
+        // Saved anime gone: saved index, clamped.
+        assertEquals(1, heroIndexFor(ids, 99, 1))
+        assertEquals(3, heroIndexFor(ids, null, 99))
+        assertEquals(0, heroIndexFor(emptyList(), 30, 2))
+        val home = src("ui/screens/HomeScreen.kt")
+        // Phone index hoisted above the LazyColumn and
+        // written through to the cache; TV likewise.
+        assertTrue(home.contains("phoneHeroSafeIndex"))
+        assertTrue(home.contains("HomeStateCache.phoneHeroMediaId"))
+        assertTrue(home.contains("HomeStateCache.tvHeroMediaId"))
+        assertFalse(
+            home.contains(
+                "var heroIndex by remember { mutableStateOf(0) }"
+            )
+        )
+        // Next hero art preloads on both faces.
+        assertTrue(home.contains("phoneNextHero"))
+        assertTrue(home.contains("allowWeak = true"))
+    }
+
+    @Test fun heroTextOpaqueAndNoPlaceholderTitle() {
+        val home = src("ui/screens/HomeScreen.kt")
+        // Copy alpha fade deleted: text opaque always.
+        assertFalse(home.contains("titleIn"))
+        assertFalse(home.contains("metaIn"))
+        // Hero art paints no placeholder title (phone
+        // + TV); poster cards keep theirs.
+        assertEquals(
+            2, home.split("title = \"\"").size - 1
+        )
+        assertTrue(home.contains("title = media.titleText()"))
+        val tvMotion = src("ui/tv/TvMotion.kt")
+        assertTrue(tvMotion.contains("initialAlpha = 1f"))
+    }
+
+    @Test fun arrivalLatencyBounded() {
+        // Rail-focused arrival may land inside the
+        // deadline, never after it (stand down, rail
+        // stays viewer-controlled).
+        assertTrue(
+            tvArrivalWindowOpen(
+                TvClaimOrigin.ARRIVAL, railFocused = true,
+                nowMs = 1_000L + TV_ARRIVAL_DEADLINE_MS,
+                tokenMintedAtMs = 1_000L
+            )
+        )
+        assertFalse(
+            tvArrivalWindowOpen(
+                TvClaimOrigin.ARRIVAL, railFocused = true,
+                nowMs = 1_001L + TV_ARRIVAL_DEADLINE_MS,
+                tokenMintedAtMs = 1_000L
+            )
+        )
+        assertTrue(TV_ARRIVAL_DEADLINE_MS <= 1_000L)
     }
 }

@@ -850,9 +850,17 @@ fun prefetchPosterArt(
     // visible screenful — they request themselves at full
     // priority; prefetch warms only what follows, so it
     // can never starve the posters already on screen.
-    skip: Int = 0
+    skip: Int = 0,
+    // Hero next-art preload (1.23.0 fix-all): ONE art
+    // only, allowed even on weak devices — a black hero
+    // under glass chips/buttons on every change costs
+    // more than one capped decode. Row prefetch keeps
+    // the weak cap exactly as before.
+    allowWeak: Boolean = false
 ): List<coil.request.Disposable> {
-    if (com.xanyme.app.ui.theme.DeviceTier.weak) {
+    if (!allowWeak &&
+        com.xanyme.app.ui.theme.DeviceTier.weak
+    ) {
         // Weak prefetch cap: visible posters only, no
         // speculative decode competing for RAM/bandwidth.
         return emptyList()

@@ -477,6 +477,24 @@ private fun pivotScrollDistance(
  * Process-lifetime only: a cold start loads exactly as
  * before.
  */
+/** Which hero slide shows: the saved anime if it is
+ *  still in the list (same anime after scroll/tab
+ *  return, even if the list reordered), else the
+ *  saved index clamped. Pure, so tests pin it. */
+internal fun heroIndexFor(
+    ids: List<Int>,
+    savedMediaId: Int?,
+    savedIndex: Int
+): Int {
+    if (ids.isEmpty()) return 0
+    val byId = savedMediaId?.let { ids.indexOf(it) } ?: -1
+    return if (byId >= 0) {
+        byId
+    } else {
+        savedIndex.coerceIn(0, ids.lastIndex)
+    }
+}
+
 internal object HomeStateCache {
     const val REFRESH_AFTER_MS: Long = 30L * 60L * 1000L
 
@@ -563,6 +581,18 @@ internal object HomeStateCache {
     // resolves somewhere else (the poster is gone).
     var lastFocusRowKey: String? = null
     var lastFocusMediaId: Int? = null
+    // Hero place (1.23.0 fix-all): the showing hero
+    // anime per face, by media id + index. The phone
+    // hero item disposes when scrolled away and both
+    // faces dispose on tab switch; without this the
+    // hero restarted from the first anime on every
+    // scroll return / tab return. Id wins over index
+    // so a refreshed list that reordered still shows
+    // the same anime (see heroIndexFor).
+    var phoneHeroMediaId: Int? = null
+    var phoneHeroIndex: Int = 0
+    var tvHeroMediaId: Int? = null
+    var tvHeroIndex: Int = 0
     // 1.22.11: no header-switch tab is cached any more. The
     // Anime/Source pill is removed and Sources is its own
     // rail door/route, so Home always reopens as Home and a
@@ -601,6 +631,8 @@ internal object HomeStateCache {
         scrollIndex = 0
         scrollOffset = 0; lastFocusRowKey = null
         lastFocusMediaId = null
+        phoneHeroMediaId = null; phoneHeroIndex = 0
+        tvHeroMediaId = null; tvHeroIndex = 0
     }
 
     fun fresh(wanted: Set<String> = loadedWanted): Boolean =
@@ -1455,6 +1487,98 @@ fun HomeScreen(
     // phone branch would be a conditional hook call.
     val listState = rememberLazyListState()
 
+    // Phone hero place, HOISTED above the LazyColumn
+    // (1.23.0 fix-all): the index used to live inside
+    // the hero list item, so scrolling down disposed
+    // the item and scrolling back restarted the hero
+    // from the first anime (timer + art reload too).
+    // State now lives at Home level and writes through
+    // to HomeStateCache, so scroll return AND tab
+    // return continue the same anime; the timer below
+    // pauses while the hero is scrolled away and
+    // resumes on return.
+    var phoneHeroIndex by remember {
+        mutableStateOf(HomeStateCache.phoneHeroIndex)
+    }
+    var phoneHeroMediaId by remember {
+        mutableStateOf(HomeStateCache.phoneHeroMediaId)
+    }
+    val phoneHeroSafeIndex = heroIndexFor(
+        trending.map { it.id },
+        phoneHeroMediaId, phoneHeroIndex
+    )
+    val phoneHeroMedia = trending.getOrNull(phoneHeroSafeIndex)
+    fun setPhoneHero(index: Int) {
+        if (trending.isEmpty()) return
+        val safe = index.coerceIn(0, trending.lastIndex)
+        phoneHeroIndex = safe
+        phoneHeroMediaId = trending[safe].id
+        HomeStateCache.phoneHeroIndex = safe
+        HomeStateCache.phoneHeroMediaId = trending[safe].id
+    }
+    var phoneHeroTouching by remember { mutableStateOf(false) }
+    val phoneHeroVisible by remember {
+        derivedStateOf { listState.firstVisibleItemIndex == 0 }
+    }
+    val phoneHeroIntervalMs = com.xanyme.app.ui.theme
+        .MotionPolicy.heroAutoAdvanceMs(
+            com.xanyme.app.ui.theme.XMotion.mode,
+            com.xanyme.app.ui.theme.DeviceTier.weak
+        )
+    val phoneHeroStageInteractive =
+        com.xanyme.app.ui.theme.LocalTabStageInteractive.current
+    val phoneUpdateSheetOpen =
+        com.xanyme.app.ui.components.UpdatePrompt.release != null
+    val phoneHeroAutoOn = !tv &&
+        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled &&
+        com.xanyme.app.ui.theme.AppearanceStore.heroStyle !=
+        com.xanyme.app.ui.theme.AppearanceStore.HERO_PORTRAIT
+    LaunchedEffect(
+        phoneHeroSafeIndex, phoneHeroMedia?.id,
+        trending.size, phoneHeroVisible,
+        phoneHeroIntervalMs, phoneHeroTouching,
+        selectedRoute, phoneHeroStageInteractive,
+        phoneUpdateSheetOpen, actionMedia, phoneHeroAutoOn
+    ) {
+        if (phoneHeroAutoOn && trending.size > 1 &&
+            phoneHeroVisible &&
+            phoneHeroIntervalMs != null &&
+            !phoneHeroTouching &&
+            selectedRoute == "home" &&
+            phoneHeroStageInteractive &&
+            !phoneUpdateSheetOpen &&
+            actionMedia == null
+        ) {
+            delay(phoneHeroIntervalMs)
+            setPhoneHero((phoneHeroSafeIndex + 1) % trending.size)
+        }
+    }
+    // Preload the NEXT hero art (one capped decode,
+    // weak devices included) so a change never shows
+    // black art under the glass chips/buttons.
+    val phoneNextHero = if (trending.size > 1) {
+        trending[(phoneHeroSafeIndex + 1) % trending.size]
+    } else {
+        null
+    }
+    DisposableEffect(phoneNextHero?.id, phoneHeroAutoOn) {
+        val disposables = if (phoneHeroAutoOn &&
+            phoneNextHero != null
+        ) {
+            prefetchPosterArt(
+                context,
+                listOf(phoneNextHero.coverUrl()),
+                decodeWidthPx = 720,
+                decodeHeightPx = 1080,
+                limit = 1,
+                allowWeak = true
+            )
+        } else {
+            emptyList()
+        }
+        onDispose { disposables.forEach { it.dispose() } }
+    }
+
     // Hide watched recommendations (Patch F2, on by
     // default): completed/rewatching/watching-started
     // library rows and anything with saved progress
@@ -1629,67 +1753,13 @@ fun HomeScreen(
                 ) {
                     item(key = "home-hero") {
                         // TV hero behaviour on mobile (1.22.1):
-                        // index state + stage crossfade inside
-                        // HeroBanner; buttons/dots static.
-                        var heroIndex by remember { mutableStateOf(0) }
-                        val safeIndex = heroIndex.coerceIn(0, trending.lastIndex)
+                        // stage crossfade inside HeroBanner;
+                        // buttons/dots static. Index + timer
+                        // are hoisted above the LazyColumn
+                        // (1.23.0 fix-all) so this item
+                        // disposing on scroll loses nothing.
+                        val safeIndex = phoneHeroSafeIndex
                         val pageMedia = trending[safeIndex]
-                        val heroVisible = listState.firstVisibleItemIndex == 0
-                        // Auto-advance (1.23.0): ~6.5 s
-                        // On, slower Reduced/weak Auto,
-                        // never Off. Pauses only while a
-                        // finger is on the hero (buttons/
-                        // swipe), while Home is not the
-                        // showing settled page (drill/
-                        // player over it, switch running),
-                        // scrolled away, or behind the
-                        // update sheet / poster-actions
-                        // sheet (P1-4 — the hero must not
-                        // change under a modal). Buttons/dots
-                        // are static siblings outside the
-                        // stage, so a change never moves
-                        // touch targets mid-press.
-                        var heroTouching by remember {
-                            mutableStateOf(false)
-                        }
-                        val heroIntervalMs = com.xanyme.app
-                            .ui.theme.MotionPolicy
-                            .heroAutoAdvanceMs(
-                                com.xanyme.app.ui.theme
-                                    .XMotion.mode,
-                                com.xanyme.app.ui.theme
-                                    .DeviceTier.weak
-                            )
-                        val heroStageInteractive =
-                            com.xanyme.app.ui.theme
-                                .LocalTabStageInteractive
-                                .current
-                        val updateSheetOpen =
-                            com.xanyme.app.ui.components
-                                .UpdatePrompt.release != null
-                        val posterActionsOpen =
-                            actionMedia != null
-                        LaunchedEffect(
-                            safeIndex, trending.size,
-                            heroVisible, heroIntervalMs,
-                            heroTouching, selectedRoute,
-                            heroStageInteractive,
-                            updateSheetOpen,
-                            posterActionsOpen
-                        ) {
-                            if (trending.size > 1 &&
-                                heroVisible &&
-                                heroIntervalMs != null &&
-                                !heroTouching &&
-                                selectedRoute == "home" &&
-                                heroStageInteractive &&
-                                !updateSheetOpen &&
-                                !posterActionsOpen
-                            ) {
-                                delay(heroIntervalMs)
-                                heroIndex = (safeIndex + 1) % trending.size
-                            }
-                        }
                         var heroInList by remember(pageMedia.id) {
                             mutableStateOf(false)
                         }
@@ -1728,15 +1798,15 @@ fun HomeScreen(
                                 }
                             },
                             onPrev = {
-                                heroIndex = (safeIndex - 1 + trending.size) % trending.size
+                                setPhoneHero((safeIndex - 1 + trending.size) % trending.size)
                             },
                             onNext = {
-                                heroIndex = (safeIndex + 1) % trending.size
+                                setPhoneHero((safeIndex + 1) % trending.size)
                             },
-                            onDot = { i -> heroIndex = i },
+                            onDot = { i -> setPhoneHero(i) },
                             onBrowseGenre = onBrowseGenre,
                             onTouchingChanged = {
-                                heroTouching = it
+                                phoneHeroTouching = it
                             }
                         )
                     }
@@ -2424,11 +2494,29 @@ private fun TvHomeScreen(
     // rotation) restarted each time, churning the hero
     // while rows published.
     val heroList = remember(topAiring, trending) { heroListFor(topAiring, trending) }
-    var heroIndex by remember { mutableStateOf(0) }
-    LaunchedEffect(heroList) {
-        if (heroIndex >= heroList.size) heroIndex = 0
+    // Hero place survives tab return (1.23.0 fix-all):
+    // state seeds from HomeStateCache and every change
+    // writes through, so leaving Home and coming back
+    // continues the same anime instead of restarting
+    // from the first. Id wins over index (heroIndexFor).
+    var heroIndex by remember {
+        mutableStateOf(HomeStateCache.tvHeroIndex)
     }
-    val hero: Media? = heroList.getOrNull(heroIndex) ?: localHero
+    var heroMediaId by remember {
+        mutableStateOf(HomeStateCache.tvHeroMediaId)
+    }
+    val heroSafeIndex = heroIndexFor(
+        heroList.map { it.id }, heroMediaId, heroIndex
+    )
+    fun setHero(index: Int) {
+        if (heroList.isEmpty()) return
+        val safe = index.coerceIn(0, heroList.lastIndex)
+        heroIndex = safe
+        heroMediaId = heroList[safe].id
+        HomeStateCache.tvHeroIndex = safe
+        HomeStateCache.tvHeroMediaId = heroList[safe].id
+    }
+    val hero: Media? = heroList.getOrNull(heroSafeIndex) ?: localHero
 
     // My List state for the hero's show, re-checked on change.
     var heroInList by remember { mutableStateOf(false) }
@@ -2588,15 +2676,41 @@ private fun TvHomeScreen(
         while (true) {
             delay(intervalMs)
             if (heroList.size > 1) {
-                heroIndex = (heroIndex + 1) % heroList.size
+                setHero((heroSafeIndex + 1) % heroList.size)
             }
         }
     }
     fun stepHero(delta: Int) {
         if (heroList.size > 1) {
-            heroIndex = (heroIndex + delta + heroList.size) % heroList.size
+            setHero(
+                (heroSafeIndex + delta + heroList.size) %
+                    heroList.size
+            )
             heroResetKey++
         }
+    }
+    // Preload the NEXT hero banner (one capped decode,
+    // weak box included) so rotation never shows black
+    // art under the copy/buttons.
+    val nextHero = if (heroList.size > 1) {
+        heroList[(heroSafeIndex + 1) % heroList.size]
+    } else {
+        null
+    }
+    DisposableEffect(nextHero?.id) {
+        val disposables = if (nextHero != null) {
+            prefetchPosterArt(
+                context,
+                listOf(nextHero.bannerImage ?: nextHero.coverUrl()),
+                decodeWidthPx = 1280,
+                decodeHeightPx = 720,
+                limit = 1,
+                allowWeak = true
+            )
+        } else {
+            emptyList()
+        }
+        onDispose { disposables.forEach { it.dispose() } }
     }
 
     // Back (C-N6): the first press shows the plain line, a
@@ -3218,7 +3332,7 @@ private fun TvHomeScreen(
                                     media = h,
                                     heroHeight = heroH,
                                     inList = heroInList,
-                                    index = heroIndex,
+                                    index = heroSafeIndex,
                                     count = heroList.size,
                                     onPlay = { onPlay(h.id, 1) },
                                     onMoreInfo = {
@@ -3978,8 +4092,15 @@ fun TvHero(
             modifier = Modifier.fillMaxSize(),
             backdrop = { stageMedia ->
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Banner -> cover -> title placeholder,
-                    // never blank (1.22.15, row 123); INEXACT
+                    // Banner -> cover, NO title placeholder
+                    // in hero art (1.23.0 fix-all): the
+                    // placeholder title painted a second,
+                    // small title behind the hero copy on
+                    // every recompose/return — the double-
+                    // title ghost. Poster cards keep their
+                    // named placeholder (row 123); hero art
+                    // rests on Surface2 while loading.
+                    // INEXACT
                     // capped decode (the banner source is
                     // ~1900x400 — EXACT 1280x720 upscale-decoded
                     // its height), with the row poster's cached
@@ -3989,7 +4110,7 @@ fun TvHero(
                             stageMedia.bannerImage,
                             stageMedia.coverUrl()
                         ),
-                        title = stageMedia.titleText(),
+                        title = "",
                         decodeWidthPx = 1280,
                         decodeHeightPx = 720,
                         modifier = Modifier.fillMaxSize(),
@@ -6289,7 +6410,10 @@ fun HeroBanner(
                                 stageMedia.coverUrl(),
                                 stageMedia.bannerImage
                             ),
-                            title = stageMedia.titleText(),
+                            // No title placeholder in hero
+                            // art (1.23.0 fix-all double-
+                            // title ghost); cards keep theirs.
+                            title = "",
                             decodeWidthPx = 720,
                             decodeHeightPx = 1080,
                             modifier = Modifier.fillMaxSize(),
@@ -6327,49 +6451,14 @@ fun HeroBanner(
                 }
             },
             content = { stageMedia ->
-                // Premium copy (1.22.2): title rises first,
-                // meta follows 90ms later (stagger). Still ONE
-                // text layer — stage exit finishes before this
-                // enters, so two titles never show together.
-                // Patch D hero copy: title then meta, capped
-                // 260/240+60; Reduced 80 ms fade no rise,
-                // Off static. Stage exit already finished,
-                // so two titles never show together.
-                val heroMode = com.xanyme.app.ui.theme.XMotion.mode
-                val titleIn = remember(stageMedia.id) {
-                    Animatable(
-                        if (heroMode ==
-                            com.xanyme.app.ui.theme.MotionMode.Off
-                        ) 1f else 0f
-                    )
-                }
-                val metaIn = remember(stageMedia.id) {
-                    Animatable(
-                        if (heroMode ==
-                            com.xanyme.app.ui.theme.MotionMode.Off
-                        ) 1f else 0f
-                    )
-                }
-                LaunchedEffect(stageMedia.id) {
-                    if (heroMode !=
-                        com.xanyme.app.ui.theme.MotionMode.Off
-                    ) {
-                        launch {
-                            titleIn.animateTo(
-                                1f,
-                                com.xanyme.app.ui.theme.XMotion
-                                    .enter(260)
-                            )
-                        }
-                        launch {
-                            metaIn.animateTo(
-                                1f,
-                                com.xanyme.app.ui.theme.XMotion
-                                    .enter(240, delayMs = 60)
-                            )
-                        }
-                    }
-                }
+                // Hero copy is OPAQUE every frame
+                // (1.23.0 fix-all): the old title/meta
+                // alpha 0->1 fade ran over the still-
+                // crossfading backdrop — text blending
+                // by construction, the ghost the owner
+                // filmed. No copy alpha, no copy rise;
+                // the stage cuts text opaque and only
+                // the art crossfades underneath.
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Bottom reserve = buttons 54 + bottom 20 +
                     // dots 52 (when paging) + genre chips 44
@@ -6413,18 +6502,7 @@ fun HeroBanner(
                             text = stageMedia.titleText(),
                             color = com.xanyme.app.ui.components.Pack.Text, fontSize = 30.sp,
                             fontWeight = FontWeight.ExtraBold, lineHeight = 33.sp,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.graphicsLayer {
-                                alpha = titleIn.value
-                                translationY = if (
-                                    com.xanyme.app.ui.theme
-                                        .XMotion.isOn
-                                ) {
-                                    (1f - titleIn.value) * 26f
-                                } else {
-                                    0f
-                                }
-                            }
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
                         val info = mediaMetaLine(stageMedia)
                         // ONE meta line only (1.22.2): it
@@ -6440,17 +6518,6 @@ fun HeroBanner(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 8.dp)
-                                    .graphicsLayer {
-                                        alpha = metaIn.value
-                                        translationY = if (
-                                            com.xanyme.app.ui.theme
-                                                .XMotion.isOn
-                                        ) {
-                                            (1f - metaIn.value) * 18f
-                                        } else {
-                                            0f
-                                        }
-                                    }
                             )
                         }
                     }

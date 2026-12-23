@@ -96,22 +96,30 @@ object TvMotion {
     // page — never two readable layers, never a slide.
 
     fun <S> topLevel(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        fadeIn(enter(MotionPolicy.PAGE_TV_MS)) togetherWith
-            fadeOut(exit(MotionPolicy.EXIT_MS)) using
+        // Opaque incoming, old cuts (1.23.0 fix-all):
+        // no frame blends two pages' text.
+        fadeIn(
+            enter(MotionPolicy.PAGE_TV_MS), initialAlpha = 1f
+        ) togetherWith
+            fadeOut(tween(1)) using
             SizeTransform(clip = false) { _, _ -> snap() }
     }
 
     fun <S> drill(forward: Boolean): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        (fadeIn(enter(MotionPolicy.PAGE_TV_MS)) togetherWith
-            fadeOut(exit(MotionPolicy.EXIT_MS)) using
+        (fadeIn(
+            enter(MotionPolicy.PAGE_TV_MS), initialAlpha = 1f
+        ) togetherWith
+            fadeOut(tween(1)) using
             SizeTransform(clip = false) { _, _ -> snap() })
             .apply { targetContentZIndex = 1f }
     }
 
     /** Details tabs: incoming fade only (Patch D). */
     fun <S> tab(indexOf: (S) -> Int): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
-        fadeIn(enter(MotionPolicy.SHORT_MS)) togetherWith
-            fadeOut(exit(MotionPolicy.EXIT_MS)) using
+        fadeIn(
+            enter(MotionPolicy.SHORT_MS), initialAlpha = 1f
+        ) togetherWith
+            fadeOut(tween(1)) using
             SizeTransform(clip = false) { _, _ -> snap() }
     }
 
