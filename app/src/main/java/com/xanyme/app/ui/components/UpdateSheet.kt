@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -95,15 +96,16 @@ fun UpdateAvailableSheet(
     }
     val downloadFocus = remember { FocusRequester() }
     val laterFocus = remember { FocusRequester() }
+    var downloadFocused by remember(release.version) {
+        mutableStateOf(false)
+    }
     // TV: Download holds focus first; the sheet may
     // still be travelling in, so retry briefly.
     LaunchedEffect(isTv, release.version) {
         if (isTv) {
             repeat(12) {
-                val ok = runCatching {
-                    downloadFocus.requestFocus()
-                }.getOrDefault(false)
-                if (ok) return@LaunchedEffect
+                if (downloadFocused) return@LaunchedEffect
+                runCatching { downloadFocus.requestFocus() }
                 delay(90L)
             }
         }
@@ -306,6 +308,9 @@ fun UpdateAvailableSheet(
                         .weight(1.4f)
                         .height(52.dp)
                         .focusRequester(downloadFocus)
+                        .onFocusChanged {
+                            downloadFocused = it.isFocused
+                        }
                         .focusProperties {
                             left = laterFocus
                         }
