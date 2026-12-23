@@ -1520,6 +1520,16 @@ fun HomeScreen(
     val phoneHeroVisible by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 }
     }
+    // Scrolling away while a finger is still down
+    // disposes the hero item before any pressed=false
+    // event can arrive; without this reset the hoisted
+    // touching flag sticks true and auto-advance stays
+    // paused forever after scrolling back (review P1).
+    // HeroBanner also resets on disposal; this covers
+    // the item still composed but no longer first.
+    LaunchedEffect(phoneHeroVisible) {
+        if (!phoneHeroVisible) phoneHeroTouching = false
+    }
     val phoneHeroIntervalMs = com.xanyme.app.ui.theme
         .MotionPolicy.heroAutoAdvanceMs(
             com.xanyme.app.ui.theme.XMotion.mode,
@@ -1561,8 +1571,17 @@ fun HomeScreen(
     } else {
         null
     }
-    DisposableEffect(phoneNextHero?.id, phoneHeroAutoOn) {
+    DisposableEffect(
+        phoneNextHero?.id, phoneHeroAutoOn,
+        phoneHeroVisible, phoneHeroIntervalMs
+    ) {
+        // No preload when auto-advance can never run:
+        // animations Off (interval null) or the hero
+        // scrolled away (review P2) — one capped decode
+        // is still wasted work on a weak phone.
         val disposables = if (phoneHeroAutoOn &&
+            phoneHeroVisible &&
+            phoneHeroIntervalMs != null &&
             phoneNextHero != null
         ) {
             prefetchPosterArt(
@@ -2650,7 +2669,14 @@ private fun TvHomeScreen(
     val updateSheetOpen =
         com.xanyme.app.ui.components.UpdatePrompt
             .release != null
+    // Keyed on the hero place itself (review P0): the
+    // old while-loop captured heroSafeIndex once, so
+    // after the first advance it kept setting the same
+    // next index forever and rotation stuck. One delay
+    // per place, relaunched by the index/id change —
+    // the phone hero's shape.
     LaunchedEffect(
+        heroSafeIndex, hero?.id,
         dialogOpen, updateSheetOpen,
         heroIdsKey, heroResetKey,
         heroFocusInside, selectedRoute,
@@ -2673,11 +2699,9 @@ private fun TvHomeScreen(
             !heroStageInteractive ||
             heroList.size <= 1
         ) return@LaunchedEffect
-        while (true) {
-            delay(intervalMs)
-            if (heroList.size > 1) {
-                setHero((heroSafeIndex + 1) % heroList.size)
-            }
+        delay(intervalMs)
+        if (heroList.size > 1) {
+            setHero((heroSafeIndex + 1) % heroList.size)
         }
     }
     fun stepHero(delta: Int) {
@@ -2697,8 +2721,20 @@ private fun TvHomeScreen(
     } else {
         null
     }
-    DisposableEffect(nextHero?.id) {
-        val disposables = if (nextHero != null) {
+    val tvHeroPreloadOn =
+        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled &&
+            com.xanyme.app.ui.theme.MotionPolicy
+                .heroAutoAdvanceMs(
+                    com.xanyme.app.ui.theme.XMotion.mode,
+                    com.xanyme.app.ui.theme.DeviceTier.weak
+                ) != null
+    DisposableEffect(nextHero?.id, tvHeroPreloadOn) {
+        // No preload when the hero is off or animations
+        // are Off (review P2): rotation can never show
+        // this art, so the decode is pure waste.
+        val disposables = if (tvHeroPreloadOn &&
+            nextHero != null
+        ) {
             prefetchPosterArt(
                 context,
                 listOf(nextHero.bannerImage ?: nextHero.coverUrl()),
@@ -6304,6 +6340,12 @@ fun HeroBanner(
     // the slide changes and the offset springs home. Buttons
     // and dots are siblings, so they never move. Transform
     // only — cheap on low devices; reduced motion = no follow.
+    // Disposal (scroll-away / tab leave) while touching
+    // never delivers pressed=false; reset the hoisted
+    // flag here or auto-advance pauses forever (P1).
+    DisposableEffect(Unit) {
+        onDispose { onTouchingChanged(false) }
+    }
     val dragOffset = remember { Animatable(0f) }
     val heroScope = rememberCoroutineScope()
     var dragTotal by remember { mutableStateOf(0f) }

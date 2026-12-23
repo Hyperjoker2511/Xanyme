@@ -339,6 +339,11 @@ class TvShellFocusCoordinator {
         entryIntent = intent
         entryOrigin = TvClaimOrigin.EXPLICIT
         pendingFreshRoute = null
+        // Any mint consumes a pending rail-suppress
+        // (review P1): an explicit enter is the viewer's
+        // latest word, and a suppress left armed would
+        // cancel a later, unrelated arrival.
+        pendingSuppressRoute = null
         entryToken++
         tokenMintedAtMs = SystemClock.uptimeMillis()
     }
@@ -364,6 +369,7 @@ class TvShellFocusCoordinator {
         entryIntent = TvEnterIntent.RESTORE
         entryOrigin = TvClaimOrigin.RECOVERY
         pendingFreshRoute = null
+        pendingSuppressRoute = null
         entryToken++
         tokenMintedAtMs = SystemClock.uptimeMillis()
     }
@@ -489,14 +495,30 @@ class TvShellFocusCoordinator {
         if (pendingFreshRoute == null &&
             isDuplicateEnter(route, entryIntent)
         ) {
+            // No mint here, so a suppress armed for a
+            // DIFFERENT route still belongs to that
+            // route's coming arrival — keep it. One
+            // armed for THIS route cancels the claim
+            // already in flight.
+            if (pendingSuppressRoute == route) {
+                pendingSuppressRoute = null
+                userRailToken = entryToken
+            }
             return
         }
-        if (pendingSuppressRoute == route) {
+        // Any arrival mint consumes the pending
+        // suppress (review P1): only a match cancels
+        // this token; a stale suppress for another
+        // route must not survive to cancel that
+        // route's next, unrelated arrival.
+        val suppressThisArrival =
+            pendingSuppressRoute == route
+        pendingSuppressRoute = null
+        if (suppressThisArrival) {
             // The viewer kept driving the rail during
             // the switch: this arrival token is born
             // user-cancelled, focus stays on the rail.
             userRailToken = entryToken + 1
-            pendingSuppressRoute = null
         }
         entryIntent = if (pendingFreshRoute == route) {
             TvEnterIntent.FRESH_TOP

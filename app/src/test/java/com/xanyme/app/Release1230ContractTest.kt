@@ -343,6 +343,48 @@ class Release1230ContractTest {
         assertTrue(tvMotion.contains("initialAlpha = 1f"))
     }
 
+    @Test fun freshReviewNoGoFixes() {
+        val home = src("ui/screens/HomeScreen.kt")
+        // P0: TV rotation relaunches per hero place —
+        // keyed on index/id, one delay, no while-loop
+        // capturing a stale index (stuck after one step).
+        assertTrue(home.contains("heroSafeIndex, hero?.id,"))
+        assertFalse(
+            home.contains(
+                "while (true) {\n            delay(intervalMs)"
+            )
+        )
+        // P1: phone touching resets on hero disposal
+        // and when scrolled away, never sticks true.
+        assertTrue(
+            home.contains(
+                "onDispose { onTouchingChanged(false) }"
+            )
+        )
+        assertTrue(
+            home.contains(
+                "if (!phoneHeroVisible) " +
+                    "phoneHeroTouching = false"
+            )
+        )
+        // P2: preload gated — TV heroEnabled + not Off,
+        // phone visible + interval present (not Off).
+        assertTrue(home.contains("tvHeroPreloadOn"))
+        assertTrue(
+            home.contains(
+                "DisposableEffect(nextHero?.id, tvHeroPreloadOn)"
+            )
+        )
+        assertTrue(home.contains("phoneHeroIntervalMs != null"))
+        val host = src("ui/tv/TvFocusHost.kt")
+        // P1: any mint consumes the pending suppress;
+        // only a matching arrival cancels its token.
+        assertTrue(host.contains("val suppressThisArrival ="))
+        assertTrue(
+            host.split("pendingSuppressRoute = null").size - 1 >= 4
+        )
+    }
+
     @Test fun arrivalLatencyBounded() {
         // Rail-focused arrival may land inside the
         // deadline, never after it (stand down, rail
