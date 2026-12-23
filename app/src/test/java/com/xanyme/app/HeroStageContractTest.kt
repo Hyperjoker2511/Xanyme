@@ -365,7 +365,7 @@ class HeroStageContractTest {
             home.contains("HomeBackdropState.media =")
         )
         // The one rotation rule: 9 s through the spec constant.
-        assertTrue(home.contains("delay(TvHomeSpec.ROTATE_MS)"))
+        assertTrue(home.contains("heroAutoAdvanceMs"))
         // 1.16.0 (brief D2 + Part B): the hero's height comes
         // from the WINDOW (LocalTvWindow through the spec's
         // pure function) — the content-box fraction is gone

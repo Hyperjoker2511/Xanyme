@@ -1014,6 +1014,29 @@ fun XanymeApp(db: AppDatabase) {
     val isPlayer = currentRoute.startsWith("player")
     val isDetails = currentRoute.startsWith("details") || currentRoute.startsWith("sdetails")
 
+    // Update sheet (1.23.0): one automatic check on
+    // open, daily at most (UpdateNotice throttles and
+    // snoozes). Silent offline/failure; never blocks
+    // startup. The sheet itself renders over the tabs
+    // only (below), so it never covers player/Details.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val result = kotlinx.coroutines.withContext(
+            kotlinx.coroutines.Dispatchers.IO
+        ) {
+            runCatching {
+                com.xanyme.app.data.UpdateNotice
+                    .checkDetailed(context)
+            }.getOrNull()
+        }
+        val available = result as?
+            com.xanyme.app.data.UpdateNotice
+                .CheckResult.Available
+        available?.release?.let { release ->
+            com.xanyme.app.ui.components.UpdatePrompt
+                .show(release)
+        }
+    }
+
     // 1.22.72 motion architecture (owner 1.22.71 video:
     // overlap / black flash / not smooth, and Auto/On/
     // Reduced/Off felt no different — the old shape cut
@@ -1839,6 +1862,30 @@ fun XanymeApp(db: AppDatabase) {
                 hazeState = hazeState,
                 onNavigate = { navigateTab(it) }
             )
+        }
+        // Update-available sheet over the tabs only.
+        val updateRelease =
+            com.xanyme.app.ui.components.UpdatePrompt.release
+        if (updateRelease != null && onTabs &&
+            !isPlayer && !isDetails
+        ) {
+            com.xanyme.app.ui.components
+                .UpdateAvailableSheet(
+                    isTv = isTv,
+                    currentVersion = com.xanyme.app.data
+                        .UpdateNotice
+                        .currentVersion(context),
+                    release = updateRelease,
+                    onLater = {
+                        com.xanyme.app.data.UpdateNotice
+                            .snooze(
+                                context,
+                                updateRelease.version
+                            )
+                        com.xanyme.app.ui.components
+                            .UpdatePrompt.hide()
+                    }
+                )
         }
     }
 }

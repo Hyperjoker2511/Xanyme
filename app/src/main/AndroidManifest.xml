@@ -21,6 +21,12 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Update sheet Download & Install: lets the viewer
+         allow Xanyme to hand a downloaded update APK to
+         Android's installer. Only ever asked from the
+         update sheet's button, never at startup. -->
+    <uses-permission
+        android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- External-player proxy guard (row 191): while VLC/MX
          plays a stream Xanyme re-serves on loopback, a
          mediaPlayback foreground service keeps the 2 GB TV

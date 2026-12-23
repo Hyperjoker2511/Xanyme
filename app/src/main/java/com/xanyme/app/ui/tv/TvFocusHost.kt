@@ -194,6 +194,10 @@ class TvShellFocusCoordinator {
     // Right mint immediately through [requestEnter].
     var entryIntent: TvEnterIntent by mutableStateOf(TvEnterIntent.RESTORE)
         private set
+    /** How the current token was minted (arrival law). */
+    var entryOrigin: TvClaimOrigin by
+        mutableStateOf(TvClaimOrigin.ARRIVAL)
+        private set
     private var entryIntentRoute: String? = null
     private var pendingFreshRoute: String? = null
 
@@ -324,7 +328,8 @@ class TvShellFocusCoordinator {
             !tvShouldPreemptEnterOnRepress(
                 duplicateEnter = true,
                 claimSpent = claimSpent(route),
-                pageFocusObserved = activePageHasFocus
+                pageFocusObserved = activePageHasFocus,
+                origin = entryOrigin
             )
         ) {
             pendingFreshRoute = null
@@ -332,6 +337,7 @@ class TvShellFocusCoordinator {
         }
         entryIntentRoute = route
         entryIntent = intent
+        entryOrigin = TvClaimOrigin.EXPLICIT
         pendingFreshRoute = null
         entryToken++
         tokenMintedAtMs = SystemClock.uptimeMillis()
@@ -356,6 +362,7 @@ class TvShellFocusCoordinator {
         }
         entryIntentRoute = route
         entryIntent = TvEnterIntent.RESTORE
+        entryOrigin = TvClaimOrigin.RECOVERY
         pendingFreshRoute = null
         entryToken++
         tokenMintedAtMs = SystemClock.uptimeMillis()
@@ -497,6 +504,7 @@ class TvShellFocusCoordinator {
             TvEnterIntent.RESTORE
         }
         entryIntentRoute = route
+        entryOrigin = TvClaimOrigin.ARRIVAL
         pendingFreshRoute = null
         entryToken++
         tokenMintedAtMs = SystemClock.uptimeMillis()
@@ -1018,12 +1026,12 @@ fun TvPageFocusHost(
             return@LaunchedEffect
         }
         val freshTop = intent == TvEnterIntent.FRESH_TOP
-        if (freshTop && freshInvokedToken[0] != token) {
-            freshInvokedToken[0] = token
-            lastFocusedGate.value = null
-            coordinator.clearLastFocused(route)
-            runCatching { onFreshTopEnterNow() }
-        }
+        // Cancelled BEFORE the fresh-top side effect
+        // (P1-3): a viewer driving the rail during the
+        // switch must not get the page scrolled to top
+        // (or its place memory cleared) behind the
+        // rail. The next OK mints a fresh token and
+        // runs the side effect then.
         if (coordinator.wasCancelledByUserRailInput(token)) {
             val outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
             coordinator.probeDeduped(
@@ -1034,6 +1042,23 @@ fun TvPageFocusHost(
             )
             onClaimOutcome(outcome)
             return@LaunchedEffect
+        }
+        // Same law for a late-running effect: past the
+        // arrival deadline on the rail, the fresh-top
+        // side effect stands down too (unmarked, so a
+        // later explicit OK still runs it).
+        if (freshTop && freshInvokedToken[0] != token &&
+            tvArrivalWindowOpen(
+                coordinator.entryOrigin,
+                coordinator.railFocused,
+                SystemClock.uptimeMillis(),
+                coordinator.tokenMintedAtMs
+            )
+        ) {
+            freshInvokedToken[0] = token
+            lastFocusedGate.value = null
+            coordinator.clearLastFocused(route)
+            runCatching { onFreshTopEnterNow() }
         }
         // Focus already inside the page (a re-select while
         // steering the page, a token minted by a route change
@@ -1158,6 +1183,7 @@ fun TvPageFocusHost(
         // from the restore's ORIGINAL invocation time
         // (claimRunState), so restarts extend nothing.
         var deadline = windowDeadline
+        val claimOrigin = coordinator.entryOrigin
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
         var outcome: TvClaimOutcome? = null
@@ -1255,7 +1281,8 @@ fun TvPageFocusHost(
                 lg != null && !lg.isAttached && lg.hasLiveRestore &&
                     claimRunState.restoreInvokedAt != 0L &&
                     SystemClock.uptimeMillis() -
-                    claimRunState.restoreInvokedAt < 1_600L
+                    claimRunState.restoreInvokedAt <
+                    tvRestorePendingMs(claimOrigin)
             }
             if (coordinator.railFocused &&
                 !restoreInFlight &&
@@ -1266,6 +1293,26 @@ fun TvPageFocusHost(
                 claimRunState.firstTryAt > 400L
             ) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
+                break
+            }
+            // Arrival deadline at the TOP (P2): checked
+            // before the rung fallthrough, the restore
+            // invocation and every rung try — not only
+            // after a try at the loop bottom, where a
+            // frame/delay overshoot could still land a
+            // late steal. Delivered focus above wins;
+            // past the deadline on the rail the claim
+            // stands down and Right/OK mints explicit.
+            if (!tvArrivalWindowOpen(
+                    claimOrigin,
+                    coordinator.railFocused,
+                    SystemClock.uptimeMillis(),
+                    coordinator.tokenMintedAtMs
+                )
+            ) {
+                outcome = TvClaimOutcome(
+                    TvClaimOutcomeKind.TIMEOUT, triedKind, null
+                )
                 break
             }
             // Rung fallthrough: a rung tried for the
@@ -1347,7 +1394,15 @@ fun TvPageFocusHost(
             if (claimRunState.restoreInvokedAt != 0L) {
                 deadline = maxOf(
                     deadline,
-                    claimRunState.restoreInvokedAt + 2_200L
+                    claimRunState.restoreInvokedAt +
+                        if (claimOrigin ==
+                            TvClaimOrigin.ARRIVAL
+                        ) {
+                            TV_ARRIVAL_RESTORE_PENDING_MS +
+                                TV_RUNG_BUDGET_MS
+                        } else {
+                            2_200L
+                        }
                 )
             }
             // No fallback stealing while a restore is in
@@ -1357,7 +1412,8 @@ fun TvPageFocusHost(
             // preferred/fallback rungs claim.
             val restorePending = restorable &&
                 SystemClock.uptimeMillis() -
-                claimRunState.restoreInvokedAt < 1_600L
+                claimRunState.restoreInvokedAt <
+                    tvRestorePendingMs(claimOrigin)
             // Recovery is not entry (reviewer P0/P1): the
             // preferred grace exists so a viewer whose
             // focus is VISIBLE on the rail waits for the
@@ -1370,13 +1426,40 @@ fun TvPageFocusHost(
             // focus-dead for the full ~2.5 s — claim the
             // attached fallback now. Rail-focused entry
             // keeps the grace exactly as before.
-            val claimFallbackNow =
+            // Arrival law (1.23.0): the stored long
+            // grace is capped per observed fact — a
+            // rail-focused arrival waits ~400 ms for
+            // the preferred rung when a fallback is
+            // attached (~700 ms when nothing is), then
+            // lands or stands down inside the arrival
+            // deadline. Explicit/recovery keep the
+            // stored window exactly.
+            val fallbackAttached =
                 fallbackAnchorGate?.let {
                     it.isAttached &&
                         it !in claimRunState.spentGates
-                } == true &&
-                    !coordinator.railFocused &&
-                    !pageFocusObserved()
+                } == true
+            val effectiveGraceDeadline =
+                if (claimOrigin == TvClaimOrigin.ARRIVAL) {
+                    minOf(
+                        preferredGraceDeadline,
+                        coordinator.tokenMintedAtMs +
+                            tvPreferredGraceMs(
+                                claimOrigin,
+                                coordinator.railFocused,
+                                fallbackAttached
+                            )
+                    )
+                } else {
+                    preferredGraceDeadline
+                }
+            val claimFallbackNow = fallbackAttached &&
+                !pageFocusObserved() &&
+                (!coordinator.railFocused ||
+                    (claimOrigin ==
+                        TvClaimOrigin.ARRIVAL &&
+                        SystemClock.uptimeMillis() >=
+                        effectiveGraceDeadline))
             // The host last-resort rung (see
             // tvShouldClaimHostLastResort): Home's named
             // rungs can all name the one hero Play gate,
@@ -1424,7 +1507,15 @@ fun TvPageFocusHost(
                             },
                     graceExpired =
                         SystemClock.uptimeMillis() >=
-                            preferredGraceDeadline
+                            effectiveGraceDeadline,
+                    origin = claimOrigin,
+                    railFocused = coordinator.railFocused,
+                    arrivalWindowOpen = tvArrivalWindowOpen(
+                        claimOrigin,
+                        coordinator.railFocused,
+                        SystemClock.uptimeMillis(),
+                        coordinator.tokenMintedAtMs
+                    )
                 )
             if (namedRungGates.isEmpty() && !overlayOpenNow &&
                 !externalFocusObserved() &&
@@ -1436,7 +1527,7 @@ fun TvPageFocusHost(
                 // could otherwise never be reached).
                 deadline = maxOf(
                     deadline,
-                    preferredGraceDeadline +
+                    effectiveGraceDeadline +
                         TV_RUNG_BUDGET_MS + 150L
                 )
             }
@@ -1454,7 +1545,7 @@ fun TvPageFocusHost(
                 freshTop && freshTopTargetGate != null &&
                     freshTopTargetGate !in claimRunState.spentGates &&
                     !claimFallbackNow &&
-                    SystemClock.uptimeMillis() < preferredGraceDeadline ->
+                    SystemClock.uptimeMillis() < effectiveGraceDeadline ->
                     null
                 freshTop && fallbackAnchorGate?.let {
                     it.isAttached &&
@@ -1503,7 +1594,7 @@ fun TvPageFocusHost(
                     preferredTargetGate !in claimRunState.spentGates &&
                     !claimFallbackNow &&
                     claimRunState.restoreInvokedAt == 0L &&
-                    SystemClock.uptimeMillis() < preferredGraceDeadline ->
+                    SystemClock.uptimeMillis() < effectiveGraceDeadline ->
                     null
                 fallbackAnchorGate?.let {
                     it.isAttached &&
@@ -1605,6 +1696,21 @@ fun TvPageFocusHost(
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.DELIVERED, triedKind, triedGate)
                 break
             }
+            // Deadline = stand down, not jump: a
+            // rail-focused arrival claim never runs
+            // past the arrival deadline, however the
+            // rung/restore extensions above read. The
+            // viewer keeps the rail; Right/OK mints a
+            // fresh explicit entry.
+            if (claimOrigin == TvClaimOrigin.ARRIVAL &&
+                coordinator.railFocused
+            ) {
+                deadline = minOf(
+                    deadline,
+                    coordinator.tokenMintedAtMs +
+                        TV_ARRIVAL_DEADLINE_MS
+                )
+            }
             if (SystemClock.uptimeMillis() >= deadline) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.TIMEOUT, triedKind, null)
                 break
@@ -1619,7 +1725,9 @@ fun TvPageFocusHost(
                 coordinator.probeDeduped(
                     "claim:$route:delivered:${settled.target}", "Focus claim",
                     "Focus claim on $route: focus landed in the page (${settled.target})",
-                    "The entry claim for token $token on $route delivered; the page " +
+                    "The entry claim for token $token on $route delivered in " +
+                        "${SystemClock.uptimeMillis() - coordinator.tokenMintedAtMs} ms " +
+                        "(${claimOrigin.name.lowercase()}); the page " +
                         "observed focus inside itself, on the ${settled.target} rung."
                 )
             }
@@ -1633,7 +1741,9 @@ fun TvPageFocusHost(
                 coordinator.probeDeduped(
                     "claim:$route:timeout", "Focus claim",
                     "Focus claim on $route: focus did not land in the page",
-                    "The entry claim for token $token on $route timed out (~600 ms): " +
+                    "The entry claim for token $token on $route timed out after " +
+                        "${SystemClock.uptimeMillis() - coordinator.tokenMintedAtMs} ms " +
+                        "(${claimOrigin.name.lowercase()}): " +
                         "preferred attached=${preferredTargetGate?.isAttached}, " +
                         "fallback attached=${fallbackAnchorGate?.isAttached}, " +
                         "host bounds=${hostBounds?.let { "x ${it.left.toInt()}..${it.right.toInt()} px" } ?: "unmeasured"}; " +
@@ -1821,12 +1931,33 @@ fun TvPageFocusHost(
                     // then, so a same-frame OK could land on
                     // the deep last row before the claim's
                     // scroll-to-top ran (reviewer P1).
-                    if (hostLastResortArmedToken[0] != -1 &&
+                    if (coordinator
+                            .wasCancelledByUserRailInput(
+                                coordinator.entryToken
+                            )
+                    ) {
+                        // Viewer driving the rail (P1-3):
+                        // a geometric enter must not land
+                        // in the page. Right/OK mints a
+                        // fresh explicit token first, so
+                        // the real enter road is untouched.
+                        FocusRequester.Cancel
+                    } else if (hostLastResortArmedToken[0] != -1 &&
                         hostLastResortArmedToken[0] ==
                         coordinator.entryToken &&
                         coordinator.currentRoute == route &&
                         !overlayOpenNow &&
-                        !externalFocusObserved()
+                        !externalFocusObserved() &&
+                        // An armed last resort dies with
+                        // the arrival window (P1-3): no
+                        // Default jump seconds after
+                        // settle while on the rail.
+                        tvArrivalWindowOpen(
+                            coordinator.entryOrigin,
+                            coordinator.railFocused,
+                            SystemClock.uptimeMillis(),
+                            coordinator.tokenMintedAtMs
+                        )
                     ) {
                         // The claim's last resort, armed
                         // for this token after every named
@@ -1839,6 +1970,19 @@ fun TvPageFocusHost(
                         // stale token or another route
                         // (details/player have no host).
                         FocusRequester.Default
+                    } else if (!tvArrivalWindowOpen(
+                            coordinator.entryOrigin,
+                            coordinator.railFocused,
+                            SystemClock.uptimeMillis(),
+                            coordinator.tokenMintedAtMs
+                        )
+                    ) {
+                        // Arrival stood down on the rail
+                        // (P1-3): no enter road — fresh,
+                        // restore or fallback — may jump
+                        // into the page past the deadline.
+                        // Right/OK mints explicit first.
+                        FocusRequester.Cancel
                     } else if (coordinator.intentFor(route) ==
                         TvEnterIntent.FRESH_TOP
                     ) {
@@ -1859,10 +2003,26 @@ fun TvPageFocusHost(
                     } else {
                     val last = lastFocusedGate.value
                     val now = SystemClock.uptimeMillis()
+                    // Origin-aware window (P1-3): an
+                    // arrival restore holds enter for
+                    // ~800 ms, an explicit Right for the
+                    // full same-place ~1.6 s — the old
+                    // flat 1.6 s let an arrival enter
+                    // stay (and its restore claim) well
+                    // past the arrival deadline.
                     val restorePending = last != null &&
                         !last.isAttached && last.hasLiveRestore &&
                         restoreEnter.gate === last &&
-                        now - restoreEnter.invokedAtMs < 1_600L
+                        now - restoreEnter.invokedAtMs <
+                        tvRestorePendingMs(
+                            coordinator.entryOrigin
+                        ) &&
+                        tvArrivalWindowOpen(
+                            coordinator.entryOrigin,
+                            coordinator.railFocused,
+                            now,
+                            coordinator.tokenMintedAtMs
+                        )
                     if (last != null && !last.isAttached &&
                         last.hasLiveRestore &&
                         (restoreEnter.gate !== last || restorePending)

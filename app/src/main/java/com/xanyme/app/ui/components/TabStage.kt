@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
@@ -21,8 +22,11 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -117,9 +121,52 @@ private class CurtainShape(
         val (left, right) = MotionPolicy.curtainClip(
             progress, direction, size.width
         )
-        return Outline.Rectangle(
-            Rect(left, 0f, right, size.height)
-        )
+        // Rounded leading edge (1.23.0): the travelling
+        // edge is a soft curve, not a straight vertical
+        // line wiping the page. Radius is 0 at both
+        // ends (MotionPolicy), so settle is a full
+        // square. The page inside stays opaque.
+        val radius = with(density) {
+            MotionPolicy.curtainLeadingRadiusDp(progress)
+                .dp.toPx()
+        }.coerceAtMost((right - left) / 2f)
+            .coerceAtMost(size.height / 2f)
+        if (radius <= 0.5f) {
+            return Outline.Rectangle(
+                Rect(left, 0f, right, size.height)
+            )
+        }
+        val path = Path()
+        if (direction >= 0) {
+            // Reveal from the right; leading edge = left.
+            path.moveTo(left + radius, 0f)
+            path.lineTo(right, 0f)
+            path.lineTo(right, size.height)
+            path.lineTo(left + radius, size.height)
+            path.quadraticBezierTo(
+                left, size.height,
+                left, size.height - radius
+            )
+            path.lineTo(left, radius)
+            path.quadraticBezierTo(
+                left, 0f, left + radius, 0f
+            )
+        } else {
+            // Reveal from the left; leading edge = right.
+            path.moveTo(left, 0f)
+            path.lineTo(right - radius, 0f)
+            path.quadraticBezierTo(
+                right, 0f, right, radius
+            )
+            path.lineTo(right, size.height - radius)
+            path.quadraticBezierTo(
+                right, size.height,
+                right - radius, size.height
+            )
+            path.lineTo(left, size.height)
+            path.close()
+        }
+        return Outline.Generic(path)
     }
 }
 
@@ -584,11 +631,10 @@ fun TabStage(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val rise = if (
-                                    isIncoming ||
+                                val arriving = isIncoming ||
                                     stageKind ==
                                     TabTransitionKind.Veil
-                                ) {
+                                val rise = if (arriving) {
                                     MotionPolicy.pageRiseDp(
                                         entranceAnim.value,
                                         stageKind
@@ -598,6 +644,33 @@ fun TabStage(
                                 }
                                 translationY = with(density) {
                                     rise.dp.toPx()
+                                }
+                                // Spatial settle (1.23.0):
+                                // opaque incoming page
+                                // scales 0.985 -> 1 and
+                                // travels in from its own
+                                // side on the same clock
+                                // as the rise. Alpha never
+                                // drops, so no text blends;
+                                // focus publish timing is
+                                // unchanged (settle only).
+                                if (arriving) {
+                                    val s = MotionPolicy
+                                        .pageScale(
+                                            entranceAnim.value,
+                                            stageKind
+                                        )
+                                    scaleX = s
+                                    scaleY = s
+                                    translationX = direction *
+                                        with(density) {
+                                            MotionPolicy
+                                                .pageTravelDp(
+                                                    entranceAnim
+                                                        .value,
+                                                    stageKind
+                                                ).dp.toPx()
+                                        }
                                 }
                             }
                     ) {
@@ -609,6 +682,92 @@ fun TabStage(
                                 content(route)
                             }
                         }
+                    }
+                }
+            }
+        }
+        // Depth shadow at the curtain's leading edge
+        // (1.23.0): a soft dark gradient on the
+        // outgoing side of the edge, plus the outgoing
+        // page dimming a touch under the incoming one.
+        // Draw-phase only (progress read in the Canvas
+        // lambda); neither page's alpha ever drops.
+        if (state.kind == TabTransitionKind.Curtain &&
+            state.transitioning &&
+            state.incoming != null
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val p = progressAnim.value.coerceIn(0f, 1f)
+                if (p > 0f && p < 1f) {
+                    // Outgoing dim over the not-yet-covered
+                    // part only.
+                    val (clipLeft, clipRight) =
+                        MotionPolicy.curtainClip(
+                            p, direction, size.width
+                        )
+                    val dim = MotionPolicy.baseDimAlpha(p)
+                    if (direction >= 0) {
+                        drawRect(
+                            color = Color.Black
+                                .copy(alpha = dim),
+                            topLeft = Offset.Zero,
+                            size = Size(clipLeft, size.height)
+                        )
+                    } else {
+                        drawRect(
+                            color = Color.Black
+                                .copy(alpha = dim),
+                            topLeft = Offset(clipRight, 0f),
+                            size = Size(
+                                size.width - clipRight,
+                                size.height
+                            )
+                        )
+                    }
+                    val shadowW = 28.dp.toPx()
+                    val edgeX = if (direction >= 0) {
+                        clipLeft
+                    } else {
+                        clipRight
+                    }
+                    val shadowLeft = if (direction >= 0) {
+                        (edgeX - shadowW).coerceAtLeast(0f)
+                    } else {
+                        edgeX
+                    }
+                    val shadowRight = if (direction >= 0) {
+                        edgeX
+                    } else {
+                        (edgeX + shadowW)
+                            .coerceAtMost(size.width)
+                    }
+                    if (shadowRight > shadowLeft) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = if (direction >= 0) {
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(
+                                            alpha = 0.28f
+                                        )
+                                    )
+                                } else {
+                                    listOf(
+                                        Color.Black.copy(
+                                            alpha = 0.28f
+                                        ),
+                                        Color.Transparent
+                                    )
+                                },
+                                startX = shadowLeft,
+                                endX = shadowRight
+                            ),
+                            topLeft = Offset(shadowLeft, 0f),
+                            size = Size(
+                                shadowRight - shadowLeft,
+                                size.height
+                            )
+                        )
                     }
                 }
             }
@@ -695,7 +854,44 @@ private class DrillCoverShape(
         } else {
             Rect(size.width * p, 0f, size.width, size.height)
         }
-        return Outline.Rectangle(rect)
+        // Same soft leading edge as the tab curtain
+        // (1.23.0): the cover's travelling edge is
+        // rounded mid-flight, square at both ends.
+        val radius = with(density) {
+            MotionPolicy.curtainLeadingRadiusDp(p).dp.toPx()
+        }.coerceAtMost(rect.width / 2f)
+            .coerceAtMost(size.height / 2f)
+        if (radius <= 0.5f) return Outline.Rectangle(rect)
+        val path = Path()
+        if (direction >= 0) {
+            // Cover on the left; leading edge = right.
+            path.moveTo(rect.left, 0f)
+            path.lineTo(rect.right - radius, 0f)
+            path.quadraticBezierTo(
+                rect.right, 0f, rect.right, radius
+            )
+            path.lineTo(rect.right, size.height - radius)
+            path.quadraticBezierTo(
+                rect.right, size.height,
+                rect.right - radius, size.height
+            )
+            path.lineTo(rect.left, size.height)
+            path.close()
+        } else {
+            path.moveTo(rect.left + radius, 0f)
+            path.lineTo(rect.right, 0f)
+            path.lineTo(rect.right, size.height)
+            path.lineTo(rect.left + radius, size.height)
+            path.quadraticBezierTo(
+                rect.left, size.height,
+                rect.left, size.height - radius
+            )
+            path.lineTo(rect.left, radius)
+            path.quadraticBezierTo(
+                rect.left, 0f, rect.left + radius, 0f
+            )
+        }
+        return Outline.Generic(path)
     }
 }
 
@@ -792,8 +988,14 @@ fun DrillTransitionGate(
                             with(density) {
                                 (travelDp * (1f - p)).dp.toPx()
                             }
-                        // No page scale: rise/travel only,
-                        // focus grow is the one scale.
+                        // Tiny settle scale with the
+                        // travel (1.23.0 spatial depth,
+                        // opaque, alpha 1).
+                        val s = MotionPolicy.pageScale(
+                            p, gateKind
+                        )
+                        scaleX = s
+                        scaleY = s
                     }
                 }
                 .switchKeyBlock(blocked)

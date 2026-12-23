@@ -49,6 +49,93 @@ package com.xanyme.app.ui.tv
  * combination directly.
  */
 
+/** How an entry claim was minted. ARRIVAL is the
+ *  automatic claim at tab settle; EXPLICIT is the
+ *  viewer's own Right/Centre enter; RECOVERY is focus
+ *  found nowhere. The arrival law (1.23.0) binds only
+ *  ARRIVAL: focus lands shortly after settle or the
+ *  rail stays in the viewer's control — never a
+ *  seconds-late steal. An explicit enter keeps the
+ *  longer same-place restore window, because the
+ *  viewer asked to go back to that exact place. */
+enum class TvClaimOrigin { ARRIVAL, EXPLICIT, RECOVERY }
+
+const val TV_ARRIVAL_PREFERRED_GRACE_MS = 400L
+const val TV_ARRIVAL_NO_FALLBACK_GRACE_MS = 700L
+const val TV_ARRIVAL_DEADLINE_MS = 1_000L
+const val TV_ARRIVAL_RESTORE_PENDING_MS = 800L
+const val TV_EXPLICIT_RESTORE_PENDING_MS = 1_600L
+const val TV_LONG_PREFERRED_GRACE_MS = 2_500L
+
+/** Preferred grace for one claim, from observed facts.
+ *  Rail-focused arrival with an attached fallback waits
+ *  only ~400 ms for the preferred rung, then the
+ *  fallback lands. Rail-focused arrival with nothing
+ *  attached waits ~700 ms for a rung to compose, then
+ *  the host rung / stand-down decides inside the
+ *  arrival deadline. The long grace survives only
+ *  where nobody is visibly waiting on the rail
+ *  (focus nowhere, cold start) or the viewer
+ *  explicitly entered. Pure. */
+fun tvPreferredGraceMs(
+    origin: TvClaimOrigin,
+    railFocused: Boolean,
+    fallbackAttached: Boolean
+): Long = when {
+    origin == TvClaimOrigin.ARRIVAL && railFocused &&
+        fallbackAttached -> TV_ARRIVAL_PREFERRED_GRACE_MS
+    origin == TvClaimOrigin.ARRIVAL && railFocused ->
+        TV_ARRIVAL_NO_FALLBACK_GRACE_MS
+    else -> TV_LONG_PREFERRED_GRACE_MS
+}
+
+/** How long a detached last-focused gate's live
+ *  restore may block the preferred rung. Arrival is
+ *  capped at ~800 ms; an explicit Right keeps the
+ *  full same-place window. Pure. */
+fun tvRestorePendingMs(origin: TvClaimOrigin): Long =
+    if (origin == TvClaimOrigin.ARRIVAL) {
+        TV_ARRIVAL_RESTORE_PENDING_MS
+    } else {
+        TV_EXPLICIT_RESTORE_PENDING_MS
+    }
+
+/** Whether an ARRIVAL claim/restore may still land:
+ *  while the viewer sits on the rail, nothing from an
+ *  automatic arrival may claim focus (or scroll the
+ *  page) past the arrival deadline — the rail stays
+ *  in the viewer's control and Right/OK mints a fresh
+ *  explicit entry. Explicit/recovery entries and
+ *  focus-nowhere recovery are not bound by it. Every
+ *  restore coroutine checks this before every claim,
+ *  not only the host loop (NO-GO P1-3). Pure. */
+fun tvArrivalWindowOpen(
+    origin: TvClaimOrigin,
+    railFocused: Boolean,
+    nowMs: Long,
+    tokenMintedAtMs: Long
+): Boolean =
+    !(origin == TvClaimOrigin.ARRIVAL && railFocused &&
+        nowMs > tokenMintedAtMs + TV_ARRIVAL_DEADLINE_MS)
+
+/** Whether an entry scroll (return row, fresh top)
+ *  may move the page: never while the viewer is
+ *  driving the rail (token cancelled by rail input,
+ *  or an arrival already past its deadline standing
+ *  down on the rail) — the page must not yank behind
+ *  the expanded rail. Pure. */
+fun tvEntryScrollAllowed(
+    origin: TvClaimOrigin,
+    railFocused: Boolean,
+    cancelledByUser: Boolean,
+    nowMs: Long,
+    tokenMintedAtMs: Long
+): Boolean =
+    !railFocused ||
+        (!cancelledByUser && tvArrivalWindowOpen(
+            origin, railFocused, nowMs, tokenMintedAtMs
+        ))
+
 /** A remote key pressed while a rail door holds focus. */
 enum class TvRailKey { UP, DOWN, LEFT, RIGHT, CENTRE }
 
@@ -232,9 +319,11 @@ fun tvPageFocusObserved(
 fun tvShouldPreemptEnterOnRepress(
     duplicateEnter: Boolean,
     claimSpent: Boolean,
-    pageFocusObserved: Boolean
+    pageFocusObserved: Boolean,
+    origin: TvClaimOrigin = TvClaimOrigin.EXPLICIT
 ): Boolean =
-    duplicateEnter && claimSpent && !pageFocusObserved
+    duplicateEnter && !pageFocusObserved &&
+        (claimSpent || origin == TvClaimOrigin.ARRIVAL)
 
 /**
  * Whether the entry claim may fall through to its
@@ -265,12 +354,22 @@ fun tvShouldClaimHostLastResort(
     restorePending: Boolean,
     namedRungAvailable: Boolean,
     allNamedRungsSpentOrAbsent: Boolean,
-    graceExpired: Boolean
+    graceExpired: Boolean,
+    origin: TvClaimOrigin = TvClaimOrigin.EXPLICIT,
+    railFocused: Boolean = false,
+    arrivalWindowOpen: Boolean = true
 ): Boolean =
     !overlayOpen && !externalFocusHeld &&
         !cancelledByUser && !restorePending &&
         !namedRungAvailable &&
-        (allNamedRungsSpentOrAbsent || graceExpired)
+        (allNamedRungsSpentOrAbsent || graceExpired) &&
+        // Arrival law: no host last-resort jump seconds
+        // after settle while the viewer sits on the
+        // rail. Inside the short arrival window it may
+        // land; past it the claim stands down and the
+        // next Right/OK mints a fresh explicit entry.
+        !(origin == TvClaimOrigin.ARRIVAL &&
+            railFocused && !arrivalWindowOpen)
 
 fun tvIsDuplicateEnter(
     entryToken: Int,

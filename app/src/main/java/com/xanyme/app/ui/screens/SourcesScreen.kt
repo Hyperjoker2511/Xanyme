@@ -1787,37 +1787,115 @@ internal fun SourcesScreenBody(
     // it. Within the page (row scrolled out of the column)
     // this composition is alive and the restore stands.
     val sourcesAlive = remember { booleanArrayOf(true) }
+    // Restore generation/cancel guard (P1-3): a new
+    // restore invocation cancels the previous restore
+    // coroutine outright, and every claim inside
+    // re-checks its generation, the entry token, the
+    // rail generation and the arrival deadline — a
+    // restore minted by an automatic arrival can
+    // never claim seconds later off a rail the
+    // viewer is driving.
+    val restoreGeneration = remember { intArrayOf(0) }
+    val restoreJob = remember {
+        arrayOfNulls<kotlinx.coroutines.Job>(1)
+    }
+    val shellFocus = LocalTvShellFocus.current
     DisposableEffect(sourcesAlive) {
         sourcesAlive[0] = true
-        onDispose { sourcesAlive[0] = false }
+        onDispose {
+            sourcesAlive[0] = false
+            restoreGeneration[0]++
+            restoreJob[0]?.cancel()
+        }
     }
-    var restoreInFlight by remember { mutableStateOf(false) }
     fun reportRow(gate: FocusGate, lazyIndex: Int) {
         gate.restoreLive = { sourcesAlive[0] }
         gate.restoreAction = {
-            // No throttle that silently DROPS the restore
-            // (fresh review): coalesce only while one is
-            // actually running, and a failed restore lands
-            // on the fixed Refresh header — never stranded.
-            if (!restoreInFlight) {
-                restoreInFlight = true
-                scope.launch {
-                    try {
-                        runCatching {
-                            listState.scrollToItem(lazyIndex.coerceAtLeast(0))
-                        }
-                        gate.claim(1_500L)
-                        if (!gate.isFocused) {
-                            // One retry, then Refresh.
-                            gate.tryRequestFocus()
-                            kotlinx.coroutines.delay(200L)
-                        }
-                        if (!gate.isFocused && isTv) {
-                            refreshGate.claim(1_000L)
-                        }
-                    } finally {
-                        restoreInFlight = false
+            val generation = ++restoreGeneration[0]
+            restoreJob[0]?.cancel()
+            val coordinator = shellFocus
+            val token = coordinator?.entryToken
+            val origin = coordinator?.entryOrigin
+            val mintedAtMs = coordinator?.tokenMintedAtMs ?: 0L
+            val railGeneration =
+                coordinator?.railFocusGeneration
+            // Still this restore, still this entry,
+            // viewer not driving the rail, arrival
+            // window still open. Checked before the
+            // scroll and before EVERY claim below.
+            fun allowed(): Boolean =
+                generation == restoreGeneration[0] &&
+                    sourcesAlive[0] &&
+                    (coordinator == null ||
+                        // Viewer already in the page:
+                        // never yank back to the restore
+                        // target / Refresh fallback.
+                        (!coordinator.activePageHasFocus &&
+                            coordinator.entryToken == token &&
+                            coordinator.railFocusGeneration ==
+                            railGeneration &&
+                            token != null &&
+                            !coordinator
+                                .wasCancelledByUserRailInput(
+                                    token
+                                ) &&
+                            origin != null &&
+                            com.xanyme.app.ui.tv
+                                .tvArrivalWindowOpen(
+                                    origin,
+                                    coordinator.railFocused,
+                                    android.os.SystemClock
+                                        .uptimeMillis(),
+                                    mintedAtMs
+                                )))
+            // Claim timeout capped to what is left of
+            // the arrival window, so a claim's own
+            // retries cannot land past the deadline.
+            fun claimBudgetMs(capMs: Long): Long {
+                if (coordinator == null ||
+                    origin != com.xanyme.app.ui.tv
+                        .TvClaimOrigin.ARRIVAL ||
+                    !coordinator.railFocused
+                ) {
+                    return capMs
+                }
+                val remaining = mintedAtMs +
+                    com.xanyme.app.ui.tv
+                        .TV_ARRIVAL_DEADLINE_MS -
+                    android.os.SystemClock.uptimeMillis()
+                return minOf(capMs, remaining)
+                    .coerceAtLeast(0L)
+            }
+            restoreJob[0] = scope.launch {
+                try {
+                    if (!allowed()) return@launch
+                    runCatching {
+                        listState.scrollToItem(
+                            lazyIndex.coerceAtLeast(0)
+                        )
                     }
+                    if (!allowed()) return@launch
+                    gate.claim(
+                        claimBudgetMs(1_500L),
+                        guard = { allowed() }
+                    )
+                    if (!gate.isFocused && allowed()) {
+                        // One retry, then Refresh.
+                        gate.tryRequestFocus()
+                        kotlinx.coroutines.delay(
+                            claimBudgetMs(200L)
+                        )
+                    }
+                    if (!gate.isFocused && isTv &&
+                        allowed()
+                    ) {
+                        refreshGate.claim(
+                            claimBudgetMs(1_000L),
+                            guard = { allowed() }
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 }
             }
         }

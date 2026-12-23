@@ -675,7 +675,7 @@ fun InstalledSourceRow(
                     )
                     else -> guardedNote(
                         "This source isn't loaded — " +
-                            "reopen the app, then test."
+                            "reopen the app, then check again."
                     )
                 }
             },

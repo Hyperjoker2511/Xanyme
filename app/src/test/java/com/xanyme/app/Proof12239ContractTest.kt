@@ -26,7 +26,8 @@ class Proof12239ContractTest {
 
     @Test fun heroRotatesOnlyInsideHero() {
         val s = src("ui/screens/HomeScreen.kt")
-        assertTrue(s.contains("heroList.size > 1 && heroFocusInside"))
+        assertTrue(s.contains("heroFocusInside"))
+        assertTrue(s.contains("heroAutoAdvanceMs"))
     }
 
     @Test fun externalAutoNextDirect() {

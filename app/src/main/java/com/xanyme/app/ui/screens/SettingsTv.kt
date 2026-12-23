@@ -657,8 +657,53 @@ internal fun TvSettingsHub(
         restore(advancedGate, 8)
         restore(aboutGate, 8)
     }
+    val shellFocusForEntry = LocalTvShellFocus.current
     LaunchedEffect(page) {
         SettingsPlaceMemory.tvPageName = page?.name
+        // Arrival deadline binds these entry/restore
+        // claims too (P1-3): while the viewer drives
+        // the rail (cancelled token, or arrival past
+        // its deadline) no claim lands; budgets are
+        // capped to the window left. Sub-page open/
+        // return (rail not focused) and explicit
+        // entry are untouched.
+        val coordinator = shellFocusForEntry
+        val entryToken = coordinator?.entryToken
+        // Captured with the token: a rail focus GAIN after
+        // this effect starts means the viewer is driving
+        // the rail again, so a claim still waiting on its
+        // attach must stand down instead of stealing.
+        val railFocusGeneration =
+            coordinator?.railFocusGeneration
+        fun claimAllowed(): Boolean =
+            coordinator == null ||
+                (coordinator.entryToken == entryToken &&
+                    coordinator.railFocusGeneration ==
+                    railFocusGeneration &&
+                    entryToken != null &&
+                    !coordinator.wasCancelledByUserRailInput(
+                        entryToken
+                    ) &&
+                    com.xanyme.app.ui.tv.tvArrivalWindowOpen(
+                        coordinator.entryOrigin,
+                        coordinator.railFocused,
+                        android.os.SystemClock.uptimeMillis(),
+                        coordinator.tokenMintedAtMs
+                    ))
+        fun claimBudgetMs(capMs: Long): Long {
+            if (coordinator == null ||
+                coordinator.entryOrigin !=
+                com.xanyme.app.ui.tv.TvClaimOrigin.ARRIVAL ||
+                !coordinator.railFocused
+            ) {
+                return capMs
+            }
+            val remaining = coordinator.tokenMintedAtMs +
+                com.xanyme.app.ui.tv
+                    .TV_ARRIVAL_DEADLINE_MS -
+                android.os.SystemClock.uptimeMillis()
+            return minOf(capMs, remaining).coerceAtLeast(0L)
+        }
         if (page != null) {
             pendingPageScroll?.let { place ->
                 pageListState.scrollToItem(
@@ -674,14 +719,23 @@ internal fun TvSettingsHub(
                 // FIRST row — scrolled back to the top so
                 // it actually composes — also bounded.
                 // Focus is never nowhere for 10 s.
-                val landed = pageGate.claim(
-                    TV_SETTINGS_RESTORE_CLAIM_MS
-                )
-                if (!landed) {
-                    runCatching { pageListState.scrollToItem(0) }
-                    pageFallbackGate.claim(
-                        TV_SETTINGS_RESTORE_CLAIM_MS
+                val landed = claimAllowed() &&
+                    pageGate.claim(
+                        claimBudgetMs(
+                            TV_SETTINGS_RESTORE_CLAIM_MS
+                        ),
+                        guard = { claimAllowed() }
                     )
+                if (!landed && claimAllowed()) {
+                    runCatching { pageListState.scrollToItem(0) }
+                    if (claimAllowed()) {
+                        pageFallbackGate.claim(
+                            claimBudgetMs(
+                                TV_SETTINGS_RESTORE_CLAIM_MS
+                            ),
+                            guard = { claimAllowed() }
+                        )
+                    }
                 }
             }
         } else {
@@ -699,7 +753,12 @@ internal fun TvSettingsHub(
             ) {
                 runCatching { returnGate.restoreAction?.invoke() }
             }
-            (returnGate ?: hubGate).claim(1_500L)
+            if (claimAllowed()) {
+                (returnGate ?: hubGate).claim(
+                    claimBudgetMs(1_500L),
+                    guard = { claimAllowed() }
+                )
+            }
         }
         if (page == TvSettingsPage.ABOUT && !updateChecked) {
             updateChecked = true
@@ -2173,7 +2232,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Settings,
                                         title = "Screen edges",
-                                        subtitle = "Test frame for the margin your TV displays",
+                                        subtitle = "Frame for the margin your TV displays",
                                         value = "${SafeMargins.storedDp(context)}dp"
                                     ) { onOpenEdges() }
                                     TvSettingDivider()
@@ -2345,9 +2404,20 @@ internal fun TvSettingsHub(
                                             // tap really re-fetches after a failure.
                                             val result = withContext(Dispatchers.IO) {
                                                 runCatching {
-                                                    UpdateNotice.checkDetailed(context)
+                                                    UpdateNotice.checkDetailed(
+                                                        context,
+                                                        manual = true
+                                                    )
                                                 }.getOrNull()
                                             }
+                                            (result as? UpdateNotice
+                                                .CheckResult.Available)
+                                                ?.release?.let { release ->
+                                                    com.xanyme.app.ui
+                                                        .components
+                                                        .UpdatePrompt
+                                                        .show(release)
+                                                }
                                             updateAvailable =
                                                 (result as? UpdateNotice.CheckResult.Available)?.version
                                             updateFailed =

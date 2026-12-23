@@ -1,0 +1,300 @@
+package com.xanyme.app
+
+import com.xanyme.app.data.UpdateNotice
+import com.xanyme.app.ui.theme.MotionMode
+import com.xanyme.app.ui.theme.MotionPolicy
+import com.xanyme.app.ui.theme.TabTransitionKind
+import com.xanyme.app.ui.tv.TvClaimOrigin
+import com.xanyme.app.ui.tv.tvPreferredGraceMs
+import com.xanyme.app.ui.tv.tvRestorePendingMs
+import com.xanyme.app.ui.tv.tvShouldClaimHostLastResort
+import com.xanyme.app.ui.tv.tvShouldPreemptEnterOnRepress
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * 1.23.0 focused contracts only: TV arrival-focus law,
+ * hero auto-advance, spatial page transition, update
+ * sheet logic. Playback/Resume/subtitle/Quality keep
+ * their existing contract suites; this build does not
+ * touch those roads.
+ */
+class Release1230ContractTest {
+
+    private fun src(path: String): String {
+        val roots = listOf(
+            File("app/src/main/java/com/xanyme/app"),
+            File("src/main/java/com/xanyme/app")
+        )
+        val root = roots.firstOrNull { it.exists() } ?: roots[0]
+        return File(root, path).readText()
+    }
+
+    @Test fun arrivalGraceIsShortOnRail() {
+        assertEquals(
+            400L,
+            tvPreferredGraceMs(
+                TvClaimOrigin.ARRIVAL,
+                railFocused = true,
+                fallbackAttached = true
+            )
+        )
+        assertEquals(
+            700L,
+            tvPreferredGraceMs(
+                TvClaimOrigin.ARRIVAL,
+                railFocused = true,
+                fallbackAttached = false
+            )
+        )
+        // Explicit enter keeps the long same-place grace.
+        assertEquals(
+            2_500L,
+            tvPreferredGraceMs(
+                TvClaimOrigin.EXPLICIT,
+                railFocused = true,
+                fallbackAttached = true
+            )
+        )
+        // Focus nowhere (cold start) keeps the long grace.
+        assertEquals(
+            2_500L,
+            tvPreferredGraceMs(
+                TvClaimOrigin.ARRIVAL,
+                railFocused = false,
+                fallbackAttached = false
+            )
+        )
+        assertEquals(
+            800L, tvRestorePendingMs(TvClaimOrigin.ARRIVAL)
+        )
+        assertEquals(
+            1_600L, tvRestorePendingMs(TvClaimOrigin.EXPLICIT)
+        )
+    }
+
+    @Test fun noLateHostJumpWhileRailFocused() {
+        fun decide(windowOpen: Boolean) =
+            tvShouldClaimHostLastResort(
+                overlayOpen = false,
+                externalFocusHeld = false,
+                cancelledByUser = false,
+                restorePending = false,
+                namedRungAvailable = false,
+                allNamedRungsSpentOrAbsent = false,
+                graceExpired = true,
+                origin = TvClaimOrigin.ARRIVAL,
+                railFocused = true,
+                arrivalWindowOpen = windowOpen
+            )
+        assertTrue(decide(windowOpen = true))
+        assertFalse(decide(windowOpen = false))
+        // Explicit Right preempts a waiting arrival claim.
+        assertTrue(
+            tvShouldPreemptEnterOnRepress(
+                duplicateEnter = true,
+                claimSpent = false,
+                pageFocusObserved = false,
+                origin = TvClaimOrigin.ARRIVAL
+            )
+        )
+        assertFalse(
+            tvShouldPreemptEnterOnRepress(
+                duplicateEnter = true,
+                claimSpent = false,
+                pageFocusObserved = true,
+                origin = TvClaimOrigin.ARRIVAL
+            )
+        )
+    }
+
+    @Test fun heroAutoAdvanceIntervals() {
+        assertEquals(
+            6_500L,
+            MotionPolicy.heroAutoAdvanceMs(
+                MotionMode.On, weakDevice = false
+            )
+        )
+        assertEquals(
+            8_000L,
+            MotionPolicy.heroAutoAdvanceMs(
+                MotionMode.On, weakDevice = true
+            )
+        )
+        // Reduced / weak Auto still advances, slower.
+        assertEquals(
+            10_000L,
+            MotionPolicy.heroAutoAdvanceMs(
+                MotionMode.Reduced, weakDevice = true
+            )
+        )
+        assertNull(
+            MotionPolicy.heroAutoAdvanceMs(
+                MotionMode.Off, weakDevice = false
+            )
+        )
+        val home = src("ui/screens/HomeScreen.kt")
+        assertTrue(home.contains("heroAutoAdvanceMs"))
+        assertTrue(home.contains("heroFocusInside"))
+        assertTrue(home.contains("selectedRoute != \"home\""))
+    }
+
+    @Test fun pageTransitionIsSpatialNotLineWipe() {
+        assertEquals(
+            0.985f,
+            MotionPolicy.pageScale(
+                0f, TabTransitionKind.Curtain
+            ),
+            0.0001f
+        )
+        assertEquals(
+            1f,
+            MotionPolicy.pageScale(
+                1f, TabTransitionKind.Curtain
+            ),
+            0.0001f
+        )
+        assertEquals(
+            1f,
+            MotionPolicy.pageScale(
+                0f, TabTransitionKind.Instant
+            ),
+            0.0001f
+        )
+        assertTrue(
+            MotionPolicy.pageTravelDp(
+                0f, TabTransitionKind.Curtain
+            ) > 0f
+        )
+        assertEquals(
+            0f,
+            MotionPolicy.pageTravelDp(
+                1f, TabTransitionKind.Curtain
+            ),
+            0.0001f
+        )
+        // Rounded leading edge mid-travel, square at ends.
+        assertEquals(
+            0f, MotionPolicy.curtainLeadingRadiusDp(0f),
+            0.0001f
+        )
+        assertTrue(
+            MotionPolicy.curtainLeadingRadiusDp(0.5f) > 20f
+        )
+        assertEquals(
+            0f, MotionPolicy.curtainLeadingRadiusDp(1f),
+            0.0001f
+        )
+        val stage = src("ui/components/TabStage.kt")
+        assertTrue(stage.contains("curtainLeadingRadiusDp"))
+        assertTrue(stage.contains("pageScale"))
+        assertTrue(stage.contains("baseDimAlpha"))
+    }
+
+    @Test fun updateSheetLogic() {
+        assertTrue(
+            UpdateNotice.isNewerVersion("v1.23.0", "1.22.18")
+        )
+        assertFalse(
+            UpdateNotice.isNewerVersion("1.23.0", "1.23.0")
+        )
+        val notes = UpdateNotice.cleanReleaseNotes(
+            """
+            ## What's new
+            ### Fixes
+            - **Hero** changes by itself now
+            - Page changes feel smoother
+            - Download https://example.com/Xanyme.apk
+            - SHA-256 abc debug proof build
+            """.trimIndent()
+        )
+        assertEquals(
+            listOf(
+                "Hero changes by itself now",
+                "Page changes feel smoother"
+            ),
+            notes
+        )
+        val gh =
+            "https://github.com/Hyperjoker2511/Xanyme" +
+                "/releases/download/v1.23.0/"
+        val apk = UpdateNotice.pickApkAsset(
+            listOf(
+                UpdateNotice.ReleaseAsset(
+                    "sources-pack.apk", gh + "sources-pack.apk", 99
+                ),
+                // Bigger, but debug/proof/test/unsigned
+                // and a non-GitHub host never win (P1-5).
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0-debug.apk",
+                    gh + "Xanyme-1.23.0-debug.apk", 999
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0-proof.apk",
+                    gh + "Xanyme-1.23.0-proof.apk", 998
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0-test.apk",
+                    gh + "Xanyme-1.23.0-test.apk", 997
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0-unsigned.apk",
+                    gh + "Xanyme-1.23.0-unsigned.apk", 996
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0.apk",
+                    "https://example.com/Xanyme-1.23.0.apk",
+                    995
+                ),
+                // Exact version name beats a larger
+                // other-version Xanyme APK.
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.22.0.apk",
+                    gh + "Xanyme-1.22.0.apk", 500
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "Xanyme-1.23.0.apk",
+                    gh + "Xanyme-1.23.0.apk", 10
+                ),
+                UpdateNotice.ReleaseAsset(
+                    "notes.txt", gh + "notes.txt", 10
+                )
+            ),
+            version = "v1.23.0"
+        )
+        assertEquals("Xanyme-1.23.0.apk", apk?.name)
+        assertEquals(gh + "Xanyme-1.23.0.apk", apk?.url)
+        assertTrue(
+            UpdateNotice.isGitHubDownloadUrl(
+                gh + "Xanyme-1.23.0.apk"
+            )
+        )
+        assertFalse(
+            UpdateNotice.isGitHubDownloadUrl(
+                "https://github.com.evil.example/x.apk"
+            )
+        )
+        assertFalse(
+            UpdateNotice.isGitHubDownloadUrl(
+                "http://github.com/x.apk"
+            )
+        )
+        assertTrue(
+            UpdateNotice.isSnoozed("1.23.0", 2000L, "1.23.0", 1000L)
+        )
+        assertFalse(
+            UpdateNotice.isSnoozed("1.23.0", 2000L, "1.24.0", 1000L)
+        )
+        assertFalse(
+            UpdateNotice.isSnoozed("1.23.0", 2000L, "1.23.0", 3000L)
+        )
+        val sheet = src("ui/components/UpdateSheet.kt")
+        assertTrue(sheet.contains("Download & Install"))
+        assertTrue(sheet.contains("\"Later\""))
+        assertTrue(sheet.contains("What's new"))
+    }
+}

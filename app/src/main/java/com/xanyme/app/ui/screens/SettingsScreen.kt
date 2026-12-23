@@ -2034,10 +2034,20 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     // real because failures earn no throttle stamp.
                     phoneUpdateStatus = when (
                         val result = withContext(Dispatchers.IO) {
-                            runCatching { UpdateNotice.checkDetailed(context) }.getOrNull()
+                            runCatching {
+                                UpdateNotice.checkDetailed(
+                                    context, manual = true
+                                )
+                            }.getOrNull()
                         }
                     ) {
-                        is UpdateNotice.CheckResult.Available -> "${result.version} available"
+                        is UpdateNotice.CheckResult.Available -> {
+                            result.release?.let { release ->
+                                com.xanyme.app.ui.components
+                                    .UpdatePrompt.show(release)
+                            }
+                            "${result.version} available"
+                        }
                         UpdateNotice.CheckResult.UpToDate -> "Up to date"
                         else -> "Couldn't check — try again"
                     }

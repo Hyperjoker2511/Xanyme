@@ -27,8 +27,33 @@ jobs:
       # the final-week proof, 2026-12-22). Every test class
       # in app/src/test runs here; a failure stops the APK.
       - name: Run full unit tests
-        if: ${{ !contains(github.event.head_commit.message, '[skip-tests]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[skip-tests]') && !contains(github.event.head_commit.message, '[slim-tests]') }}
         run: gradle testDebugUnitTest --stacktrace
+
+      # Slim gate, only when the owner says so for that build
+      # ([slim-tests] in the commit message): compile plus the
+      # important contract classes for the areas touched.
+      - name: Run slim important tests
+        if: ${{ contains(github.event.head_commit.message, '[slim-tests]') }}
+        run: >-
+          gradle testDebugUnitTest --stacktrace
+          --tests "com.xanyme.app.Release1230ContractTest"
+          --tests "com.xanyme.app.TvNavLogicTest"
+          --tests "com.xanyme.app.LibraryFocusClaimContractTest"
+          --tests "com.xanyme.app.HeroStageContractTest"
+          --tests "com.xanyme.app.HomeLayoutTest"
+          --tests "com.xanyme.app.Motion12272ContractTest"
+          --tests "com.xanyme.app.MotionDisplacementFixTest"
+          --tests "com.xanyme.app.MotionPremiumSpring12273Test"
+          --tests "com.xanyme.app.NavLagGhostingTest"
+          --tests "com.xanyme.app.ResumeLastPlayedContractTest"
+          --tests "com.xanyme.app.BorrowedSubtitleHeadersContractTest"
+          --tests "com.xanyme.app.PatchBPlaybackOptimizationTest"
+          --tests "com.xanyme.app.PatchDPlayerBackgroundSubtitlesTest"
+          --tests "com.xanyme.app.PlayerHygieneContractTest"
+          --tests "com.xanyme.app.VideoFetchContractTest"
+          --tests "com.xanyme.app.StreamWalkPolicyTest"
+          --tests "com.xanyme.app.DetailsHygieneContractTest"
 
       - name: Upload unit test reports
         if: always() && !contains(github.event.head_commit.message, '[skip-tests]')

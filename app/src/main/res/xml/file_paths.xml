@@ -17,4 +17,8 @@
          in cacheDir/external-subs and are granted one exact
          file at a time, same per-intent rule as downloads. -->
     <cache-path name="external_subs" path="external-subs/" />
+    <!-- Update sheet: the downloaded update APK in
+         cacheDir/updates, granted to Android's
+         installer one exact file at a time. -->
+    <cache-path name="updates" path="updates/" />
 </paths>

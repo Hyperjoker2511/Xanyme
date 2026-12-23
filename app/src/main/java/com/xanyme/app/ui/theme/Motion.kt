@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -610,6 +611,57 @@ object MotionPolicy {
     fun pageRiseDp(clock: Float, kind: TabTransitionKind): Float =
         innerRiseDp(clock, kind, RISE_PAGE_DP)
 
+    /** Whole-page settle scale (1.23.0 premium page
+     *  transition): the opaque incoming page starts a
+     *  touch small and settles to exactly 1 with the
+     *  rise, so the switch reads as spatial depth, not
+     *  a straight line wiping across. Transform only,
+     *  alpha stays 1 — no text ever blends. Reduced
+     *  keeps a barely-there settle; Off rests at 1.
+     *  Pure. */
+    fun pageScale(clock: Float, kind: TabTransitionKind): Float {
+        val start = when (kind) {
+            TabTransitionKind.Curtain -> 0.985f
+            TabTransitionKind.Veil -> 0.995f
+            TabTransitionKind.Instant -> 1f
+        }
+        val p = clock.coerceIn(0f, 1f)
+        val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+        return start + (1f - start) * eased
+    }
+
+    /** Directional settle travel (dp) for the incoming
+     *  page: it arrives from its own side and settles
+     *  to 0 with the same eased clock as the rise.
+     *  Pure. */
+    fun pageTravelDp(clock: Float, kind: TabTransitionKind): Float {
+        val full = when (kind) {
+            TabTransitionKind.Curtain -> 18f
+            TabTransitionKind.Veil -> 0f
+            TabTransitionKind.Instant -> 0f
+        }
+        val p = clock.coerceIn(0f, 1f)
+        val eased = 1f - (1f - p) * (1f - p) * (1f - p)
+        return full * (1f - eased)
+    }
+
+    /** Rounded leading-edge radius (dp) of the curtain
+     *  clip: soft mid-travel, exactly 0 at both ends so
+     *  the settled page is a full square and the first
+     *  frame shows no cut corner. Pure. */
+    fun curtainLeadingRadiusDp(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        return 28f * kotlin.math.sin(
+            (kotlin.math.PI * p).toFloat()
+        )
+    }
+
+    /** How much the outgoing page dims under the
+     *  incoming one (depth, not a fade of either page's
+     *  text into the other). Pure. */
+    fun baseDimAlpha(progress: Float): Float =
+        0.16f * progress.coerceIn(0f, 1f)
+
     /** Card fade length after the cap: delay + fade never
      *  runs past [MAX_MS] (the last phone card would
      *  otherwise finish at 168 + 220 = 388 ms). */
@@ -620,6 +672,22 @@ object MotionPolicy {
 
     /** Shimmer / pulse / spinner loops: On only. */
     fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
+
+    /** Home hero auto-advance interval (1.23.0, owner:
+     *  hero changes by itself without nav/hero focus).
+     *  On ~6.5 s; weak-device On a little slower;
+     *  Reduced (incl. weak Auto) still advances, just
+     *  slower and with the simple image crossfade;
+     *  Off never auto-advances. Null = no auto. Pure. */
+    fun heroAutoAdvanceMs(
+        mode: MotionMode,
+        weakDevice: Boolean
+    ): Long? = when (mode) {
+        MotionMode.Off -> null
+        MotionMode.Reduced -> 10_000L
+        MotionMode.On ->
+            if (weakDevice) 8_000L else 6_500L
+    }
 
     /** Rise/scale travel: On only. Weak manual On still
      *  gets the feeling (owner choice wins); memory caps
@@ -1290,12 +1358,20 @@ fun MotionSwitch(
  * never waits on an exit). Content keeps its own focus
  * stops at rest; while travelling, taps/D-pad/semantics
  * are all blocked so nothing picks unseen.
+ *
+ * [dismissible] false (the update sheet while its
+ * download runs): scrim tap and Back are NO-OPS — the
+ * sheet stays fully arrived and visible. The old shape
+ * let the sheet travel out and only then asked the
+ * owner, whose guard refused, leaving an invisible
+ * modal dialog trapping every tap (NO-GO P0-1).
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun MotionBottomSheet(
     isTv: Boolean,
     onDismiss: () -> Unit,
+    dismissible: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val kind = XMotion.tabKind(isTv)
@@ -1312,6 +1388,7 @@ fun MotionBottomSheet(
     var arrived by remember {
         mutableStateOf(kind == TabTransitionKind.Instant)
     }
+    val dismissibleNow by rememberUpdatedState(dismissible)
     LaunchedEffect(Unit) {
         when (kind) {
             TabTransitionKind.Instant -> progress.snapTo(1f)
@@ -1323,6 +1400,16 @@ fun MotionBottomSheet(
             )
         }
         if (!leaving) arrived = true
+    }
+    // Becoming non-dismissible mid-exit (download tapped
+    // in the same beat as a scrim tap) cancels the exit
+    // and restores the arrived sheet — never invisible.
+    LaunchedEffect(dismissible) {
+        if (!dismissible && leaving) {
+            leaving = false
+            progress.snapTo(1f)
+            arrived = true
+        }
     }
     LaunchedEffect(leaving) {
         if (leaving) {
@@ -1341,12 +1428,25 @@ fun MotionBottomSheet(
                     )
                 )
             }
-            onDismiss()
+            // Re-checked: if the owner locked the sheet
+            // during the exit travel, stay composed and
+            // arrived instead of dismissing into a trap.
+            if (dismissibleNow) {
+                onDismiss()
+            } else {
+                leaving = false
+                progress.snapTo(1f)
+                arrived = true
+            }
         }
     }
     Dialog(
-        onDismissRequest = { leaving = true },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { if (dismissible) leaving = true },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = dismissible
+        )
     ) {
         MotionDialogWindow()
         // The dialog window's OWN focus manager: D-pad
@@ -1369,7 +1469,7 @@ fun MotionBottomSheet(
                             MutableInteractionSource()
                         },
                         indication = null
-                    ) { leaving = true }
+                    ) { if (dismissible) leaving = true }
             )
             Column(
                 modifier = Modifier

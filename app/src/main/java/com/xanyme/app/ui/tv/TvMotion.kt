@@ -64,7 +64,7 @@ object TvMotion {
         const val Hero = MotionPolicy.HERO_MS
     }
 
-    const val HeroIntervalMs = 9_000
+    const val HeroIntervalMs = 6_500
 
     fun <T> enter(
         durationMillis: Int = Duration.Medium,

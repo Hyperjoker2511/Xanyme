@@ -103,7 +103,7 @@ object Diagnostics {
                 "Not supported in Xanyme yet"
             "domain" in text && "moved" in text ->
                 "Domain may have moved — try Source " +
-                    "settings domain Test"
+                    "settings domain Check"
             "stream failing" in text ||
                 stage.contains("stream", true) ||
                 stage.contains("playing", true) ->

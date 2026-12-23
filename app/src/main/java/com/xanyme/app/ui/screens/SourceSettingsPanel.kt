@@ -1119,6 +1119,21 @@ private fun SourceDomainSection(
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold
         )
+        // Domain changer stays labelled Beta in-app.
+        Text(
+            "Beta",
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    MaterialTheme.colorScheme.primary
+                        .copy(alpha = 0.16f)
+                )
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
     Text(
         "If this site moved, put its new " +
@@ -2198,7 +2213,7 @@ private suspend fun stagedDomainTest(
                         budgetNote =
                             "\nCheck time budget used " +
                             "up — episodes and " +
-                            "servers were not tested."
+                            "servers were not checked."
                         Result.failure(
                             java.io.IOException(
                                 "Check time budget " +
@@ -2235,7 +2250,7 @@ private suspend fun stagedDomainTest(
                             budgetNote =
                                 "\nCheck time budget " +
                                 "used up — servers " +
-                                "were not tested."
+                                "were not checked."
                             Result.failure(
                                 java.io.IOException(
                                     "Check time budget " +
@@ -2277,22 +2292,22 @@ private suspend fun stagedDomainTest(
                             serversOk = false
                             syntheticServersNote =
                                 "\nSeanime stated no " +
-                                "servers to test."
+                                "servers to check."
                         } else {
                             val videoTimeout =
                                 stageTimeoutMs(40_000)
                             val videosResult =
                                 if (videoTimeout <= 0) {
                                     budgetNote =
-                                        "\nTest time " +
+                                        "\nCheck time " +
                                         "budget used " +
                                         "up — server " +
                                         "contact was " +
-                                        "not tested."
+                                        "not checked."
                                     Result.failure(
                                         java.io
                                             .IOException(
-                                                "Test time " +
+                                                "Check time " +
                                                     "budget " +
                                                     "used up"
                                             )
@@ -2330,7 +2345,7 @@ private suspend fun stagedDomainTest(
                                 } ?: serversError
                             syntheticServersNote =
                                 "\nSeanime server contact " +
-                                "was tested by extracting " +
+                                "was checked by extracting " +
                                 "a video link (its server " +
                                 "list alone is not contact)."
                         }

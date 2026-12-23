@@ -253,6 +253,19 @@ fun TvRail(
     val doorClaimScope = rememberCoroutineScope()
     val doorClaimJob = remember { arrayOfNulls<Job>(1) }
     fun handleKey(index: Int, key: TvRailKey) {
+        // Arrival law: any rail-driving key after
+        // settle cancels a still-waiting arrival claim
+        // at once (the preview handler already marks
+        // D-pad presses; this covers every road into
+        // handleKey). Right/Centre are explicit entry
+        // and mint/preempt their own claim instead.
+        if (!transitioning &&
+            (key == TvRailKey.UP ||
+                key == TvRailKey.DOWN ||
+                key == TvRailKey.LEFT)
+        ) {
+            coordinator.markUserRailInput()
+        }
         if (key == TvRailKey.CENTRE) TvRailPressGuard.arm()
         doorClaimJob[0]?.cancel()
         doorClaimJob[0] = null

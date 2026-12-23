@@ -206,7 +206,7 @@ class HomeLayoutTest {
     }
 
     @Test fun `the one rotation rule's numbers - C-B9`() {
-        assertEquals(9_000L, TvHomeSpec.ROTATE_MS)
+        assertEquals(6_500L, TvHomeSpec.ROTATE_MS)
         assertEquals(6, TvHomeSpec.HERO_COUNT)
     }
 

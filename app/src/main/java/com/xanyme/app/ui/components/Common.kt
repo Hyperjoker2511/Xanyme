@@ -1867,8 +1867,20 @@ class FocusGate {
      * the target never attached, or attached but never
      * took focus — the caller decides whether that
      * deserves a Diagnostics note or a fallthrough.
+     *
+     * [guard] is the caller's still-allowed check (entry
+     * token / rail generation / arrival window): it is
+     * re-checked after every attach wait and before EVERY
+     * request, so a claim that waited out an attach (or a
+     * refused attempt's observe window) can never land a
+     * late steal after the viewer moved on. A failed guard
+     * stands the claim down at once, returning the gate's
+     * current focused state — no request is issued.
      */
-    suspend fun claim(timeoutMs: Long = 10_000L): Boolean {
+    suspend fun claim(
+        timeoutMs: Long = 10_000L,
+        guard: () -> Boolean = { true }
+    ): Boolean {
         if (focusedFlow.value) return true
         val deadlineNanos =
             System.nanoTime() + timeoutMs * 1_000_000L
@@ -1878,6 +1890,7 @@ class FocusGate {
         if (!isAttached) {
             if (!awaitAttached(remainingMs())) return false
             if (focusedFlow.value) return true
+            if (!guard()) return focusedFlow.value
         }
         repeat(MAX_CLAIM_ATTEMPTS) { attempt ->
             if (focusedFlow.value) return true
@@ -1890,6 +1903,11 @@ class FocusGate {
                     return focusedFlow.value
                 }
             }
+            // Guard last, immediately before the request:
+            // the attach wait above (and the previous
+            // attempt's observe/delay) may have outlived
+            // the caller's permission to claim at all.
+            if (!guard()) return focusedFlow.value
             // Issue, then OBSERVE — regardless of the
             // Boolean: a false can still land async (the
             // search redirecting into a child), and a true

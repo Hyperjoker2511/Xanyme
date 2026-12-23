@@ -2504,7 +2504,7 @@ object SourceDomain {
         stillCallsOldApi ->
             "Catalog answered, but this source still " +
                 "calls its old domain or old API — " +
-                "that is not proof the new domain " +
+                "that does not show the new domain " +
                 "works. Update the source, or confirm " +
                 "the API host mapping, then Check again."
         // Unknown old host (final review P1): catalog
@@ -2526,7 +2526,7 @@ object SourceDomain {
             "Catalog works on the new site. Servers " +
                 "need Unlock on new site: open the new " +
                 "site and play an episode there once to " +
-                "earn its watch session, then test again. " +
+                "earn its watch session, then check again. " +
                 "Mirror saved does not yet mean stream " +
                 "works."
         detailsOk == false ->

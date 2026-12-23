@@ -900,17 +900,13 @@ fun HomeScreen(
     // Watching row — only those cards offer "Remove from
     // Continue Watching" in the menu (1.3.0).
     var actionFromCw by remember { mutableStateOf(false) }
-    // New-version notice (1.3.0): the once-a-day GitHub releases
-    // check; a newer tag shows one dismissible line on Home.
-    // Information only — no install action (the box grants no
-    // installer). A failed check is silent by design.
+    // Update sheet (1.23.0) owns the new-version road
+    // now (MainActivity's daily check + sheet); Home no
+    // longer runs its own check or banner, so the viewer
+    // is never told twice. The state stays null and the
+    // banner/focus wiring below simply never composes.
     val noticeContext = LocalContext.current
     var updateAvailable by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        updateAvailable = withContext(Dispatchers.IO) {
-            com.xanyme.app.data.UpdateNotice.check(noticeContext)
-        }
-    }
     var actionInList by remember { mutableStateOf(false) }
     LaunchedEffect(actionMedia) {
         actionInList = actionMedia?.let { db.library().get(it.id) != null } ?: false
@@ -1639,16 +1635,58 @@ fun HomeScreen(
                         val safeIndex = heroIndex.coerceIn(0, trending.lastIndex)
                         val pageMedia = trending[safeIndex]
                         val heroVisible = listState.firstVisibleItemIndex == 0
-                        val reduceHero =
-                            !com.xanyme.app.ui.theme.XMotion.isOn ||
-                                com.xanyme.app.ui.theme.DeviceTier.weak
+                        // Auto-advance (1.23.0): ~6.5 s
+                        // On, slower Reduced/weak Auto,
+                        // never Off. Pauses only while a
+                        // finger is on the hero (buttons/
+                        // swipe), while Home is not the
+                        // showing settled page (drill/
+                        // player over it, switch running),
+                        // scrolled away, or behind the
+                        // update sheet / poster-actions
+                        // sheet (P1-4 — the hero must not
+                        // change under a modal). Buttons/dots
+                        // are static siblings outside the
+                        // stage, so a change never moves
+                        // touch targets mid-press.
+                        var heroTouching by remember {
+                            mutableStateOf(false)
+                        }
+                        val heroIntervalMs = com.xanyme.app
+                            .ui.theme.MotionPolicy
+                            .heroAutoAdvanceMs(
+                                com.xanyme.app.ui.theme
+                                    .XMotion.mode,
+                                com.xanyme.app.ui.theme
+                                    .DeviceTier.weak
+                            )
+                        val heroStageInteractive =
+                            com.xanyme.app.ui.theme
+                                .LocalTabStageInteractive
+                                .current
+                        val updateSheetOpen =
+                            com.xanyme.app.ui.components
+                                .UpdatePrompt.release != null
+                        val posterActionsOpen =
+                            actionMedia != null
                         LaunchedEffect(
-                            safeIndex, trending.size, heroVisible, reduceHero
+                            safeIndex, trending.size,
+                            heroVisible, heroIntervalMs,
+                            heroTouching, selectedRoute,
+                            heroStageInteractive,
+                            updateSheetOpen,
+                            posterActionsOpen
                         ) {
-                            if (trending.size > 1 && heroVisible &&
-                                !reduceHero
+                            if (trending.size > 1 &&
+                                heroVisible &&
+                                heroIntervalMs != null &&
+                                !heroTouching &&
+                                selectedRoute == "home" &&
+                                heroStageInteractive &&
+                                !updateSheetOpen &&
+                                !posterActionsOpen
                             ) {
-                                delay(7_500)
+                                delay(heroIntervalMs)
                                 heroIndex = (safeIndex + 1) % trending.size
                             }
                         }
@@ -1696,7 +1734,10 @@ fun HomeScreen(
                                 heroIndex = (safeIndex + 1) % trending.size
                             },
                             onDot = { i -> heroIndex = i },
-                            onBrowseGenre = onBrowseGenre
+                            onBrowseGenre = onBrowseGenre,
+                            onTouchingChanged = {
+                                heroTouching = it
+                            }
                         )
                     }
                 }
@@ -1954,8 +1995,10 @@ internal object TvHomeSpec {
 
     const val BOTTOM_SPACER = 48f
 
-    /** Auto-rotation (C-B9): 9 s, first 6 of the hero list. */
-    const val ROTATE_MS = 9_000L
+    /** Auto-rotation: ~6.5 s On (MotionPolicy
+     *  .heroAutoAdvanceMs owns mode/weak intervals),
+     *  first 6 of the hero list. */
+    const val ROTATE_MS = 6_500L
     const val HERO_COUNT = 6
 
     /** Poster-size knob factors (C-B1/C-N5) — delegated to
@@ -2398,7 +2441,14 @@ private fun TvHomeScreen(
     // runs at rest. Any focus gain outside the hero (a tab,
     // the banner, a poster) writes false through the hooks
     // below; the hero container's own hook writes both ways.
-    var heroFocusInside by remember { mutableStateOf(true) }
+    // Starts OUTSIDE (1.23.0): rotation pauses only
+    // while focus is really on the hero buttons. The
+    // old landing assumption (inside) paused rotation
+    // forever when arrival stood down on the rail and
+    // no hero focus event ever fired. A delivered
+    // claim / viewer move writes true through the
+    // hooks below.
+    var heroFocusInside by remember { mutableStateOf(false) }
     // Whether focus has genuinely been inside the hero on
     // this visit (Play's claim delivered, or the viewer
     // moved it there). The hero container's focus hook
@@ -2482,41 +2532,62 @@ private fun TvHomeScreen(
     // the hero clock (pause while navigating, resume after
     // 9 s idle). Declared above the funnel that bumps it.
     var heroResetKey by remember { mutableStateOf(0) }
+    // Focus gains no longer restart the hero clock
+    // (1.23.0): browsing rows / driving the rail must
+    // not starve auto-advance. Only a manual Prev/Next
+    // step (stepHero) restarts it, and focus ON the
+    // hero buttons pauses it (heroFocusInside).
     fun onAnyFocusGain() {
-        heroResetKey++
     }
 
-    // Rotation (1.22.2 regression fix): every 9 s,
-    // wherever focus sits — the old rule (only
-    // while focus inside the hero) plus an effect keyed on
-    // the heroList INSTANCE meant staged-load republishes
-    // and any focus move to rail/posters starved the
-    // timer indefinitely (owner: waited long, no change).
-    // Now: keyed on the stable hero ids, paused only by
-    // interaction (any focus gain / manual step restarts
-    // the 9 s clock via heroResetKey) or a dialog; resumes
-    // by itself after. Hero off (1.22.11 option): no hero
-    // item composes, so the clock stands down too.
+    // Rotation (1.23.0, owner): the hero advances by
+    // itself every ~6.5 s (slower Reduced/weak, never
+    // Off) whether focus sits on the rail, in the rows
+    // or nowhere — no nav/hero focus needed. It pauses
+    // ONLY while focus is on the hero buttons (the Play
+    // target must not change under the viewer), while a
+    // dialog/trailer is open, while Home is not the
+    // showing settled page (another tab selected, a
+    // drill/player over it, or a switch still running).
+    // Buttons/dots live outside TvHeroStage and their
+    // gates never change identity on rotation, so focus
+    // in the rows/rail is never moved by a change; the
+    // stage crossfades art only and cuts text opaque,
+    // so no two titles blend.
     val heroIdsKey = heroList.joinToString(",") { it.id.toString() }
+    val heroStageInteractive =
+        com.xanyme.app.ui.theme.LocalTabStageInteractive.current
+    // Pause behind the update sheet (P1-4): dialogOpen
+    // already covers poster-actions/trailer on TV.
+    val updateSheetOpen =
+        com.xanyme.app.ui.components.UpdatePrompt
+            .release != null
     LaunchedEffect(
-        dialogOpen, heroIdsKey, heroResetKey,
+        dialogOpen, updateSheetOpen,
+        heroIdsKey, heroResetKey,
+        heroFocusInside, selectedRoute,
+        heroStageInteractive, trailerYoutubeId,
         com.xanyme.app.ui.theme.AppearanceStore.heroEnabled,
-        com.xanyme.app.ui.theme.XMotion.mode
+        com.xanyme.app.ui.theme.XMotion.mode,
+        com.xanyme.app.ui.theme.DeviceTier.weak
     ) {
-        // Reduce animations: no auto-rotation (manual
-        // Prev/Next still work), same as phone hero.
+        val intervalMs = com.xanyme.app.ui.theme
+            .MotionPolicy.heroAutoAdvanceMs(
+                com.xanyme.app.ui.theme.XMotion.mode,
+                com.xanyme.app.ui.theme.DeviceTier.weak
+            )
         if (!com.xanyme.app.ui.theme.AppearanceStore.heroEnabled ||
-            !com.xanyme.app.ui.theme.XMotion.isOn ||
-            dialogOpen || heroList.size <= 1
+            intervalMs == null ||
+            dialogOpen || updateSheetOpen ||
+            trailerYoutubeId != null ||
+            heroFocusInside ||
+            selectedRoute != "home" ||
+            !heroStageInteractive ||
+            heroList.size <= 1
         ) return@LaunchedEffect
         while (true) {
-            delay(TvHomeSpec.ROTATE_MS)
-            // 1.22.39 owner bug: rotating while focus is
-            // in Continue Watching / any row changed the
-            // hero and focus jumped to hero (sometimes).
-            // Rotate only while focus is inside hero;
-            // browsing rows never moves focus.
-            if (heroList.size > 1 && heroFocusInside) {
+            delay(intervalMs)
+            if (heroList.size > 1) {
                 heroIndex = (heroIndex + 1) % heroList.size
             }
         }
@@ -2600,7 +2671,16 @@ private fun TvHomeScreen(
         heroShown -> heroTargets[0]
         allSourcesDown -> bannerTarget
         updateAvailable != null -> noticeTarget
-        else -> firstRowEntryTarget
+        firstRowEntryTarget != null -> firstRowEntryTarget
+        // Entry gate exists at frame 0 (1.23.0): while
+        // the hero/rows still load, name hero Play's
+        // gate (it attaches when the hero composes)
+        // instead of null, so the arrival claim has a
+        // named rung from settle and never waits out a
+        // grace on an unnamed target. Hero off with no
+        // row yet stays null (nothing to enter).
+        heroEnabled -> heroTargets[0]
+        else -> null
     }
 
     // The loading face (kept behaviour, new geometry): with
@@ -2710,8 +2790,14 @@ private fun TvHomeScreen(
     // Play becoming visible again does not by itself return
     // the column to the exact top — so the delivery itself
     // pulls the column back to item 0.
+    val shellFocusForEntryScroll =
+        LocalTvShellFocus.current
     LaunchedEffect(playClaimDelivered) {
+        // Not if the viewer has since taken the rail
+        // (P1-3): the page place is theirs to keep
+        // while they drive the rail.
         if (playClaimDelivered &&
+            shellFocusForEntryScroll?.railFocused != true &&
             (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0)
         ) {
             listState.scrollToItem(0)
@@ -2801,9 +2887,33 @@ private fun TvHomeScreen(
     // that row into the column's view so the poster
     // composes (its own claim then does the rest). Re-runs
     // as the published rows change under the pending return.
-    LaunchedEffect(returnResolved, returnTarget) {
+    // Entry scroll guard (P1-3): while the viewer is
+    // driving the rail (arrival cancelled, or stood
+    // down past its deadline) the return scroll must
+    // not yank the column behind the expanded rail.
+    // Keyed on the entry token too, so the viewer's
+    // explicit Right re-runs it and the poster
+    // composes for the same-place claim.
+    val entryTokenForScroll =
+        shellFocusForEntryScroll?.entryToken
+    LaunchedEffect(
+        returnResolved, returnTarget, entryTokenForScroll
+    ) {
         val target = returnTarget
-        if (!returnResolved && target != null) {
+        val coordinator = shellFocusForEntryScroll
+        val scrollAllowed = coordinator == null ||
+            com.xanyme.app.ui.tv.tvEntryScrollAllowed(
+                coordinator.entryOrigin,
+                coordinator.railFocused,
+                coordinator.wasCancelledByUserRailInput(
+                    coordinator.entryToken
+                ),
+                android.os.SystemClock.uptimeMillis(),
+                coordinator.tokenMintedAtMs
+            )
+        if (!returnResolved && target != null &&
+            scrollAllowed
+        ) {
             runCatching { listState.scrollToItem(target.first) }
         }
     }
@@ -2943,13 +3053,10 @@ private fun TvHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Bg)
-            // 1.22.2: ANY remote key is interaction — restart
-            // the hero clock even when focus does not move
-            // (OK / arrow at an edge).
+            // Keys in the rows/rail do NOT restart the
+            // hero clock (1.23.0 auto-advance); only
+            // hero-button focus pauses it.
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    heroResetKey++
-                }
                 // OK guard (fresh review P1-4/P2): while
                 // the opaque loading face fully covers
                 // Home, Centre/Enter is consumed — hero
@@ -3626,6 +3733,22 @@ private fun TvHomeScreen(
                 // from nav, worse after idle/data republish.
                 preferredTargetGate = when {
                     error && !hasLocalContent -> errorRetryGate
+                    // Arrival law: an automatic arrival
+                    // never names a detached return
+                    // poster (that held the rail expanded
+                    // for the whole grace, then jumped).
+                    // Only an attached poster is the
+                    // arrival target; a detached one is
+                    // place memory for the viewer's own
+                    // Right, whose explicit claim names
+                    // it below and restores same place.
+                    !returnResolved &&
+                        shellFocus.entryOrigin ==
+                        com.xanyme.app.ui.tv.TvClaimOrigin
+                            .ARRIVAL ->
+                        returnPosterGate
+                            ?.takeIf { it.isAttached }
+                            ?: animeContentGate
                     !returnResolved -> returnPosterGate
                         ?: animeContentGate
                     else -> animeContentGate
@@ -3648,7 +3771,12 @@ private fun TvHomeScreen(
                 fallbackAnchorGate = when {
                     error && !hasLocalContent -> errorRetryGate
                     !returnResolved &&
-                        returnPosterGate != null ->
+                        returnPosterGate != null &&
+                        (shellFocus.entryOrigin !=
+                            com.xanyme.app.ui.tv
+                                .TvClaimOrigin.ARRIVAL ||
+                            returnPosterGate
+                                ?.isAttached == true) ->
                         animeContentGate
                     heroShown -> heroTargets[1]
                     else -> animeContentGate
@@ -3666,7 +3794,30 @@ private fun TvHomeScreen(
                     HomeStateCache.lastFocusMediaId = null
                     HomeStateCache.lastFocusRowKey = null
                     scope.launch {
-                        runCatching { listState.scrollToItem(0) }
+                        // Re-checked inside the launch
+                        // (P1-3): if the viewer took the
+                        // rail in the beat since, the
+                        // scroll-to-top must not yank
+                        // the page behind it.
+                        val coordinator = shellFocus
+                        val scrollAllowed =
+                            com.xanyme.app.ui.tv
+                                .tvEntryScrollAllowed(
+                                    coordinator.entryOrigin,
+                                    coordinator.railFocused,
+                                    coordinator
+                                        .wasCancelledByUserRailInput(
+                                            coordinator.entryToken
+                                        ),
+                                    android.os.SystemClock
+                                        .uptimeMillis(),
+                                    coordinator.tokenMintedAtMs
+                                )
+                        if (scrollAllowed) {
+                            runCatching {
+                                listState.scrollToItem(0)
+                            }
+                        }
                     }
                 },
                 overlayOpen = dialogOpen || trailerYoutubeId != null,
@@ -4444,13 +4595,29 @@ internal fun TvPosterRow(
     onFocusIdentity: (String, Int) -> Unit = { _, _ -> }
 ) {
     val rowState = rememberLazyListState()
-    LaunchedEffect(restoreFocusIndex) {
-        if (restoreFocusIndex > 0) {
+    val scope = rememberCoroutineScope()
+    val shellFocus = LocalTvShellFocus.current
+    // Entry scroll guard (P1-3): no row yank while
+    // the viewer drives the rail; keyed on the entry
+    // token so an explicit Right re-runs it.
+    LaunchedEffect(
+        restoreFocusIndex, shellFocus?.entryToken
+    ) {
+        val coordinator = shellFocus
+        val scrollAllowed = coordinator == null ||
+            com.xanyme.app.ui.tv.tvEntryScrollAllowed(
+                coordinator.entryOrigin,
+                coordinator.railFocused,
+                coordinator.wasCancelledByUserRailInput(
+                    coordinator.entryToken
+                ),
+                android.os.SystemClock.uptimeMillis(),
+                coordinator.tokenMintedAtMs
+            )
+        if (restoreFocusIndex > 0 && scrollAllowed) {
             runCatching { rowState.scrollToItem(restoreFocusIndex) }
         }
     }
-    val scope = rememberCoroutineScope()
-    val shellFocus = LocalTvShellFocus.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
     val cardW = TvHomeSpec.POSTER_W * posterScale
@@ -4561,27 +4728,140 @@ internal fun TvPosterRow(
                 // rail on cancels the steal. When focus is
                 // elsewhere in the page, the host's claim loop
                 // owns the landing instead.
+                // Restore generation/cancel guard
+                // (P1-3): a newer invocation cancels
+                // this card's previous restore outright.
+                val restoreGeneration = remember(cardTarget) {
+                    intArrayOf(0)
+                }
+                val restoreJob = remember(cardTarget) {
+                    arrayOfNulls<kotlinx.coroutines.Job>(1)
+                }
                 LaunchedEffect(cardTarget, index, columnIndex) {
                     cardTarget.restoreLive = restoreAlive
                     cardTarget.restoreAction = {
+                        val generation =
+                            ++restoreGeneration[0]
+                        restoreJob[0]?.cancel()
+                        val coordinator = shellFocus
+                        val token = coordinator?.entryToken
+                        val origin =
+                            coordinator?.entryOrigin
+                        val mintedAtMs =
+                            coordinator?.tokenMintedAtMs ?: 0L
                         val railGeneration =
-                            shellFocus?.railFocusGeneration
-                        (columnScope ?: scope).launch {
-                            if (columnIndex >= 0) {
+                            coordinator?.railFocusGeneration
+                        // Scroll road: entry scroll law +
+                        // same token + viewer not already
+                        // in the page. Focus-nowhere
+                        // recovery still scrolls so the
+                        // poster composes for the host
+                        // ladder.
+                        fun scrollAllowed(): Boolean =
+                            generation ==
+                                restoreGeneration[0] &&
+                                (coordinator == null ||
+                                    (!coordinator
+                                        .activePageHasFocus &&
+                                        coordinator.entryToken ==
+                                        token &&
+                                        token != null &&
+                                        origin != null &&
+                                        com.xanyme.app.ui.tv
+                                            .tvEntryScrollAllowed(
+                                                origin,
+                                                coordinator
+                                                    .railFocused,
+                                                coordinator
+                                                    .wasCancelledByUserRailInput(
+                                                        token
+                                                    ),
+                                                android.os
+                                                    .SystemClock
+                                                    .uptimeMillis(),
+                                                mintedAtMs
+                                            ) &&
+                                        (!coordinator
+                                            .railFocused ||
+                                            coordinator
+                                                .railFocusGeneration ==
+                                                railGeneration)))
+                        // Claim road (P1-3): still waiting
+                        // on the SAME rail item, same
+                        // token, not cancelled, and the
+                        // arrival deadline still open —
+                        // a restore can never land a
+                        // seconds-late steal.
+                        fun stillWaiting(): Boolean =
+                            generation ==
+                                restoreGeneration[0] &&
+                                (coordinator == null ||
+                                    (coordinator.railFocused &&
+                                        coordinator
+                                            .railFocusGeneration ==
+                                            railGeneration &&
+                                        coordinator.entryToken ==
+                                        token &&
+                                        token != null &&
+                                        origin != null &&
+                                        !coordinator
+                                            .wasCancelledByUserRailInput(
+                                                token
+                                            ) &&
+                                        com.xanyme.app.ui.tv
+                                            .tvArrivalWindowOpen(
+                                                origin,
+                                                coordinator
+                                                    .railFocused,
+                                                android.os
+                                                    .SystemClock
+                                                    .uptimeMillis(),
+                                                mintedAtMs
+                                            )))
+                        fun attachBudgetMs(): Long {
+                            if (coordinator == null ||
+                                origin != com.xanyme.app
+                                    .ui.tv.TvClaimOrigin
+                                    .ARRIVAL ||
+                                !coordinator.railFocused
+                            ) {
+                                return 1_200L
+                            }
+                            val remaining = mintedAtMs +
+                                com.xanyme.app.ui.tv
+                                    .TV_ARRIVAL_DEADLINE_MS -
+                                android.os.SystemClock
+                                    .uptimeMillis()
+                            return minOf(1_200L, remaining)
+                                .coerceAtLeast(0L)
+                        }
+                        restoreJob[0] =
+                            (columnScope ?: scope).launch {
+                                if (!scrollAllowed()) {
+                                    return@launch
+                                }
+                                if (columnIndex >= 0) {
+                                    runCatching {
+                                        columnListState
+                                            ?.scrollToItem(
+                                                columnIndex
+                                            )
+                                    }
+                                }
+                                if (!scrollAllowed()) {
+                                    return@launch
+                                }
                                 runCatching {
-                                    columnListState?.scrollToItem(columnIndex)
+                                    rowState.scrollToItem(index)
+                                }
+                                cardTarget.awaitAttached(
+                                    attachBudgetMs()
+                                )
+                                if (stillWaiting()) {
+                                    cardTarget
+                                        .tryRequestFocus()
                                 }
                             }
-                            runCatching { rowState.scrollToItem(index) }
-                            cardTarget.awaitAttached(1_200L)
-                            val stillWaiting = shellFocus == null ||
-                                (shellFocus.railFocused &&
-                                    shellFocus.railFocusGeneration ==
-                                    railGeneration)
-                            if (stillWaiting) {
-                                cardTarget.tryRequestFocus()
-                            }
-                        }
                     }
                 }
                 if (isFirstRow && index == 0) {
@@ -4919,13 +5199,29 @@ private fun TvContinueWatchingRow(
     onFocusIdentity: (String, Int) -> Unit = { _, _ -> }
 ) {
     val rowState = rememberLazyListState()
-    LaunchedEffect(restoreFocusIndex) {
-        if (restoreFocusIndex > 0) {
+    val scope = rememberCoroutineScope()
+    val shellFocus = LocalTvShellFocus.current
+    // Entry scroll guard (P1-3): no row yank while
+    // the viewer drives the rail; keyed on the entry
+    // token so an explicit Right re-runs it.
+    LaunchedEffect(
+        restoreFocusIndex, shellFocus?.entryToken
+    ) {
+        val coordinator = shellFocus
+        val scrollAllowed = coordinator == null ||
+            com.xanyme.app.ui.tv.tvEntryScrollAllowed(
+                coordinator.entryOrigin,
+                coordinator.railFocused,
+                coordinator.wasCancelledByUserRailInput(
+                    coordinator.entryToken
+                ),
+                android.os.SystemClock.uptimeMillis(),
+                coordinator.tokenMintedAtMs
+            )
+        if (restoreFocusIndex > 0 && scrollAllowed) {
             runCatching { rowState.scrollToItem(restoreFocusIndex) }
         }
     }
-    val scope = rememberCoroutineScope()
-    val shellFocus = LocalTvShellFocus.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     var viewportW by remember { mutableStateOf(0) }
     // 1.17.1 (Defect 1): safe-frame insets under the design
@@ -4983,27 +5279,140 @@ private fun TvContinueWatchingRow(
                 // 1.22.15 (row 129): column scroll + row
                 // scroll + guarded claim from the page scope
                 // (see TvPosterRow's copy).
+                // Restore generation/cancel guard
+                // (P1-3): a newer invocation cancels
+                // this card's previous restore outright.
+                val restoreGeneration = remember(cardTarget) {
+                    intArrayOf(0)
+                }
+                val restoreJob = remember(cardTarget) {
+                    arrayOfNulls<kotlinx.coroutines.Job>(1)
+                }
                 LaunchedEffect(cardTarget, index, columnIndex) {
                     cardTarget.restoreLive = restoreAlive
                     cardTarget.restoreAction = {
+                        val generation =
+                            ++restoreGeneration[0]
+                        restoreJob[0]?.cancel()
+                        val coordinator = shellFocus
+                        val token = coordinator?.entryToken
+                        val origin =
+                            coordinator?.entryOrigin
+                        val mintedAtMs =
+                            coordinator?.tokenMintedAtMs ?: 0L
                         val railGeneration =
-                            shellFocus?.railFocusGeneration
-                        (columnScope ?: scope).launch {
-                            if (columnIndex >= 0) {
+                            coordinator?.railFocusGeneration
+                        // Scroll road: entry scroll law +
+                        // same token + viewer not already
+                        // in the page. Focus-nowhere
+                        // recovery still scrolls so the
+                        // poster composes for the host
+                        // ladder.
+                        fun scrollAllowed(): Boolean =
+                            generation ==
+                                restoreGeneration[0] &&
+                                (coordinator == null ||
+                                    (!coordinator
+                                        .activePageHasFocus &&
+                                        coordinator.entryToken ==
+                                        token &&
+                                        token != null &&
+                                        origin != null &&
+                                        com.xanyme.app.ui.tv
+                                            .tvEntryScrollAllowed(
+                                                origin,
+                                                coordinator
+                                                    .railFocused,
+                                                coordinator
+                                                    .wasCancelledByUserRailInput(
+                                                        token
+                                                    ),
+                                                android.os
+                                                    .SystemClock
+                                                    .uptimeMillis(),
+                                                mintedAtMs
+                                            ) &&
+                                        (!coordinator
+                                            .railFocused ||
+                                            coordinator
+                                                .railFocusGeneration ==
+                                                railGeneration)))
+                        // Claim road (P1-3): still waiting
+                        // on the SAME rail item, same
+                        // token, not cancelled, and the
+                        // arrival deadline still open —
+                        // a restore can never land a
+                        // seconds-late steal.
+                        fun stillWaiting(): Boolean =
+                            generation ==
+                                restoreGeneration[0] &&
+                                (coordinator == null ||
+                                    (coordinator.railFocused &&
+                                        coordinator
+                                            .railFocusGeneration ==
+                                            railGeneration &&
+                                        coordinator.entryToken ==
+                                        token &&
+                                        token != null &&
+                                        origin != null &&
+                                        !coordinator
+                                            .wasCancelledByUserRailInput(
+                                                token
+                                            ) &&
+                                        com.xanyme.app.ui.tv
+                                            .tvArrivalWindowOpen(
+                                                origin,
+                                                coordinator
+                                                    .railFocused,
+                                                android.os
+                                                    .SystemClock
+                                                    .uptimeMillis(),
+                                                mintedAtMs
+                                            )))
+                        fun attachBudgetMs(): Long {
+                            if (coordinator == null ||
+                                origin != com.xanyme.app
+                                    .ui.tv.TvClaimOrigin
+                                    .ARRIVAL ||
+                                !coordinator.railFocused
+                            ) {
+                                return 1_200L
+                            }
+                            val remaining = mintedAtMs +
+                                com.xanyme.app.ui.tv
+                                    .TV_ARRIVAL_DEADLINE_MS -
+                                android.os.SystemClock
+                                    .uptimeMillis()
+                            return minOf(1_200L, remaining)
+                                .coerceAtLeast(0L)
+                        }
+                        restoreJob[0] =
+                            (columnScope ?: scope).launch {
+                                if (!scrollAllowed()) {
+                                    return@launch
+                                }
+                                if (columnIndex >= 0) {
+                                    runCatching {
+                                        columnListState
+                                            ?.scrollToItem(
+                                                columnIndex
+                                            )
+                                    }
+                                }
+                                if (!scrollAllowed()) {
+                                    return@launch
+                                }
                                 runCatching {
-                                    columnListState?.scrollToItem(columnIndex)
+                                    rowState.scrollToItem(index)
+                                }
+                                cardTarget.awaitAttached(
+                                    attachBudgetMs()
+                                )
+                                if (stillWaiting()) {
+                                    cardTarget
+                                        .tryRequestFocus()
                                 }
                             }
-                            runCatching { rowState.scrollToItem(index) }
-                            cardTarget.awaitAttached(1_200L)
-                            val stillWaiting = shellFocus == null ||
-                                (shellFocus.railFocused &&
-                                    shellFocus.railFocusGeneration ==
-                                    railGeneration)
-                            if (stillWaiting) {
-                                cardTarget.tryRequestFocus()
-                            }
-                        }
                     }
                 }
                 if (isFirstRow && index == 0) {
@@ -5760,7 +6169,8 @@ fun HeroBanner(
     onPrev: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     onDot: ((Int) -> Unit)? = null,
-    onBrowseGenre: (String) -> Unit = {}
+    onBrowseGenre: (String) -> Unit = {},
+    onTouchingChanged: (Boolean) -> Unit = {}
 ) {
     // TV hero behaviour copied to mobile (1.22.1, owner:
     // "TV hero does it better"): backdrop + copy swap through
@@ -5786,6 +6196,23 @@ fun HeroBanner(
             )
             .clip(RoundedCornerShape(bottomStart = 36.dp, bottomEnd = 36.dp))
             .background(com.xanyme.app.ui.components.Pack.Card)
+            // Observe (never consume) finger down/up on
+            // the whole hero incl. buttons, so
+            // auto-advance pauses while touching.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            androidx.compose.ui.input
+                                .pointer.PointerEventPass
+                                .Initial
+                        )
+                        onTouchingChanged(
+                            event.changes.any { it.pressed }
+                        )
+                    }
+                }
+            }
             .clickable { onMoreInfo() }
             .pointerInput(pageCount, currentPage) {
                 detectHorizontalDragGestures(

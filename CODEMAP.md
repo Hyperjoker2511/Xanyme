@@ -95,6 +95,13 @@ spike**, because every source can break at once. See
 You need JDK 17 and Android SDK platform 36 with build-tools 36.1.0.
 `CONTRIBUTING.md` has the full developer guide.
 
+1.23.0 (code 129) adds the TV arrival-focus law (focus lands
+shortly after a tab settles or the rail stays in the viewer's
+control), Home hero auto-advance without nav/hero focus, a
+spatial page transition instead of a straight line wipe, and
+the update-available sheet with Download & Install. Playback,
+Resume, subtitles and Quality roads are unchanged.
+
 Proof build 1.22.68 (code 122) is the final-week update: clean
 loading with no server names, playback optimisation, easier mobile
 player taps and gestures, Black/Ambient/Poster player background,

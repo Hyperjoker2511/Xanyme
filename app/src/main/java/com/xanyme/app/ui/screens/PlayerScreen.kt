@@ -5416,7 +5416,7 @@ internal fun PlayerCore(
                             "${videoLinkLabel(nowLink, type)} " +
                             "answered HTTP $httpCode with " +
                             "non-subtitle content. Headers were " +
-                            "carried; dead proof recorded."
+                            "carried; marked as not working."
                     )
                 }
                 // Alternate track on this server first, then
