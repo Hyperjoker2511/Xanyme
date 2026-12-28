@@ -3,12 +3,14 @@ package com.xanyme.app
 import android.graphics.Bitmap
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -90,7 +92,17 @@ class SettingsFocusClipContractTest {
     private fun setProductionColumn() {
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                // Production paints the theme background behind
+                    // Settings; without it the white window shows
+                    // through and every pixel reads as bright ink
+                    // (Compose 1.13 decor draw).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                MaterialTheme.colorScheme.background
+                            )
+                    ) {
                     // The production column, replicated exactly:
                     // 60% width on TV, SafeMargins' default 48dp
                     // as the horizontal padding (SettingsScreen.kt).
