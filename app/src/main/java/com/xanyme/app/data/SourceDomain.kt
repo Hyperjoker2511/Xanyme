@@ -2504,8 +2504,7 @@ object SourceDomain {
         stillCallsOldApi ->
             "Catalog answered, but this source still " +
                 "calls its old domain or old API — " +
-                "that does not show the new domain " +
-                "works. Update the source, or confirm " +
+                "not proof the new domain works. Update the source, or confirm " +
                 "the API host mapping, then Check again."
         // Unknown old host (final review P1): catalog
         // answered, but with no stated old domain we

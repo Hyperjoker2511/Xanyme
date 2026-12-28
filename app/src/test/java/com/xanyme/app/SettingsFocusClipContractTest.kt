@@ -164,6 +164,7 @@ class SettingsFocusClipContractTest {
         val bottom = labelBounds.bottom.toInt().coerceIn(top + 1, bmp.height)
         var inkAtInset = false
         var inkAcrossMargin = false
+        var minBrightX = Int.MAX_VALUE
         for (y in top until bottom) {
             for (x in 0 until bmp.width) {
                 val px = bmp.getPixel(x, y)
@@ -171,12 +172,13 @@ class SettingsFocusClipContractTest {
                     AndroidColor.green(px) > 160 &&
                     AndroidColor.blue(px) > 160
                 if (!bright) continue
+                if (x < minBrightX) minBrightX = x
                 if (x < marginPx - 4) inkAcrossMargin = true
                 if (x in insetPx until insetPx + 48) inkAtInset = true
             }
         }
         assertTrue(
-            "no text ink may be drawn across the SafeMargins edge (x < ${marginPx}px)",
+            "no text ink may be drawn across the SafeMargins edge (x < ${marginPx}px, minBrightX=$minBrightX)",
             !inkAcrossMargin
         )
         assertTrue(

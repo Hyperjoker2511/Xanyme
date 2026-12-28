@@ -205,7 +205,7 @@ class PatchCPlayerTapGesturesTest {
         assertTrue(text.contains("onValueChangeFinished"))
         // onValueChange previews; it must not seek.
         val changeBlock = text
-            .substringAfter("onValueChange = { frac ->")
+            .substringAfter("onValueChange = { frac: Float ->")
             .substringBefore("onValueChangeFinished")
         assertFalse(changeBlock.contains("exoPlayer.seekTo"))
         assertTrue(changeBlock.contains("seekScrubFraction"))
