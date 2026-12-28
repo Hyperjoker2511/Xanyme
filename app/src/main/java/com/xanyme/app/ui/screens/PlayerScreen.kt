@@ -88,6 +88,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -10788,14 +10789,27 @@ internal fun PlayerCore(
                         }
                     }
                 }
+                // Material3 1.5: custom thumb/track live on the
+                // SliderState overload (value overload deprecated).
+                // State mirrors seekFraction; scrub still previews
+                // via seekScrubFraction and commits on release.
+                val seekState = rememberSliderState(
+                    value = seekFraction
+                )
+                LaunchedEffect(seekFraction, seekScrubbing) {
+                    if (!seekScrubbing) {
+                        seekState.value = seekFraction
+                    }
+                }
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
                 ) {
                     Slider(
-                        value = seekFraction,
-                        onValueChange = { frac ->
+                        state = seekState,
+                        onValueChange = { frac: Float ->
+                            seekState.value = frac
                             // Scrub preview only: the
                             // seek commits on release.
                             seekScrubbing = true
