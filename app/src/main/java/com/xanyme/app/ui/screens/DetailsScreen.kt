@@ -1476,6 +1476,17 @@ fun DetailsScreen(
             return@LaunchedEffect
         }
         val m = media ?: return@LaunchedEffect
+        // Source matching starts FIRST (1.23.4): episodes
+        // are already painted from the AniList/cache
+        // spine, and matching is the background leg the
+        // viewer waits on — nothing local queues ahead
+        // of it. Load the pick before matching so the
+        // chosen source's probe is the manual one.
+        val savedPick = db.source().pick(mediaId)?.sourceId
+        // Match every installed source against this title (plan
+        // Step 1; 1.1.9 matching rules live in runMatching).
+        // Full payload only — runMatching guards it too.
+        runMatching(m, savedPick)
         val entry = db.library().get(mediaId)
         inLibrary = entry != null
         libraryStatus = entry?.status
@@ -1484,14 +1495,6 @@ fun DetailsScreen(
         // the entry DB refresh above already landed them,
         // and a second read behind the AniList fetch could
         // only overwrite a newer mark made meanwhile.
-
-        // Load the pick BEFORE matching so the chosen
-        // source's probe is the manual one.
-        val savedPick = db.source().pick(mediaId)?.sourceId
-        // Match every installed source against this title (plan
-        // Step 1; 1.1.9 matching rules live in runMatching).
-        // Full payload only — runMatching guards it too.
-        runMatching(m, savedPick)
         // Load the saved Watch-from choice for this title — and ONLY
         // that. The previous shape silently fell back to the first
         // source that had the anime when no pick existed; the owner's
@@ -1727,10 +1730,19 @@ fun DetailsScreen(
     // the aired count that no source could ever have, all
     // reading "not on this source". The header already spoke
     // in aired terms ("10 so far"); the list now matches it.
-    val spineCount: Int? = remember(m.status, m.episodes, m.nextAiringEpisode) {
+    val spineCount: Int? = remember(
+        m.status, m.episodes, m.nextAiringEpisode,
+        zipEpisodes
+    ) {
         com.xanyme.app.data.latestAiredCount(
             m.status, m.episodes, m.nextAiringEpisode?.episode
         ) ?: m.episodes
+            // Instant episodes (1.23.4): a partial shell
+            // whose card carried no episode count still
+            // paints the spine from the AniZip cache the
+            // moment it lands, instead of "Not aired yet"
+            // until the full AniList payload arrives.
+            ?: zipEpisodes.keys.maxOrNull()
     }
     val anchoredEps: List<com.xanyme.app.data.AnchoredEpisode> =
         remember(selected?.source?.id, selected?.episodes, spineCount, streamEps) {
@@ -5219,20 +5231,34 @@ fun DetailsScreen(
         if (anchoredEps.isNotEmpty()) {
             item(key = "phone-episodes-header-${m.id}") {
                 DetailsSectionTitle(
-                    if (selected != null) {
-                        // No source name in the Episodes
-                        // header (owner): the Sources tab
-                        // is where the source is named.
-                        "Episodes  •  ${com.xanyme.app.data.coverageText(matchedCount, spineCount)}"
-                    } else if (LoadedExtensions.enabled().isEmpty()) {
-                        "Episodes  •  ${anchoredEps.size} from AniList — install a source to watch"
-                    } else if (!fullLoaded) {
-                        // Partial shell: sources not checked
-                        // yet — never claim none has it.
-                        "Episodes  •  ${anchoredEps.size} from AniList — loading full details…"
-                    } else {
-                        "Episodes  •  ${anchoredEps.size} from AniList — no installed source has this anime"
-                    },
+                    // No source name in the Episodes
+                    // header (owner): the Sources tab
+                    // is where the source is named.
+                    // While matching runs behind the
+                    // instant spine, say "checking" —
+                    // never claim no source has it
+                    // before every source answered.
+                    com.xanyme.app.data
+                        .phoneDetailsEpisodesHeader(
+                            selectedCoverage =
+                                if (selected != null) {
+                                    com.xanyme.app.data
+                                        .coverageText(
+                                            matchedCount,
+                                            spineCount
+                                        )
+                                } else {
+                                    null
+                                },
+                            anchoredCount = anchoredEps.size,
+                            noSourcesInstalled =
+                                LoadedExtensions.enabled()
+                                    .isEmpty(),
+                            fullLoaded = fullLoaded,
+                            anyChecking = matches.any {
+                                it is SourceMatch.Checking
+                            }
+                        ),
                     isTv,
                     modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
@@ -5254,8 +5280,14 @@ fun DetailsScreen(
                     )
                 }
             }
-            if (selected == null && (fullLoaded ||
-                    LoadedExtensions.enabled().isEmpty())
+            if (selected == null &&
+                !com.xanyme.app.data
+                    .detailsSourcesStillChecking(
+                        fullLoaded,
+                        matches.any {
+                            it is SourceMatch.Checking
+                        }
+                    )
             ) {
                 item(key = "phone-episodes-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
@@ -5487,6 +5519,14 @@ fun DetailsScreen(
                         prog = epProgress[aep.number],
                         showDurationMins = m.duration,
                         sourceName = selected?.source?.name,
+                        stillChecking =
+                            com.xanyme.app.data
+                                .detailsSourcesStillChecking(
+                                    fullLoaded,
+                                    matches.any {
+                                        it is SourceMatch.Checking
+                                    }
+                                ),
                         isFiller = aep.number in fillerEpisodes,
                         zipTitle = zipEpisodes[aep.number]?.title,
                         zipSynopsis = zipEpisodes[aep.number]?.synopsis,
@@ -5613,8 +5653,14 @@ fun DetailsScreen(
                     modifier = Modifier.fillMaxWidth().detailsSheet(sheetColor).padding(start = sidePad, end = sidePad, top = 24.dp, bottom = 8.dp)
                 )
             }
-            if (selected == null && (fullLoaded ||
-                    LoadedExtensions.enabled().isEmpty())
+            if (selected == null &&
+                !com.xanyme.app.data
+                    .detailsSourcesStillChecking(
+                        fullLoaded,
+                        matches.any {
+                            it is SourceMatch.Checking
+                        }
+                    )
             ) {
                 item(key = "phone-episodes-empty-picker-${m.id}") {
                     PhoneEpisodesEmptyState(
@@ -6675,6 +6721,12 @@ internal fun DetailsEpisodeRow(
     prog: com.xanyme.app.data.WatchProgress?,
     showDurationMins: Int?,
     sourceName: String?,
+    // Phone (1.23.4): matching still running behind the
+    // instant AniList spine — rows say "Checking
+    // sources…" instead of claiming the episode is
+    // missing. Default false keeps every other caller
+    // (and TV) exactly as shipped.
+    stillChecking: Boolean = false,
     isFiller: Boolean = false,
     zipTitle: String? = null,
     zipSynopsis: String? = null,
@@ -6718,23 +6770,23 @@ internal fun DetailsEpisodeRow(
                 .onFocusChanged { rowFocused = it.isFocused || it.hasFocus }
                 .clickable { onUnavailable(epNum) }
                 .padding(
-                    horizontal = 10.dp,
+                    horizontal = if (isTv) 10.dp else 14.dp,
                     vertical = if (compactEp) {
                         6.dp
                     } else if (isTv) {
                         7.dp
                     } else {
-                        10.dp
+                        14.dp
                     }
                 )
-                .alpha(0.62f),
+                .alpha(if (isTv) 0.62f else 1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (!compactEp) {
             Box(
                 modifier = Modifier
-                    .width(if (isTv) 118.dp else 128.dp)
-                    .height(if (isTv) 66.dp else 72.dp)
+                    .width(if (isTv) 118.dp else 112.dp)
+                    .height(if (isTv) 66.dp else 63.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(SurfaceVariantDark),
                 contentAlignment = Alignment.Center
@@ -6769,17 +6821,32 @@ internal fun DetailsEpisodeRow(
                 } ?: aniTitle?.takeIf { it.isNotBlank() }
                 Text(
                     if (realTitle != null) "E$epNum - $realTitle" else "Episode $epNum",
-                    color = TextSecondary,
+                    color = if (isTv) {
+                        TextSecondary
+                    } else {
+                        com.xanyme.app.ui.theme.TextPrimary
+                    },
                     fontSize = if (isTv) 14.sp else 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    if (sourceName != null) "Not on $sourceName" else "Not on any installed source",
+                    if (isTv) {
+                        if (sourceName != null) {
+                            "Not on $sourceName"
+                        } else {
+                            "Not on any installed source"
+                        }
+                    } else {
+                        com.xanyme.app.data
+                            .phoneEpisodeUnavailableLabel(
+                                sourceName, stillChecking
+                            )
+                    },
                     color = TextSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 3.dp)
+                    fontSize = if (isTv) 13.sp else 14.sp,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
                 // AniZip synopsis (1.17.8): the unavailable
                 // row carries it too — enrichment is a fact
@@ -6836,13 +6903,13 @@ internal fun DetailsEpisodeRow(
             .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))
             .padding(
-                horizontal = 10.dp,
+                horizontal = if (isTv) 10.dp else 14.dp,
                 vertical = if (compactEp) {
                     6.dp
                 } else if (isTv) {
                     7.dp
                 } else {
-                    10.dp
+                    14.dp
                 }
             ),
         verticalAlignment = Alignment.CenterVertically
@@ -6886,8 +6953,8 @@ internal fun DetailsEpisodeRow(
         if (!compactEp) {
         Box(
             modifier = Modifier
-                .width(if (isTv) 104.dp else 128.dp)
-                .height(if (isTv) 59.dp else 72.dp)
+                .width(if (isTv) 104.dp else 112.dp)
+                .height(if (isTv) 59.dp else 63.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(SurfaceVariantDark),
             contentAlignment = Alignment.Center

@@ -9185,7 +9185,14 @@ internal fun PlayerCore(
     // rides the transitions pack's TvPlayerChrome instead
     // (1.16.0, at the chrome's call site below); [chromeWanted]
     // is the one visibility truth both motions read.
-    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null
+    // Phone (1.23.4): player chrome never shows under an
+    // open panel — seek bar, doors and centre controls
+    // bleeding around/through the sheet was the overlap
+    // in the owner's video. Closing the panel brings the
+    // chrome back (controlsVisible never flipped). TV
+    // chrome behaviour is unchanged.
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null &&
+        (isTv || (!settingsOpen && !episodesOpen && !sourcesOpen))
     // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
@@ -11558,7 +11565,15 @@ internal fun PlayerCore(
             Box(
                 modifier = Modifier.graphicsLayer {
                     translationX = if (com.xanyme.app.ui.theme.XMotion.isOn && !isTv) 24.dp.toPx() * (1f - panelProgress) else 0f
-                    alpha = panelProgress.coerceIn(0f, 1f)
+                    // Phone panel is opaque (1.23.4): the
+                    // fade let player text show through
+                    // the sheet mid-animation. TV fade
+                    // unchanged.
+                    alpha = if (isTv) {
+                        panelProgress.coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
                 }
             ) {
                 val qualityRowIdx = qualityRowIndices(

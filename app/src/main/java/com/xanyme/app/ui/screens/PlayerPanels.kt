@@ -32,6 +32,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,7 +96,6 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -462,16 +462,15 @@ internal fun ExternalPlayerPickerDialog(
 
 
 /**
- * Step 3 sheet switcher: M3 segmented toggle group in our
- * violet AMOLED theme (no global expressive switch).
- * Phone portrait rides a floating toolbar inside the
- * bottom sheet; landscape/TV drawer keeps the plain
- * segmented row so the D-pad walk stays geometric:
- * Left/Right across doors, Down into the active rows,
- * Back closes and focus returns to the opening pill
- * (existing panel discipline, untouched).
+ * Phone sheet switcher (1.23.4 redesign): a scrollable
+ * row of big icon + full-label pills — Audio /
+ * Subtitles / Quality / Speed / Server. The old
+ * five-way segmented row squeezed into the 360dp
+ * drawer and clipped to "Qualit / Spee / Serve" in
+ * the owner's proof video; a scrolling row can never
+ * clip a label. Phone only: TV never composes this
+ * switcher (its D-pad walk is unchanged).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerSheetSwitcher(
     door: String?,
@@ -479,63 +478,76 @@ internal fun PlayerSheetSwitcher(
     floating: Boolean,
     onDoor: (String) -> Unit
 ) {
-    val labels = listOf(
-        "audio" to "Audio",
-        "subs" to "CC",
-        "quality" to "Quality",
-        "speed" to "Speed",
-        "server" to "Server"
+    val icons = mapOf(
+        "audio" to Icons.Filled.Audiotrack,
+        "subs" to Icons.Filled.Subtitles,
+        "quality" to Icons.Filled.HighQuality,
+        "speed" to Icons.Filled.Speed,
+        "server" to Icons.Filled.SwapHoriz
     )
-    val row: @Composable () -> Unit = {
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            labels.forEachIndexed { index, (key, label) ->
-                SegmentedButton(
-                    selected = door == key,
-                    onClick = { onDoor(key) },
-                    icon = {},
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index, count = labels.size
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 2.dp),
+        horizontalArrangement =
+            androidx.compose.foundation.layout.Arrangement
+                .spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for ((key, label) in PLAYER_SHEET_PHONE_LABELS) {
+            val selected = door == key
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (selected) {
+                            AccentStore.current.color
+                        } else {
+                            Color.White.copy(alpha = 0.07f)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) {
+                            AccentStore.current.color
+                        } else {
+                            Color.White.copy(alpha = 0.16f)
+                        },
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { onDoor(key) }
+                    .padding(
+                        horizontal = 16.dp, vertical = 11.dp
                     ),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor =
-                            AccentStore.current.color,
-                        activeContentColor = AccentStore.onColor,
-                        inactiveContainerColor =
-                            Color.White.copy(alpha = 0.06f),
-                        inactiveContentColor = Color.White,
-                        activeBorderColor =
-                            AccentStore.current.color,
-                        inactiveBorderColor =
-                            Color.White.copy(alpha = 0.18f)
-                    )
-                ) {
-                    Text(
-                        label,
-                        fontSize = if (isTv) su(13f) else 13.sp,
-                        maxLines = 1
-                    )
-                }
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    icons[key] ?: Icons.Filled.Settings,
+                    contentDescription = null,
+                    tint = if (selected) {
+                        AccentStore.onColor
+                    } else {
+                        Color.White
+                    },
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    label,
+                    color = if (selected) {
+                        AccentStore.onColor
+                    } else {
+                        Color.White
+                    },
+                    fontSize = 15.sp,
+                    fontWeight =
+                        androidx.compose.ui.text.font
+                            .FontWeight.SemiBold,
+                    maxLines = 1
+                )
             }
         }
-    }
-    if (floating) {
-        HorizontalFloatingToolbar(
-            expanded = true,
-            modifier = Modifier.fillMaxWidth(),
-            colors = androidx.compose.material3
-                .FloatingToolbarDefaults
-                .standardFloatingToolbarColors(
-                    toolbarContainerColor =
-                        Color(0xFF121216),
-                    toolbarContentColor = Color.White
-                )
-        ) {
-            Box(Modifier.weight(1f)) { row() }
-        }
-    } else {
-        row()
     }
 }
 
@@ -850,7 +862,21 @@ internal fun PlayerSettingsPanel(
                     } else {
                         Modifier
                             .fillMaxHeight()
-                            .width(if (isTv) du(420f) else 360.dp)
+                            .width(
+                                if (isTv) {
+                                    du(420f)
+                                } else if (
+                                    config.screenWidthDp >= 700
+                                ) {
+                                    // Phone landscape
+                                    // (1.23.4): wider drawer,
+                                    // rows breathe; the
+                                    // video stays visible.
+                                    404.dp
+                                } else {
+                                    360.dp
+                                }
+                            )
                     }
                 )
                 .then(
@@ -889,13 +915,13 @@ internal fun PlayerSettingsPanel(
                     }
                 )
                 .padding(
-                    start = if (isTv) du(22f) else 22.dp,
+                    start = if (isTv) du(22f) else 20.dp,
                     end = if (isTv) {
                         maxOf(du(22f), LocalTvSafeFrame.current.insetHDp.dp)
                     } else {
-                        22.dp
+                        20.dp
                     },
-                    top = if (isTv) du(24f) else 24.dp,
+                    top = if (isTv) du(24f) else 22.dp,
                     bottom = if (isTv) {
                         maxOf(du(20f), LocalTvSafeFrame.current.insetVDp.dp)
                     } else {
@@ -1014,7 +1040,21 @@ internal fun PlayerSettingsPanel(
                                     // names the type once here;
                                     // rows inside the sections
                                     // do not repeat it (row 126).
-                                    value = listOfNotNull(
+                                    value = if (!isTv) {
+                                        listOfNotNull(
+                                            qualityGroups
+                                                .getOrNull(
+                                                    currentQuality
+                                                )?.let {
+                                                    plainPhoneQualityGroup(it)
+                                                },
+                                            qualityResolutions
+                                                .getOrNull(
+                                                    currentQuality
+                                                )?.let { "${it}p" }
+                                        ).joinToString(" · ")
+                                            .ifBlank { "Auto" }
+                                    } else listOfNotNull(
                                         qualityGroups
                                             .getOrNull(currentQuality),
                                         qualities
@@ -1199,7 +1239,11 @@ internal fun PlayerSettingsPanel(
                             if (variantOptions.size > 1) {
                                 item(key = "qv:header") {
                                     PlayerSettingsGroupHeader(
-                                        "RESOLUTION — THIS SERVER",
+                                        if (isTv) {
+                                            "RESOLUTION — THIS SERVER"
+                                        } else {
+                                            "RESOLUTION"
+                                        },
                                         isTv
                                     )
                                 }
@@ -1219,7 +1263,12 @@ internal fun PlayerSettingsPanel(
                                                 (playingLabel
                                                     ?.let {
                                                         " · Playing " +
-                                                            "$it now"
+                                                            (if (isTv) {
+                                                                it
+                                                            } else {
+                                                                plainPhoneVariantLabel(it)
+                                                            }) +
+                                                            " now"
                                                     } ?: ""),
                                         isTv = isTv,
                                         claimFocus = quick &&
@@ -1245,10 +1294,22 @@ internal fun PlayerSettingsPanel(
                                     val variant =
                                         variantOptions[vi]
                                     PlayerSettingsRow(
-                                        label = variant.label,
+                                        label = if (isTv) {
+                                            variant.label
+                                        } else {
+                                            plainPhoneVariantLabel(
+                                                variant.label
+                                            )
+                                        },
                                         selected = variant.selected,
-                                        detail = variant.detail
-                                            .ifBlank { null },
+                                        detail = if (isTv) {
+                                            variant.detail
+                                                .ifBlank { null }
+                                        } else {
+                                            plainPhoneVariantDetail(
+                                                variant.detail
+                                            )
+                                        },
                                         isTv = isTv,
                                         claimFocus = quick &&
                                             variant.selected,
@@ -1533,15 +1594,23 @@ internal fun PlayerSettingsPanel(
                                             .removePrefix("qg:")
                                             .substringBefore("\u0001")
                                         PlayerSettingsGroupHeader(
-                                            group.uppercase() + " — " +
-                                                (groupCounts[group] ?: 0) +
-                                                if ((groupCounts[group]
-                                                        ?: 0) == 1
-                                                ) {
-                                                    " video"
-                                                } else {
-                                                    " videos"
-                                                },
+                                            if (isTv) {
+                                                group.uppercase() +
+                                                    " — " +
+                                                    (groupCounts[group]
+                                                        ?: 0) +
+                                                    if ((groupCounts[group]
+                                                            ?: 0) == 1
+                                                    ) {
+                                                        " video"
+                                                    } else {
+                                                        " videos"
+                                                    }
+                                            } else {
+                                                plainPhoneQualityGroup(
+                                                    group
+                                                ).uppercase()
+                                            },
                                             isTv
                                         )
                                     } else {
@@ -1557,7 +1626,13 @@ internal fun PlayerSettingsPanel(
                                             serverCounts[serverKey]
                                                 ?: 0
                                         PlayerSettingsNote(
-                                            "$server — $count resolutions",
+                                            if (isTv) {
+                                                "$server — $count resolutions"
+                                            } else {
+                                                cleanPhoneServerName(
+                                                    server
+                                                )
+                                            },
                                             isTv
                                         )
                                     }
@@ -1565,23 +1640,65 @@ internal fun PlayerSettingsPanel(
                                         val originalIdx = qualityIndices
                                             .getOrNull(e) ?: e
                                         PlayerSettingsRow(
-                                            label = qualityRowDisplayLabel(
-                                                qualities[e],
-                                                qualityResolutions
-                                                    .getOrNull(e),
-                                                serverCounts[
-                                                    (qualityGroups
+                                            label = if (isTv) {
+                                                qualityRowDisplayLabel(
+                                                    qualities[e],
+                                                    qualityResolutions
+                                                        .getOrNull(e),
+                                                    serverCounts[
+                                                        (qualityGroups
+                                                            .getOrNull(e)
+                                                            ?: "Type not stated") +
+                                                            "|" +
+                                                            serverOf(e)
+                                                                .lowercase()
+                                                    ] ?: 1
+                                                )
+                                            } else {
+                                                val res =
+                                                    qualityResolutions
                                                         .getOrNull(e)
-                                                        ?: "Type not stated") +
-                                                        "|" +
-                                                        serverOf(e)
-                                                            .lowercase()
-                                                ] ?: 1
-                                            ),
+                                                val count =
+                                                    serverCounts[
+                                                        (qualityGroups
+                                                            .getOrNull(e)
+                                                            ?: "Type not stated") +
+                                                            "|" +
+                                                            serverOf(e)
+                                                                .lowercase()
+                                                    ] ?: 1
+                                                when {
+                                                    res != null &&
+                                                        count > 1 ->
+                                                        "${res}p"
+                                                    res != null ->
+                                                        "${res}p · " +
+                                                            cleanPhoneServerName(
+                                                                serverOf(e)
+                                                            )
+                                                    else ->
+                                                        cleanPhoneServerName(
+                                                            serverOf(e)
+                                                        )
+                                                }
+                                            },
                                             selected =
                                                 e == currentQuality,
-                                            detail = qualityDetails
-                                                .getOrNull(e),
+                                            detail = if (isTv) {
+                                                qualityDetails
+                                                    .getOrNull(e)
+                                            } else {
+                                                plainPhoneQualityDetail(
+                                                    qualityDetails
+                                                        .getOrNull(e)
+                                                ) ?: if (
+                                                    e == currentQuality
+                                                ) {
+                                                    "Playing now"
+                                                } else {
+                                                    null
+                                                }
+                                            },
                                             isTv = isTv,
                                             // With Resolution rows
                                             // above, the selected
@@ -1616,7 +1733,13 @@ internal fun PlayerSettingsPanel(
                         item {
                             PlayerSettingsSummaryRow(
                                 label = "Audio",
-                                value = currentAudioLabel,
+                                value = if (isTv) {
+                                    currentAudioLabel
+                                } else {
+                                    plainPhoneAudioLabel(
+                                        currentAudioLabel
+                                    )
+                                },
                                 expanded = expanded == "audio",
                                 isTv = isTv,
                                 claimFocus = false,
@@ -1635,12 +1758,21 @@ internal fun PlayerSettingsPanel(
                         val nowPlayingFormat = audioOptions
                             .firstOrNull { it.selected && it.format != null }
                             ?.format
-                        if (nowPlayingFormat != null) {
+                        if (nowPlayingFormat != null && isTv) {
                             item {
                                 PlayerSettingsNote(
                                     "Playing now: " +
                                         audioFormatDetail(nowPlayingFormat),
                                     isTv
+                                )
+                            }
+                        }
+                        if (!isTv && expanded == "audio" &&
+                            audioOptions.isNotEmpty()
+                        ) {
+                            item(key = "aud:head") {
+                                PlayerSettingsGroupHeader(
+                                    "AUDIO LANGUAGE", isTv
                                 )
                             }
                         }
@@ -1680,7 +1812,7 @@ internal fun PlayerSettingsPanel(
                                 }
                             }
                         }
-                        if (audioOptions.size > 1) {
+                        if (audioOptions.size > 1 && isTv) {
                             item {
                                 PlayerSettingsNote(
                                     "${audioOptions.size} audio " +
@@ -1698,9 +1830,21 @@ internal fun PlayerSettingsPanel(
                         ) { i ->
                             val option = audioOptions[i]
                             PlayerSettingsRow(
-                                label = option.label,
-                                detail = option.format?.let {
-                                    audioFormatDetail(it)
+                                label = if (isTv) {
+                                    option.label
+                                } else {
+                                    plainPhoneAudioLabel(
+                                        option.label
+                                    )
+                                },
+                                detail = if (isTv) {
+                                    option.format?.let {
+                                        audioFormatDetail(it)
+                                    }
+                                } else if (option.selected) {
+                                    "Playing now"
+                                } else {
+                                    null
                                 },
                                 selected = option.selected,
                                 isTv = isTv,
@@ -1821,7 +1965,7 @@ internal fun PlayerSettingsPanel(
                                 )
                             }
                         }
-                        if (subtitleOptions.isNotEmpty()) {
+                        if (subtitleOptions.isNotEmpty() && isTv) {
                             item {
                                 PlayerSettingsNote(
                                     "${subtitleOptions.size} " +
@@ -1834,6 +1978,16 @@ internal fun PlayerSettingsPanel(
                                             ", "
                                         ) { it.label },
                                     isTv
+                                )
+                            }
+                        }
+                        if (!isTv && (!tracksReady ||
+                            subtitleOptions.isNotEmpty() ||
+                            !hardServer)
+                        ) {
+                            item(key = "sub:lang-head") {
+                                PlayerSettingsGroupHeader(
+                                    "SUBTITLE LANGUAGE", isTv
                                 )
                             }
                         }
@@ -1899,10 +2053,23 @@ internal fun PlayerSettingsPanel(
                                         ?.startsWith("external:") == true ->
                                         "External subtitle file"
                                     option.label.contains("SDH") ->
-                                        "In stream · SDH"
+                                        if (isTv) {
+                                            "In stream · SDH"
+                                        } else {
+                                            "SDH"
+                                        }
                                     option.label.contains("Forced") ->
-                                        "In stream · Forced"
-                                    else -> "In stream"
+                                        if (isTv) {
+                                            "In stream · Forced"
+                                        } else {
+                                            "Forced"
+                                        }
+                                    isTv -> "In stream"
+                                    option.selected &&
+                                        subtitleMode
+                                            .startsWith("track:") ->
+                                        "Playing now"
+                                    else -> null
                                 },
                                 selected = option.selected &&
                                     subtitleMode.startsWith("track:"),
@@ -1947,7 +2114,16 @@ internal fun PlayerSettingsPanel(
                     }
                 }
                 if ("sublook" in sections) {
-                    item { PlayerSettingsGroupHeader("SUBTITLES", isTv) }
+                    item {
+                        PlayerSettingsGroupHeader(
+                            if (isTv) {
+                                "SUBTITLES"
+                            } else {
+                                "SUBTITLE SETTINGS"
+                            },
+                            isTv
+                        )
+                    }
                     item {
                         // Live preview (Patch D): the shared
                         // preview renders the exact preset
@@ -2379,7 +2555,12 @@ internal fun PlayerSettingsPanel(
                     }
                     item {
                         PlayerSettingsGroupHeader(
-                            "SERVERS — THIS EPISODE", isTv
+                            if (isTv) {
+                                "SERVERS — THIS EPISODE"
+                            } else {
+                                "SERVERS"
+                            },
+                            isTv
                         )
                     }
                     if (!isTv && (!tracksReady ||
@@ -2435,19 +2616,43 @@ internal fun PlayerSettingsPanel(
                             it.index == currentQuality
                         }
                         PlayerSettingsRow(
-                            label = serverName.ifBlank {
-                                "Server"
+                            label = if (isTv) {
+                                serverName.ifBlank { "Server" }
+                            } else {
+                                cleanPhoneServerName(serverName)
                             },
-                            detail = listOfNotNull(
-                                first.group.ifBlank { null },
-                                first.label.ifBlank { null },
-                                if (rows.size > 1) {
-                                    "${rows.size} qualities " +
-                                        "in Quality"
-                                } else {
-                                    null
-                                }
-                            ).joinToString(" · "),
+                            detail = if (isTv) {
+                                listOfNotNull(
+                                    first.group.ifBlank { null },
+                                    first.label.ifBlank { null },
+                                    if (rows.size > 1) {
+                                        "${rows.size} qualities " +
+                                            "in Quality"
+                                    } else {
+                                        null
+                                    }
+                                ).joinToString(" · ")
+                            } else {
+                                // Server named once (the
+                                // label); detail is only
+                                // language + Sub/Dub and
+                                // the best resolution.
+                                listOfNotNull(
+                                    plainPhoneQualityGroup(
+                                        first.group
+                                    ).takeIf {
+                                        it.isNotBlank()
+                                    },
+                                    first.resolution
+                                        ?.let { "up to ${it}p" },
+                                    if (isCurrent) {
+                                        "Playing now"
+                                    } else {
+                                        null
+                                    }
+                                ).joinToString(" · ")
+                                    .ifBlank { null }
+                            },
                             selected = isCurrent,
                             isTv = isTv,
                             claimFocus = isCurrent &&
@@ -2480,7 +2685,13 @@ internal fun PlayerSettingsPanel(
                             val busy =
                                 qualityPendingBusy == pendingName
                             PlayerSettingsRow(
-                                label = pendingName,
+                                label = if (isTv) {
+                                    pendingName
+                                } else {
+                                    cleanPhoneServerName(
+                                        pendingName
+                                    )
+                                },
                                 selected = busy,
                                 detail = if (busy) {
                                     "Loading this server…"
@@ -3186,7 +3397,11 @@ internal fun PlayerSettingsNote(text: String, isTv: Boolean) {
         text,
         color = Color(0xFFAAAAAA),
         fontSize = if (isTv) su(14f) else 14.sp,
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        lineHeight = if (isTv) su(19f) else 20.sp,
+        modifier = Modifier.padding(
+            horizontal = 14.dp,
+            vertical = if (isTv) 6.dp else 8.dp
+        )
     )
 }
 
@@ -3221,7 +3436,7 @@ internal fun PlayerSettingsSummaryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) du(56f) else 56.dp)
+            .height(if (isTv) du(56f) else 62.dp)
             .then(
                 if (claimFocus) {
                     Modifier.tvClaimFocusUntilDelivered(isTv)
@@ -3249,7 +3464,10 @@ internal fun PlayerSettingsSummaryRow(
                 }
             )
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = if (isTv) du(14f) else 14.dp),
+            .padding(
+                horizontal = if (isTv) du(14f) else 16.dp,
+                vertical = if (isTv) 0.dp else 10.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         val main = if (isTv && focused) AccentStore.onColor else Color.White
@@ -3297,9 +3515,9 @@ internal fun PlayerSettingsGroupHeader(text: String, isTv: Boolean) {
         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
         letterSpacing = if (isTv) su(2f) else 2.sp,
         modifier = Modifier.padding(
-            start = if (isTv) du(12f) else 12.dp,
-            top = if (isTv) du(16f) else 16.dp,
-            bottom = if (isTv) du(4f) else 4.dp
+            start = if (isTv) du(12f) else 14.dp,
+            top = if (isTv) du(16f) else 20.dp,
+            bottom = if (isTv) du(4f) else 6.dp
         )
     )
 }
@@ -3329,7 +3547,7 @@ internal fun PlayerSettingsToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) du(56f) else 56.dp)
+            .height(if (isTv) du(56f) else 62.dp)
             .then(
                 if (focusGate != null) Modifier.focusGate(focusGate)
                 else Modifier
@@ -3350,7 +3568,10 @@ internal fun PlayerSettingsToggleRow(
                 }
             )
             .clickable { onClick() }
-            .padding(horizontal = if (isTv) du(14f) else 14.dp),
+            .padding(
+                horizontal = if (isTv) du(14f) else 16.dp,
+                vertical = if (isTv) 0.dp else 10.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -3423,8 +3644,8 @@ internal fun PlayerSettingsRow(
             .fillMaxWidth()
             .heightIn(
                 min = if (detail != null) {
-                    if (isTv) du(66f) else 66.dp
-                } else if (isTv) du(52f) else 52.dp
+                    if (isTv) du(66f) else 74.dp
+                } else if (isTv) du(52f) else 58.dp
             )
             .then(
                 if (claimFocus) {
@@ -3459,7 +3680,10 @@ internal fun PlayerSettingsRow(
                 }
             )
             .clickable { onClick() }
-            .padding(horizontal = if (isTv) du(14f) else 14.dp),
+            .padding(
+                horizontal = if (isTv) du(14f) else 16.dp,
+                vertical = if (isTv) 0.dp else 10.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -3482,8 +3706,14 @@ internal fun PlayerSettingsRow(
                     } else {
                         Color(0xFF9A9AA5)
                     },
-                    fontSize = if (isTv) su(13f) else 13.sp,
-                    maxLines = 3
+                    fontSize = if (isTv) su(13f) else 14.sp,
+                    lineHeight = if (isTv) su(17f) else 19.sp,
+                    maxLines = 3,
+                    modifier = if (isTv) {
+                        Modifier
+                    } else {
+                        Modifier.padding(top = 3.dp)
+                    }
                 )
             }
         }
@@ -4787,7 +5017,7 @@ internal fun PhoneEpisodesPanel(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(300.dp)
+                .width(340.dp)
                 .background(Color(0xFF121216))
                 .panelActivityObserver(onActivity)
                 .focusTrap()
@@ -4832,7 +5062,7 @@ internal fun PhoneEpisodesPanel(
                                 }
                             )
                             .clickable { onSelect(n) }
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -4884,7 +5114,7 @@ internal fun PhoneSourcesPanel(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
-                .width(300.dp)
+                .width(340.dp)
                 .background(com.xanyme.app.ui.theme.SurfaceDark)
                 .panelActivityObserver(onActivity)
                 .focusTrap()

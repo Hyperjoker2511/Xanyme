@@ -65,12 +65,19 @@ jobs:
             app/build/test-results/
           if-no-files-found: warn
 
+      # Owner route (2026-12-29): steps push one by one
+      # with full tests each, ONE APK only at the end.
+      # A [no-apk] commit runs the full test gate and
+      # builds no APK; the final push (no marker) or a
+      # manual dispatch builds the single APK.
       - name: Build release APK
+        if: ${{ !contains(github.event.head_commit.message, '[no-apk]') }}
         env:
           ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
         run: gradle assembleRelease -Pxanyme.proofBuild=true --stacktrace
 
       - name: Upload APK artifact
+        if: ${{ !contains(github.event.head_commit.message, '[no-apk]') }}
         uses: actions/upload-artifact@v4
         with:
           name: Xanyme-release

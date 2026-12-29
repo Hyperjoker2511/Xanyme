@@ -179,3 +179,48 @@ fun detailsSeasonChips(media: Media): List<DetailsSeasonChip> {
         )
     }
 }
+
+/** Phone Episodes header (1.23.4): episodes paint from
+ *  the AniList/cache spine at once; while source
+ *  matching is still running in the background the
+ *  header says so plainly — it must never claim "no
+ *  installed source has this anime" before every
+ *  source has answered (the owner's video showed that
+ *  claim seconds before the episodes became playable). */
+fun phoneDetailsEpisodesHeader(
+    selectedCoverage: String?,
+    anchoredCount: Int,
+    noSourcesInstalled: Boolean,
+    fullLoaded: Boolean,
+    anyChecking: Boolean
+): String = when {
+    selectedCoverage != null ->
+        "Episodes  \u2022  $selectedCoverage"
+    noSourcesInstalled ->
+        "Episodes  \u2022  $anchoredCount from AniList " +
+            "\u2014 install a source to watch"
+    !fullLoaded || anyChecking ->
+        "Episodes  \u2022  $anchoredCount \u2014 checking sources\u2026"
+    else ->
+        "Episodes  \u2022  $anchoredCount from AniList " +
+            "\u2014 no installed source has this anime"
+}
+
+/** True while Details must not claim no source has the
+ *  show: full payload still landing, or any source
+ *  still checking. */
+fun detailsSourcesStillChecking(
+    fullLoaded: Boolean,
+    anyChecking: Boolean
+): Boolean = !fullLoaded || anyChecking
+
+/** Phone unavailable-row line (1.23.4): while matching
+ *  runs the row is waiting, not missing. */
+fun phoneEpisodeUnavailableLabel(
+    sourceName: String?,
+    stillChecking: Boolean
+): String = when {
+    stillChecking -> "Checking sources\u2026"
+    sourceName != null -> "Not on $sourceName"
+    else -> "Not on any installed source"
+}

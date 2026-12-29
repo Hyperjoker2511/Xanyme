@@ -3960,6 +3960,109 @@ internal fun playerSheetTitle(door: String?): String = when (door) {
     else -> "Player settings"
 }
 
+/** Phone sheet tab labels (1.23.4): full plain words,
+ *  never the clipped segmented "Qualit/Spee/Serve".
+ *  The phone switcher scrolls, so every label fits. */
+internal val PLAYER_SHEET_PHONE_LABELS = listOf(
+    "audio" to "Audio",
+    "subs" to "Subtitles",
+    "quality" to "Quality",
+    "speed" to "Speed",
+    "server" to "Server"
+)
+
+/** Phone audio row (1.23.4): language only. Codec,
+ *  channel and mime words ("Stereo \u2022 MP4A-LATM",
+ *  "mp4a.40.2") are diagnostics, not a choice the
+ *  viewer makes; TV rows keep the full label. */
+internal fun plainPhoneAudioLabel(label: String): String {
+    val first = label.substringBefore("\u2022").trim()
+    return first.ifBlank { label.trim() }
+        .ifBlank { "Audio" }
+}
+
+/** Phone server name, once and clean (1.23.4): source
+ *  titles like "CatStream \u2022 \u2022 audio \u2022 Subtitles
+ *  English ..." or "VidStreaming \u2022 Espa\u00f1a \u2022 Espa\u00f1a
+ *  audio" name the server first; everything after the
+ *  first separator is language/type detail that the
+ *  row's plain detail line already carries once. */
+internal fun cleanPhoneServerName(raw: String): String {
+    var name = raw.split("\u2022", "|").firstOrNull()
+        ?.trim().orEmpty()
+    name = name.replace(
+        Regex(
+            "\\s+(audio|subtitles?|subs?|dub(bed)?)\\s*$",
+            RegexOption.IGNORE_CASE
+        ), ""
+    ).trim(' ', '-', '\u2022', '|')
+    // A doubled trailing word ("Espana Espana") reads once.
+    val words = name.split(Regex("\\s+"))
+        .filter { it.isNotBlank() }
+    if (words.size >= 2 &&
+        words.last().equals(
+            words[words.size - 2], ignoreCase = true
+        )
+    ) {
+        name = words.dropLast(1).joinToString(" ")
+    }
+    return name.ifBlank { "Server" }
+}
+
+/** Phone Quality group (1.23.4): language + Sub/Dub in
+ *  plain words ("Japanese \u2022 Sub", "English \u2022 Dub").
+ *  Hard/soft stays a TV/Diagnostics distinction; on
+ *  the phone it only crowded the header. */
+internal fun plainPhoneQualityGroup(group: String): String =
+    group
+        .replace(
+            Regex("\\b(hard|soft)\\s+sub\\b", RegexOption.IGNORE_CASE),
+            "Sub"
+        )
+        .replace(
+            Regex("\\btype not stated\\b", RegexOption.IGNORE_CASE),
+            "Not stated"
+        )
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .ifBlank { "Not stated" }
+
+/** Phone Quality row detail (1.23.4): only words the
+ *  viewer acts on. Language lists live in the group
+ *  header and the Audio/Subtitles sheets; repeating
+ *  them on every row was the spam in the proof video. */
+internal fun plainPhoneQualityDetail(
+    detail: String?
+): String? {
+    val d = detail?.trim().orEmpty()
+    if (d.isBlank()) return null
+    return when {
+        d.contains("Your choice for this show") ->
+            "Your choice for this show"
+        d.contains("didn't load last time") ->
+            "Subtitles didn't load last time"
+        d.contains("from another server") ->
+            "Subtitles from another server"
+        else -> null
+    }
+}
+
+/** Phone resolution row (1.23.4): "1080p", never
+ *  "1080p (1920\u00d71080)" plus a "Playing now" on every
+ *  row. Bitrate rounds to a plain whole number. */
+internal fun plainPhoneVariantLabel(label: String): String =
+    label.substringBefore("(").trim().ifBlank { label.trim() }
+
+internal fun plainPhoneVariantDetail(
+    detail: String?
+): String? {
+    val d = detail?.trim().orEmpty()
+    if (d.isBlank()) return null
+    val mbps = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*Mbps")
+        .find(d)?.groupValues?.get(1)?.toDoubleOrNull()
+    return mbps?.let { "${it.toInt()} Mbps" }
+}
+
 /** Step 3 layout: phone portrait = bottom sheet; phone
  *  landscape and TV = right drawer (D-pad walk unchanged). */
 internal enum class PlayerSheetLayout { BOTTOM_SHEET, RIGHT_DRAWER }
