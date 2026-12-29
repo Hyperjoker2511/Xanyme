@@ -64,6 +64,21 @@ fun plainReason(t: Throwable): String {
                 return "The connection to the site broke"
             name.contains("UnknownService") ->
                 return "The site sent an answer the app couldn't use"
+            // Linkage family (1.23.11, AniHub browse): the
+            // source was built against a host API shape this
+            // app version doesn't provide (or the reverse).
+            // Its message is a raw class/method signature, so
+            // it fell through every branch and the viewer got
+            // the bare generic line with no hint the fix is
+            // updating the source or the app. Name-based like
+            // the rest — never the raw class name.
+            name.contains("NoSuchMethod") ||
+                name.contains("AbstractMethod") ||
+                name.contains("NoClassDefFound") ||
+                name.contains("IncompatibleClassChange") ||
+                name.contains("LinkageError") ->
+                return "This source doesn't fit this app version — " +
+                    "update the source, or the app"
             // A JSON parse failure (kotlinx): the site answered in a
             // shape the source's parser couldn't read — most often
             // an HTML page (a Cloudflare "Just a moment" challenge:

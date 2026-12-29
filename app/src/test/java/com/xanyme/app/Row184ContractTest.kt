@@ -75,6 +75,46 @@ class Row184ContractTest {
         )
     }
 
+    @Test fun linkageErrorsSaySourceDoesntFitAppVersion() {
+        // 1.23.11 (AniHub browse): a linkage failure's raw
+        // signature message fell through to the bare generic
+        // line. Every linkage-family name — bare and wrapped
+        // in a cause chain — must give the update hint, never
+        // the raw class.
+        val expected =
+            "This source doesn't fit this app version — " +
+                "update the source, or the app"
+        assertEquals(
+            expected,
+            plainReason(NoSuchMethodError("eu.kanade.Foo.bar()V"))
+        )
+        assertEquals(
+            expected,
+            plainReason(AbstractMethodError("eu.kanade.Foo.bar()V"))
+        )
+        assertEquals(
+            expected,
+            plainReason(NoClassDefFoundError("eu/kanade/Foo"))
+        )
+        assertEquals(
+            expected,
+            plainReason(IncompatibleClassChangeError("eu.kanade.Foo"))
+        )
+        assertEquals(
+            expected,
+            plainReason(LinkageError("loader constraint violation"))
+        )
+        assertEquals(
+            expected,
+            plainReason(
+                RuntimeException(
+                    "browse failed",
+                    NoSuchMethodError("eu.kanade.Foo.bar()V")
+                )
+            )
+        )
+    }
+
     @Test fun navHomeCentreFreshRightRestore() {
         val routes = listOf("home", "search", "installed", "library")
         // Patch B supersedes 1.22.36: Centre on showing
