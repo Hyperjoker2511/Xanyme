@@ -10596,8 +10596,15 @@ internal fun PlayerCore(
                         .MutableInteractionSource()
                 }
                 Box(
-                    modifier = doorModifier
-                        .size((48f * controlsScale).dp)
+                    modifier = doorModifier.then(
+                        if (controlsScale == 1f) {
+                            Modifier.size(48.dp)
+                        } else {
+                            Modifier.size(
+                                (48f * controlsScale).dp
+                            )
+                        }
+                    )
                         .clickable(
                             interactionSource = interaction,
                             indication =
@@ -10615,9 +10622,13 @@ internal fun PlayerCore(
                     Icon(
                         icon, contentDescription = desc,
                         tint = Color.White,
-                        modifier = Modifier.size(
-                            (23f * controlsScale).dp
-                        )
+                        modifier = if (controlsScale == 1f) {
+                            Modifier.size(23.dp)
+                        } else {
+                            Modifier.size(
+                                (23f * controlsScale).dp
+                            )
+                        }
                     )
                 }
             }

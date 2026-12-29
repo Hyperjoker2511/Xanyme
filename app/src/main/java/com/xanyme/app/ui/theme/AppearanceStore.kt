@@ -243,8 +243,8 @@ object AppearanceStore {
     const val KEY_NAV_LABEL_MODE = "appearance_nav_label_mode"
 
     /** Player-controls size (Aperture adapt): Small /
-     *  Normal / Zoomed; -1 = auto (Zoomed on TV, Normal
-     *  on phone). A manual pick always wins. */
+     *  Normal / Zoomed; -1 = unset (Normal, shipped
+     *  size protected). A manual pick always wins. */
     const val CONTROLS_SMALL = 0
     const val CONTROLS_NORMAL = 1
     const val CONTROLS_ZOOMED = 2
@@ -469,9 +469,10 @@ object AppearanceStore {
     fun effectiveControlsSize(isTv: Boolean): Int =
         if (playerControlsSize in 0..2) {
             playerControlsSize
-        } else if (isTv) {
-            CONTROLS_ZOOMED
         } else {
+            // Unset = Normal both faces: the shipped
+            // player size is protected until the viewer
+            // picks Small/Zoomed (manual wins).
             CONTROLS_NORMAL
         }
 
