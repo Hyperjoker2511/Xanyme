@@ -2277,7 +2277,7 @@ object ExtensionBridge {
                         if (secondOut == null && second.isCompleted) {
                             secondOut = second.await()
                         }
-                        val done = listOfNotNull(firstOut?.let { 0 to it }, secondOut?.let { 1 to it })
+                        val done = listOfNotNull(firstOut, secondOut)
                         val rateLimited = done.any { outcome ->
                             outcome.errors.any {
                                 SourceRateGate.isRateLimited(it)
