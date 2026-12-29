@@ -594,11 +594,19 @@ object UnlockHostMarker {
         val sameFamily = failing.host == home.host ||
             failing.host.endsWith("." + home.host) ||
             home.host.endsWith("." + failing.host)
-        if (!sameFamily) {
+        if (!sameFamily && failing.scheme != "https") {
             return buildTarget(
                 home.scheme, home.host, home.path, home.query
             )
         }
+        // Cross-family https exact page (Unlock fix):
+        // the failing URL was recorded from a real
+        // challenged response on the road this source
+        // itself called (its API/GraphQL host), so
+        // that exact host is where the check stands
+        // and where clearance + UA lockstep must be
+        // earned — the homepage proves nothing and
+        // earns clearance for the wrong host.
         if (failing.scheme == "http" &&
             failing.host != home.host
         ) {

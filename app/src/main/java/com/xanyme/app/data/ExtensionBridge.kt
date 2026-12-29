@@ -671,6 +671,13 @@ object ExtensionBridge {
     ) {
         private val queue =
             StreamWalkPolicy.PendingQueue(hosters)
+        // Failed-but-retained servers (vanish fix): a
+        // server that was tried and gave nothing is
+        // NOT consumed — it stays named and tappable
+        // for a hand retry, but the auto drain never
+        // re-tries it on its own (no hammering).
+        private val failedQueue =
+            StreamWalkPolicy.PendingQueue<Hoster>(emptyList())
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
         // Quality opened while the behind-playback auto
@@ -689,9 +696,48 @@ object ExtensionBridge {
         fun removeByName(name: String): Hoster? {
             val hoster = queue.snapshot().firstOrNull {
                 it.hosterName.equals(name, ignoreCase = true)
+            }
+            if (hoster != null) {
+                return if (queue.remove(hoster)) hoster else null
+            }
+            // A failed server stays hand-pickable.
+            val failed = failedQueue.snapshot().firstOrNull {
+                it.hosterName.equals(name, ignoreCase = true)
             } ?: return null
-            return if (queue.remove(hoster)) hoster else null
+            return if (failedQueue.remove(failed)) failed else null
         }
+
+        /** Tried and gave nothing: retain as a named,
+         *  tappable failed row instead of consuming it. */
+        fun markFailed(hoster: Hoster) {
+            val key = hosterKey(hoster)
+            if (failedQueue.snapshot().none {
+                    hosterKey(it) == key
+                } && queue.snapshot().none {
+                    hosterKey(it) == key
+                }
+            ) {
+                failedQueue.restoreFront(hoster)
+            }
+        }
+
+        /** Union-merge newly stored servers into the
+         *  live queues (drain identity preserved). */
+        fun addPending(hosters: List<Hoster>) {
+            val known = pickableSnapshot()
+                .map { hosterKey(it) }.toSet()
+            queue.addAll(hosters.filter {
+                hosterKey(it) !in known
+            })
+        }
+
+        fun failedSnapshot(): List<Hoster> =
+            failedQueue.snapshot()
+
+        /** Every server the viewer can still pick:
+         *  untried pending first, then failed. */
+        fun pickableSnapshot(): List<Hoster> =
+            queue.snapshot() + failedQueue.snapshot()
 
         /** Cancel-before-outcome restore (1.22.46):
          *  the in-flight server goes back pending,
@@ -702,8 +748,18 @@ object ExtensionBridge {
 
         fun snapshot(): List<Hoster> = queue.snapshot()
 
-        fun isEmpty(): Boolean = queue.isEmpty()
+        fun isEmpty(): Boolean =
+            queue.isEmpty() && failedQueue.isEmpty()
     }
+
+    /** Identity of one pending/failed server for union
+     *  merges: name + address + internal data. Two
+     *  same-named servers at different addresses are
+     *  different rows and both survive. */
+    private fun hosterKey(hoster: Hoster): String =
+        hoster.hosterName.trim().lowercase() + "|" +
+            hoster.hosterUrl.trim() + "|" +
+            hoster.internalData
 
     private val pendingByKey =
         ConcurrentHashMap<String, PendingHosters>()
@@ -721,25 +777,64 @@ object ExtensionBridge {
         source: AnimeCatalogueSource,
         episode: SEpisode,
         remaining: List<Hoster>,
-        primaryType: String = ""
+        primaryType: String = "",
+        failed: List<Hoster> = emptyList()
     ) {
         val key = droppedKey(source, episode)
-        if (remaining.isEmpty()) {
-            pendingByKey.remove(key)
+        // Union only (vanish fix): a later resolve /
+        // drain / failover store MERGES with what is
+        // already pending or failed for this episode —
+        // it never wholesale-overwrites a longer list
+        // with a shorter one, and an empty store never
+        // deletes servers the viewer could still pick.
+        val existing = livePending(key)
+        val mergedPending = LinkedHashMap<String, Hoster>()
+        existing?.snapshot()?.forEach {
+            mergedPending[hosterKey(it)] = it
+        }
+        interleaveByKind(remaining).forEach {
+            mergedPending.putIfAbsent(hosterKey(it), it)
+        }
+        val mergedFailed = LinkedHashMap<String, Hoster>()
+        existing?.failedSnapshot()?.forEach {
+            if (hosterKey(it) !in mergedPending) {
+                mergedFailed[hosterKey(it)] = it
+            }
+        }
+        failed.forEach {
+            if (hosterKey(it) !in mergedPending) {
+                mergedFailed.putIfAbsent(hosterKey(it), it)
+            }
+        }
+        if (mergedPending.isEmpty() && mergedFailed.isEmpty()) {
+            if (existing == null) pendingByKey.remove(key)
             return
         }
         if (pendingByKey.size > 32) {
             pendingByKey.entries
+                .filter { it.key != key }
                 .sortedBy { it.value.atMs }
                 .take(pendingByKey.size - 32)
                 .forEach { pendingByKey.remove(it.key, it.value) }
         }
-        pendingByKey[key] = PendingHosters(
+        if (existing != null) {
+            // Merge into the live object: a running
+            // drain keeps popping the same queue and
+            // no server is lost to an object swap.
+            existing.addPending(mergedPending.values.toList())
+            mergedFailed.values.forEach {
+                existing.markFailed(it)
+            }
+            return
+        }
+        val stored = PendingHosters(
             source, episode,
-            interleaveByKind(remaining),
+            mergedPending.values.toList(),
             System.currentTimeMillis(),
             primaryType
         )
+        mergedFailed.values.forEach { stored.markFailed(it) }
+        pendingByKey[key] = stored
     }
 
     private fun livePending(key: String): PendingHosters? {
@@ -987,6 +1082,9 @@ object ExtensionBridge {
                             pending.source
                         ) { live() }
                     } else {
+                        // Failed pending is retained as a
+                        // tappable row, never consumed.
+                        pending.markFailed(next)
                         if (drainRetainsOf(outcome.errors)) {
                             retainedDomains +=
                                 domainKeyOf(pending.source, next)
@@ -1089,7 +1187,7 @@ object ExtensionBridge {
         sourceId: Long, episodeUrl: String
     ): List<String> =
         livePending("$sourceId|$episodeUrl")
-            ?.snapshot()
+            ?.pickableSnapshot()
             ?.map { it.hosterName.trim() }
             ?.filter { it.isNotBlank() }
             ?.distinctBy { it.lowercase() }
@@ -1157,6 +1255,7 @@ object ExtensionBridge {
             throw t
         } ?: return null
         if (outcome.videos.isEmpty()) {
+            taken?.let { pending.markFailed(it) }
             SourceRateGate.notePossibleRateLimit(
                 pending.source, outcome.errors,
                 manualOrigin = true
@@ -1281,6 +1380,7 @@ object ExtensionBridge {
             return null
         }
         if (outcome.videos.isEmpty()) {
+            taken?.let { pending.markFailed(it) }
             // Self-test road: background-origin strike,
             // never blocks the first manual Play.
             SourceRateGate.notePossibleRateLimit(
@@ -2394,6 +2494,16 @@ object ExtensionBridge {
                     probeBudgetMs == null
             ) { live() }
             untried = ordered.drop(index + 1)
+            // 429 hard stop (serial walk too): a real
+            // rate limit ends the walk at once — the
+            // rest stay pending/tappable, no sibling
+            // server is hammered behind it.
+            if (outcome.errors.any {
+                    SourceRateGate.isRateLimited(it)
+                }
+            ) {
+                break
+            }
         }
         if (outcomes.none { it.videos.isNotEmpty() }) {
             // Everything not extracted (domain-skipped,
@@ -2410,8 +2520,15 @@ object ExtensionBridge {
         // child's late pending store must never
         // overwrite a newer resolve's pending set.
         if (live()) {
+            // Servers tried and failed stay named +
+            // tappable (failed set), untried stay
+            // pending — union with any earlier store.
+            val failedTried = triedHosters.zip(outcomes)
+                .filter { it.second.videos.isEmpty() }
+                .map { it.first }
             storePending(
-                source, episode, untried, gate.primaryType
+                source, episode, untried, gate.primaryType,
+                failed = failedTried
             )
         }
 

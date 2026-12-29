@@ -581,11 +581,19 @@ class VideoServerUnlockTest {
                 "https://example.com/"
             )
         )
-        // Unrelated host: home page, never the named host.
+        // Cross-family https exact page (source's own
+        // API host): exact page opens, never homepage.
+        assertEquals(
+            "https://other.example.net/anime",
+            UnlockHostMarker.catalogTarget(
+                "https://other.example.net/anime",
+                "https://example.com/"
+            )
+        )
         assertEquals(
             "https://example.com/",
             UnlockHostMarker.catalogTarget(
-                "https://other.example.net/anime",
+                "http://other.example.net/anime",
                 "https://example.com/"
             )
         )

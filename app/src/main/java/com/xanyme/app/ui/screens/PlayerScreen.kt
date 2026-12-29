@@ -1354,7 +1354,13 @@ internal fun PlayerErrorView(
     // label carries that host, and passing it retries
     // the same episode on the same source.
     unlockDoorLabel: String? = null,
-    onUnlockDoor: (() -> Unit)? = null
+    onUnlockDoor: (() -> Unit)? = null,
+    // Servers still pickable when nothing played
+    // (pending + failed): shown tappable here, never
+    // hidden behind a playing-only Quality panel.
+    pendingServers: List<String> = emptyList(),
+    pendingBusy: String? = null,
+    onPendingServer: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isTvLocal = remember { context.isTv() }
@@ -1402,6 +1408,50 @@ internal fun PlayerErrorView(
                         .heightIn(max = 300.dp)
                         .verticalScroll(rememberScrollState())
                 )
+            }
+            if (pendingServers.isNotEmpty() &&
+                onPendingServer != null
+            ) {
+                Text(
+                    "Servers you can still try:",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 20.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 8.dp),
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally
+                ) {
+                    pendingServers.forEach { name ->
+                        OutlinedButton(
+                            onClick = {
+                                if (pendingBusy == null) {
+                                    onPendingServer(name)
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(vertical = 4.dp)
+                                .tvFocus(
+                                    isTvLocal,
+                                    RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Text(
+                                if (pendingBusy == name) {
+                                    "Loading $name…"
+                                } else {
+                                    "Try $name"
+                                },
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
             }
             if (unlockDoorLabel != null && onUnlockDoor != null) {
                 // The door on its own row: a long host label
@@ -2341,6 +2391,28 @@ internal fun PlayerCore(
     var pendingServerNames by remember {
         mutableStateOf<List<String>>(emptyList())
     }
+    // Union-only pending rows (vanish fix): within one
+    // source+episode the shown server names only grow;
+    // a drain consuming a server never shrinks the
+    // list under the viewer. A new source/episode
+    // starts a fresh union.
+    var pendingUnionKey by remember { mutableStateOf("") }
+    fun unionPendingNames(
+        sourceId: Long, episodeUrl: String,
+        fresh: List<String>
+    ): List<String> {
+        val key = "$sourceId|$episodeUrl"
+        val base = if (key == pendingUnionKey) {
+            pendingServerNames
+        } else {
+            pendingUnionKey = key
+            emptyList()
+        }
+        val known = base.map { it.lowercase() }.toSet()
+        return base + fresh.filter {
+            it.lowercase() !in known
+        }
+    }
     var pendingPickBusy by remember {
         mutableStateOf<String?>(null)
     }
@@ -2547,9 +2619,15 @@ internal fun PlayerCore(
                 kotlinx.coroutines.delay(2_000L)
                 waits++
             }
-            if (localMode || videos.isEmpty() || loading) {
+            if (localMode) {
                 return@collect
             }
+            // Nothing playing yet is NOT a reason to
+            // drop an arrival (vanish fix): failed /
+            // pending servers must still be named and
+            // tappable on the error surface. Only the
+            // live-merge into a playing link set waits
+            // for videos below.
             if (servingSourceId == 0L ||
                 arrival.sourceId != servingSourceId
             ) {
@@ -2560,7 +2638,9 @@ internal fun PlayerCore(
             ) {
                 return@collect
             }
-            if (arrival.videos.isNotEmpty()) {
+            if (arrival.videos.isNotEmpty() &&
+                videos.isNotEmpty() && !loading
+            ) {
                 val baseUrl = (LoadedExtensions.byId(arrival.sourceId)
                     as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)
                     ?.baseUrl
@@ -2603,6 +2683,14 @@ internal fun PlayerCore(
                         it.hosterName.lowercase() !in knownNames
                     }
             }
+            // Every arrival refreshes the union of
+            // pickable (pending + failed) servers.
+            pendingServerNames = unionPendingNames(
+                arrival.sourceId, arrival.episodeUrl,
+                ExtensionBridge.pendingServerNames(
+                    arrival.sourceId, arrival.episodeUrl
+                )
+            )
         }
     }
     // Pending-server rows refresh: panel open, drain
@@ -2613,16 +2701,16 @@ internal fun PlayerCore(
         servingSourceId, servingEpisodeUrl,
         videos.size, currentDroppedHosters, pendingPickBusy
     ) {
-        pendingServerNames =
-            if (servingSourceId != 0L &&
-                servingEpisodeUrl.isNotBlank()
-            ) {
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            pendingServerNames = unionPendingNames(
+                servingSourceId, servingEpisodeUrl,
                 ExtensionBridge.pendingServerNames(
                     servingSourceId, servingEpisodeUrl
                 )
-            } else {
-                emptyList()
-            }
+            )
+        }
     }
     // Quality-on-open (serial lazy extraction): the resolve
     // extracted only the first answering server; the rest
@@ -9351,7 +9439,71 @@ internal fun PlayerCore(
         label = "playerPanel"
     )
 
+    // Nothing-played hand pick: extract exactly the
+    // tapped pending/failed server and play it here;
+    // failure keeps the error surface and the row.
+    fun pickPendingFromError(name: String) {
+        if (pendingPickBusy != null) return
+        val sid = servingSourceId
+        val epUrl = servingEpisodeUrl
+        if (sid == 0L || epUrl.isBlank()) return
+        pendingPickBusy = name
+        scope.launch {
+            try {
+                val fetched = ExtensionBridge
+                    .fetchPendingManual(sid, epUrl, name, mediaId)
+                if (!fetched.isNullOrEmpty()) {
+                    val baseUrl = (LoadedExtensions.byId(sid)
+                        as? eu.kanade.tachiyomi.animesource
+                            .online.AnimeHttpSource)?.baseUrl
+                    val incoming = fetched.toLinks(
+                        baseUrl,
+                        PlaybackSettings
+                            .preferredSubType(context)
+                    )
+                    if (incoming.isNotEmpty()) {
+                        videos = incoming
+                        currentIndex = 0
+                        loadError = null
+                        prepare(incoming[0], 0L, true)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Row stays; Retry/Back unchanged.
+            } finally {
+                pendingPickBusy = null
+                pendingServerNames = unionPendingNames(
+                    sid, epUrl,
+                    ExtensionBridge
+                        .pendingServerNames(sid, epUrl)
+                )
+            }
+        }
+    }
     if (loadError != null) {
+        // Refresh the pickable union for the error
+        // surface (pending + failed, never shrinking).
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            val freshNames = ExtensionBridge
+                .pendingServerNames(
+                    servingSourceId, servingEpisodeUrl
+                )
+            if (freshNames.any { name ->
+                    pendingServerNames.none {
+                        it.equals(name, true)
+                    }
+                }
+            ) {
+                pendingServerNames = unionPendingNames(
+                    servingSourceId, servingEpisodeUrl,
+                    freshNames
+                )
+            }
+        }
         PlayerErrorView(
             stage = loadError!!.stage,
             reason = loadError!!.reason,
@@ -9372,7 +9524,10 @@ internal fun PlayerCore(
                 { openUnlockDoor() }
             } else {
                 null
-            }
+            },
+            pendingServers = pendingServerNames,
+            pendingBusy = pendingPickBusy,
+            onPendingServer = { pickPendingFromError(it) }
         )
         return
     }
@@ -11552,8 +11707,11 @@ internal fun PlayerCore(
                     playerNote = t.plainUserReason()
                 } finally {
                     pendingPickBusy = null
-                    pendingServerNames = ExtensionBridge
-                        .pendingServerNames(sid, epUrl)
+                    pendingServerNames = unionPendingNames(
+                        sid, epUrl,
+                        ExtensionBridge
+                            .pendingServerNames(sid, epUrl)
+                    )
                     // The pick cancelled the drain to stay
                     // serial; a successful pick resumes it
                     // behind the still-open panel. A failed

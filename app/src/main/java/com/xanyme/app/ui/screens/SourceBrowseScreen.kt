@@ -835,9 +835,11 @@ fun SourceBrowseScreen(
                 "host=${done.host} cookies=${done.cookieCount} " +
                     "clearance=${if (done.clearance) "yes" else "no"}"
             )
-            if (loadError != null || items.isEmpty()) {
-                loadPage(1, true)
-            }
+            // Retry the SAME browse (tab + search the
+            // viewer was on), always: gating on an
+            // error/empty list left a stale page
+            // standing after a successful Unlock.
+            loadPage(1, true)
         }
     }
 

@@ -32,26 +32,32 @@ class StreamEngineStep2Test {
         assertEquals("played", proven.display())
     }
 
-    @Test fun lockedQualityBadgesOnly() {
+    @Test fun lockedQualityUnionNeverShrinks() {
         val rows = listOf("a", "b")
         val locked = StreamEngine.LockedQualitySection(rows) { it }
         val after = locked.onLaterDiscovery(
             listOf("b", "a", "c"), mapOf("a" to "proven", "c" to "new")
         )
-        assertEquals(rows, after)
-        assertEquals(2, locked.rowCount)
+        assertEquals(listOf("a", "b", "c"), after)
+        assertEquals(3, locked.rowCount)
         assertEquals("proven", locked.badgeFor("a"))
-        assertNull(locked.badgeFor("c"))
+        assertEquals("new", locked.badgeFor("c"))
+        assertEquals(
+            listOf("a", "b", "c"),
+            locked.onLaterDiscovery(listOf("a"), emptyMap())
+        )
+        locked.reopen(listOf("d"))
+        assertEquals(listOf("a", "b", "c", "d"), locked.current())
     }
 
     @Test fun oneDeadlineClock() {
         var now = 1_000L
-        val clock = StreamEngine.DeadlineClock(45_000L, now) { now }
-        assertEquals(10_000L, clock.hosterCapMs(0))
-        assertEquals(8_000L, clock.hosterCapMs(1))
+        val clock = StreamEngine.DeadlineClock(60_000L, now) { now }
+        assertEquals(18_000L, clock.hosterCapMs(0))
+        assertEquals(15_000L, clock.hosterCapMs(1))
         now += 8_000L
         assertTrue(clock.stillLoading())
-        now += 40_000L
+        now += 55_000L
         assertTrue(clock.expired())
         assertEquals(0L, clock.legMs(10_000L))
     }

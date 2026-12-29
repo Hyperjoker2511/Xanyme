@@ -173,12 +173,12 @@ class StreamWalkPolicyTest {
         // Manual room: list 12 + first 18 + later 15 +
         // later 15 = 60 total, 48 extraction walk — at
         // least three full tries.
-        assertEquals(8_000L, p.HOSTER_LIST_MS)
-        assertEquals(10_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
-        assertEquals(37_000L, p.WALK_MANUAL_MS)
-        // One 45s deadline clock: list + three tries fit.
-        assertEquals(45_000L, p.WALK_EXTENDED_MS)
+        assertEquals(12_000L, p.HOSTER_LIST_MS)
+        assertEquals(18_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(48_000L, p.WALK_MANUAL_MS)
+        // One 60s deadline clock: list + three tries fit.
+        assertEquals(60_000L, p.WALK_EXTENDED_MS)
         assertTrue(
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
                 2 * p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
@@ -191,8 +191,8 @@ class StreamWalkPolicyTest {
         )
         // Background/self-test stays short, unchanged.
         assertEquals(8_000L, p.HOSTER_LIST_BACKGROUND_MS)
-        assertEquals(8_000L, p.FIRST_CANDIDATE_BACKGROUND_MS)
-        assertEquals(6_000L, p.LATER_CANDIDATE_BACKGROUND_MS)
+        assertEquals(12_500L, p.FIRST_CANDIDATE_BACKGROUND_MS)
+        assertEquals(11_000L, p.LATER_CANDIDATE_BACKGROUND_MS)
         assertEquals(24_000L, p.WALK_BACKGROUND_MS)
         assertTrue(p.WALK_BACKGROUND_MS < p.BRIDGE_BACKGROUND_MS)
         assertTrue(
@@ -203,8 +203,8 @@ class StreamWalkPolicyTest {
         assertEquals(8_000L, p.resolveShareMs(true))
         assertEquals(5_000L, p.resolveShareMs(false))
         // Manual pending pick: fresh full 18s budget.
-        assertEquals(10_000L, p.MANUAL_PENDING_MS)
-        assertEquals(10_000L, p.REMAINING_HOSTER_MS)
+        assertEquals(18_000L, p.MANUAL_PENDING_MS)
+        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
         assertTrue(p.CLEARANCE_FAST_BAIL_MS < p.FIRST_CANDIDATE_MS)
     }
 
@@ -385,9 +385,9 @@ class StreamWalkPolicyTest {
             )
         )
         // Manual panel drain: 60s / 8 hosters / 18s each.
-        assertEquals(45_000L, p.DRAIN_TOTAL_MS)
+        assertEquals(60_000L, p.DRAIN_TOTAL_MS)
         assertEquals(8, p.DRAIN_MAX_HOSTERS)
-        assertEquals(10_000L, p.REMAINING_HOSTER_MS)
+        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
         assertTrue(
             p.RESOLVE_TOTAL_MANUAL_MS >
                 p.TITLE_MATCH_MS + p.PLAYER_VIDEO_ATTEMPT_MS
@@ -559,7 +559,7 @@ class StreamWalkPolicyTest {
         // Source extraction bound (9.5s shape) fits
         // every leg, manual and background.
         val sourceMs = 9_500L
-        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
         // First / later / drain legs, lazy (no
         // reserve) and reserve shapes all fit 9.5s.
@@ -568,14 +568,14 @@ class StreamWalkPolicyTest {
                 sourceMs
         )
         assertEquals(
-            8_500L,
+            16_500L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
         // Step 2 caps: later hosters get 8s (tunable,
         // unproven); a slower server stays pending for
         // the manual Quality pick at 10s.
         assertEquals(
-            8_000L,
+            15_000L,
             p.extractionLegMs(p.LATER_CANDIDATE_MS, false)
         )
         assertTrue(

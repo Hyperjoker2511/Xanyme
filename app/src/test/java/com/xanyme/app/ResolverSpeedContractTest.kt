@@ -22,7 +22,7 @@ class ResolverSpeedContractTest {
 
     @Test
     fun failoverBoundedWellUnder120() {
-        assertEquals(70_000L, p.RESOLVE_TOTAL_MANUAL_MS)
+        assertEquals(90_000L, p.RESOLVE_TOTAL_MANUAL_MS)
         assertTrue(p.RESOLVE_TOTAL_MANUAL_MS < 120_000L)
         // Picked keeps full manual room nested inside.
         assertTrue(
@@ -84,7 +84,7 @@ class ResolverSpeedContractTest {
     @Test
     fun drainRoundsContinuePastEight() {
         assertEquals(8, p.DRAIN_MAX_HOSTERS)
-        assertEquals(45_000L, p.DRAIN_TOTAL_MS)
+        assertEquals(60_000L, p.DRAIN_TOTAL_MS)
         assertTrue(p.DRAIN_MAX_ROUNDS >= 3)
         assertTrue(
             p.DRAIN_MAX_ROUNDS * p.DRAIN_MAX_HOSTERS >= 24

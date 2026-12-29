@@ -20,17 +20,17 @@ object StreamEngine {
     // ---- Tunable timing (UNPROVEN numbers, owner soak owed).
     // One deadline clock governs extraction; every leg is a
     // share of the same clock, never a fresh nested budget.
-    const val MANUAL_DEADLINE_MS = 45_000L
+    const val MANUAL_DEADLINE_MS = 60_000L
     const val BACKGROUND_DEADLINE_MS = 24_000L
-    const val FIRST_HOSTER_CAP_MS = 10_000L
-    const val LATER_HOSTER_CAP_MS = 8_000L
+    const val FIRST_HOSTER_CAP_MS = 18_000L
+    const val LATER_HOSTER_CAP_MS = 15_000L
     const val STILL_LOADING_MS = 8_000L
     const val HEDGE_DELAY_MS = 4_000L
     const val HEDGE_MAX_CONCURRENT = 2
 
     /** Serial fallback: flip to true to revert hedging
      *  without touching the walk. Persisted override below. */
-    const val SERIAL_FALLBACK_DEFAULT = false
+    const val SERIAL_FALLBACK_DEFAULT = true
     const val PREFS_FILE = "stream_engine_v1"
     const val KEY_VERSION = "version"
     const val KEY_SERIAL_FALLBACK = "serial_fallback"
@@ -71,26 +71,41 @@ object StreamEngine {
     }
 
     // ---- Locked Quality section ----------------------------
-    /** The first Quality section for an episode is locked:
-     *  later track/server discovery may update badges on the
-     *  same rows, never reorder, add or remove rows under
-     *  the viewer's finger/D-pad. New rows wait for the
-     *  next open (caller rebuilds then). */
+    /** Union-only Quality rows (server-vanish fix): rows
+     *  already shown NEVER shrink, move or vanish when a
+     *  later extraction lands; a row already present is
+     *  refreshed in place, and every newly extracted
+     *  server is APPENDED so it is visible in the same
+     *  open panel (the panel re-sorts into its sections;
+     *  nothing extracted is hidden until a reopen). */
     class LockedQualitySection<T>(initial: List<T>, private val idOf: (T) -> String) {
-        private var rows: List<T> = initial
+        private var rows: List<T> = initial.distinctBy(idOf)
         private var badges: Map<String, String> = emptyMap()
         val rowIds: List<String> get() = rows.map(idOf)
         val rowCount: Int get() = rows.size
         fun current(): List<T> = rows
         fun badgeFor(id: String): String? = badges[id]
-        /** Returns rows unchanged in order/count; only badges
-         *  for already-present ids are accepted. */
+        /** Union merge: existing ids keep their place
+         *  (content refreshed), new ids append in
+         *  discovery order, missing ids are kept. The
+         *  row count can only grow. */
         fun onLaterDiscovery(discovered: List<T>, newBadges: Map<String, String>): List<T> {
-            val known = rowIds.toSet()
-            badges = badges + newBadges.filterKeys { it in known }
+            val byId = discovered.associateBy(idOf)
+            val merged = rows.map { byId[idOf(it)] ?: it }.toMutableList()
+            val known = merged.map(idOf).toMutableSet()
+            for (row in discovered) {
+                if (known.add(idOf(row))) merged += row
+            }
+            rows = merged
+            badges = badges + newBadges
             return rows
         }
-        fun reopen(fresh: List<T>) { rows = fresh; badges = emptyMap() }
+        /** Reopen is union too: a fresh list never
+         *  shrinks what the viewer already saw for
+         *  this episode. */
+        fun reopen(fresh: List<T>) {
+            onLaterDiscovery(fresh, emptyMap())
+        }
     }
 
     // ---- One deadline clock --------------------------------

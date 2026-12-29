@@ -1779,7 +1779,16 @@ object SourceDomain {
     fun shouldRecordChallenged(
         method: String, code: Int, cfMitigated: String?
     ): Boolean =
-        method == "GET" && code != 429 &&
+        // Any method (Unlock fix): pack/API sources
+        // browse by POST GraphQL / API hosts — a GET-
+        // only record meant Unlock never learned the
+        // exact failing page and opened the homepage,
+        // where no check stands and no true pass is
+        // possible. The recorded URL is the exact
+        // request that was challenged; opening /
+        // replaying it as GET proves that host's
+        // clearance. 429 still never records.
+        code != 429 &&
             cfMitigated?.contains(
                 "challenge", ignoreCase = true
             ) == true

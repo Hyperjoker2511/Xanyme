@@ -234,9 +234,16 @@ class DomainProfileContractTest {
                 "GET", 429, "challenge"
             )
         )
-        assertFalse(
+        // POST API/GraphQL browse challenges record
+        // too: Unlock learns the exact failing page.
+        assertTrue(
             SourceDomain.shouldRecordChallenged(
                 "POST", 403, "challenge"
+            )
+        )
+        assertFalse(
+            SourceDomain.shouldRecordChallenged(
+                "POST", 429, "challenge"
             )
         )
         assertFalse(

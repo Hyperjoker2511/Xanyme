@@ -769,6 +769,20 @@ internal fun PlayerSettingsPanel(
     val qualityServers = effectiveQualityRows.map { it.server }
     val qualityResolutions = effectiveQualityRows.map { it.resolution }
     val qualityIndices = effectiveQualityRows.map { it.linkIndex }
+    // Playing row inside the union list: the caller
+    // indexes the fresh rows, the union may hold
+    // earlier rows too — map by link identity so the
+    // marker/focus never lands on the wrong server.
+    val effectiveCurrentQuality = run {
+        val link = qualityRows.getOrNull(currentQuality)
+            ?.linkIndex
+        val pos = if (link == null) -1 else {
+            effectiveQualityRows.indexOfFirst {
+                it.linkIndex == link
+            }
+        }
+        if (pos >= 0) pos else currentQuality
+    }
     val focusRestore = remember { PanelFocusRestore() }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
     fun gateFor(key: String): FocusGate =
@@ -1044,21 +1058,21 @@ internal fun PlayerSettingsPanel(
                                         listOfNotNull(
                                             qualityGroups
                                                 .getOrNull(
-                                                    currentQuality
+                                                    effectiveCurrentQuality
                                                 )?.let {
                                                     plainPhoneQualityGroup(it)
                                                 },
                                             qualityResolutions
                                                 .getOrNull(
-                                                    currentQuality
+                                                    effectiveCurrentQuality
                                                 )?.let { "${it}p" }
                                         ).joinToString(" · ")
                                             .ifBlank { "Auto" }
                                     } else listOfNotNull(
                                         qualityGroups
-                                            .getOrNull(currentQuality),
+                                            .getOrNull(effectiveCurrentQuality),
                                         qualities
-                                            .getOrNull(currentQuality),
+                                            .getOrNull(effectiveCurrentQuality),
                                         // Resolution choice, when
                                         // the stream carries
                                         // variants to choose.
@@ -1132,25 +1146,60 @@ internal fun PlayerSettingsPanel(
                                     PlayerSettingsRow(
                                         label = qualityDroppedServers[di],
                                         selected = false,
-                                        detail = if (
+                                        detail = when {
+                                            qualityPendingBusy ==
+                                                qualityDroppedServers[di] ->
+                                                "Loading this server…"
+                                            qualityPendingServers.any {
+                                                it.equals(
+                                                    qualityDroppedServers[di],
+                                                    ignoreCase = true
+                                                )
+                                            } ->
+                                                "Error — didn't answer. " +
+                                                    "Tap to try this " +
+                                                    "server again."
                                             droppedTapName ==
-                                            qualityDroppedServers[di]
-                                        ) {
-                                            "This server can't " +
-                                                "play. Pick one " +
-                                                "of the servers " +
-                                                "below instead."
-                                        } else {
-                                            "Error — this server " +
-                                                "didn't answer. " +
-                                                "The servers " +
-                                                "below still play."
+                                                qualityDroppedServers[di] ->
+                                                "This server can't " +
+                                                    "play. Pick one " +
+                                                    "of the servers " +
+                                                    "below instead."
+                                            else ->
+                                                "Error — this server " +
+                                                    "didn't answer. " +
+                                                    "The servers " +
+                                                    "below still play."
                                         },
                                         isTv = isTv,
                                         claimFocus = false,
                                         onClick = {
-                                            droppedTapName =
+                                            // Failed servers
+                                            // stay tappable:
+                                            // a hand retry of
+                                            // exactly this
+                                            // server, never a
+                                            // dead row.
+                                            val name =
                                                 qualityDroppedServers[di]
+                                            if (qualityPendingBusy ==
+                                                null &&
+                                                qualityPendingServers
+                                                    .any {
+                                                        it.equals(
+                                                            name,
+                                                            ignoreCase = true
+                                                        )
+                                                    }
+                                            ) {
+                                                focusRestore
+                                                    .onRowSelected(
+                                                        "q:dropped:$di"
+                                                    )
+                                                onPendingServer(name)
+                                            } else {
+                                                droppedTapName = name
+                                            }
                                         },
                                         focusKey = "q:dropped:$di",
                                         focusRestore = focusRestore,
@@ -1683,7 +1732,7 @@ internal fun PlayerSettingsPanel(
                                                 }
                                             },
                                             selected =
-                                                e == currentQuality,
+                                                e == effectiveCurrentQuality,
                                             detail = if (isTv) {
                                                 qualityDetails
                                                     .getOrNull(e)
@@ -1692,7 +1741,7 @@ internal fun PlayerSettingsPanel(
                                                     qualityDetails
                                                         .getOrNull(e)
                                                 ) ?: if (
-                                                    e == currentQuality
+                                                    e == effectiveCurrentQuality
                                                 ) {
                                                     "Playing now"
                                                 } else {
@@ -1707,7 +1756,7 @@ internal fun PlayerSettingsPanel(
                                             // focus instead.
                                             claimFocus = quick &&
                                                 variantOptions.size <= 1 &&
-                                                e == currentQuality,
+                                                e == effectiveCurrentQuality,
                                             onClick = {
                                                 focusRestore
                                                     .onRowSelected(
@@ -2613,7 +2662,7 @@ internal fun PlayerSettingsPanel(
                             )
                         )!!.value
                         val isCurrent = rows.any {
-                            it.index == currentQuality
+                            it.index == effectiveCurrentQuality
                         }
                         PlayerSettingsRow(
                             label = if (isTv) {

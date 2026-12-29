@@ -639,7 +639,20 @@ class NetworkHelper(context: Context) {
                 }
             }
         }
-        return best?.first
+        if (best != null) return best.first
+        // API-host sources (Unlock fix): browse runs
+        // on a different host family than the home
+        // page (graphql./api. on another domain), so
+        // the family match finds nothing and Unlock
+        // fell back to the homepage. The most recent
+        // proven-challenged URL inside its short life
+        // is the exact failing page of the load the
+        // viewer just tapped Unlock on; the caller
+        // re-validates it (https, exact-page shape)
+        // before opening.
+        return challengedUrls.values
+            .filter { now - it.second <= 600_000L }
+            .maxByOrNull { it.second }?.first
     }
 
     /** Record the exact challenged URL (all roads):
