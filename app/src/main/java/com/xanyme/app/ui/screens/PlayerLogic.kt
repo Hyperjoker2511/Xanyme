@@ -990,8 +990,20 @@ internal fun rankLinkIndices(
     types: List<String>? = null,
     subtitleProof: Map<String, String> = emptyMap(),
     preferredSubtitleLang: String = "English",
-    preferredAudioLang: String = ""
+    preferredAudioLang: String = "",
+    priorityOrder: List<String> = emptyList()
 ): List<Int> {
+    val effectivePriority = if (priorityOrder.isNotEmpty()) {
+        priorityOrder
+    } else {
+        listOf(preferredSubType) +
+            com.xanyme.app.data.StreamEngine.DEFAULT_PRIORITY
+                .filter { it != preferredSubType }
+    }
+    fun typeScore(type: String): Int =
+        com.xanyme.app.data.StreamEngine.priorityRank(
+            type, effectivePriority
+        ) * 100_000
     fun typeOf(idx: Int): String {
         val stated = types?.getOrNull(idx)
             ?: effectiveSubType(links[idx])
@@ -1018,8 +1030,11 @@ internal fun rankLinkIndices(
             // subtitle/audio language, then resolution.
             // Unstated ("Auto") resolution sits mid-ladder:
             // behind a stated 1080p, ahead of a stated 360p.
-            var global = subTypeRank(type, preferredSubType) *
-                100_000 - (res ?: 720)
+            var global = typeScore(type) - (res ?: 720)
+            // Extension metadata honoured inside the type:
+            // preferred flag, then bitrate as tie-break.
+            if (link.preferred) global -= 300
+            global -= minOf(50, (link.bitrate ?: 0) / 100_000)
             if (preferredSubtitleLang.isNotBlank()) {
                 global += when {
                     linkStatesLanguage(
@@ -1050,9 +1065,13 @@ internal fun rankLinkIndices(
             }
             return global
         }
-        var total = subTypeRank(
-            type, intent.type.ifBlank { preferredSubType }
-        ) * 100_000
+        var total = if (intent.type.isNotBlank()) {
+            subTypeRank(type, intent.type) * 100_000
+        } else {
+            typeScore(type)
+        }
+        if (link.preferred) total -= 300
+        total -= minOf(50, (link.bitrate ?: 0) / 100_000)
         // Subtitle language (Off asks for nothing, hard subs
         // are built in — neither is penalised for a missing
         // stated file; an unstated embedded rendition may
@@ -1911,8 +1930,9 @@ internal fun cleanSubtitleLabel(raw: String): String {
 internal fun Video.toLink(baseUrl: String?): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
-    val headers = mutableMapOf<String, String>()
-    this.headers?.forEach { (name, value) -> headers[name] = value }
+    val headers = com.xanyme.app.data.StreamEngine.dedupeHeaders(
+        this.headers?.toList().orEmpty()
+    ).toMutableMap()
     if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
         headers["User-Agent"] = DEFAULT_UA
     }
@@ -1937,12 +1957,11 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
-        // Hard subs are burned into the picture: separate soft
-        // files on that server would double-subtitle it (and
-        // made the hard server look like a soft one). Dropped.
-        subtitleUrls = if (subType == "hard") {
-            emptyList()
-        } else {
+        // Step 2: real subtitle files are never discarded
+        // because the title says hard sub. They stay
+        // selectable (viewer can turn them off); the hard
+        // type guess does not erase source fact.
+        subtitleUrls = run {
             subtitleTracks.mapNotNull { t ->
                 eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
                     ?.let { t.lang to it }
@@ -1961,7 +1980,23 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
         },
         hardSubbed = subType == "hard",
         subType = subType,
-        resolution = resolution
+        resolution = resolution,
+        preferred = preferred,
+        bitrate = bitrate,
+        timestamps = timestamps.map {
+            com.xanyme.app.data.ChapterMark(
+                it.start, it.end, it.name, it.type.name
+            )
+        },
+        evidence = com.xanyme.app.data.StreamEngine.StreamEvidence()
+            .write(
+                com.xanyme.app.data.StreamEngine.EvidenceKind.SOURCE_FACT,
+                videoTitle
+            )
+            .write(
+                com.xanyme.app.data.StreamEngine.EvidenceKind.APP_GUESS,
+                subType
+            )
     )
 }
 
@@ -2113,7 +2148,7 @@ internal fun borrowSiblingSubtitles(
                 // Donor headers ride with the files: the
                 // subtitle host may refuse the recipient
                 // server's Referer/Origin.
-                borrowedSubtitleHeaders = donor.headers
+                borrowedSubtitleHeaders = com.xanyme.app.data.StreamEngine.borrowedHeaders(donor.headers)
             )
         }
     }
@@ -4223,53 +4258,11 @@ internal fun linkStatesLanguage(
  * declared; a value that names no language yields null, and no
  * language is ever invented for a track that didn't declare one.
  */
-internal fun canonicalLanguageName(raw: String?): String? {
-    val t = raw?.trim()?.lowercase().orEmpty()
-    if (t.isEmpty() || t == "und") return null
-    if (t in setOf("cc", "closed captions", "closed caption", "default")) {
-        return null
-    }
-    val base = t.substringBefore('(').trim()
-    val tokens = base.split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
-    // First named language by position, not table order.
-    for (token in tokens) {
-        when (token) {
-            "english" -> return "English"
-            "hindi" -> return "Hindi"
-            "telugu" -> return "Telugu"
-            "tamil" -> return "Tamil"
-            "japanese" -> return "Japanese"
-            else -> {
-                TITLE_LANGUAGES.firstOrNull {
-                    it.lowercase() == token
-                }?.let { return it }
-            }
-        }
-    }
-    val primary = base.substringBefore('-').substringBefore('_').substringBefore(' ')
-    when (primary) {
-        "hi", "hin", "hindi" -> return "Hindi"
-        "te", "tel", "telugu" -> return "Telugu"
-        "ta", "tam", "tamil" -> return "Tamil"
-        "en", "eng", "english" -> return "English"
-        "ja", "jpn", "japanese" -> return "Japanese"
-    }
-    // A full name the source wrote out ("spanish", "portuguese"):
-    // keep it as the name it is (from the normalised form, so the
-    // capitalisation is canonical too).
-    if (base.length > 3 && base.all { it.isLetter() || it == ' ' }) {
-        return base.replaceFirstChar { it.uppercase() }
-    }
-    // A BCP-47 primary subtag Locale knows ("fr", "deu" is not
-    // BCP-47 — forLanguageTag handles the 2-letter forms).
-    val viaLocale = runCatching {
-        java.util.Locale.forLanguageTag(primary).getDisplayLanguage(java.util.Locale.ENGLISH)
-    }.getOrNull()
-    if (!viaLocale.isNullOrBlank() && !viaLocale.equals(primary, ignoreCase = true)) {
-        return viaLocale.replaceFirstChar { it.uppercase() }
-    }
-    return null
-}
+internal fun canonicalLanguageName(raw: String?): String? =
+    // Step 2: one honest classifier (StreamEngine). HI is
+    // Hindi only with no other language named, else SDH;
+    // unknown words invent no language and stay raw upstream.
+    com.xanyme.app.data.StreamEngine.canonicalLanguage(raw)
 
 /**
  * True when [candidateRaw] — a track language, a track label, or

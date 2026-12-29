@@ -247,6 +247,21 @@ data class VideoLink(
     // routing factory, sniff, external download/proxy)
     // — never on the stream, which keeps this link's
     // own stated headers byte-exact (1.22.67).
-    val borrowedSubtitleHeaders: Map<String, String> = emptyMap()
+    val borrowedSubtitleHeaders: Map<String, String> = emptyMap(),
+    // Step 2: extension metadata carried through, no longer
+    // dropped in toLink (source fact, StreamEngine evidence).
+    val preferred: Boolean = false,
+    val bitrate: Int? = null,
+    val timestamps: List<ChapterMark> = emptyList(),
+    val evidence: StreamEngine.StreamEvidence =
+        StreamEngine.StreamEvidence()
+)
+
+/** Source-stated chapter timestamp (extension TimeStamp). */
+data class ChapterMark(
+    val startSec: Double,
+    val endSec: Double,
+    val name: String,
+    val kind: String = "Other"
 )
 

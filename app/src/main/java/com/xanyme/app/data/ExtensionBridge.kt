@@ -51,6 +51,11 @@ import java.lang.reflect.Modifier
 
 object ExtensionBridge {
 
+    /** Step 2 serial fallback: true reverts guarded
+     *  hedging to the old one-at-a-time walk. */
+    @Volatile var serialFallback: Boolean =
+        StreamEngine.SERIAL_FALLBACK_DEFAULT
+
     /**
      * Stage message while a stream resolves (1.22.44;
      * Patch A clean loading): plain words only — never
@@ -1936,8 +1941,18 @@ object ExtensionBridge {
         }
         val chosenSeparates = chosenRanks.any { it == 0 } &&
             chosenRanks.any { it != 0 }
+        // Step 2: extension metadata honoured — a carried
+        // preferred video leads, lazy hosters go last
+        // (chosen server still wins over both).
+        val preferredRanks = hosters.map {
+            if (it.videoList.orEmpty().any { v -> v.preferred }) 0 else 1
+        }
+        val lazyRanks = hosters.map { if (it.lazy) 1 else 0 }
+        val metadataSeparates =
+            preferredRanks.distinct().size > 1 ||
+                lazyRanks.distinct().size > 1
         if (!typeSeparates && !languageSeparates &&
-            !chosenSeparates
+            !chosenSeparates && !metadataSeparates
         ) {
             return hosters
         }
@@ -1959,7 +1974,9 @@ object ExtensionBridge {
                     } else {
                         0
                     }
-                }.thenBy { it.index }
+                }.thenBy { preferredRanks[it.index] }
+                .thenBy { lazyRanks[it.index] }
+                .thenBy { it.index }
             )
             .map { it.value }
     }
@@ -2027,8 +2044,8 @@ object ExtensionBridge {
             } else {
                 StreamWalkPolicy.WALK_BACKGROUND_MS
             }
-        fun remainingMs(): Long =
-            deadlineMs - (System.currentTimeMillis() - startedAt)
+        val clock = StreamEngine.DeadlineClock(deadlineMs, startedAt)
+        fun remainingMs(): Long = clock.remainingMs()
         setResolveStage(
             StreamWalkPolicy.stageFetchingServers(source.name),
             manual
@@ -2097,8 +2114,14 @@ object ExtensionBridge {
                 )
             )
         }
+        // Extension's own sortHosters first (source fact),
+        // then the viewer's narrow separations.
+        val sourceOrdered = (source as? AnimeHttpSource)
+            ?.let { runCatching { it.sortedHosters(hosters) }.getOrNull() }
+            ?.takeIf { it.size == hosters.size }
+            ?: hosters
         val ordered = orderHosters(
-            hosters, preferredType, preferredLanguage,
+            sourceOrdered, preferredType, preferredLanguage,
             preferredServer
         )
         // Pre-extraction failover type gate (1.22.46
@@ -2184,7 +2207,132 @@ object ExtensionBridge {
         var untried: List<Hoster> = ordered
         var triedCount = 0
         val triedHosters = mutableListOf<Hoster>()
+        // Step 2 guarded hedging (UNPROVEN timing, soak
+        // owed): manual play only, at most 2 concurrent,
+        // same Sub/Dub side, independent domain groups, no
+        // recent 429. The second server starts only if the
+        // first has not answered within HEDGE_DELAY_MS.
+        // ANY 429 cancels the hedge and stops the walk
+        // (breaker noted below, no retry, no Unlock).
+        // serialFallback reverts to the old serial walk.
+        var walkStartIndex = 0
+        var hedgeSettled = false
+        val hedgePair = ordered.take(2)
+        val hedgeEligible = hedgePair.size == 2 &&
+            StreamEngine.canHedge(
+                StreamEngine.HedgeInput(
+                    manual = manual && probeBudgetMs == null,
+                    concurrent = 1,
+                    sameSide = StreamEngine.sideOf(
+                        statedTypeOf(hedgePair[0])
+                    ) == StreamEngine.sideOf(
+                        statedTypeOf(hedgePair[1])
+                    ),
+                    independentHosts =
+                        domainKeyOf(source, hedgePair[0]) !=
+                            domainKeyOf(source, hedgePair[1]),
+                    recent429 =
+                        SourceRateGate.manualBreakerRemainingSeconds(
+                            source
+                        ) > 0,
+                    serialFallback = serialFallback
+                )
+            ) &&
+            gate.decide(
+                domainKeyOf(source, hedgePair[0]),
+                statedTypeOf(hedgePair[0])
+            ) == StreamWalkPolicy.Decision.TRY &&
+            gate.decide(
+                domainKeyOf(source, hedgePair[1]),
+                statedTypeOf(hedgePair[1])
+            ) == StreamWalkPolicy.Decision.TRY
+        if (hedgeEligible) {
+            val pairOutcomes = kotlinx.coroutines.coroutineScope {
+                val first = async {
+                    fetchHosterGuarded(
+                        source, hedgePair[0],
+                        budgetFor(0, hedgePair[0]),
+                        manual = true
+                    )
+                }
+                val firstFast = withTimeoutOrNull(
+                    StreamEngine.HEDGE_DELAY_MS
+                ) { first.await() }
+                if (firstFast != null) {
+                    listOf(0 to firstFast)
+                } else {
+                    val second = async {
+                        fetchHosterGuarded(
+                            source, hedgePair[1],
+                            budgetFor(1, hedgePair[1]),
+                            manual = true
+                        )
+                    }
+                    var firstOut: HosterOutcome? = null
+                    var secondOut: HosterOutcome? = null
+                    while (firstOut == null || secondOut == null) {
+                        if (firstOut == null && first.isCompleted) {
+                            firstOut = first.await()
+                        }
+                        if (secondOut == null && second.isCompleted) {
+                            secondOut = second.await()
+                        }
+                        val done = listOfNotNull(firstOut?.let { 0 to it }, secondOut?.let { 1 to it })
+                        val rateLimited = done.any { outcome ->
+                            outcome.errors.any {
+                                SourceRateGate.isRateLimited(it)
+                            }
+                        }
+                        if (rateLimited) {
+                            // Hard stop: cancel the hedge.
+                            first.cancel(); second.cancel()
+                            break
+                        }
+                        if (done.any { it.videos.isNotEmpty() }) {
+                            first.cancel(); second.cancel()
+                            break
+                        }
+                        if (firstOut != null && secondOut != null) break
+                        delay(50L)
+                    }
+                    listOfNotNull(firstOut?.let { 0 to it }, secondOut?.let { 1 to it })
+                }
+            }
+            // Record exactly the hosters that were tried.
+            val triedPair = pairOutcomes.map { hedgePair[it.first] }
+            triedHosters += triedPair
+            outcomes += pairOutcomes.map { it.second }
+            triedCount += pairOutcomes.size
+            walkStartIndex = if (pairOutcomes.size == 1 &&
+                pairOutcomes[0].first == 0 &&
+                pairOutcomes[0].second.videos.isEmpty()
+            ) 1 else 2
+            val hedge429 = pairOutcomes.any { (_, outcome) ->
+                outcome.errors.any {
+                    SourceRateGate.isRateLimited(it)
+                }
+            }
+            pairOutcomes.forEachIndexed { i, (_, outcome) ->
+                if (outcome.videos.isEmpty()) {
+                    gate.recordFailure(
+                        domainKeyOf(source, triedPair[i]),
+                        failureKindOf(outcome.errors)
+                    )
+                    SourceRateGate.notePossibleRateLimit(
+                        source, outcome.errors,
+                        manualOrigin = true
+                    ) { live() }
+                }
+            }
+            if (pairOutcomes.any { it.second.videos.isNotEmpty() } ||
+                hedge429
+            ) {
+                hedgeSettled = true
+                untried = ordered.filter { h -> triedHosters.none { it === h } }
+            }
+        }
         for ((index, hoster) in ordered.withIndex()) {
+            if (hedgeSettled || index < walkStartIndex) continue
             if (remainingMs() <= 1_000L) break
             val key = domainKeyOf(source, hoster)
             when (gate.decide(key, statedTypeOf(hoster))) {
@@ -2432,10 +2580,15 @@ object ExtensionBridge {
                 listOf(err)
             )
         }
+        // Extension's own sortVideos honoured before resolve.
+        val orderedVids = (source as? AnimeHttpSource)
+            ?.let { runCatching { it.sortedVideos(vids) }.getOrNull() }
+            ?.takeIf { it.size == vids.size }
+            ?: vids
         val out = mutableListOf<Video>()
         val resolveFailures = mutableListOf<String>()
         val errors = mutableListOf<Throwable>()
-        for (v in vids) {
+        for (v in orderedVids) {
             kotlinx.coroutines.currentCoroutineContext()
                 .let {
                     if (!it.isActive) {

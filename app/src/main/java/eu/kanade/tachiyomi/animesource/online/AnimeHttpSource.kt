@@ -225,6 +225,16 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
 
     protected open fun List<Video>.sortVideos(): List<Video> = this
 
+    // Step 2 host doors: the extension's own ordering is
+    // honoured (it was defined but never called). Adding
+    // host methods does not change the extension binary
+    // shape extensions link against.
+    fun sortedHosters(hosters: List<Hoster>): List<Hoster> =
+        with(this) { hosters.sortHosters() }
+
+    fun sortedVideos(videos: List<Video>): List<Video> =
+        with(this) { videos.sortVideos() }
+
     @Deprecated("Use resolveVideo instead")
     open suspend fun getVideoUrl(video: Video): String {
         if (video.videoUrl.isNotBlank()) return video.videoUrl

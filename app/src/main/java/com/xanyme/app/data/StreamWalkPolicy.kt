@@ -59,29 +59,28 @@ object StreamWalkPolicy {
     // Past [CLEARANCE_FAST_BAIL_MS] of loading the player
     // shows one plain "Still loading…" line (Patch A
     // clean loading — no names, no verifying jargon).
-    const val HOSTER_LIST_MS = 12_000L
+    const val HOSTER_LIST_MS = 8_000L
     const val HOSTER_LIST_BACKGROUND_MS = 8_000L
-    const val FIRST_CANDIDATE_MS = 18_000L
-    const val FIRST_CANDIDATE_BACKGROUND_MS = 12_500L
-    const val LATER_CANDIDATE_MS = 15_000L
-    const val LATER_CANDIDATE_BACKGROUND_MS = 11_000L
-    const val CLEARANCE_FAST_BAIL_MS = 9_000L
+    const val FIRST_CANDIDATE_MS = StreamEngine.FIRST_HOSTER_CAP_MS
+    const val FIRST_CANDIDATE_BACKGROUND_MS = 8_000L
+    const val LATER_CANDIDATE_MS = StreamEngine.LATER_HOSTER_CAP_MS
+    const val LATER_CANDIDATE_BACKGROUND_MS = 6_000L
+    const val CLEARANCE_FAST_BAIL_MS = StreamEngine.STILL_LOADING_MS
     const val RESOLVE_SHARE_MS = 8_000L
     const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
     /** Manual extraction walk (after the list): 18+15+15. */
-    const val WALK_MANUAL_MS = 48_000L
+    const val WALK_MANUAL_MS = 37_000L
     /** Manual total deadline incl. the 12s list. */
-    const val WALK_EXTENDED_MS =
-        HOSTER_LIST_MS + WALK_MANUAL_MS
+    const val WALK_EXTENDED_MS = StreamEngine.MANUAL_DEADLINE_MS
     const val WALK_BACKGROUND_MS = 24_000L
-    const val BRIDGE_MANUAL_MS = 63_000L
+    const val BRIDGE_MANUAL_MS = 46_000L
     const val BRIDGE_BACKGROUND_MS = 27_000L
-    const val PLAYER_VIDEO_ATTEMPT_MS = 64_000L
+    const val PLAYER_VIDEO_ATTEMPT_MS = 47_000L
     const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
     /** Per-server budget on the manual Quality surface
      *  (drain + hand pick of a pending server). */
-    const val REMAINING_HOSTER_MS = 18_000L
-    const val MANUAL_PENDING_MS = 18_000L
+    const val REMAINING_HOSTER_MS = 10_000L
+    const val MANUAL_PENDING_MS = 10_000L
     // Post-processing (track recovery / strip / auto
     // expansion) lives INSIDE the candidate budget, but
     // the reserve is left ONLY when post-processing will
@@ -152,7 +151,7 @@ object StreamWalkPolicy {
     // at most 8 hosters, 18s each — the panel is the
     // viewer's hand-pick surface and gets manual room;
     // closing the panel stops the drain.
-    const val DRAIN_TOTAL_MS = 60_000L
+    const val DRAIN_TOTAL_MS = 45_000L
     const val DRAIN_MAX_HOSTERS = 8
     // Whole-resolve deadline across sources (1.22.54
     // Patch 1): manual 90s — picked source keeps its
@@ -160,7 +159,7 @@ object StreamWalkPolicy {
     // nested inside 90), alternatives share only the
     // short probe below, max count capped, total well
     // under the old 120s serial burn.
-    const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
+    const val RESOLVE_TOTAL_MANUAL_MS = 70_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
     const val TITLE_MATCH_MS = 20_000L
     // Last-played direct road short budget (fresh review

@@ -40,24 +40,18 @@ internal fun streamHeadersFor(link: VideoLink): Map<String, String> =
  * return their own headers unchanged.
  */
 internal fun subtitleHeadersFor(link: VideoLink): Map<String, String> {
-    val donorIdentity = link.borrowedSubtitleHeaders.filterKeys { name ->
-        name.equals("Referer", true) ||
-            name.equals("Origin", true) ||
-            name.equals("User-Agent", true)
-    }
-    if (donorIdentity.isEmpty()) return link.headers
-    // Donor-exact identity: recipient Referer/Origin/UA
-    // never ride beside the donor's — a mixed identity
-    // (donor Origin + recipient Referer) is a combination
-    // the donor's own proven fetch never sent.
+    if (link.borrowedSubtitleHeaders.isEmpty()) return link.headers
+    // Step 2 allowlist: Referer/Origin/UA/Accept/
+    // Accept-Language only; cookies/auth never cross.
+    // Donor values win, own allowlisted values fill gaps.
     val merged = LinkedHashMap<String, String>()
-    for ((name, value) in link.headers) {
-        val isIdentity = name.equals("Referer", true) ||
-            name.equals("Origin", true) ||
-            name.equals("User-Agent", true)
-        if (!isIdentity) merged[name] = value
+    merged.putAll(StreamEngine.borrowedHeaders(link.headers))
+    for ((name, value) in
+        StreamEngine.borrowedHeaders(link.borrowedSubtitleHeaders)) {
+        merged.keys.firstOrNull { it.equals(name, true) }
+            ?.let { merged.remove(it) }
+        merged[name] = value
     }
-    merged.putAll(donorIdentity)
     return merged
 }
 

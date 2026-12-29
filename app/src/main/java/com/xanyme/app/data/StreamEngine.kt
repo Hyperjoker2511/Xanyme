@@ -1,0 +1,400 @@
+package com.xanyme.app.data
+
+import android.content.Context
+
+/**
+ * Step 2 quality/server/subtitle engine (1.23.2).
+ *
+ * Pure decisions live here so they can be contract-tested
+ * without a device. Three kinds of knowledge are kept apart
+ * and each has exactly one writer:
+ *  - source fact: what the extension itself stated
+ *    (title, preferred flag, bitrate, tracks, timestamps);
+ *  - app guess: what the app inferred from those words
+ *    (type/language classification) — never dressed as fact;
+ *  - playback proof: what actually played/produced cues.
+ * A later writer never overwrites an earlier kind.
+ */
+object StreamEngine {
+
+    // ---- Tunable timing (UNPROVEN numbers, owner soak owed).
+    // One deadline clock governs extraction; every leg is a
+    // share of the same clock, never a fresh nested budget.
+    const val MANUAL_DEADLINE_MS = 45_000L
+    const val BACKGROUND_DEADLINE_MS = 24_000L
+    const val FIRST_HOSTER_CAP_MS = 10_000L
+    const val LATER_HOSTER_CAP_MS = 8_000L
+    const val STILL_LOADING_MS = 8_000L
+    const val HEDGE_DELAY_MS = 4_000L
+    const val HEDGE_MAX_CONCURRENT = 2
+
+    /** Serial fallback: flip to true to revert hedging
+     *  without touching the walk. Persisted override below. */
+    const val SERIAL_FALLBACK_DEFAULT = false
+    const val PREFS_FILE = "stream_engine_v1"
+    const val KEY_VERSION = "version"
+    const val KEY_SERIAL_FALLBACK = "serial_fallback"
+    const val KEY_PRIORITY_ORDER = "priority_order_v1"
+    const val STORE_VERSION = 1
+
+    fun serialFallback(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_SERIAL_FALLBACK, SERIAL_FALLBACK_DEFAULT)
+
+    // ---- Evidence model ------------------------------------
+    enum class EvidenceKind { SOURCE_FACT, APP_GUESS, PLAYBACK_PROOF }
+
+    data class StreamEvidence(
+        val sourceFact: String = "",
+        val appGuess: String = "",
+        val playbackProof: String = ""
+    ) {
+        /** One writer per field: a guess can never replace a
+         *  fact, proof can never rewrite either. First
+         *  non-blank write of each kind wins. */
+        fun write(kind: EvidenceKind, value: String): StreamEvidence {
+            if (value.isBlank()) return this
+            return when (kind) {
+                EvidenceKind.SOURCE_FACT ->
+                    if (sourceFact.isBlank()) copy(sourceFact = value) else this
+                EvidenceKind.APP_GUESS ->
+                    if (appGuess.isBlank()) copy(appGuess = value) else this
+                EvidenceKind.PLAYBACK_PROOF ->
+                    if (playbackProof.isBlank()) copy(playbackProof = value) else this
+            }
+        }
+        /** Honest display word: proof > fact > guess. */
+        fun display(): String = playbackProof.ifBlank {
+            sourceFact.ifBlank { appGuess }
+        }
+        fun isProven(): Boolean = playbackProof.isNotBlank()
+    }
+
+    // ---- Locked Quality section ----------------------------
+    /** The first Quality section for an episode is locked:
+     *  later track/server discovery may update badges on the
+     *  same rows, never reorder, add or remove rows under
+     *  the viewer's finger/D-pad. New rows wait for the
+     *  next open (caller rebuilds then). */
+    class LockedQualitySection<T>(initial: List<T>, private val idOf: (T) -> String) {
+        private var rows: List<T> = initial
+        private var badges: Map<String, String> = emptyMap()
+        val rowIds: List<String> get() = rows.map(idOf)
+        val rowCount: Int get() = rows.size
+        fun current(): List<T> = rows
+        fun badgeFor(id: String): String? = badges[id]
+        /** Returns rows unchanged in order/count; only badges
+         *  for already-present ids are accepted. */
+        fun onLaterDiscovery(discovered: List<T>, newBadges: Map<String, String>): List<T> {
+            val known = rowIds.toSet()
+            badges = badges + newBadges.filterKeys { it in known }
+            return rows
+        }
+        fun reopen(fresh: List<T>) { rows = fresh; badges = emptyMap() }
+    }
+
+    // ---- One deadline clock --------------------------------
+    class DeadlineClock(
+        val totalMs: Long,
+        private val startedAtMs: Long,
+        private val nowMs: () -> Long = { System.currentTimeMillis() }
+    ) {
+        fun elapsedMs(): Long = (nowMs() - startedAtMs).coerceAtLeast(0L)
+        fun remainingMs(): Long = (totalMs - elapsedMs()).coerceAtLeast(0L)
+        fun expired(): Boolean = remainingMs() <= 0L
+        fun stillLoading(): Boolean = elapsedMs() >= STILL_LOADING_MS
+        /** A leg gets its cap or what the one clock still
+         *  holds, whichever is smaller — never more. */
+        fun legMs(capMs: Long): Long = minOf(capMs, remainingMs())
+        fun hosterCapMs(index: Int): Long =
+            legMs(if (index == 0) FIRST_HOSTER_CAP_MS else LATER_HOSTER_CAP_MS)
+    }
+
+    // ---- Guarded hedging -----------------------------------
+    data class HedgeInput(
+        val manual: Boolean,
+        val concurrent: Int,
+        val sameSide: Boolean,
+        val independentHosts: Boolean,
+        val recent429: Boolean,
+        val serialFallback: Boolean
+    )
+    fun canHedge(input: HedgeInput): Boolean =
+        input.manual && !input.serialFallback &&
+            input.concurrent < HEDGE_MAX_CONCURRENT &&
+            input.sameSide && input.independentHosts &&
+            !input.recent429
+
+    enum class HedgeEvent { WINNER, RATE_LIMITED, FAILED }
+    /** ANY 429 is a hard stop: cancel the hedge, strike the
+     *  breaker, no retry and no Unlock hammering. */
+    fun hedgeAction(event: HedgeEvent): String = when (event) {
+        HedgeEvent.RATE_LIMITED -> "cancel-hedge+breaker+stop"
+        HedgeEvent.WINNER -> "cancel-loser+play"
+        HedgeEvent.FAILED -> "continue-serial"
+    }
+
+    // ---- Honest language classification --------------------
+    /** Regional Indian languages are first-class, beside
+     *  the other languages sources state. Names only from
+     *  this table or a real ISO code — never invented. */
+    val LANGUAGE_NAMES: Map<String, String> = mapOf(
+        "hindi" to "Hindi", "hin" to "Hindi", "hi" to "Hindi",
+        "tamil" to "Tamil", "tam" to "Tamil", "ta" to "Tamil",
+        "telugu" to "Telugu", "tel" to "Telugu", "te" to "Telugu",
+        "malayalam" to "Malayalam", "mal" to "Malayalam", "ml" to "Malayalam",
+        "kannada" to "Kannada", "kan" to "Kannada", "kn" to "Kannada",
+        "bengali" to "Bengali", "ben" to "Bengali", "bn" to "Bengali",
+        "bangla" to "Bengali",
+        "marathi" to "Marathi", "mar" to "Marathi", "mr" to "Marathi",
+        "punjabi" to "Punjabi", "pan" to "Punjabi", "pa" to "Punjabi",
+        "urdu" to "Urdu", "urd" to "Urdu", "ur" to "Urdu",
+        "gujarati" to "Gujarati", "guj" to "Gujarati", "gu" to "Gujarati",
+        "odia" to "Odia", "oriya" to "Odia", "ori" to "Odia", "or" to "Odia",
+        "assamese" to "Assamese", "asm" to "Assamese", "as" to "Assamese",
+        "english" to "English", "eng" to "English", "en" to "English",
+        "japanese" to "Japanese", "jpn" to "Japanese", "ja" to "Japanese",
+        "korean" to "Korean", "kor" to "Korean", "ko" to "Korean",
+        "chinese" to "Chinese", "zho" to "Chinese", "chi" to "Chinese",
+        "zh" to "Chinese", "mandarin" to "Mandarin",
+        "cantonese" to "Cantonese",
+        "spanish" to "Spanish", "spa" to "Spanish", "es" to "Spanish",
+        "portuguese" to "Portuguese", "por" to "Portuguese", "pt" to "Portuguese",
+        "french" to "French", "fra" to "French", "fr" to "French",
+        "german" to "German", "deu" to "German", "de" to "German",
+        "italian" to "Italian", "ita" to "Italian", "it" to "Italian",
+        "russian" to "Russian", "rus" to "Russian", "ru" to "Russian",
+        "arabic" to "Arabic", "ara" to "Arabic", "ar" to "Arabic",
+        "indonesian" to "Indonesian", "ind" to "Indonesian", "id" to "Indonesian",
+        "thai" to "Thai", "tha" to "Thai", "th" to "Thai",
+        "vietnamese" to "Vietnamese", "vie" to "Vietnamese", "vi" to "Vietnamese",
+        "filipino" to "Filipino", "tagalog" to "Filipino",
+        "fil" to "Filipino", "tl" to "Filipino",
+        "turkish" to "Turkish", "tur" to "Turkish", "tr" to "Turkish",
+        "polish" to "Polish", "pol" to "Polish", "pl" to "Polish",
+        "dutch" to "Dutch", "nld" to "Dutch", "nl" to "Dutch",
+        "swedish" to "Swedish", "swe" to "Swedish", "sv" to "Swedish",
+        "danish" to "Danish", "dan" to "Danish", "da" to "Danish",
+        "norwegian" to "Norwegian", "nor" to "Norwegian", "no" to "Norwegian",
+        "finnish" to "Finnish", "fin" to "Finnish", "fi" to "Finnish",
+        "czech" to "Czech", "ces" to "Czech", "cs" to "Czech",
+        "hungarian" to "Hungarian", "hun" to "Hungarian", "hu" to "Hungarian",
+        "romanian" to "Romanian", "ron" to "Romanian", "ro" to "Romanian",
+        "ukrainian" to "Ukrainian", "ukr" to "Ukrainian", "uk" to "Ukrainian",
+        "greek" to "Greek", "ell" to "Greek", "el" to "Greek",
+        "hebrew" to "Hebrew", "heb" to "Hebrew", "he" to "Hebrew",
+        "persian" to "Persian", "fas" to "Persian", "fa" to "Persian",
+        "malay" to "Malay", "msa" to "Malay", "ms" to "Malay",
+        "burmese" to "Burmese", "mya" to "Burmese", "my" to "Burmese",
+        "khmer" to "Khmer", "khm" to "Khmer", "km" to "Khmer",
+        "sinhala" to "Sinhala", "sin" to "Sinhala", "si" to "Sinhala",
+        "nepali" to "Nepali", "nep" to "Nepali", "ne" to "Nepali",
+        "pashto" to "Pashto", "pus" to "Pashto", "ps" to "Pashto",
+        "swahili" to "Swahili", "swa" to "Swahili", "sw" to "Swahili",
+        "brazilian" to "Portuguese", "latino" to "Spanish",
+        "castilian" to "Spanish"
+    )
+
+    data class LanguageReading(
+        val language: String?,
+        val hearingImpaired: Boolean,
+        val rawLabel: String
+    )
+
+    /**
+     * "HI" means Hindi only when no other language is named;
+     * beside another language ("English HI", "en [HI]") it is
+     * hearing-impaired/SDH. Unknown words stay raw — a
+     * language is never invented from an arbitrary word.
+     */
+    fun classifyLanguage(raw: String?): LanguageReading {
+        val original = raw?.trim().orEmpty()
+        if (original.isEmpty()) return LanguageReading(null, false, original)
+        val lower = original.lowercase()
+        if (lower in setOf("und", "cc", "closed captions", "closed caption", "default")) {
+            return LanguageReading(null, lower.startsWith("cc") || "caption" in lower, original)
+        }
+        val tokens = lower.split(Regex("[^a-z]+")).filter { it.isNotEmpty() }
+        val sdhWords = setOf("sdh", "hearing", "impaired", "captions", "caption")
+        var hearing = tokens.any { it in sdhWords }
+        // Named languages by position, HI handled specially.
+        val named = tokens.mapNotNull { token ->
+            if (token == "hi") null else LANGUAGE_NAMES[token]
+        }
+        val hasHi = "hi" in tokens
+        val language = when {
+            named.isNotEmpty() -> named.first()
+            hasHi -> "Hindi"
+            else -> isoLanguage(tokens.firstOrNull())
+        }
+        if (hasHi && named.isNotEmpty() && named.first() != "Hindi") {
+            hearing = true
+        }
+        return LanguageReading(language, hearing, original)
+    }
+
+    private fun isoLanguage(primary: String?): String? {
+        if (primary.isNullOrBlank() || primary.length !in 2..3) return null
+        val known = java.util.Locale.getISOLanguages().toSet() +
+            java.util.Locale.getISOCountries().let { emptySet<String>() }
+        // 2-letter ISO 639-1 only via Locale; 3-letter must be
+        // in our table (handled above) so "xyz"/"vid" invent nothing.
+        if (primary.length == 2 && primary in known) {
+            val display = java.util.Locale.forLanguageTag(primary)
+                .getDisplayLanguage(java.util.Locale.ENGLISH)
+            if (display.isNotBlank() && !display.equals(primary, true)) {
+                return display.replaceFirstChar { it.uppercase() }
+            }
+        }
+        return null
+    }
+
+    fun canonicalLanguage(raw: String?): String? =
+        classifyLanguage(raw).language
+
+    // ---- Deterministic track engine ------------------------
+    /** All separate tracks ride unconditionally; selection
+     *  is preferred language, else first real track. No
+     *  classification gate decides whether sound exists. */
+    fun <T> selectAudioIndex(
+        tracks: List<T>,
+        preferredLanguage: String,
+        languageOf: (T) -> String
+    ): Int {
+        if (tracks.isEmpty()) return -1
+        if (preferredLanguage.isNotBlank()) {
+            val hit = tracks.indexOfFirst {
+                canonicalLanguage(languageOf(it))
+                    ?.equals(preferredLanguage, true) == true ||
+                    languageOf(it).contains(preferredLanguage, true)
+            }
+            if (hit >= 0) return hit
+        }
+        return 0
+    }
+
+    /** Borrowed-subtitle headers: allowlist only. Cookies and
+     *  auth never cross to a donor/recipient. */
+    val BORROWED_HEADER_ALLOWLIST = setOf(
+        "referer", "origin", "user-agent", "accept", "accept-language"
+    )
+    fun borrowedHeaders(headers: Map<String, String>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((name, value) in headers) {
+            if (name.lowercase() in BORROWED_HEADER_ALLOWLIST) {
+                // Case-insensitive last-wins, one entry per name.
+                out.keys.firstOrNull { it.equals(name, true) }
+                    ?.let { out.remove(it) }
+                out[name] = value
+            }
+        }
+        return out
+    }
+
+    /** Case-insensitive header dedupe, last value wins. */
+    fun dedupeHeaders(pairs: List<Pair<String, String>>): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((name, value) in pairs) {
+            out.keys.firstOrNull { it.equals(name, true) }
+                ?.let { out.remove(it) }
+            out[name] = value
+        }
+        return out
+    }
+
+    enum class SideDecision { KEEP_SIDE, KEEP_SIDE_OFFER_CHOICE, SWITCH }
+    /** No silent Sub<->Dub switch: if the wanted side is
+     *  missing next episode, keep the current side and let
+     *  the viewer choose — never switch behind their back. */
+    fun sideDecision(wantedSide: String, availableSides: Set<String>): SideDecision =
+        if (wantedSide.isBlank() || wantedSide in availableSides) {
+            SideDecision.KEEP_SIDE
+        } else {
+            SideDecision.KEEP_SIDE_OFFER_CHOICE
+        }
+
+    /** Quality intent stays on the same side. */
+    fun qualityIntentAllowed(intentSide: String, candidateSide: String): Boolean =
+        intentSide.isBlank() || candidateSide.isBlank() ||
+            sideOf(intentSide) == sideOf(candidateSide)
+    fun sideOf(type: String): String = when (type.lowercase()) {
+        "dub" -> "dub"
+        "hard", "soft" -> "sub"
+        else -> type.lowercase()
+    }
+
+    // ---- Priority order (drag / D-pad reorder) -------------
+    val DEFAULT_PRIORITY = listOf("hard", "soft", "dub")
+    fun encodePriority(order: List<String>): String =
+        "v$STORE_VERSION:" + order.filter { it in DEFAULT_PRIORITY }
+            .distinct().joinToString(",")
+    fun decodePriority(raw: String?): List<String> {
+        val body = raw?.substringAfter(":", "")?.takeIf {
+            raw.startsWith("v$STORE_VERSION:")
+        } ?: return DEFAULT_PRIORITY
+        val parsed = body.split(",").filter { it in DEFAULT_PRIORITY }.distinct()
+        return parsed + DEFAULT_PRIORITY.filter { it !in parsed }
+    }
+    fun movePriority(order: List<String>, index: Int, delta: Int): List<String> {
+        val target = index + delta
+        if (index !in order.indices || target !in order.indices) return order
+        val out = order.toMutableList()
+        val item = out.removeAt(index)
+        out.add(target, item)
+        return out
+    }
+    fun priorityRank(type: String, order: List<String>): Int {
+        val idx = order.indexOf(type.lowercase())
+        return if (idx >= 0) idx else order.size
+    }
+    fun storedPriority(context: Context): List<String> =
+        decodePriority(
+            context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+                .getString(KEY_PRIORITY_ORDER, null)
+        )
+    fun storePriority(context: Context, order: List<String>) {
+        context.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_VERSION, STORE_VERSION)
+            .putString(KEY_PRIORITY_ORDER, encodePriority(order))
+            .apply()
+        // Keep the existing preferred-type setting in sync:
+        // first in the order is the preferred type.
+        order.firstOrNull()?.let { PlaybackSettings.setPreferredSubType(context, it) }
+    }
+
+    // ---- Typed panels --------------------------------------
+    /** One Quality row as typed data — no parallel string
+     *  lists crossing into the panel. Server name appears
+     *  once per group (see [serverNameOnce]). */
+    data class QualityPanelRow(
+        val label: String,
+        val group: String = "",
+        val detail: String = "",
+        val server: String = "",
+        val resolution: Int? = null,
+        val linkIndex: Int = -1,
+        val badge: String = ""
+    )
+    data class TrackPanelRow(
+        val label: String,
+        val language: String?,
+        val hearingImpaired: Boolean,
+        val selected: Boolean,
+        val key: String
+    )
+    /** Server name once: consecutive rows of one server show
+     *  the name on the first row only. */
+    fun serverNameOnce(rows: List<QualityPanelRow>): List<QualityPanelRow> {
+        var lastServer: String? = null
+        return rows.map { row ->
+            val show = row.server.isNotBlank() && row.server != lastServer
+            if (row.server.isNotBlank()) lastServer = row.server
+            if (show) row else row.copy(server = "")
+        }
+    }
+    /** Clean loading: no server/source names outside
+     *  Diagnostics — only the plain still-loading word. */
+    fun loadingLabel(elapsedMs: Long): String =
+        if (elapsedMs >= STILL_LOADING_MS) "Still loading…" else ""
+}

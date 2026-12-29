@@ -427,7 +427,7 @@ object ExternalPlayer {
             // server's headers (reviewer fix).
             downloadSubtitles(
                 context, remoteSubs,
-                link.headers + link.borrowedSubtitleHeaders,
+                subtitleHeadersFor(link),
                 link.url
             )
         }
