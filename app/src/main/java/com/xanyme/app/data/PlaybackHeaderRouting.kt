@@ -45,7 +45,17 @@ internal fun subtitleHeadersFor(link: VideoLink): Map<String, String> {
     // Accept-Language only; cookies/auth never cross.
     // Donor values win, own allowlisted values fill gaps.
     val merged = LinkedHashMap<String, String>()
-    merged.putAll(StreamEngine.borrowedHeaders(link.headers))
+    // Recipient identity never rides beside donor identity;
+    // recipient cookies/auth never ride at all.
+    for ((name, value) in link.headers) {
+        val lower = name.lowercase()
+        if (lower in setOf(
+                "referer", "origin", "user-agent",
+                "cookie", "authorization"
+            )
+        ) continue
+        merged[name] = value
+    }
     for ((name, value) in
         StreamEngine.borrowedHeaders(link.borrowedSubtitleHeaders)) {
         merged.keys.firstOrNull { it.equals(name, true) }

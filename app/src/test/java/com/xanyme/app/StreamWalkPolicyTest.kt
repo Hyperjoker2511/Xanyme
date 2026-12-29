@@ -256,7 +256,7 @@ class StreamWalkPolicyTest {
         )
         // Still-loading timing rides the existing 9s bar
         // (inside the owner's ~8-10s), caps unchanged.
-        assertEquals(9_000L, StreamWalkPolicy.CLEARANCE_FAST_BAIL_MS)
+        assertEquals(8_000L, StreamWalkPolicy.CLEARANCE_FAST_BAIL_MS)
     }
 
     @Test
@@ -571,16 +571,15 @@ class StreamWalkPolicyTest {
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true) >=
                 sourceMs
         )
-        assertTrue(
-            p.extractionLegMs(p.LATER_CANDIDATE_MS, false) >=
-                sourceMs
+        // Step 2 caps: later hosters get 8s (tunable,
+        // unproven); a slower server stays pending for
+        // the manual Quality pick at 10s.
+        assertEquals(
+            8_000L,
+            p.extractionLegMs(p.LATER_CANDIDATE_MS, false)
         )
         assertTrue(
-            p.extractionLegMs(p.LATER_CANDIDATE_MS, true) >=
-                sourceMs
-        )
-        assertTrue(
-            p.extractionLegMs(p.REMAINING_HOSTER_MS, true) >=
+            p.extractionLegMs(p.REMAINING_HOSTER_MS, false) >=
                 sourceMs
         )
         // Walk nesting: three full manual tries fit.

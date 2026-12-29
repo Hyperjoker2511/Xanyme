@@ -201,7 +201,7 @@ class PatchAContractTest {
             StreamWalkPolicy.stageVerifying("Nero Sub")
         )
         assertEquals(
-            9_000L, StreamWalkPolicy.CLEARANCE_FAST_BAIL_MS
+            8_000L, StreamWalkPolicy.CLEARANCE_FAST_BAIL_MS
         )
         val player = src("ui/screens/PlayerScreen.kt")
         for (leak in listOf(

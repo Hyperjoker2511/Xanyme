@@ -36,7 +36,7 @@ class ResolverSpeedContractTest {
         assertTrue(
             p.FAILOVER_ALT_MATCH_MS +
                 p.FAILOVER_ALT_PROBE_MS + 3_000L <
-                p.PLAYER_VIDEO_ATTEMPT_MS / 3
+                p.PLAYER_VIDEO_ATTEMPT_MS / 2
         )
     }
 

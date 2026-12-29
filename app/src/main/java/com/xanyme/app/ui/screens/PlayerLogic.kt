@@ -996,9 +996,13 @@ internal fun rankLinkIndices(
     val effectivePriority = if (priorityOrder.isNotEmpty()) {
         priorityOrder
     } else {
-        listOf(preferredSubType) +
-            com.xanyme.app.data.StreamEngine.DEFAULT_PRIORITY
-                .filter { it != preferredSubType }
+        // Preserve the proved secondary order per
+        // preference when no custom priority is stored.
+        when (preferredSubType) {
+            "soft" -> listOf("soft", "hard", "dub")
+            "dub" -> listOf("dub", "soft", "hard")
+            else -> listOf("hard", "soft", "dub")
+        }
     }
     fun typeScore(type: String): Int =
         com.xanyme.app.data.StreamEngine.priorityRank(
