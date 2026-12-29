@@ -1123,26 +1123,14 @@ internal fun PlayerSettingsPanel(
                         if (expanded == "quality") {
                             if (streamInfoSummary.isNotBlank()) {
                                 item(key = "q:stream-info") {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(bottom = 8.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg)
-                                            .border(
-                                                1.dp,
-                                                com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder,
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            streamInfoSummary,
-                                            color = Color.White.copy(alpha = 0.88f),
-                                            fontSize = if (isTv) su(13f) else 12.sp,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
-                                        )
-                                    }
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = streamInfoSummary,
+                                        isTv = isTv,
+                                        containerColor = com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg,
+                                        contentColor = Color.White.copy(alpha = 0.88f),
+                                        borderColor = com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder,
+                                        modifier = Modifier.padding(bottom = 8.dp)
+                                    )
                                 }
                             }
                             if (!isTv && (!tracksReady ||

@@ -122,11 +122,22 @@ fun phoneAdaptiveFor(
  * grows so cards never balloon on wide/fold/landscape
  * phones. Pure, pinned by PhoneAdaptiveTest.
  */
-fun phoneGridColumns(widthDp: Int): Int = when {
-    widthDp >= 840 -> 6
-    widthDp >= 600 -> 5
-    widthDp >= 480 -> 4
-    else -> 3
+fun phoneGridColumns(widthDp: Int): Int {
+    val autoCols = when {
+        widthDp >= 840 -> 6
+        widthDp >= 600 -> 5
+        widthDp >= 480 -> 4
+        else -> 3
+    }
+    return when (com.xanyme.app.ui.theme.AppearanceStore.gridDensity) {
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_COMPACT ->
+            (autoCols + 1).coerceAtMost(6)
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_LARGE ->
+            (autoCols - 1).coerceAtLeast(2)
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_NORMAL ->
+            autoCols.coerceAtLeast(3)
+        else -> autoCols
+    }
 }
 
 /**

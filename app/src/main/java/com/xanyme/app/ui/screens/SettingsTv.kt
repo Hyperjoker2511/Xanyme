@@ -1918,7 +1918,9 @@ internal fun TvSettingsHub(
                                                 options = listOf(
                                                     AppearanceStore.LOOK_CLEAN.toString() to "Clean",
                                                     AppearanceStore.LOOK_PREMIUM_GLASS.toString() to "Premium Glass",
-                                                    AppearanceStore.LOOK_AMOLED_PURE.toString() to "AMOLED Pure"
+                                                    AppearanceStore.LOOK_AMOLED_PURE.toString() to "AMOLED Pure",
+                                                    AppearanceStore.LOOK_HIGH_CONTRAST_TV.toString() to "High Contrast",
+                                                    AppearanceStore.LOOK_COZY_ROUNDED.toString() to "Cozy Rounded"
                                                 ),
                                                 current = AppearanceStore.lookPreset.toString(),
                                                 onPick = { AppearanceStore.applyLookPreset(context, it.toInt()) }
@@ -2170,6 +2172,51 @@ internal fun TvSettingsHub(
                                         subtitle = "Show this row on Home",
                                         checked = AppearanceStore.homeRowRecommendations
                                     ) { AppearanceStore.setHomeRowRecommendations(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Grid density",
+                                        subtitle = "More or fewer posters per row on Browse",
+                                        value = AppearanceStore.gridDensityLabel(AppearanceStore.gridDensity)
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Grid density",
+                                                options = AppearanceStore.GRID_DENSITY_OPTIONS,
+                                                current = AppearanceStore.gridDensity.toString(),
+                                                onPick = { AppearanceStore.setGridDensity(context, it.toInt()) }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Seekbar OP/ED markers",
+                                        subtitle = "Show intro (amber) and ending (blue) ticks on the video bar",
+                                        checked = AppearanceStore.seekbarMarkers
+                                    ) { AppearanceStore.setSeekbarMarkers(context, it) }
+                                    val tvRowOrder = AppearanceStore.homeRowOrder
+                                    for (idx in tvRowOrder.indices) {
+                                        val rowKey = tvRowOrder[idx]
+                                        TvSettingDivider()
+                                        TvSettingRow(
+                                            icon = Icons.Filled.Image,
+                                            title = "${idx + 1}. ${AppearanceStore.homeRowLabel(rowKey)}",
+                                            subtitle = if (idx == 0) "Top of Home" else "Press OK to move up",
+                                            value = if (idx == 0) "Top" else "Move up"
+                                        ) {
+                                            if (idx > 0) AppearanceStore.moveHomeRowUp(context, rowKey)
+                                        }
+                                    }
+                                    if (tvRowOrder != AppearanceStore.DEFAULT_HOME_ROW_ORDER) {
+                                        TvSettingDivider()
+                                        TvSettingRow(
+                                            icon = Icons.Filled.Tune,
+                                            title = "Reset Home row order",
+                                            subtitle = "Restore the default row order",
+                                            value = "Reset"
+                                        ) { AppearanceStore.resetHomeRowOrder(context) }
+                                    }
                                 }
                             }
                             item { TvGroupLabel("Discovery") }

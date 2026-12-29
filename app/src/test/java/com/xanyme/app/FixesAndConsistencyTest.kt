@@ -240,4 +240,55 @@ class FixesAndConsistencyTest {
             AppearanceStore.setAmoled(context, prevAmoled)
         }
     }
+
+    @Test
+    fun customizationBundle_presetsRowOrderAndDensityWork() {
+        val context = androidx.test.core.app.ApplicationProvider
+            .getApplicationContext<android.content.Context>()
+        val prevDensity = AppearanceStore.gridDensity
+        val prevMarkers = AppearanceStore.seekbarMarkers
+        val prevPreset = AppearanceStore.lookPreset
+        try {
+            // New theme presets resolve uniquely without breaking existing ones.
+            AppearanceStore.applyLookPreset(context, AppearanceStore.LOOK_HIGH_CONTRAST_TV)
+            assertEquals(AppearanceStore.LOOK_HIGH_CONTRAST_TV, AppearanceStore.lookPreset)
+            AppearanceStore.applyLookPreset(context, AppearanceStore.LOOK_COZY_ROUNDED)
+            assertEquals(AppearanceStore.LOOK_COZY_ROUNDED, AppearanceStore.lookPreset)
+
+            // Grid density adjusts both phone and TV base columns.
+            AppearanceStore.setGridDensity(context, AppearanceStore.GRID_AUTO)
+            val phoneAuto = com.xanyme.app.ui.components.phoneGridColumns(400)
+            val tvAuto = com.xanyme.app.ui.components.compactBaseColumns(1200)
+            AppearanceStore.setGridDensity(context, AppearanceStore.GRID_COMPACT)
+            assertTrue(com.xanyme.app.ui.components.phoneGridColumns(400) > phoneAuto)
+            assertTrue(com.xanyme.app.ui.components.compactBaseColumns(1200) > tvAuto)
+            AppearanceStore.setGridDensity(context, AppearanceStore.GRID_LARGE)
+            assertTrue(com.xanyme.app.ui.components.phoneGridColumns(400) < phoneAuto)
+            assertTrue(com.xanyme.app.ui.components.compactBaseColumns(1200) < tvAuto)
+
+            // Home row reordering preserves unlisted rows (like genre rows) at the end.
+            AppearanceStore.resetHomeRowOrder(context)
+            AppearanceStore.moveHomeRowUp(context, "trending")
+            assertEquals("trending", AppearanceStore.homeRowOrder.first())
+            val sorted = AppearanceStore.orderHomeRows(
+                listOf("upcoming", "genre:Action", "trending")
+            ) { it }
+            assertEquals(listOf("trending", "upcoming", "genre:Action"), sorted)
+
+            // Seekbar OP/ED marker toggle persists cleanly.
+            AppearanceStore.setSeekbarMarkers(context, false)
+            assertFalse(AppearanceStore.seekbarMarkers)
+            AppearanceStore.setSeekbarMarkers(context, true)
+            assertTrue(AppearanceStore.seekbarMarkers)
+        } finally {
+            AppearanceStore.setGridDensity(context, prevDensity)
+            AppearanceStore.setSeekbarMarkers(context, prevMarkers)
+            AppearanceStore.resetHomeRowOrder(context)
+            if (prevPreset != AppearanceStore.LOOK_CUSTOM) {
+                AppearanceStore.applyLookPreset(context, prevPreset)
+            } else {
+                AppearanceStore.resetAppearance(context)
+            }
+        }
+    }
 }

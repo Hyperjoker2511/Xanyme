@@ -1610,11 +1610,22 @@ internal const val POSTER_BLOCK_WITH_META_DP = 92
 internal const val POSTER_BLOCK_TITLE_ONLY_DP = 70
 
 /** Width-based starting column count for the compact TV grids. */
-internal fun compactBaseColumns(widthDp: Int): Int = when {
-    widthDp >= 1600 -> 8
-    widthDp >= 1100 -> 7
-    widthDp >= 800 -> 6
-    else -> 4
+internal fun compactBaseColumns(widthDp: Int): Int {
+    val autoCols = when {
+        widthDp >= 1600 -> 8
+        widthDp >= 1100 -> 7
+        widthDp >= 800 -> 6
+        else -> 4
+    }
+    return when (com.xanyme.app.ui.theme.AppearanceStore.gridDensity) {
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_COMPACT ->
+            (autoCols + 1).coerceAtMost(9)
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_LARGE ->
+            (autoCols - 1).coerceAtLeast(3)
+        com.xanyme.app.ui.theme.AppearanceStore.GRID_NORMAL ->
+            autoCols
+        else -> autoCols
+    }
 }
 
 /**

@@ -143,8 +143,11 @@ object AppearanceStore {
     const val LOOK_PREMIUM_GLASS = 1
     const val LOOK_AMOLED_PURE = 2
     const val LOOK_CUSTOM = 3
+    const val LOOK_HIGH_CONTRAST_TV = 4
+    const val LOOK_COZY_ROUNDED = 5
     val LOOK_LABELS = listOf(
-        "Clean", "Premium Glass", "AMOLED Pure", "Custom"
+        "Clean", "Premium Glass", "AMOLED Pure", "Custom",
+        "High Contrast", "Cozy Rounded"
     )
 
     /** Card style (Patch F1): 0 title below (shipped) /
@@ -241,6 +244,40 @@ object AppearanceStore {
     const val KEY_HERO_AUTO_ADVANCE = "appearance_hero_auto_advance"
     const val KEY_PLAYER_CONTROLS_SIZE = "appearance_player_controls_size"
     const val KEY_NAV_LABEL_MODE = "appearance_nav_label_mode"
+    const val KEY_GRID_DENSITY = "appearance_grid_density"
+    const val KEY_HOME_ROW_ORDER = "appearance_home_row_order"
+    const val KEY_SEEKBAR_MARKERS = "appearance_seekbar_markers"
+
+    /** Grid density (both faces): Auto (shipped sizing),
+     *  Compact (more posters per row), Normal (balanced),
+     *  or Large (bigger posters per row). */
+    const val GRID_AUTO = 0
+    const val GRID_COMPACT = 1
+    const val GRID_NORMAL = 2
+    const val GRID_LARGE = 3
+    val GRID_DENSITY_LABELS = listOf("Auto", "Compact", "Normal", "Large")
+    val GRID_DENSITY_OPTIONS = listOf(
+        GRID_AUTO.toString() to "Auto",
+        GRID_COMPACT.toString() to "Compact",
+        GRID_NORMAL.toString() to "Normal",
+        GRID_LARGE.toString() to "Large"
+    )
+    fun gridDensityLabel(mode: Int): String =
+        GRID_DENSITY_LABELS.getOrElse(mode) { "Auto" }
+
+    /** Reorderable Home rows (keys match HomeLoads / HomeScreen). */
+    val DEFAULT_HOME_ROW_ORDER = listOf(
+        "airingToday", "trending", "airing", "season", "recommend", "upcoming"
+    )
+    fun homeRowLabel(key: String): String = when (key) {
+        "airingToday" -> "Airing today"
+        "trending" -> "Trending"
+        "airing" -> "Top Airing"
+        "season" -> "Popular This Season"
+        "recommend" -> "Recommended"
+        "upcoming" -> "Upcoming"
+        else -> key
+    }
 
     /** Player-controls size (Aperture adapt): Small /
      *  Normal / Zoomed; -1 = unset (Normal, shipped
@@ -465,6 +502,23 @@ object AppearanceStore {
         private set
     var navLabelMode by mutableStateOf(NAV_LABEL_SELECTED)
         private set
+    var gridDensity by mutableStateOf(GRID_AUTO)
+        private set
+    var homeRowOrder by mutableStateOf(DEFAULT_HOME_ROW_ORDER)
+        private set
+    var seekbarMarkers by mutableStateOf(true)
+        private set
+
+    /** Sorts any Home row list by the user's [homeRowOrder] while
+     *  leaving unlisted rows (like genre rows) in their original
+     *  order at the end. */
+    fun <T> orderHomeRows(rows: List<T>, keyOf: (T) -> String): List<T> {
+        val rank = homeRowOrder.withIndex().associate { (idx, key) -> key to idx }
+        return rows.withIndex().sortedWith(
+            compareBy<IndexedValue<T>> { rank[keyOf(it.value)] ?: Int.MAX_VALUE }
+                .thenBy { it.index }
+        ).map { it.value }
+    }
 
     fun effectiveControlsSize(isTv: Boolean): Int =
         if (playerControlsSize in 0..2) {
@@ -677,6 +731,19 @@ object AppearanceStore {
         navLabelMode = p.getInt(
             KEY_NAV_LABEL_MODE, NAV_LABEL_SELECTED
         ).coerceIn(0, 1)
+        gridDensity = p.getInt(
+            KEY_GRID_DENSITY, GRID_AUTO
+        ).coerceIn(0, 3)
+        homeRowOrder = p.getString(KEY_HOME_ROW_ORDER, null)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it in DEFAULT_HOME_ROW_ORDER }
+            ?.distinct()
+            ?.let { saved ->
+                saved + DEFAULT_HOME_ROW_ORDER.filterNot { it in saved }
+            }
+            ?: DEFAULT_HOME_ROW_ORDER
+        seekbarMarkers = p.getBoolean(KEY_SEEKBAR_MARKERS, true)
     }
 
     /** Step 6 customization: one-tap back to the
@@ -849,6 +916,50 @@ object AppearanceStore {
     fun setHomeRowGenre(context: Context, value: Boolean) {
         homeRowGenre = value
         prefs(context).edit().putBoolean(KEY_ROW_GENRE, value).apply()
+    }
+
+    fun setGridDensity(context: Context, value: Int) {
+        val clamped = value.coerceIn(GRID_AUTO, GRID_LARGE)
+        gridDensity = clamped
+        prefs(context).edit().putInt(KEY_GRID_DENSITY, clamped).apply()
+    }
+
+    fun moveHomeRowUp(context: Context, key: String) {
+        val list = homeRowOrder.toMutableList()
+        val idx = list.indexOf(key)
+        if (idx > 0) {
+            val tmp = list[idx - 1]
+            list[idx - 1] = list[idx]
+            list[idx] = tmp
+            homeRowOrder = list
+            prefs(context).edit()
+                .putString(KEY_HOME_ROW_ORDER, list.joinToString(","))
+                .apply()
+        }
+    }
+
+    fun moveHomeRowDown(context: Context, key: String) {
+        val list = homeRowOrder.toMutableList()
+        val idx = list.indexOf(key)
+        if (idx >= 0 && idx < list.lastIndex) {
+            val tmp = list[idx + 1]
+            list[idx + 1] = list[idx]
+            list[idx] = tmp
+            homeRowOrder = list
+            prefs(context).edit()
+                .putString(KEY_HOME_ROW_ORDER, list.joinToString(","))
+                .apply()
+        }
+    }
+
+    fun resetHomeRowOrder(context: Context) {
+        homeRowOrder = DEFAULT_HOME_ROW_ORDER
+        prefs(context).edit().remove(KEY_HOME_ROW_ORDER).apply()
+    }
+
+    fun setSeekbarMarkers(context: Context, value: Boolean) {
+        seekbarMarkers = value
+        prefs(context).edit().putBoolean(KEY_SEEKBAR_MARKERS, value).apply()
     }
 
     fun setCardGlow(context: Context, value: Boolean) {
@@ -1055,6 +1166,18 @@ internal fun lookPresetBundle(preset: Int): LookPresetBundle? =
             cardRoundnessDp = 8,
             cardStyle = AppearanceStore.CARD_STYLE_COMPACT
         )
+        AppearanceStore.LOOK_HIGH_CONTRAST_TV -> LookPresetBundle(
+            amoled = true, glassIntensity = 0,
+            cardGlow = false, cardGlowRing = true,
+            cardRoundnessDp = 8,
+            cardStyle = AppearanceStore.CARD_STYLE_BELOW
+        )
+        AppearanceStore.LOOK_COZY_ROUNDED -> LookPresetBundle(
+            amoled = false, glassIntensity = 1,
+            cardGlow = true, cardGlowRing = false,
+            cardRoundnessDp = 28,
+            cardStyle = AppearanceStore.CARD_STYLE_BELOW
+        )
         else -> null
     }
 
@@ -1074,7 +1197,9 @@ internal fun lookPresetFor(
     return listOf(
         AppearanceStore.LOOK_CLEAN,
         AppearanceStore.LOOK_PREMIUM_GLASS,
-        AppearanceStore.LOOK_AMOLED_PURE
+        AppearanceStore.LOOK_AMOLED_PURE,
+        AppearanceStore.LOOK_HIGH_CONTRAST_TV,
+        AppearanceStore.LOOK_COZY_ROUNDED
     ).firstOrNull { lookPresetBundle(it) == current }
         ?: AppearanceStore.LOOK_CUSTOM
 }

@@ -11073,7 +11073,9 @@ internal fun PlayerCore(
                     )
                     // Seek-bar markers: length-matched skip
                     // intervals as thin segments over the bar.
-                    if (skipMatched.isNotEmpty() && durationMs > 0) {
+                    if (com.xanyme.app.ui.theme.AppearanceStore.seekbarMarkers &&
+                        skipMatched.isNotEmpty() && durationMs > 0
+                    ) {
                         androidx.compose.foundation.Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -11085,8 +11087,15 @@ internal fun PlayerCore(
                             for (iv in skipMatched) {
                                 val x = (iv.startSec / durSec).toFloat() * size.width
                                 val x2 = (iv.endSec / durSec).toFloat() * size.width
+                                val markerColor = when (iv.type) {
+                                    "op", "mixed-op" ->
+                                        com.xanyme.app.ui.theme.SemanticColors.Warning.copy(alpha = 0.85f)
+                                    "ed", "mixed-ed" ->
+                                        com.xanyme.app.ui.theme.SemanticColors.Info.copy(alpha = 0.85f)
+                                    else -> Color.White.copy(alpha = 0.55f)
+                                }
                                 drawRoundRect(
-                                    color = Color.White.copy(alpha = 0.55f),
+                                    color = markerColor,
                                     topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
                                     size = androidx.compose.ui.geometry.Size(
                                         (x2 - x).coerceAtLeast(2f), size.height

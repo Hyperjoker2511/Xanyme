@@ -497,24 +497,14 @@ private fun DownloadsPhone(
             }
         }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusCard))
-                    .background(com.xanyme.app.ui.theme.SemanticColors.WarningBg)
-                    .padding(ad.dp(16f))
-            ) {
-                Text("⚠", color = com.xanyme.app.ui.theme.SemanticColors.WarningText,
-                    fontSize = ad.sp(17f))
-                Text(
-                    "Xanyme only saves plain, unprotected streams. " +
-                        "If a stream is protected, the download is refused " +
-                        "and you can still watch it online. Subtitles are " +
-                        "saved with each episode.",
-                    color = com.xanyme.app.ui.theme.SemanticColors.WarningText,
-                    fontSize = ad.sp(13f), lineHeight = ad.sp(19f),
-                    modifier = Modifier.padding(start = 10.dp)
-                )
-            }
+            com.xanyme.app.ui.components.XanymeStatusBanner(
+                message = "Xanyme only saves plain, unprotected streams. " +
+                    "If a stream is protected, the download is refused " +
+                    "and you can still watch it online. Subtitles are " +
+                    "saved with each episode.",
+                tone = com.xanyme.app.ui.components.XanymeStatusTone.WARNING,
+                isTv = false
+            )
         }
         if (items.isEmpty()) {
             item {
@@ -647,20 +637,10 @@ private fun DownloadPhoneCard(
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         badges.forEach { badge ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(percent = 50))
-                                    .background(com.xanyme.app.ui.components.Pack.Card2)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    badge,
-                                    color = com.xanyme.app.ui.components.Pack.Text,
-                                    fontSize = ad.sp(11f),
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
+                            com.xanyme.app.ui.components.XanymeBadgePill(
+                                label = badge,
+                                isTv = false
+                            )
                         }
                     }
                 }

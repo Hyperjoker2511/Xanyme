@@ -1605,7 +1605,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     AppearanceStore.LOOK_PREMIUM_GLASS.toString() to
                         "Premium Glass",
                     AppearanceStore.LOOK_AMOLED_PURE.toString() to
-                        "AMOLED Pure"
+                        "AMOLED Pure",
+                    AppearanceStore.LOOK_HIGH_CONTRAST_TV.toString() to
+                        "High Contrast",
+                    AppearanceStore.LOOK_COZY_ROUNDED.toString() to
+                        "Cozy Rounded"
                 ),
                 // Custom (3) matches no chip on purpose:
                 // it is a reading, not a pick.
@@ -1797,6 +1801,49 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 AppearanceStore.homeRowRecommendations,
                 isTv = isTv
             ) { AppearanceStore.setHomeRowRecommendations(context, it) }
+        }
+        if (settingsMatches("grid density columns poster size compact normal large auto") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Grid density",
+                "More or fewer posters per row on Browse",
+                options = AppearanceStore.GRID_DENSITY_OPTIONS,
+                selected = AppearanceStore.gridDensity.toString(),
+                selectedLabel = AppearanceStore.gridDensityLabel(AppearanceStore.gridDensity)
+            ) { AppearanceStore.setGridDensity(context, it.toInt()) }
+        }
+        if (settingsMatches("seekbar op ed intro ending markers ticks chapters player") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Seekbar OP/ED markers",
+                "Show intro (amber) and ending (blue) ticks on the video bar",
+                AppearanceStore.seekbarMarkers,
+                isTv = isTv
+            ) { AppearanceStore.setSeekbarMarkers(context, it) }
+        }
+        if (settingsMatches("home row order reorder move up down") && sectionVisible("appearance")) {
+            val rowOrder = AppearanceStore.homeRowOrder
+            items(rowOrder.size, key = { "order-${rowOrder[it]}" }) { idx ->
+                val key = rowOrder[idx]
+                SettingRow(
+                    label = "${idx + 1}. ${AppearanceStore.homeRowLabel(key)}",
+                    description = if (idx == 0) "Top of Home" else "Tap to move up",
+                    value = "",
+                    isTv = isTv,
+                    trailingButton = if (idx == 0) null else "Move up"
+                ) {
+                    if (idx > 0) AppearanceStore.moveHomeRowUp(context, key)
+                }
+            }
+            if (rowOrder != AppearanceStore.DEFAULT_HOME_ROW_ORDER) {
+                item(key = "order-reset") {
+                    SettingRow(
+                        label = "Reset Home row order",
+                        description = "Restore the default row order",
+                        value = "",
+                        isTv = isTv,
+                        trailingButton = "Reset"
+                    ) { AppearanceStore.resetHomeRowOrder(context) }
+                }
+            }
         }
         if (settingsMatches("genre rows hide watched recommendations hide adult dynamic poster colour") && sectionVisible("appearance")) item { SettingGroup("Discovery") }
         if (settingsMatches("home genre rows show hide") && sectionVisible("appearance")) item {

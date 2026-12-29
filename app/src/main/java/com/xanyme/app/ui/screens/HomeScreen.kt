@@ -3737,25 +3737,27 @@ private fun TvHomeScreen(
                         val airingToday =
                             airingTodayOf(topAiring + trending + popularSeason)
                         val orderedRows: List<Triple<String, String, List<Media>>> =
-                            listOf(
-                                Triple("airingToday", "Airing today", airingToday),
-                                Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
-                                Triple(
-                                    HomeLoads.genreRowKey(HOME_GENRES[0]),
-                                    HOME_GENRES[0],
-                                    genreByName[HOME_GENRES[0]] ?: emptyList()
-                                ),
-                                Triple("season", "Popular", popularSeason),
-                                Triple(HomeLoads.KEY_RECOMMEND, "Recommend", recommendations),
-                                Triple("airing", "Top Airing", topAiring),
-                                Triple("trending", "Trending", trending)
-                            ) + HOME_GENRES.drop(1).map { genre ->
-                                Triple(
-                                    HomeLoads.genreRowKey(genre),
-                                    genre,
-                                    genreByName[genre] ?: emptyList()
-                                )
-                            }
+                            com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
+                                listOf(
+                                    Triple("airingToday", "Airing today", airingToday),
+                                    Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
+                                    Triple(
+                                        HomeLoads.genreRowKey(HOME_GENRES[0]),
+                                        HOME_GENRES[0],
+                                        genreByName[HOME_GENRES[0]] ?: emptyList()
+                                    ),
+                                    Triple("season", "Popular", popularSeason),
+                                    Triple(HomeLoads.KEY_RECOMMEND, "Recommend", recommendations),
+                                    Triple("airing", "Top Airing", topAiring),
+                                    Triple("trending", "Trending", trending)
+                                ) + HOME_GENRES.drop(1).map { genre ->
+                                    Triple(
+                                        HomeLoads.genreRowKey(genre),
+                                        genre,
+                                        genreByName[genre] ?: emptyList()
+                                    )
+                                }
+                            ) { it.first }
                         val shownRows = orderedRows.filter {
                             it.first in visibleHomeRows
                         }
@@ -7435,15 +7437,22 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
             item(key = "row-$key-error-gap") { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
-    phoneRow(
-        "airingToday", "Airing today",
-        airingTodayOf(topAiring + trending + popularSeason)
-    )
-    phoneRow("trending", "Trending Now", trending, ranked = true)
-    phoneRow("airing", "Top Airing", topAiring)
-    phoneRow("season", "Popular This Season", popularSeason)
-    phoneRow(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations)
-    phoneRow(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming)
+    val phoneOrderedRows = com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
+        listOf(
+            Triple(
+                "airingToday", "Airing today",
+                airingTodayOf(topAiring + trending + popularSeason)
+            ),
+            Triple("trending", "Trending Now", trending),
+            Triple("airing", "Top Airing", topAiring),
+            Triple("season", "Popular This Season", popularSeason),
+            Triple(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations),
+            Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming)
+        )
+    ) { it.first }
+    for ((rowKey, rowTitle, rowItems) in phoneOrderedRows) {
+        phoneRow(rowKey, rowTitle, rowItems, ranked = rowKey == "trending")
+    }
     val genreByName = genreRows.toMap()
     for (genre in HOME_GENRES) {
         phoneRow(
