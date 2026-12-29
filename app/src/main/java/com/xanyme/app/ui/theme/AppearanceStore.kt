@@ -504,15 +504,18 @@ object AppearanceStore {
         private set
     var gridDensity by mutableStateOf(GRID_AUTO)
         private set
-    var homeRowOrder by mutableStateOf(DEFAULT_HOME_ROW_ORDER)
+    var homeRowOrder by mutableStateOf<List<String>>(emptyList())
         private set
+    val effectiveHomeRowOrder: List<String>
+        get() = if (homeRowOrder.isEmpty()) DEFAULT_HOME_ROW_ORDER else homeRowOrder
     var seekbarMarkers by mutableStateOf(true)
         private set
 
     /** Sorts any Home row list by the user's [homeRowOrder] while
-     *  leaving unlisted rows (like genre rows) in their original
-     *  order at the end. */
+     *  leaving the shipped face-native order untouched when the
+     *  viewer has not reordered anything yet. */
     fun <T> orderHomeRows(rows: List<T>, keyOf: (T) -> String): List<T> {
+        if (homeRowOrder.isEmpty()) return rows
         val rank = homeRowOrder.withIndex().associate { (idx, key) -> key to idx }
         return rows.withIndex().sortedWith(
             compareBy<IndexedValue<T>> { rank[keyOf(it.value)] ?: Int.MAX_VALUE }
@@ -739,10 +742,11 @@ object AppearanceStore {
             ?.map { it.trim() }
             ?.filter { it in DEFAULT_HOME_ROW_ORDER }
             ?.distinct()
+            ?.takeIf { it.isNotEmpty() }
             ?.let { saved ->
                 saved + DEFAULT_HOME_ROW_ORDER.filterNot { it in saved }
             }
-            ?: DEFAULT_HOME_ROW_ORDER
+            ?: emptyList()
         seekbarMarkers = p.getBoolean(KEY_SEEKBAR_MARKERS, true)
     }
 
@@ -925,7 +929,7 @@ object AppearanceStore {
     }
 
     fun moveHomeRowUp(context: Context, key: String) {
-        val list = homeRowOrder.toMutableList()
+        val list = effectiveHomeRowOrder.toMutableList()
         val idx = list.indexOf(key)
         if (idx > 0) {
             val tmp = list[idx - 1]
@@ -939,7 +943,7 @@ object AppearanceStore {
     }
 
     fun moveHomeRowDown(context: Context, key: String) {
-        val list = homeRowOrder.toMutableList()
+        val list = effectiveHomeRowOrder.toMutableList()
         val idx = list.indexOf(key)
         if (idx >= 0 && idx < list.lastIndex) {
             val tmp = list[idx + 1]
@@ -953,7 +957,7 @@ object AppearanceStore {
     }
 
     fun resetHomeRowOrder(context: Context) {
-        homeRowOrder = DEFAULT_HOME_ROW_ORDER
+        homeRowOrder = emptyList()
         prefs(context).edit().remove(KEY_HOME_ROW_ORDER).apply()
     }
 

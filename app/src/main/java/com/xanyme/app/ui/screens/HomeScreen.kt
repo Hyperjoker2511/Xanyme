@@ -7437,21 +7437,22 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
             item(key = "row-$key-error-gap") { Spacer(modifier = Modifier.height(20.dp)) }
         }
     }
-    val phoneOrderedRows = com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
+    val airingTodayItems = airingTodayOf(topAiring + trending + popularSeason)
+    val phoneOrderedKeys = com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
         listOf(
-            Triple(
-                "airingToday", "Airing today",
-                airingTodayOf(topAiring + trending + popularSeason)
-            ),
-            Triple("trending", "Trending Now", trending),
-            Triple("airing", "Top Airing", topAiring),
-            Triple("season", "Popular This Season", popularSeason),
-            Triple(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations),
-            Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming)
+            "airingToday", "trending", "airing", "season",
+            HomeLoads.KEY_RECOMMEND, HomeLoads.KEY_UPCOMING
         )
-    ) { it.first }
-    for ((rowKey, rowTitle, rowItems) in phoneOrderedRows) {
-        phoneRow(rowKey, rowTitle, rowItems, ranked = rowKey == "trending")
+    ) { it }
+    for (rowKey in phoneOrderedKeys) {
+        when (rowKey) {
+            "airingToday" -> phoneRow("airingToday", "Airing today", airingTodayItems)
+            "trending" -> phoneRow("trending", "Trending Now", trending, ranked = true)
+            "airing" -> phoneRow("airing", "Top Airing", topAiring)
+            "season" -> phoneRow("season", "Popular This Season", popularSeason)
+            HomeLoads.KEY_RECOMMEND -> phoneRow(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations)
+            HomeLoads.KEY_UPCOMING -> phoneRow(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming)
+        }
     }
     val genreByName = genreRows.toMap()
     for (genre in HOME_GENRES) {

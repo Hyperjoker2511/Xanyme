@@ -2195,7 +2195,7 @@ internal fun TvSettingsHub(
                                         subtitle = "Show intro (amber) and ending (blue) ticks on the video bar",
                                         checked = AppearanceStore.seekbarMarkers
                                     ) { AppearanceStore.setSeekbarMarkers(context, it) }
-                                    val tvRowOrder = AppearanceStore.homeRowOrder
+                                    val tvRowOrder = AppearanceStore.effectiveHomeRowOrder
                                     for (idx in tvRowOrder.indices) {
                                         val rowKey = tvRowOrder[idx]
                                         TvSettingDivider()
@@ -2208,7 +2208,7 @@ internal fun TvSettingsHub(
                                             if (idx > 0) AppearanceStore.moveHomeRowUp(context, rowKey)
                                         }
                                     }
-                                    if (tvRowOrder != AppearanceStore.DEFAULT_HOME_ROW_ORDER) {
+                                    if (AppearanceStore.homeRowOrder.isNotEmpty()) {
                                         TvSettingDivider()
                                         TvSettingRow(
                                             icon = Icons.Filled.Tune,

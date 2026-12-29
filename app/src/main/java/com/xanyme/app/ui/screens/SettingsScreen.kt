@@ -1820,7 +1820,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) { AppearanceStore.setSeekbarMarkers(context, it) }
         }
         if (settingsMatches("home row order reorder move up down") && sectionVisible("appearance")) {
-            val rowOrder = AppearanceStore.homeRowOrder
+            val rowOrder = AppearanceStore.effectiveHomeRowOrder
             items(rowOrder.size, key = { "order-${rowOrder[it]}" }) { idx ->
                 val key = rowOrder[idx]
                 SettingRow(
@@ -1833,7 +1833,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     if (idx > 0) AppearanceStore.moveHomeRowUp(context, key)
                 }
             }
-            if (rowOrder != AppearanceStore.DEFAULT_HOME_ROW_ORDER) {
+            if (AppearanceStore.homeRowOrder.isNotEmpty()) {
                 item(key = "order-reset") {
                     SettingRow(
                         label = "Reset Home row order",

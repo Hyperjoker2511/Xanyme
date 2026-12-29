@@ -266,13 +266,16 @@ class FixesAndConsistencyTest {
             assertTrue(com.xanyme.app.ui.components.phoneGridColumns(400) < phoneAuto)
             assertTrue(com.xanyme.app.ui.components.compactBaseColumns(1200) < tvAuto)
 
-            // Home row reordering preserves unlisted rows (like genre rows) at the end.
+            // Default order leaves face-native Home row order untouched.
             AppearanceStore.resetHomeRowOrder(context)
+            assertTrue(AppearanceStore.homeRowOrder.isEmpty())
+            val native = listOf("upcoming", "genre:Action", "trending")
+            assertEquals(native, AppearanceStore.orderHomeRows(native) { it })
+
+            // Reordering moves the row and preserves unlisted rows (like genre rows) at the end.
             AppearanceStore.moveHomeRowUp(context, "trending")
-            assertEquals("trending", AppearanceStore.homeRowOrder.first())
-            val sorted = AppearanceStore.orderHomeRows(
-                listOf("upcoming", "genre:Action", "trending")
-            ) { it }
+            assertEquals("trending", AppearanceStore.effectiveHomeRowOrder.first())
+            val sorted = AppearanceStore.orderHomeRows(native) { it }
             assertEquals(listOf("trending", "upcoming", "genre:Action"), sorted)
 
             // Seekbar OP/ED marker toggle persists cleanly.
