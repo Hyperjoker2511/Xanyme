@@ -4190,6 +4190,8 @@ internal class PanelFocusRestore {
         pendingKey = key
     }
 
+    fun clearPending() { pendingKey = null }
+
     fun onRowFocused(key: String) {
         if (pendingKey == key) pendingKey = null
     }

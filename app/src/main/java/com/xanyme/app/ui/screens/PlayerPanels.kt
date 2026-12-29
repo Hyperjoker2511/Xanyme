@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -495,6 +494,7 @@ internal fun PlayerSheetSwitcher(
                 SegmentedButton(
                     selected = door == key,
                     onClick = { onDoor(key) },
+                    icon = {},
                     shape = SegmentedButtonDefaults.itemShape(
                         index = index, count = labels.size
                     ),
@@ -556,6 +556,7 @@ internal fun PlayerSpeedSegmented(
             SegmentedButton(
                 selected = speed == sp,
                 onClick = { onSpeed(sp) },
+                icon = {},
                 shape = SegmentedButtonDefaults.itemShape(
                     index = index, count = choices.size
                 ),
@@ -816,7 +817,7 @@ internal fun PlayerSettingsPanel(
     val sheetLayout = playerSheetLayout(
         isTv, config.screenWidthDp, config.screenHeightDp
     )
-    val bottomSheet =
+    val bottomSheet = quick &&
         sheetLayout == PlayerSheetLayout.BOTTOM_SHEET
     Box(
         modifier = Modifier
@@ -936,6 +937,7 @@ internal fun PlayerSettingsPanel(
                     floating = bottomSheet,
                     onDoor = { picked ->
                         if (picked != door) {
+                            focusRestore.clearPending()
                             door = picked
                             onActivity()
                         }
@@ -944,6 +946,8 @@ internal fun PlayerSettingsPanel(
                 Spacer(Modifier.height(if (isTv) du(10f) else 10.dp))
             }
             androidx.compose.foundation.lazy.LazyColumn(
+                state = androidx.compose.foundation.lazy
+                    .rememberLazyListState(door),
                 modifier = Modifier
                     .clip(androidx.compose.ui.graphics.RectangleShape)
                     .focusRestorer()
@@ -2299,8 +2303,8 @@ internal fun PlayerSettingsPanel(
                         }
                         item(key = "speed:note") {
                             PlayerSettingsNote(
-                                "Normal is 1×. Speed stays " +
-                                    "for this episode.",
+                                "Normal is 1×. Speed is " +
+                                    "remembered for this show.",
                                 isTv
                             )
                         }
@@ -2397,7 +2401,11 @@ internal fun PlayerSettingsPanel(
                     // plays its first (best-ranked) link,
                     // same consumer as Quality rows.
                     val serverFirst = effectiveQualityRows
-                        .groupBy { it.server }
+                        .withIndex()
+                        .groupBy {
+                            it.value.group + "|" +
+                                it.value.server.lowercase()
+                        }
                         .entries.toList()
                     if (serverFirst.isEmpty()) {
                         item(key = "server:none") {
@@ -2413,10 +2421,16 @@ internal fun PlayerSettingsPanel(
                         serverFirst.size,
                         key = { "server:row:$it" }
                     ) { si ->
-                        val (serverName, rows) = serverFirst[si]
-                        val first = rows.first()
+                        val rows = serverFirst[si].value
+                        val serverName = rows.first().value.server
+                        val first = rows.maxWithOrNull(
+                            compareBy(
+                                { it.value.resolution },
+                                { -it.index }
+                            )
+                        )!!.value
                         val isCurrent = rows.any {
-                            it.linkIndex == currentQuality
+                            it.index == currentQuality
                         }
                         PlayerSettingsRow(
                             label = serverName.ifBlank {
