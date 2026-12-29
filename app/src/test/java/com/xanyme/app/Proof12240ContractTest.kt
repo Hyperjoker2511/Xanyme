@@ -28,10 +28,14 @@ class Proof12240ContractTest {
         assertTrue(actions.contains("RoundedCornerShape(du(10f))"))
     }
 
-    @Test fun heroButtonsRoundedSquareNotPill() {
+    @Test fun heroButtonsCleanerPill() {
+        // Superseded 1.23.9: owner-approved TV Aperture
+        // small pieces — cleaner pill buttons (improvement,
+        // not a UI change). Radius = half the 34 height;
+        // Details buttons keep their rounded square above.
         val s = src("ui/screens/HomeScreen.kt")
-        assertTrue(s.contains("HERO_BTN_RADIUS = 10f"))
-        assertFalse(s.contains("HERO_BTN_RADIUS = 17f"))
+        assertTrue(s.contains("HERO_BTN_RADIUS = 17f"))
+        assertTrue(s.contains("HERO_BTN_H = 34f"))
     }
 
     @Test fun externalDoorBothFacesAndParkedPaused() {

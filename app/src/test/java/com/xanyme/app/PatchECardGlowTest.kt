@@ -111,7 +111,8 @@ class PatchECardGlowTest {
     fun tvFocusRingInsideTileAndOptInOnly() {
         val focus = src("ui/tv/TvFocus.kt")
         assertTrue(focus.contains("glowRing: Boolean = false"))
-        assertTrue(focus.contains("if (ring) 4.dp else 3.dp"))
+        // 1.23.9 clearer inset ring: 4dp, glow ring 5dp.
+        assertTrue(focus.contains("if (ring) 5.dp else 4.dp"))
         assertTrue(focus.contains("color = if (ring) glowColor else ringColor"))
         assertTrue(focus.contains(".zIndex(if (focused) 1f else 0f)"))
         // Poster cards opt in; chips/buttons do not.

@@ -401,6 +401,12 @@ class MainActivity : ComponentActivity() {
                         .build()
                 }
                 .respectCacheHeaders(false)
+                // TV image discipline (Aperture adopt):
+                // RGB565 decodes on TV halve poster bitmap
+                // memory on the 2 GB box; phone keeps full
+                // colour. Decode sizes are explicit at the
+                // call sites and crossfade is off there.
+                .allowRgb565(isTv())
                 .allowHardware(false)
                 .bitmapFactoryMaxParallelism(4)
                 .build()

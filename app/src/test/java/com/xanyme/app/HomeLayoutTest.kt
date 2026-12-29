@@ -88,11 +88,12 @@ class HomeLayoutTest {
         assertEquals(7f, TvHomeSpec.EYEBROW_TO_TITLE_GAP, 0.001f)
         assertEquals(10f, TvHomeSpec.HERO_TITLE_TO_META_GAP, 0.001f)
         assertEquals(17f, TvHomeSpec.HERO_META_TO_BUTTONS_GAP, 0.001f)
-        // Buttons: 34 high, gap 10, radius 10, pad-x 16
-        // (current shipped hero buttons).
+        // Buttons: 34 high, gap 10, radius 17 (true pill,
+        // 1.23.9 TV Aperture small pieces), pad-x 16.
+        // Height/gap/padding unchanged from shipped.
         assertEquals(34f, TvHomeSpec.HERO_BTN_H, 0.001f)
         assertEquals(10f, TvHomeSpec.HERO_BTN_GAP, 0.001f)
-        assertEquals(10f, TvHomeSpec.HERO_BTN_RADIUS, 0.001f)
+        assertEquals(17f, TvHomeSpec.HERO_BTN_RADIUS, 0.001f)
         assertEquals(16f, TvHomeSpec.PLAY_PAD_H, 0.001f)
         assertEquals(16f, TvHomeSpec.OTHER_PAD_H, 0.001f)
         // Prev/Next + dots, bottom-right: buttons 31 round,

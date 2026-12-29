@@ -78,16 +78,22 @@ private val RowShape: Shape = RoundedCornerShape(16.dp)
 /**
  * *float* focus (spec §3.4, ring placement revised 1.16.0):
  * scale to [targetScale] (1.06 default) on [TvMotion.FocusIn]'s
- * spring, a 3-wide white ring, and a black 60% shadow, blur
+ * spring, a 4-wide white ring, and a black 60% shadow, blur
  * 22, falling 12 below the tile.
  *
  * The ring is DRAWN inside the tile's own bounds: §3.4
  * originally painted it outside the art, but the lazy rows
  * clip at their bounds in this Compose version, so an outside
  * ring gets shaved at row edges (the 1.15.0 flag). Here the
- * stroke is inset by half its width, so the full 3-wide stroke
+ * stroke is inset by half its width, so the full 4-wide stroke
  * lies inside the tile — unclippable by construction (brief
- * decision D3). The ring's alpha animates on TvMotion tokens
+ * decision D3). TV Aperture small pieces (1.23.9, owner:
+ * improvement, not a UI change): the ring thickens 3→4
+ * (glow ring 4→5) and gains a thin dark keyline just inside
+ * it, so focus reads clearly even on a bright poster where a
+ * white ring alone thinned out. Layout, scale and the focus
+ * law are untouched; the keyline is drawn, never laid out.
+ * The ring's alpha animates on TvMotion tokens
  * (160 ms in / 120 ms out), and both animated values are read
  * inside the draw / graphicsLayer lambdas, so a focus move
  * never recomposes the card.
@@ -113,8 +119,8 @@ fun Modifier.tvFloatFocus(
     // Card glow ring (Patch E): poster-card callers opt in;
     // chips/buttons never do, so the ring toggle rings
     // cards only. When the toggle is on, the focused ring
-    // is the glow colour at 4dp instead of the accent at
-    // 3dp — unmistakable, and still drawn inside the tile
+    // is the glow colour at 5dp instead of the accent at
+    // 4dp — unmistakable, and still drawn inside the tile
     // so the viewport can never clip it.
     glowRing: Boolean = false
 ): Modifier {
@@ -208,35 +214,59 @@ fun Modifier.tvFloatFocus(
             drawContent()
             val a = ringAlpha.value
             if (a > 0.01f) {
-                val stroke = (if (ring) 4.dp else 3.dp).toPx()
-                val inset = stroke / 2f
-                // The outline is built at the size shrunk by the
-                // full stroke and then shifted in by half of it,
-                // so the stroke — centred on the outline by
-                // definition — lands entirely inside the tile.
-                // As in Common.kt's ring, the outline becomes a
-                // Path: this Compose version's DrawScope has no
-                // drawOutline.
-                val outline = shape.createOutline(
-                    Size(size.width - stroke, size.height - stroke),
-                    layoutDirection,
-                    this
-                )
-                val path = Path().apply {
-                    when (outline) {
-                        is Outline.Rectangle -> addRect(outline.rect)
-                        is Outline.Rounded -> addRoundRect(outline.roundRect)
-                        is Outline.Generic -> addPath(outline.path)
+                val stroke = (if (ring) 5.dp else 4.dp).toPx()
+                // One inset stroke, drawn entirely inside the
+                // tile: the outline is built at the size shrunk
+                // by twice the stroke's centre depth and shifted
+                // in by that depth, so the stroke — centred on
+                // the outline by definition — lands inside the
+                // bounds. As in Common.kt's ring, the outline
+                // becomes a Path: this Compose version's
+                // DrawScope has no drawOutline.
+                fun insetStroke(centreDepth: Float, width: Float, color: Color, alpha: Float) {
+                    val outline = shape.createOutline(
+                        Size(
+                            size.width - centreDepth * 2f,
+                            size.height - centreDepth * 2f
+                        ),
+                        layoutDirection,
+                        this
+                    )
+                    val path = Path().apply {
+                        when (outline) {
+                            is Outline.Rectangle -> addRect(outline.rect)
+                            is Outline.Rounded -> addRoundRect(outline.roundRect)
+                            is Outline.Generic -> addPath(outline.path)
+                        }
+                    }
+                    translate(centreDepth, centreDepth) {
+                        drawPath(
+                            path,
+                            color = color,
+                            alpha = alpha,
+                            style = Stroke(width)
+                        )
                     }
                 }
-                translate(inset, inset) {
-                    drawPath(
-                        path,
-                        color = if (ring) glowColor else ringColor,
-                        alpha = a,
-                        style = Stroke(stroke)
-                    )
-                }
+                insetStroke(
+                    centreDepth = stroke / 2f,
+                    width = stroke,
+                    color = if (ring) glowColor else ringColor,
+                    alpha = a
+                )
+                // Dark keyline just inside the ring (1.23.9):
+                // on bright poster art the white/accent ring
+                // alone could thin into the picture; the
+                // keyline separates ring from art at TV
+                // distance. Drawn only, no layout, no focus
+                // change.
+                val keyline = 1.5.dp.toPx()
+                insetStroke(
+                    centreDepth = stroke + keyline / 2f,
+                    width = keyline,
+                    color = Color.Black,
+                    alpha = 0.45f * a
+                )
             }
         }
         .graphicsLayer {
@@ -315,8 +345,10 @@ fun Modifier.tvPillFocus(
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .background(fill.value, shape)
+        // 1.23.9 clearer inset ring: 3→3.5dp, drawn inside
+        // the pill bounds, never clipped by a row viewport.
         .border(
-            3.dp,
+            3.5.dp,
             TvColors.FocusRing.copy(alpha = ringAlpha.value),
             shape
         )
@@ -388,8 +420,9 @@ fun Modifier.tvBoxFocus(
             focusedFill.copy(alpha = focusedFill.alpha * ringAlpha.value),
             shape
         )
+        // 1.23.9 clearer inset ring: 3→3.5dp inside bounds.
         .border(
-            3.dp,
+            3.5.dp,
             focusedBorder.copy(alpha = focusedBorder.alpha * ringAlpha.value),
             shape
         )

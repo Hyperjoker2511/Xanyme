@@ -59,7 +59,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1352,6 +1354,7 @@ private fun TvSearchContent(
                     // Query field: pill radius 999, 16u text,
                     // accent 2-wide border while active.
                     val fieldShape = RoundedCornerShape(du(12f))
+                    val fieldFocusManager = LocalFocusManager.current
                     BasicTextField(
                         value = query,
                         onValueChange = onQueryChange,
@@ -1374,6 +1377,28 @@ private fun TvSearchContent(
                         ),
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(accent),
                         modifier = Modifier
+                            // Text-field D-pad exit (Aperture
+                            // adopt): Up/Down leaves the field
+                            // cleanly to the nearest focusable
+                            // (chips below / readout above)
+                            // instead of the field swallowing
+                            // the remote. Consumed only when
+                            // focus actually moves.
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) {
+                                    false
+                                } else when (event.key) {
+                                    Key.DirectionDown ->
+                                        fieldFocusManager.moveFocus(
+                                            FocusDirection.Down
+                                        )
+                                    Key.DirectionUp ->
+                                        fieldFocusManager.moveFocus(
+                                            FocusDirection.Up
+                                        )
+                                    else -> false
+                                }
+                            }
                             .fillMaxWidth()
                             .clip(fieldShape)
                             .background(TvColors.Surface)

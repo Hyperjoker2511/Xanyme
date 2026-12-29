@@ -370,10 +370,13 @@ private fun Modifier.tvHomeExitStops(): Modifier =
  *    the column flush back to its top (−the item's own
  *    scroll offset), so any hero control's focus lands the
  *    hero at top = 0, never at 30%.
- *  - focus anywhere below the hero: the platform pivot's
- *    own arithmetic, reproduced in [pivotScrollDistance]
- *    (fractions of the container only — every TV size gets
- *    the same rule).
+ *  - focus anywhere below the hero: minimal
+ *    bring-into-view (Aperture adopt, 1.23.9 batch):
+ *    [minimalScrollDistance] scrolls 0 when the focused
+ *    item already fits inside the safe zone and only the
+ *    shortfall when it does not — never the pivot's shove
+ *    to 30%, which read as a late jump. Fractions of the
+ *    container only — every TV size gets the same rule.
  * The nested LazyRows re-provide the platform spec (see
  * TvHomeScreen), so horizontal row behaviour is untouched.
  */
@@ -394,42 +397,35 @@ private class HomeBringIntoViewSpec(
                 0f
             }
         }
-        return pivotScrollDistance(offset, size, containerSize)
+        return minimalScrollDistance(offset, size, containerSize)
     }
 }
 
 /**
- * The platform pivot's distance arithmetic, reproduced
- * exactly (parentFraction 0.3, childFraction 0, with the
- * trailing-edge clamp for a child too tall to pivot). The
- * pivot singleton itself is `internal` in foundation 1.7.6's
- * Kotlin metadata — bytecode-public but not referenceable
- * from app code (CI, run 48472715328: "Cannot access
- * PivotBringIntoViewSpec: it is internal in file") — so the
- * formula is transcribed here from the 1.7.6 AAR's own
- * bytecode and checked against the box's numbers: a child
- * at 633 px in a 1080 px container returns 633 − 324 = 309,
- * the exact scroll the probe kept recording. The scroll
- * ANIMATION spec is the interface's default, not the
- * pivot's own tween — the distances are identical; only the
- * easing of a below-hero focus scroll can differ.
+ * Minimal bring-into-view distance (Aperture adopt):
+ * the focused item's safe zone is the middle 84% of the
+ * container (8% air top and bottom, so a poster's title
+ * under it is never shaved). Already inside = 0 scroll;
+ * above = pull down only to the top air line; below =
+ * lift only to the bottom air line; taller than the zone
+ * = align its top to the top air line. Pure, for tests.
  */
-private fun pivotScrollDistance(
+internal fun minimalScrollDistance(
     offset: Float,
     size: Float,
     containerSize: Float
 ): Float {
+    if (containerSize <= 0f || size <= 0f) return 0f
+    val topAir = containerSize * 0.08f
+    val bottomAir = containerSize * 0.92f
     val start = offset
     val end = offset + size
-    val sizeDiff = kotlin.math.abs(end - start)
-    val pivotOffset = 0.3f * containerSize
-    val trailingOffset = containerSize - pivotOffset
-    val targetOffset = if (sizeDiff <= containerSize && trailingOffset < sizeDiff) {
-        containerSize - sizeDiff
-    } else {
-        pivotOffset
+    return when {
+        size >= bottomAir - topAir -> start - topAir
+        start < topAir -> start - topAir
+        end > bottomAir -> end - bottomAir
+        else -> 0f
     }
-    return start - targetOffset
 }
 
 /**
@@ -2020,11 +2016,15 @@ internal object TvHomeSpec {
     const val HERO_META = 14.5f
     const val HERO_META_TO_BUTTONS_GAP = 17f
     /** Hero buttons (mockup: ~76px tall = du(38), text
-     *  30px = su(15), radius 16px = du(8), gap 20px =
-     *  du(10), side padding 40px = du(20)). */
+     *  30px = su(15), gap 20px = du(10), side padding
+     *  40px = du(20)). Radius: TV Aperture small pieces
+     *  (1.23.9, owner-approved cleaner pill buttons —
+     *  improvement, not a UI change) makes the radius
+     *  half the height, a true pill; height, gap, order
+     *  and focus links are exactly as shipped. */
     const val HERO_BTN_H = 34f
     const val HERO_BTN_GAP = 10f
-    const val HERO_BTN_RADIUS = 10f
+    const val HERO_BTN_RADIUS = 17f
     const val PLAY_PAD_H = 16f
     const val OTHER_PAD_H = 16f
     /** Prev/Next round glass buttons + dots (mockup:
@@ -3506,14 +3506,17 @@ private fun TvHomeScreen(
                                         modifier = Modifier
                                             .padding(top = du(14f))
                                             .height(du(48f))
-                                            .clip(RoundedCornerShape(du(10f)))
+                                            // Cleaner pill (1.23.9):
+                                            // radius half the height,
+                                            // focus ring follows it.
+                                            .clip(RoundedCornerShape(du(24f)))
                                             .background(TvColors.Text.copy(alpha = 0.12f))
                                             .border(
                                                 1.dp,
                                                 TvColors.Text.copy(alpha = 0.20f),
-                                                RoundedCornerShape(du(10f))
+                                                RoundedCornerShape(du(24f))
                                             )
-                                            .tvBoxFocus()
+                                            .tvBoxFocus(RoundedCornerShape(du(24f)))
                                             .focusGate(bannerTarget)
                                             .focusLink(
                                                 // Detached Play gate (hero
@@ -4157,6 +4160,37 @@ fun TvHero(
                         ),
                         placeholderFontSize = su(20f)
                     )
+                    // Ambient poster-colour glow scrim
+                    // (1.23.9 TV Aperture small pieces): the
+                    // poster's own AniList colour washes the
+                    // lower hero as a plain gradient — NO
+                    // blur, no extra decode, one static Box,
+                    // so the 2 GB box pays nothing per frame.
+                    // It sits UNDER the scrims below, so the
+                    // proven text-contrast stops still win;
+                    // no poster colour = no wash, the shipped
+                    // hero exactly. The stage crossfades it
+                    // with the art it belongs to.
+                    com.xanyme.app.ui.theme
+                        .dynamicPosterColor(
+                            stageMedia.coverImage?.color
+                        )?.let { ambient ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.40f to Color.Transparent,
+                                                0.80f to ambient.copy(
+                                                    alpha = 0.20f
+                                                ),
+                                                1f to Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                        }
                     // The hero-fix mockup's scrims (1.17.2 —
                     // the approved mockup supersedes design
                     // v2's stops for the hero): left black
@@ -4592,11 +4626,14 @@ private fun TvHeroStepButton(
 }
 
 /**
- * One hero button (1.17.0, design v2): height du(33),
- * radius du(7). Play is the white primary (icon dark, label
- * dark w700); the others are glass — white 16% fill + 1dp
- * white 28% border, white label w600. Focus is the
- * foundation's box treatment.
+ * One hero button (1.17.0, design v2; cleaner pill
+ * 1.23.9): height du(34), radius du(17) — a true pill.
+ * Play is the accent primary (icon/label on-accent w700);
+ * the others are cleaner pills — text-colour 20% fill +
+ * 1dp text-colour 38% border, label w600, so the pill edge
+ * reads over bright art without a heavier fill. Same
+ * height, order and focus links as shipped. Focus is the
+ * foundation's box treatment at the pill shape.
  */
 @Composable
 private fun TvHeroButton(
@@ -4620,12 +4657,12 @@ private fun TvHeroButton(
         modifier = Modifier
             .height(du(TvHomeSpec.HERO_BTN_H))
             .clip(shape)
-            .background(if (primary) accentColor else TvColors.Text.copy(alpha = 0.16f))
+            .background(if (primary) accentColor else TvColors.Text.copy(alpha = 0.20f))
             .then(
                 if (primary) {
                     Modifier
                 } else {
-                    Modifier.border(1.dp, TvColors.Text.copy(alpha = 0.28f), shape)
+                    Modifier.border(1.dp, TvColors.Text.copy(alpha = 0.38f), shape)
                 }
             )
             // Primary fill is the (dynamic) accent: its
@@ -5192,13 +5229,21 @@ private fun TvPosterCard(
                 null
             }
             if (score != null) {
+                // Cleaner badge pill (1.23.9): full-pill
+                // shape, hairline edge so it separates from
+                // bright poster art; same place, same words.
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(du(6f))
-                        .clip(RoundedCornerShape(du(4f)))
-                        .background(Color.Black.copy(alpha = 0.60f))
-                        .padding(horizontal = du(6f), vertical = du(3f)),
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.18f),
+                            RoundedCornerShape(percent = 50)
+                        )
+                        .padding(horizontal = du(7f), vertical = du(3f)),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(du(3f))
                 ) {
@@ -5246,9 +5291,14 @@ private fun TvPosterCard(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(du(6f))
-                        .clip(RoundedCornerShape(du(4f)))
-                        .background(Color.Black.copy(alpha = 0.60f))
-                        .padding(horizontal = du(6f), vertical = du(3f))
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.18f),
+                            RoundedCornerShape(percent = 50)
+                        )
+                        .padding(horizontal = du(7f), vertical = du(3f))
                 ) {
                     Text(
                         text = format,
@@ -5778,7 +5828,8 @@ private fun TvRowError(title: String, onRetry: () -> Unit) {
         Box(
             modifier = Modifier
                 .padding(top = du(10f))
-                .clip(RoundedCornerShape(du(12f)))
+                // Cleaner pill (1.23.9), same size/focus.
+                .clip(RoundedCornerShape(percent = 50))
                 .background(
                     if (focused) TvColors.Text else TvColors.Text.copy(alpha = 0.14f)
                 )
