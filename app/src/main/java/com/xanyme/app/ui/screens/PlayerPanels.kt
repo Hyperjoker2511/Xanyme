@@ -3989,6 +3989,14 @@ internal fun TvChromeBottomBar(
         // 1.17.1 (Defect 1): edges floored at the safe
         // frame's insets, as on the top bar.
         val safeFrame = LocalTvSafeFrame.current
+        // Player-controls size (Aperture adapt):
+        // scale the design units, focus law unchanged.
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.xanyme.app.ui.tv.LocalTvScale provides
+                com.xanyme.app.ui.tv.LocalTvScale.current *
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .controlsScale(isTv = true)
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4092,6 +4100,7 @@ internal fun TvChromeBottomBar(
                     TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = true)
                 }
             }
+        }
         }
 }
 

@@ -10577,6 +10577,10 @@ internal fun PlayerCore(
             // tightens text doors — essentials stay
             // visible at 48dp. Landscape is never
             // narrow, so its bar is unchanged.
+            // Player-controls size (Aperture adapt):
+            // phone doors scale, layout law unchanged.
+            val controlsScale = com.xanyme.app.ui.theme
+                .AppearanceStore.controlsScale(isTv = false)
             val chromeConfig = androidx.compose.ui
                 .platform.LocalConfiguration.current
             val narrowPortrait = phoneChromeNarrowPortrait(
@@ -10593,7 +10597,7 @@ internal fun PlayerCore(
                 }
                 Box(
                     modifier = doorModifier
-                        .size(48.dp)
+                        .size((48f * controlsScale).dp)
                         .clickable(
                             interactionSource = interaction,
                             indication =
@@ -10611,7 +10615,9 @@ internal fun PlayerCore(
                     Icon(
                         icon, contentDescription = desc,
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp)
+                        modifier = Modifier.size(
+                            (23f * controlsScale).dp
+                        )
                     )
                 }
             }

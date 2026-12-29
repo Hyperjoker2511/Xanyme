@@ -2100,6 +2100,37 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Image,
+                                        title = "Hero auto-advance",
+                                        subtitle = "Featured show changes by itself on Home",
+                                        checked = AppearanceStore.heroAutoAdvance
+                                    ) { AppearanceStore.setHeroAutoAdvance(context, it) }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Player controls size",
+                                        subtitle = "How big the player buttons are",
+                                        value = AppearanceStore.CONTROLS_SIZE_LABELS[
+                                            AppearanceStore.effectiveControlsSize(true)
+                                        ]
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Player controls size",
+                                                options = AppearanceStore.CONTROLS_SIZE_LABELS
+                                                    .mapIndexed { i, label -> i.toString() to label },
+                                                current = AppearanceStore
+                                                    .effectiveControlsSize(true).toString(),
+                                                onPick = {
+                                                    AppearanceStore.setPlayerControlsSize(
+                                                        context, it.toInt()
+                                                    )
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.Image,
                                         title = "Continue Watching row",
                                         subtitle = "Show this row on Home",
                                         checked = AppearanceStore.homeRowContinue

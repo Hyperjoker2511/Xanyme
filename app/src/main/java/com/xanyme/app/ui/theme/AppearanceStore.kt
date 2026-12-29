@@ -238,6 +238,22 @@ object AppearanceStore {
     const val KEY_SHOW_SOURCE_BUTTON = "appearance_show_source_button"
     const val KEY_CONTROLS_AUTOHIDE = "appearance_controls_autohide_sec"
     const val KEY_APP_SIZE = "appearance_app_size_percent"
+    const val KEY_HERO_AUTO_ADVANCE = "appearance_hero_auto_advance"
+    const val KEY_PLAYER_CONTROLS_SIZE = "appearance_player_controls_size"
+    const val KEY_NAV_LABEL_MODE = "appearance_nav_label_mode"
+
+    /** Player-controls size (Aperture adapt): Small /
+     *  Normal / Zoomed; -1 = auto (Zoomed on TV, Normal
+     *  on phone). A manual pick always wins. */
+    const val CONTROLS_SMALL = 0
+    const val CONTROLS_NORMAL = 1
+    const val CONTROLS_ZOOMED = 2
+    val CONTROLS_SIZE_LABELS = listOf("Small", "Normal", "Zoomed")
+    /** Nav labels (phone): selected door only (shipped)
+     *  or every door labelled. */
+    const val NAV_LABEL_SELECTED = 0
+    const val NAV_LABEL_ALWAYS = 1
+    val NAV_LABEL_MODE_LABELS = listOf("Selected only", "Always")
 
     /** App size choices (percent of normal), both faces. */
     val APP_SIZE_OPTIONS = listOf(90, 100, 115, 130)
@@ -441,6 +457,31 @@ object AppearanceStore {
         private set
     var showSourceButton by mutableStateOf(true)
         private set
+    /** Hero auto-advance on/off (Aperture customization
+     *  gap); motion mode still gates the interval. */
+    var heroAutoAdvance by mutableStateOf(true)
+        private set
+    var playerControlsSize by mutableStateOf(-1)
+        private set
+    var navLabelMode by mutableStateOf(NAV_LABEL_SELECTED)
+        private set
+
+    fun effectiveControlsSize(isTv: Boolean): Int =
+        if (playerControlsSize in 0..2) {
+            playerControlsSize
+        } else if (isTv) {
+            CONTROLS_ZOOMED
+        } else {
+            CONTROLS_NORMAL
+        }
+
+    /** Controls scale for the player chrome. */
+    fun controlsScale(isTv: Boolean): Float =
+        when (effectiveControlsSize(isTv)) {
+            CONTROLS_SMALL -> 0.85f
+            CONTROLS_ZOOMED -> 1.18f
+            else -> 1f
+        }
 
     /**
      * The look preset the current bundle matches, or
@@ -627,6 +668,14 @@ object AppearanceStore {
             p.getBoolean(KEY_SHOW_SETTINGS_BUTTON, true)
         showSourceButton =
             p.getBoolean(KEY_SHOW_SOURCE_BUTTON, true)
+        heroAutoAdvance =
+            p.getBoolean(KEY_HERO_AUTO_ADVANCE, true)
+        playerControlsSize =
+            p.getInt(KEY_PLAYER_CONTROLS_SIZE, -1)
+                .takeIf { it in -1..2 } ?: -1
+        navLabelMode = p.getInt(
+            KEY_NAV_LABEL_MODE, NAV_LABEL_SELECTED
+        ).coerceIn(0, 1)
     }
 
     /** Step 6 customization: one-tap back to the
@@ -880,6 +929,25 @@ object AppearanceStore {
         episodeStyle = value.coerceIn(0, 1)
         prefs(context).edit()
             .putInt(KEY_EPISODE_STYLE, episodeStyle).apply()
+    }
+
+    fun setHeroAutoAdvance(context: Context, value: Boolean) {
+        heroAutoAdvance = value
+        prefs(context).edit()
+            .putBoolean(KEY_HERO_AUTO_ADVANCE, value).apply()
+    }
+
+    fun setPlayerControlsSize(context: Context, value: Int) {
+        playerControlsSize = value.coerceIn(0, 2)
+        prefs(context).edit()
+            .putInt(KEY_PLAYER_CONTROLS_SIZE, playerControlsSize)
+            .apply()
+    }
+
+    fun setNavLabelMode(context: Context, value: Int) {
+        navLabelMode = value.coerceIn(0, 1)
+        prefs(context).edit()
+            .putInt(KEY_NAV_LABEL_MODE, navLabelMode).apply()
     }
 
     fun setNavStyle(context: Context, value: Int) {
