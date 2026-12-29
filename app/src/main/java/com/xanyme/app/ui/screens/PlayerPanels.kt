@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -94,6 +95,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
@@ -112,6 +119,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -453,6 +461,127 @@ internal fun ExternalPlayerPickerDialog(
     }
 }
 
+
+/**
+ * Step 3 sheet switcher: M3 segmented toggle group in our
+ * violet AMOLED theme (no global expressive switch).
+ * Phone portrait rides a floating toolbar inside the
+ * bottom sheet; landscape/TV drawer keeps the plain
+ * segmented row so the D-pad walk stays geometric:
+ * Left/Right across doors, Down into the active rows,
+ * Back closes and focus returns to the opening pill
+ * (existing panel discipline, untouched).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PlayerSheetSwitcher(
+    door: String?,
+    isTv: Boolean,
+    floating: Boolean,
+    onDoor: (String) -> Unit
+) {
+    val labels = listOf(
+        "audio" to "Audio",
+        "subs" to "CC",
+        "quality" to "Quality",
+        "speed" to "Speed",
+        "server" to "Server"
+    )
+    val row: @Composable () -> Unit = {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            labels.forEachIndexed { index, (key, label) ->
+                SegmentedButton(
+                    selected = door == key,
+                    onClick = { onDoor(key) },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index, count = labels.size
+                    ),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor =
+                            AccentStore.current.color,
+                        activeContentColor = AccentStore.onColor,
+                        inactiveContainerColor =
+                            Color.White.copy(alpha = 0.06f),
+                        inactiveContentColor = Color.White,
+                        activeBorderColor =
+                            AccentStore.current.color,
+                        inactiveBorderColor =
+                            Color.White.copy(alpha = 0.18f)
+                    )
+                ) {
+                    Text(
+                        label,
+                        fontSize = if (isTv) su(13f) else 13.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+    if (floating) {
+        HorizontalFloatingToolbar(
+            expanded = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = androidx.compose.material3
+                .FloatingToolbarDefaults
+                .standardFloatingToolbarColors(
+                    toolbarContainerColor =
+                        Color(0xFF211A30),
+                    toolbarContentColor = Color.White
+                )
+        ) {
+            Box(Modifier.weight(1f)) { row() }
+        }
+    } else {
+        row()
+    }
+}
+
+/** Step 3 speed toggle group (phone sheet). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PlayerSpeedSegmented(
+    choices: List<Float>,
+    speed: Float,
+    onSpeed: (Float) -> Unit
+) {
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+    ) {
+        choices.forEachIndexed { index, sp ->
+            SegmentedButton(
+                selected = speed == sp,
+                onClick = { onSpeed(sp) },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = index, count = choices.size
+                ),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor =
+                        AccentStore.current.color,
+                    activeContentColor = AccentStore.onColor,
+                    inactiveContainerColor =
+                        Color.White.copy(alpha = 0.06f),
+                    inactiveContentColor = Color.White,
+                    activeBorderColor =
+                        AccentStore.current.color,
+                    inactiveBorderColor =
+                        Color.White.copy(alpha = 0.18f)
+                )
+            ) {
+                Text(
+                    if (sp == 1f) "1×" else "${sp}×",
+                    fontSize = 15.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 /**
  * Player settings — Option A Clean List (1.22.6, owner pick).
  * ONE grouped list, same groups/rows/order on phone and TV:
@@ -468,7 +597,10 @@ internal fun ExternalPlayerPickerDialog(
  * with no honest consumer (audio delay) have no row and are
  * named deferred in the build log.
  */
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@OptIn(
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
+    ExperimentalMaterial3Api::class
+)
 @Composable
 internal fun PlayerSettingsPanel(
     isTv: Boolean,
@@ -643,8 +775,17 @@ internal fun PlayerSettingsPanel(
     // callbacks; disabled while exiting so the linger
     // never eats the next press.
     BackHandler(enabled = !exiting) { onDismiss() }
-    val sections = playerPanelSections(initialExpanded)
-    val quick = initialExpanded != null
+    // Step 3: split sheets. A quick door opens its own
+    // sheet; the segmented switcher moves between Audio /
+    // CC / Quality / Speed / Server without closing, so
+    // playback and focus context stay put. The gear
+    // (null) still opens the full Option A list, no
+    // switcher — previous behaviour protected.
+    var door by remember(initialExpanded) {
+        mutableStateOf(initialExpanded)
+    }
+    val sections = playerPanelSections(door)
+    val quick = door != null
     // Hard server (effective type): built-in subs suppress
     // the soft choice entirely. Every other server — even
     // one with an empty subtitle list — keeps Off/Auto
@@ -660,9 +801,9 @@ internal fun PlayerSettingsPanel(
     var droppedTapName by remember {
         mutableStateOf<String?>(null)
     }
-    var expanded by remember(initialExpanded) {
+    var expanded by remember(door) {
         mutableStateOf(
-            when (initialExpanded) {
+            when (door) {
                 "audio" -> "audio"
                 "subs" -> "subs"
                 "quality" -> "quality"
@@ -670,12 +811,13 @@ internal fun PlayerSettingsPanel(
             }
         )
     }
-    val title = when (initialExpanded) {
-        "audio" -> "Audio"
-        "subs" -> "Subtitles"
-        "quality" -> "Quality"
-        else -> "Player settings"
-    }
+    val title = playerSheetTitle(door)
+    val config = LocalConfiguration.current
+    val sheetLayout = playerSheetLayout(
+        isTv, config.screenWidthDp, config.screenHeightDp
+    )
+    val bottomSheet =
+        sheetLayout == PlayerSheetLayout.BOTTOM_SHEET
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -695,10 +837,35 @@ internal fun PlayerSettingsPanel(
     ) {
         Column(
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(if (isTv) du(420f) else 360.dp)
-                .background(Color(0xFF121216))
+                .align(
+                    if (bottomSheet) Alignment.BottomCenter
+                    else Alignment.CenterEnd
+                )
+                .then(
+                    if (bottomSheet) {
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.78f)
+                    } else {
+                        Modifier
+                            .fillMaxHeight()
+                            .width(if (isTv) du(420f) else 360.dp)
+                    }
+                )
+                .clip(
+                    if (bottomSheet) {
+                        RoundedCornerShape(
+                            topStart = 28.dp, topEnd = 28.dp
+                        )
+                    } else {
+                        RoundedCornerShape(
+                            topStart = 24.dp, bottomStart = 24.dp
+                        )
+                    }
+                )
+                // Our violet AMOLED surface, not a global
+                // expressive theme switch (owner pick).
+                .background(Color(0xFF16121F))
                 .panelActivityObserver(onActivity)
                 // Exit-aware containment (1.22.11, row 97):
                 // open = trap; exiting = non-focusable, no
@@ -753,6 +920,31 @@ internal fun PlayerSettingsPanel(
                 fontSize = if (isTv) su(14f) else 14.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
             )
+            if (bottomSheet) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(44.dp)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color.White.copy(alpha = 0.28f))
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            if (quick) {
+                PlayerSheetSwitcher(
+                    door = door,
+                    isTv = isTv,
+                    floating = bottomSheet,
+                    onDoor = { picked ->
+                        if (picked != door) {
+                            door = picked
+                            onActivity()
+                        }
+                    }
+                )
+                Spacer(Modifier.height(if (isTv) du(10f) else 10.dp))
+            }
             androidx.compose.foundation.lazy.LazyColumn(
                 modifier = Modifier
                     .clip(androidx.compose.ui.graphics.RectangleShape)
@@ -809,7 +1001,7 @@ internal fun PlayerSettingsPanel(
                     }
                 }
                 if ("episode" in sections || "quality" in sections) {
-                    if (!quick || initialExpanded == "quality") {
+                    if (!quick || door == "quality") {
                         if ("episode" in sections) {
                             item {
                                 PlayerSettingsSummaryRow(
@@ -858,6 +1050,24 @@ internal fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
+                            if (!tracksReady ||
+                                qualityPendingBusy != null
+                            ) {
+                                item(key = "q:wavy") {
+                                    LinearWavyProgressIndicator(
+                                        color =
+                                            AccentStore.current.color,
+                                        trackColor = Color.White
+                                            .copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                horizontal = 12.dp,
+                                                vertical = 6.dp
+                                            )
+                                    )
+                                }
+                            }
                             // Servers that didn't answer stay
                             // VISIBLE as Error rows (1.22.37):
                             // every server the source named is
@@ -2058,6 +2268,241 @@ internal fun PlayerSettingsPanel(
                                 focusKey = "boost:$i",
                                 focusRestore = focusRestore,
                                 focusGate = gateFor("boost:$i")
+                            )
+                        }
+                    }
+                }
+
+                // ---------- SPEED SHEET (step 3) ----------
+                if ("speed" in sections) {
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "PLAYBACK SPEED", isTv
+                        )
+                    }
+                    if (!isTv) {
+                        // M3 segmented toggle group, two
+                        // rows so labels stay big and plain.
+                        item(key = "speed:seg1") {
+                            PlayerSpeedSegmented(
+                                choices =
+                                    PLAYER_SPEED_CHOICES.take(4),
+                                speed = speed,
+                                onSpeed = onSpeed
+                            )
+                        }
+                        item(key = "speed:seg2") {
+                            PlayerSpeedSegmented(
+                                choices =
+                                    PLAYER_SPEED_CHOICES.drop(4),
+                                speed = speed,
+                                onSpeed = onSpeed
+                            )
+                        }
+                        item(key = "speed:note") {
+                            PlayerSettingsNote(
+                                "Normal is 1×. Speed stays " +
+                                    "for this episode.",
+                                isTv
+                            )
+                        }
+                    } else {
+                        // TV: plain rows, active speed
+                        // claims focus, D-pad walk exact.
+                        items(
+                            PLAYER_SPEED_CHOICES.size,
+                            key = { "speed:sheet:$it" }
+                        ) { i ->
+                            val sp = PLAYER_SPEED_CHOICES[i]
+                            PlayerSettingsRow(
+                                label = if (sp == 1f) {
+                                    "Normal (1×)"
+                                } else {
+                                    "${sp}×"
+                                },
+                                selected = speed == sp,
+                                isTv = isTv,
+                                claimFocus = speed == sp,
+                                onClick = {
+                                    focusRestore.onRowSelected(
+                                        "speed:sheet:$i"
+                                    )
+                                    onSpeed(sp)
+                                },
+                                focusKey = "speed:sheet:$i",
+                                focusRestore = focusRestore,
+                                focusGate =
+                                    gateFor("speed:sheet:$i")
+                            )
+                        }
+                    }
+                }
+                // ---------- SERVER SHEET (step 3) ----------
+                if ("server" in sections) {
+                    item {
+                        PlayerSettingsGroupHeader("SOURCE", isTv)
+                    }
+                    item(key = "server:source") {
+                        PlayerSettingsSummaryRow(
+                            label = "Source",
+                            value = sourceName ?: "Auto",
+                            expanded = false,
+                            isTv = isTv,
+                            claimFocus = canSwitchSource,
+                            showChevron = canSwitchSource,
+                            enabled = canSwitchSource,
+                            onClick = {
+                                if (canSwitchSource) {
+                                    focusRestore.onRowSelected(
+                                        "server:source"
+                                    )
+                                    onSwitchSource()
+                                }
+                            },
+                            focusKey = "server:source",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("server:source")
+                        )
+                    }
+                    if (!canSwitchSource) {
+                        item(key = "server:only") {
+                            PlayerSettingsNote(
+                                "Only one source for " +
+                                    "this episode.",
+                                isTv
+                            )
+                        }
+                    }
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "SERVERS — THIS EPISODE", isTv
+                        )
+                    }
+                    if (!tracksReady ||
+                        qualityPendingBusy != null
+                    ) {
+                        item(key = "server:wavy") {
+                            LinearWavyProgressIndicator(
+                                color = AccentStore.current.color,
+                                trackColor = Color.White
+                                    .copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = 12.dp,
+                                        vertical = 6.dp
+                                    )
+                            )
+                        }
+                    }
+                    // Each server named once; picking it
+                    // plays its first (best-ranked) link,
+                    // same consumer as Quality rows.
+                    val serverFirst = effectiveQualityRows
+                        .groupBy { it.server }
+                        .entries.toList()
+                    if (serverFirst.isEmpty()) {
+                        item(key = "server:none") {
+                            PlayerSettingsNote(
+                                "No servers loaded yet. " +
+                                    "Quality shows them " +
+                                    "when they answer.",
+                                isTv
+                            )
+                        }
+                    }
+                    items(
+                        serverFirst.size,
+                        key = { "server:row:$it" }
+                    ) { si ->
+                        val (serverName, rows) = serverFirst[si]
+                        val first = rows.first()
+                        val isCurrent = rows.any {
+                            it.linkIndex == currentQuality
+                        }
+                        PlayerSettingsRow(
+                            label = serverName.ifBlank {
+                                "Server"
+                            },
+                            detail = listOfNotNull(
+                                first.group.ifBlank { null },
+                                first.label.ifBlank { null },
+                                if (rows.size > 1) {
+                                    "${rows.size} qualities " +
+                                        "in Quality"
+                                } else {
+                                    null
+                                }
+                            ).joinToString(" · "),
+                            selected = isCurrent,
+                            isTv = isTv,
+                            claimFocus = isCurrent &&
+                                !canSwitchSource,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "server:row:$si"
+                                )
+                                onQuality(first.linkIndex)
+                            },
+                            focusKey = "server:row:$si",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor("server:row:$si")
+                        )
+                    }
+                    if (qualityPendingServers.isNotEmpty()) {
+                        item(key = "server:pending-head") {
+                            PlayerSettingsGroupHeader(
+                                "NOT TRIED YET — " +
+                                    qualityPendingServers.size,
+                                isTv
+                            )
+                        }
+                        items(
+                            qualityPendingServers.size,
+                            key = { "server:pending:$it" }
+                        ) { pi ->
+                            val pendingName =
+                                qualityPendingServers[pi]
+                            val busy =
+                                qualityPendingBusy == pendingName
+                            PlayerSettingsRow(
+                                label = pendingName,
+                                selected = busy,
+                                detail = if (busy) {
+                                    "Loading this server…"
+                                } else {
+                                    "Tap to load and play " +
+                                        "this server"
+                                },
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    if (qualityPendingBusy ==
+                                        null
+                                    ) {
+                                        focusRestore
+                                            .onRowSelected(
+                                                "server:pending:$pi"
+                                            )
+                                        onPendingServer(
+                                            pendingName
+                                        )
+                                    }
+                                },
+                                focusKey = "server:pending:$pi",
+                                focusRestore = focusRestore,
+                                focusGate =
+                                    gateFor("server:pending:$pi")
+                            )
+                        }
+                    }
+                    if (qualityDroppedServers.isNotEmpty()) {
+                        item(key = "server:dropped") {
+                            PlayerSettingsNote(
+                                "Didn't answer: " +
+                                    qualityDroppedServers
+                                        .joinToString(", "),
+                                isTv
                             )
                         }
                     }

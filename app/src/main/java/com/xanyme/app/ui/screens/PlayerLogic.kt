@@ -3932,16 +3932,52 @@ internal fun phoneChromeShowEpisodesDoor(
         widthDp >= 400
 
 /** 1.22.6: which panel sections compose. Null = the gear's full
- *  Option A list; a quick door ("audio"/"subs"/"quality") shows
- *  ONLY its section — no two doors land on the same screen. */
+ *  Option A list; a quick door shows ONLY its section — no two
+ *  doors land on the same screen. Step 3 adds Speed + Server. */
 internal fun playerPanelSections(quick: String?): List<String> = when (quick) {
     "audio" -> listOf("audio")
     "subs" -> listOf("subs", "sublook")
     "quality" -> listOf("quality")
+    // Step 3 split sheets: Speed and Server are their own
+    // doors, never the gear's full list in disguise.
+    "speed" -> listOf("speed")
+    "server" -> listOf("server")
     else -> listOf(
         "episode", "sublook", "audiolook", "playback", "skipnext", "more"
     )
 }
+
+/** Step 3 sheet doors, in switcher order. */
+internal val PLAYER_SHEET_DOORS =
+    listOf("audio", "subs", "quality", "speed", "server")
+
+internal fun playerSheetTitle(door: String?): String = when (door) {
+    "audio" -> "Audio"
+    "subs" -> "Subtitles"
+    "quality" -> "Quality"
+    "speed" -> "Speed"
+    "server" -> "Server"
+    else -> "Player settings"
+}
+
+/** Step 3 layout: phone portrait = bottom sheet; phone
+ *  landscape and TV = right drawer (D-pad walk unchanged). */
+internal enum class PlayerSheetLayout { BOTTOM_SHEET, RIGHT_DRAWER }
+
+internal fun playerSheetLayout(
+    isTv: Boolean,
+    widthDp: Int,
+    heightDp: Int
+): PlayerSheetLayout =
+    if (!isTv && heightDp > widthDp) {
+        PlayerSheetLayout.BOTTOM_SHEET
+    } else {
+        PlayerSheetLayout.RIGHT_DRAWER
+    }
+
+/** Speed choices shared by the sheet and the gear list. */
+internal val PLAYER_SPEED_CHOICES =
+    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 internal fun subtitleTimingLabel(delayMs: Int): String = when {
     delayMs <= 0 -> "On time"
