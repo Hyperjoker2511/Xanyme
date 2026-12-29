@@ -6476,6 +6476,30 @@ fun HeroBanner(
                     // middle, Bg gathers over the title/
                     // chrome zone and melts opaque at the
                     // bottom edge into the page.
+                    // Ambient artwork tint (step 4, phone
+                    // Aperture-style home): the poster's
+                    // own colour washes the lower hero so
+                    // art and page melt together. Weak
+                    // devices stay matte (no extra layer).
+                    if (!com.xanyme.app.ui.theme.DeviceTier.weak) {
+                        Box(
+                            modifier = Modifier.fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.45f to Color.Transparent,
+                                            0.85f to com.xanyme.app.ui
+                                                .theme.heroAccentColor(
+                                                    stageMedia
+                                                        .coverImage
+                                                        ?.color
+                                                ).copy(alpha = 0.20f),
+                                            1f to Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+                    }
                     Box(
                         modifier = Modifier.fillMaxSize().background(
                             Brush.verticalGradient(
@@ -6633,7 +6657,7 @@ fun HeroBanner(
                     .heroAccentColor(media.coverImage?.color)
                 Box(
                     modifier = Modifier.weight(1.25f).height(46.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(23.dp))
                         .background(heroAccent)
                         .clickable { onPlay() },
                     contentAlignment = Alignment.Center
@@ -6646,7 +6670,7 @@ fun HeroBanner(
                 if (onToggleList != null) {
                     Box(
                         modifier = Modifier.weight(1f).height(46.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(23.dp))
                             .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                             .clickable { onToggleList() },
                         contentAlignment = Alignment.Center
@@ -6659,7 +6683,7 @@ fun HeroBanner(
                 }
                 Box(
                     modifier = Modifier.weight(1f).height(46.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(23.dp))
                         .background(com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.18f))
                         .clickable { onMoreInfo() },
                     contentAlignment = Alignment.Center
@@ -6970,7 +6994,11 @@ fun HomeRow(
     sidePad: androidx.compose.ui.unit.Dp,
     onOpenDetails: (Int) -> Unit,
     onPosterFocused: (Media) -> Unit = {},
-    onPosterLongClick: (Media) -> Unit = {}
+    onPosterLongClick: (Media) -> Unit = {},
+    // Step 4: Trending shows a big rank numeral behind
+    // each poster (phone Aperture-style home). Other
+    // rows unchanged.
+    ranked: Boolean = false
 ) {
     // Poster-speed: warm the first screenful-plus (see
     // prefetchPosterArt) so swiping never waits cold.
@@ -7009,6 +7037,40 @@ fun HomeRow(
             )
         ) {
             itemsIndexed(items.distinctBy { it.id }, key = { _, it -> "row-${it.id}" }, contentType = { _, _ -> "poster" }) { index, m ->
+              if (ranked) {
+                Box(
+                    modifier = Modifier.width(cardW + 30.dp)
+                ) {
+                    Text(
+                        "${index + 1}",
+                        color = AccentStore.current.color
+                            .copy(alpha = 0.55f),
+                        fontSize = 72.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(bottom = 34.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 30.dp)
+                    ) {
+                        PosterCard(
+                            media = m,
+                            width = cardW,
+                            height = cardH,
+                            staggerIndex = index,
+                            staggerKey = "home:$title:${m.id}",
+                            onClick = { onOpenDetails(m.id) },
+                            bringIntoViewOnFocus = false,
+                            isTv = false,
+                            onFocused = { onPosterFocused(m) },
+                            onLongClick = { onPosterLongClick(m) }
+                        )
+                    }
+                }
+              } else {
                 PosterCard(
                     media = m,
                     width = cardW,
@@ -7024,6 +7086,7 @@ fun HomeRow(
                     onFocused = { onPosterFocused(m) },
                     onLongClick = { onPosterLongClick(m) }
                 )
+              }
             }
         }
     }
@@ -7183,13 +7246,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
     // Rows: keyed, per-row honest (fresh review) — a
     // failed row shows its own Retry on phone too; an
     // empty row rests with nothing.
-    fun phoneRow(key: String, title: String, items: List<Media>) {
+    fun phoneRow(
+        key: String, title: String, items: List<Media>,
+        ranked: Boolean = false
+    ) {
         if (key !in visibleRowKeys) return
         if (items.isNotEmpty()) {
             item(key = "row-$key") {
                 HomeRow(
                     title, items, cardW, cardH, sidePad, onOpenDetails,
-                    onPosterLongClick = { onPosterLongClick(it, false) }
+                    onPosterLongClick = { onPosterLongClick(it, false) },
+                    ranked = ranked
                 )
             }
             // Patch E spacer compensation, as above.
@@ -7233,7 +7300,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeRowsItems(
         "airingToday", "Airing today",
         airingTodayOf(topAiring + trending + popularSeason)
     )
-    phoneRow("trending", "Trending Now", trending)
+    phoneRow("trending", "Trending Now", trending, ranked = true)
     phoneRow("airing", "Top Airing", topAiring)
     phoneRow("season", "Popular This Season", popularSeason)
     phoneRow(HomeLoads.KEY_RECOMMEND, "Recommended for You", recommendations)
