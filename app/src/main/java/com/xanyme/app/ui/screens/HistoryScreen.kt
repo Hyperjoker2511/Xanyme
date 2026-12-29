@@ -1,13 +1,5 @@
 package com.xanyme.app.ui.screens
 
-/** History watch-totals header (Aperture adopt), pure. */
-internal fun historyTotalsLabel(episodes: Int, shows: Int): String =
-    if (episodes <= 0) {
-        "Watched on this device, newest first — history doesn't sync"
-    } else {
-        "$episodes episode${if (episodes == 1) "" else "s"} · " +
-            "$shows show${if (shows == 1) "" else "s"} watched on this device"
-    }
 
 import androidx.compose.foundation.background
 import kotlinx.coroutines.launch
@@ -96,6 +88,15 @@ import java.util.Locale
  * per anime here, at read time — the stored rows keep
  * their per-episode grain.
  */
+/** History watch-totals header (Aperture adopt), pure. */
+internal fun historyTotalsLabel(episodes: Int, shows: Int): String =
+    if (episodes <= 0) {
+        "Watched on this device, newest first — history doesn't sync"
+    } else {
+        "$episodes episode${if (episodes == 1) "" else "s"} · " +
+            "$shows show${if (shows == 1) "" else "s"} watched on this device"
+    }
+
 @Composable
 fun HistoryScreen(
     isTv: Boolean,
