@@ -479,15 +479,11 @@ internal fun PlayerSettingsPanel(
     tracksReady: Boolean = true,
     hasPrev: Boolean,
     onPrevEpisode: () -> Unit,
-    qualities: List<String>,
-    qualityGroups: List<String> = emptyList(),
-    qualityDetails: List<String> = emptyList(),
+    // Step 2 typed rows (no parallel string lists).
+    qualityRows: List<com.xanyme.app.data.StreamEngine.QualityPanelRow>,
     // Server group + resolution per row, and the row's
     // original link index (exact duplicates already
     // collapsed by the caller, row 126).
-    qualityServers: List<String> = emptyList(),
-    qualityResolutions: List<Int?> = emptyList(),
-    qualityIndices: List<Int> = emptyList(),
     // The viewer's server-type preference orders the
     // Quality groups (hard first by default — owner rule).
     qualityPreferredType: String = "hard",
@@ -607,6 +603,27 @@ internal fun PlayerSettingsPanel(
     exiting: Boolean = false,
     onActivity: () -> Unit = {}
 ) {
+    // Locked Quality section: later discovery updates
+    // badges only, never row order/count under D-pad/finger.
+    val lockedQuality = remember(episodeLabel, initialExpanded) {
+        com.xanyme.app.data.StreamEngine.LockedQualitySection(
+            qualityRows
+        ) { it.linkIndex.toString() }
+    }
+    if (lockedQuality.rowCount == 0 && qualityRows.isNotEmpty()) {
+        lockedQuality.reopen(qualityRows)
+    }
+    val effectiveQualityRows = lockedQuality.onLaterDiscovery(
+        qualityRows,
+        qualityRows.associate { it.linkIndex.toString() to it.badge }
+    )
+    // Typed rows unpacked once; rendering unchanged.
+    val qualities = effectiveQualityRows.map { it.label }
+    val qualityGroups = effectiveQualityRows.map { it.group }
+    val qualityDetails = effectiveQualityRows.map { it.detail }
+    val qualityServers = effectiveQualityRows.map { it.server }
+    val qualityResolutions = effectiveQualityRows.map { it.resolution }
+    val qualityIndices = effectiveQualityRows.map { it.linkIndex }
     val focusRestore = remember { PanelFocusRestore() }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
     fun gateFor(key: String): FocusGate =

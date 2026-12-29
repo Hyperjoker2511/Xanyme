@@ -389,6 +389,11 @@ internal fun TvSettingsHub(
     var tvPreferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
+    var tvPriorityOrder by remember {
+        mutableStateOf(
+            com.xanyme.app.data.StreamEngine.storedPriority(context)
+        )
+    }
     // Player choice (external player): same store the phone
     // row writes and PlayerCore reads when an episode opens.
     @Suppress("DEPRECATION")
@@ -1347,6 +1352,43 @@ internal fun TvSettingsHub(
                                                 }
                                             )
                                         )
+                                    }
+                                    tvPriorityOrder.forEachIndexed { slot, _ ->
+                                        TvSettingDivider()
+                                        TvSettingRow(
+                                            icon = Icons.Filled.Subtitles,
+                                            title = "Server priority ${slot + 1}",
+                                            subtitle = "Choice ${slot + 1} for new episodes",
+                                            value = when (tvPriorityOrder[slot]) {
+                                                "soft" -> "Soft sub"
+                                                "dub" -> "Dub"
+                                                else -> "Hard sub"
+                                            }
+                                        ) {
+                                            openPicker(
+                                                TvPickerRequest(
+                                                    title = "Server priority ${slot + 1}",
+                                                    options = listOf(
+                                                        "hard" to "Hard sub",
+                                                        "soft" to "Soft sub",
+                                                        "dub" to "Dub"
+                                                    ),
+                                                    current = tvPriorityOrder[slot],
+                                                    onPick = { picked ->
+                                                        val next = tvPriorityOrder.toMutableList()
+                                                        val other = next.indexOf(picked)
+                                                        if (other >= 0 && other != slot) {
+                                                            next[other] = next[slot]
+                                                        }
+                                                        next[slot] = picked
+                                                        tvPriorityOrder = next
+                                                        tvPreferredSubType = next.first()
+                                                        com.xanyme.app.data.StreamEngine
+                                                            .storePriority(context, next)
+                                                    }
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }

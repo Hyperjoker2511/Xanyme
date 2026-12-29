@@ -2876,7 +2876,9 @@ internal fun PlayerCore(
             },
             preferredAudioLang = doorLang.ifBlank {
                 prefAudioLang
-            }
+            },
+            priorityOrder = com.xanyme.app.data.StreamEngine
+                .storedPriority(context)
         ).map { links[it] }
     }
 
@@ -5248,7 +5250,8 @@ internal fun PlayerCore(
             } else {
                 prefSubLang.ifBlank { "English" }
             },
-            preferredAudioLang = prefAudioLang
+            preferredAudioLang = prefAudioLang,
+            priorityOrder = com.xanyme.app.data.StreamEngine.storedPriority(context)
         ).filter { it !in triedLinkIndices }
         val nextIdx = if (requireSubtitleEvidence) {
             ranked.firstOrNull { idx ->
@@ -11590,40 +11593,25 @@ internal fun PlayerCore(
                     // maps each row back to its link, so
                     // picking/switching back keeps position
                     // through the same onQuality path.
-                    qualities = qualityRowIdx.map { idx ->
-                        videoLinkRowLabel(
-                            videos[idx],
+                    qualityRows = qualityRowIdx.map { idx ->
+                        val rowTypeForRow =
                             qualityTypes.getOrNull(idx)
                                 ?: effectiveSubType(videos[idx])
-                        )
-                    },
-                    // Group = type + title language, so
-                    // Hindi Dub and English Dub are separate
-                    // sections with counts, never one mixed
-                    // "Dub" list.
-                    qualityGroups = qualityRowIdx.map { idx ->
-                        // Honest group header (reviewer
-                        // fix): audio language only when
-                        // known; a Soft/Hard title
-                        // language is named as subtitles.
-                        qualityGroupLabel(
-                            videos[idx],
-                            qualityTypes.getOrNull(idx)
-                                ?: effectiveSubType(videos[idx])
-                        )
-                    },
-                    qualityServers = qualityRowIdx.map { idx ->
-                        videoLinkServerName(
-                            videos[idx],
-                            qualityTypes.getOrNull(idx)
-                                ?: effectiveSubType(videos[idx])
-                        ).ifBlank { "Server" }
-                    },
-                    qualityResolutions = qualityRowIdx.map { idx ->
-                        videoLinkResolution(videos[idx])
-                    },
-                    qualityIndices = qualityRowIdx,
-                    qualityDetails = qualityRowIdx.map { idx ->
+                        com.xanyme.app.data.StreamEngine
+                            .QualityPanelRow(
+                                label = videoLinkRowLabel(
+                                    videos[idx], rowTypeForRow
+                                ),
+                                group = qualityGroupLabel(
+                                    videos[idx], rowTypeForRow
+                                ),
+                                server = videoLinkServerName(
+                                    videos[idx], rowTypeForRow
+                                ).ifBlank { "Server" },
+                                resolution =
+                                    videoLinkResolution(videos[idx]),
+                                linkIndex = idx,
+                                detail = run {
                         // Current row only: the languages its
                         // own embedded tracks reported (row
                         // 128 evidence); other rows state only
@@ -11711,6 +11699,8 @@ internal fun PlayerCore(
                         } else {
                             detail
                         }
+                                }
+                            )
                     },
                     // Intent type/server lead the Quality
                     // sections for this show; a show with no

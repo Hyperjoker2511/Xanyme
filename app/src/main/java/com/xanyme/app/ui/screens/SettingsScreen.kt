@@ -551,6 +551,11 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var preferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
+    var priorityOrder by remember {
+        mutableStateOf(
+            com.xanyme.app.data.StreamEngine.storedPriority(context)
+        )
+    }
     // Player choice (external player): where episodes play —
     // our player, an external player app (the picked app is
     // remembered and opens directly, never asked again), or
@@ -1277,6 +1282,33 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 preferredSubType = it
                 PlaybackSettings.setPreferredSubType(context, it)
+            }
+        }
+        // Step 2 priority order: 1st/2nd/3rd server type,
+        // reorder by picking (touch + D-pad friendly).
+        priorityOrder.forEachIndexed { slot, _ ->
+            if (settingsMatches("server priority order hard soft dub") && sectionVisible("playback")) item {
+                SettingChoiceRow(
+                    "Server priority ${slot + 1}",
+                    "Choice ${slot + 1} for new episodes",
+                    options = listOf(
+                        "hard" to "Hard sub",
+                        "soft" to "Soft sub",
+                        "dub" to "Dub"
+                    ),
+                    selected = priorityOrder[slot]
+                ) { picked ->
+                    val next = priorityOrder.toMutableList()
+                    val other = next.indexOf(picked)
+                    if (other >= 0 && other != slot) {
+                        next[other] = next[slot]
+                    }
+                    next[slot] = picked
+                    priorityOrder = next
+                    preferredSubType = next.first()
+                    com.xanyme.app.data.StreamEngine
+                        .storePriority(context, next)
+                }
             }
         }
         if (settingsMatches("default playback speed") && sectionVisible("playback")) item {
