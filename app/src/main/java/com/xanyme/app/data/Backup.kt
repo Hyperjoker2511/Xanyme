@@ -354,6 +354,39 @@ object BackupStore {
         )
     }
 
+    /** Backup preview (Aperture small borrowing): counts and
+     *  names BEFORE anything is restored, so the viewer
+     *  confirms with eyes open. Extensions are named for
+     *  reinstall only — never auto-installed. */
+    data class Preview(
+        val libraryCount: Int,
+        val progressCount: Int,
+        val sampleTitles: List<String>,
+        val reinstallNames: List<String>
+    )
+
+    suspend fun preview(context: Context, db: AppDatabase): Preview? {
+        val file = backupFile(context)
+        if (!file.exists()) return null
+        val parsed = try {
+            parse(file.readText())
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        val currentPkgs = db.source().all().first()
+            .map { it.pkg }
+            .filter { it.isNotBlank() }
+            .toSet()
+        return Preview(
+            libraryCount = parsed.library.size,
+            progressCount = parsed.progress.size,
+            sampleTitles = parsed.library.take(5).map { it.title },
+            reinstallNames = parsed.installedSources
+                .filter { it.first !in currentPkgs }
+                .map { it.second }
+        )
+    }
+
     suspend fun import(context: Context, db: AppDatabase): ImportResult {
         val file = backupFile(context)
         if (!file.exists()) return ImportResult.NoFile
@@ -380,7 +413,15 @@ object BackupStore {
         // seen. Sync-state itself is NOT in the backup file
         // (schema stays version 1, gap 5).
         for (e in parsed.library) LibraryStore(db).upsert(e)
-        for (p in parsed.progress) db.progress().upsert(p)
+        // Newer progress wins per entry (Aperture small
+        // borrowing): an old backup never rewinds a
+        // position this device advanced past it.
+        for (p in parsed.progress) {
+            val existing = db.progress().get(p.key)
+            if (existing == null || p.updatedAt >= existing.updatedAt) {
+                db.progress().upsert(p)
+            }
+        }
         for (p in parsed.picks) db.source().setPick(p)
         for (r in parsed.refs) db.sourceShow().upsert(r)
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)

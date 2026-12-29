@@ -384,6 +384,31 @@ object SourceHealth {
     private val legacyLastSuccess =
         java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
+    // Aperture adapt: resolve-latency EMA + short
+    // cooldown, in-memory only. Order shaping only —
+    // never auto-disable, never hide a source.
+    private val latencyEmaMs =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val cooldownUntilMs =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun recordResolveLatency(sourceId: Long, elapsedMs: Long) {
+        if (sourceId == 0L) return
+        val key = keyForId(sourceId)
+        latencyEmaMs[key] = StreamWalkPolicy.latencyEma(
+            latencyEmaMs[key], elapsedMs
+        )
+    }
+
+    fun latencyEmaMs(sourceId: Long): Long =
+        latencyEmaMs[keyForId(sourceId)] ?: Long.MAX_VALUE
+
+    fun isCoolingDown(
+        sourceId: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean =
+        (cooldownUntilMs[keyForId(sourceId)] ?: 0L) > nowMs
+
     fun lastStreamSuccessAtMs(sourceId: Long): Long =
         lastStreamSuccessAt[keyForId(sourceId)]
             ?: if (legacyApplies(sourceId)) {
@@ -409,6 +434,10 @@ object SourceHealth {
         if (sourceId == 0L) return
         val key = keyForId(sourceId)
         lastStreamSuccessAt.remove(key)
+        // Short cooldown (5 min): tried later in
+        // failover, never disabled.
+        cooldownUntilMs[key] =
+            System.currentTimeMillis() + 5L * 60_000L
         identityStreamStatuses.update {
             it + (key to StreamStatus.Failing(reason))
         }
@@ -423,6 +452,7 @@ object SourceHealth {
     fun markStreamReady(sourceId: Long) {
         if (sourceId == 0L) return
         val key = keyForId(sourceId)
+        cooldownUntilMs.remove(key)
         lastStreamSuccessAt[key] =
             System.currentTimeMillis()
         identityStreamStatuses.update {

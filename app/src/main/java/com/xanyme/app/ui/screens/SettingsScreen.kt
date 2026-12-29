@@ -520,6 +520,76 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     // happened, in plain words.
     val settingsScope = rememberCoroutineScope()
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    // Restore preview (Aperture small borrowing): first tap
+    // shows counts/names, second tap confirms. Focus never
+    // leaves the Restore row — no dialog focus trap on TV.
+    var restorePreviewPending by remember { mutableStateOf(false) }
+    fun requestRestore() {
+        if (!restorePreviewPending) {
+            backupStatus = "Checking the backup…"
+            settingsScope.launch {
+                val preview = try {
+                    withContext(Dispatchers.IO) {
+                        com.xanyme.app.data.BackupStore.preview(
+                            context,
+                            com.xanyme.app.data.AppDatabase.get(context)
+                        )
+                    }
+                } catch (e: Exception) {
+                    null
+                }
+                if (preview == null) {
+                    backupStatus = "No readable backup found at " +
+                        "${com.xanyme.app.data.BackupStore.displayPath(context)} — " +
+                        "back up first, or put the file there. Nothing was changed."
+                } else {
+                    restorePreviewPending = true
+                    val names = preview.sampleTitles.joinToString(", ")
+                    val reinstall = if (preview.reinstallNames.isEmpty()) {
+                        ""
+                    } else {
+                        " Sources to reinstall after: " +
+                            preview.reinstallNames.joinToString(", ") + "."
+                    }
+                    backupStatus = "Backup has ${preview.libraryCount} library shows" +
+                        (if (names.isNotBlank()) " ($names)" else "") +
+                        " and ${preview.progressCount} saved positions." +
+                        reinstall +
+                        " Tap Restore again to add it here — nothing is deleted."
+                }
+            }
+            return
+        }
+        restorePreviewPending = false
+        backupStatus = "Restoring…"
+        settingsScope.launch {
+            backupStatus = try {
+                when (
+                    val result = withContext(Dispatchers.IO) {
+                        com.xanyme.app.data.BackupStore.import(
+                            context,
+                            com.xanyme.app.data.AppDatabase.get(context)
+                        )
+                    }
+                ) {
+                    is com.xanyme.app.data.BackupStore.ImportResult.Done -> {
+                        val base = "Restored ${result.libraryCount} library shows and ${result.progressCount} saved positions"
+                        if (result.reinstallNames.isEmpty()) {
+                            base
+                        } else {
+                            "$base. These sources were in the backup but aren't installed — reinstall them: ${result.reinstallNames.joinToString(", ")}"
+                        }
+                    }
+                    com.xanyme.app.data.BackupStore.ImportResult.NoFile ->
+                        "No backup file found at ${com.xanyme.app.data.BackupStore.displayPath(context)} — back up first, or put the file there"
+                    com.xanyme.app.data.BackupStore.ImportResult.Corrupt ->
+                        "That file isn't a Xanyme backup, or it's damaged — nothing was changed"
+                }
+            } catch (e: Exception) {
+                "The restore couldn't finish — your data here is unchanged"
+            }
+        }
+    }
     // Phone parity (1.17.11, audit D8): five controls that
     // existed only inside the TV hub — buffer preset, playback
     // cache, poster size, install self-test, manual update
@@ -714,36 +784,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     }
                 }
             },
-            onRestore = {
-                backupStatus = "Restoring…"
-                settingsScope.launch {
-                    backupStatus = try {
-                        when (
-                            val result = withContext(Dispatchers.IO) {
-                                com.xanyme.app.data.BackupStore.import(
-                                    context,
-                                    com.xanyme.app.data.AppDatabase.get(context)
-                                )
-                            }
-                        ) {
-                            is com.xanyme.app.data.BackupStore.ImportResult.Done -> {
-                                val base = "Restored ${result.libraryCount} library shows and ${result.progressCount} saved positions"
-                                if (result.reinstallNames.isEmpty()) {
-                                    base
-                                } else {
-                                    "$base. These sources were in the backup but aren't installed — reinstall them: ${result.reinstallNames.joinToString(", ")}"
-                                }
-                            }
-                            com.xanyme.app.data.BackupStore.ImportResult.NoFile ->
-                                "No backup file found at ${com.xanyme.app.data.BackupStore.displayPath(context)} — back up first, or put the file there"
-                            com.xanyme.app.data.BackupStore.ImportResult.Corrupt ->
-                                "That file isn't a Xanyme backup, or it's damaged — nothing was changed"
-                        }
-                    } catch (e: Exception) {
-                        "The restore couldn't finish — your data here is unchanged"
-                    }
-                }
-            }
+            onRestore = { requestRestore() }
         )
     } else {
     // Settings search (1.22.5, phone): multi-word +
@@ -1701,6 +1742,14 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv
             ) { AppearanceStore.setHeroChips(context, it) }
         }
+        if (settingsMatches("hero auto advance rotate automatic change") && sectionVisible("appearance")) item {
+            SettingSwitch(
+                "Hero auto-advance",
+                "Featured show changes by itself on Home",
+                AppearanceStore.heroAutoAdvance,
+                isTv = isTv
+            ) { AppearanceStore.setHeroAutoAdvance(context, it) }
+        }
         if (settingsMatches("home continue watching row show hide") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "Continue Watching row",
@@ -1880,6 +1929,29 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.navStyle.toString()
             ) { AppearanceStore.setNavStyle(context, it.toInt()) }
         }
+        if (settingsMatches("navigation labels always selected door names") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Navigation labels",
+                "Door names in the bottom bar",
+                options = AppearanceStore.NAV_LABEL_MODE_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore.navLabelMode.toString()
+            ) { AppearanceStore.setNavLabelMode(context, it.toInt()) }
+        }
+        if (settingsMatches("player controls size small normal zoomed big") && sectionVisible("appearance")) item {
+            SettingChoiceRow(
+                "Player controls size",
+                "How big the player buttons are",
+                options = AppearanceStore.CONTROLS_SIZE_LABELS
+                    .mapIndexed { i, label -> i.toString() to label },
+                selected = AppearanceStore
+                    .effectiveControlsSize(isTv).toString()
+            ) {
+                AppearanceStore.setPlayerControlsSize(
+                    context, it.toInt()
+                )
+            }
+        }
         if (settingsMatches("double tap seek swipe brightness volume gestures") && sectionVisible("playback")) item { SettingGroup("Gestures") }
         if (settingsMatches("double tap seek seconds") && sectionVisible("playback")) item {
             SettingChoiceRow(
@@ -2016,34 +2088,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 isTv = isTv,
                 trailingButton = "Restore"
             ) {
-                backupStatus = "Restoring…"
-                settingsScope.launch {
-                    backupStatus = try {
-                        when (
-                            val result = withContext(Dispatchers.IO) {
-                                com.xanyme.app.data.BackupStore.import(
-                                    context,
-                                    com.xanyme.app.data.AppDatabase.get(context)
-                                )
-                            }
-                        ) {
-                            is com.xanyme.app.data.BackupStore.ImportResult.Done -> {
-                                val base = "Restored ${result.libraryCount} library shows and ${result.progressCount} saved positions"
-                                if (result.reinstallNames.isEmpty()) {
-                                    base
-                                } else {
-                                    "$base. These sources were in the backup but aren't installed — reinstall them: ${result.reinstallNames.joinToString(", ")}"
-                                }
-                            }
-                            com.xanyme.app.data.BackupStore.ImportResult.NoFile ->
-                                "No backup file found at ${com.xanyme.app.data.BackupStore.displayPath(context)} — back up first, or put the file there"
-                            com.xanyme.app.data.BackupStore.ImportResult.Corrupt ->
-                                "That file isn't a Xanyme backup, or it's damaged — nothing was changed"
-                        }
-                    } catch (e: Exception) {
-                        "The restore couldn't finish — your data here is unchanged"
-                    }
-                }
+                requestRestore()
             }
         }
         if (backupStatus != null) {

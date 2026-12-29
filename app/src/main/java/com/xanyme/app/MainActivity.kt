@@ -1890,6 +1890,15 @@ fun XanymeApp(db: AppDatabase) {
                             )
                         com.xanyme.app.ui.components
                             .UpdatePrompt.hide()
+                    },
+                    onSkip = {
+                        com.xanyme.app.data.UpdateNotice
+                            .dismiss(
+                                context,
+                                updateRelease.version
+                            )
+                        com.xanyme.app.ui.components
+                            .UpdatePrompt.hide()
                     }
                 )
         }
@@ -2184,8 +2193,24 @@ private fun PhoneNavPillBar(
                 // cell is wide enough — softWrap off,
                 // clip, never an ellipsis.
                 val share = pillShares.getOrElse(index) { 0f }
-                val cellWeight = pillWeights.getOrElse(index) { 1f }
-                val labelAlpha = MotionPolicy.pillLabelAlpha(share)
+                // Nav labels Always (Aperture customization):
+                // every door labelled, equal cells; selected
+                // pill colour still rides the share.
+                val labelsAlways =
+                    com.xanyme.app.ui.theme.AppearanceStore
+                        .navLabelMode ==
+                        com.xanyme.app.ui.theme.AppearanceStore
+                            .NAV_LABEL_ALWAYS
+                val cellWeight = if (labelsAlways) {
+                    1f
+                } else {
+                    pillWeights.getOrElse(index) { 1f }
+                }
+                val labelAlpha = if (labelsAlways) {
+                    1f
+                } else {
+                    MotionPolicy.pillLabelAlpha(share)
+                }
                 val pillColor = com.xanyme.app.ui.theme
                     .AccentStore.current.color
                     .copy(alpha = share)

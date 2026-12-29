@@ -1548,6 +1548,7 @@ fun HomeScreen(
     val phoneUpdateSheetOpen =
         com.xanyme.app.ui.components.UpdatePrompt.release != null
     val phoneHeroAutoOn = !tv &&
+        com.xanyme.app.ui.theme.AppearanceStore.heroAutoAdvance &&
         com.xanyme.app.ui.theme.AppearanceStore.heroEnabled &&
         com.xanyme.app.ui.theme.AppearanceStore.heroStyle !=
         com.xanyme.app.ui.theme.AppearanceStore.HERO_PORTRAIT
@@ -2023,6 +2024,15 @@ fun HomeScreen(
                     }
                 } else {
                     null
+                },
+                rememberedLabel = com.xanyme.app.data
+                    .LastPlayedStore.load(context, am.id)
+                    ?.let {
+                        "Remembered: ${it.sourceName} — forget"
+                    },
+                onForgetRemembered = {
+                    com.xanyme.app.data.LastPlayedStore
+                        .clear(context, am.id)
                 }
             )
         }
@@ -2767,6 +2777,7 @@ private fun TvHomeScreen(
         heroFocusInside, selectedRoute,
         heroStageInteractive, trailerYoutubeId,
         com.xanyme.app.ui.theme.AppearanceStore.heroEnabled,
+        com.xanyme.app.ui.theme.AppearanceStore.heroAutoAdvance,
         com.xanyme.app.ui.theme.XMotion.mode,
         com.xanyme.app.ui.theme.DeviceTier.weak
     ) {
@@ -2776,6 +2787,7 @@ private fun TvHomeScreen(
                 com.xanyme.app.ui.theme.DeviceTier.weak
             )
         if (!com.xanyme.app.ui.theme.AppearanceStore.heroEnabled ||
+            !com.xanyme.app.ui.theme.AppearanceStore.heroAutoAdvance ||
             intervalMs == null ||
             dialogOpen || updateSheetOpen ||
             trailerYoutubeId != null ||
@@ -2807,7 +2819,8 @@ private fun TvHomeScreen(
         null
     }
     val tvHeroPreloadOn =
-        com.xanyme.app.ui.theme.AppearanceStore.heroEnabled &&
+        com.xanyme.app.ui.theme.AppearanceStore.heroAutoAdvance &&
+            com.xanyme.app.ui.theme.AppearanceStore.heroEnabled &&
             com.xanyme.app.ui.theme.MotionPolicy
                 .heroAutoAdvanceMs(
                     com.xanyme.app.ui.theme.XMotion.mode,

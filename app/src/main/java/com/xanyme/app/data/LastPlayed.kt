@@ -172,6 +172,24 @@ object LastPlayedStore {
             ?.takeIf { it.mediaId == mediaId }
     }
 
+    /** Easy clear (Aperture adapt): forget this show's
+     *  remembered stream; next play resolves fresh. */
+    fun clear(context: Context, mediaId: Int) {
+        if (mediaId <= 0) return
+        val prefs = context.applicationContext
+            .getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val existing = parseLastPlayed(
+            prefs.getString(mediaKey(mediaId), null)
+        )
+        val edit = prefs.edit().remove(mediaKey(mediaId))
+        if (existing != null) {
+            edit.remove(
+                sourceKey(existing.sourceId, existing.animeUrl)
+            )
+        }
+        edit.apply()
+    }
+
     fun loadForSourceShow(
         context: Context,
         sourceId: Long,

@@ -205,13 +205,36 @@ object StreamWalkPolicy {
     fun failoverOrder(
         picked: List<Boolean>,
         lastSuccessAtMs: List<Long>,
-        healthRank: List<Int>
+        healthRank: List<Int>,
+        // Aperture adapt: latency EMA + short cooldown
+        // shape ORDER only — a cooling source is tried
+        // later, never disabled or hidden, and a manual
+        // pick still leads. Unknown latency sorts last
+        // among equals, never first.
+        latencyEmaMs: List<Long> = emptyList(),
+        coolingDown: List<Boolean> = emptyList()
     ): List<Int> = picked.indices.sortedWith(
         compareBy<Int> { if (picked[it]) 0 else 1 }
+            .thenBy { if (coolingDown.getOrElse(it) { false }) 1 else 0 }
             .thenByDescending { lastSuccessAtMs[it] }
             .thenBy { healthRank[it] }
+            .thenBy {
+                latencyEmaMs.getOrElse(it) { Long.MAX_VALUE }
+            }
             .thenBy { it }
     )
+
+    /** Latency EMA step (pure): first sample seeds, then
+     *  3:1 smoothing so one slow resolve never brands a
+     *  source. */
+    fun latencyEma(previousMs: Long?, sampleMs: Long): Long {
+        val sample = sampleMs.coerceIn(0L, 120_000L)
+        return if (previousMs == null) {
+            sample
+        } else {
+            (previousMs * 3L + sample) / 4L
+        }
+    }
 
     /** Mirror fallback may replay a failing read only
      *  while it cannot double a slow failure past the

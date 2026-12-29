@@ -2387,6 +2387,14 @@ object VideoResolver {
                 healthRank = sources.map {
                     com.xanyme.app.data.SourceHealth
                         .failoverHealthRank(it.id)
+                },
+                latencyEmaMs = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .latencyEmaMs(it.id)
+                },
+                coolingDown = sources.map {
+                    com.xanyme.app.data.SourceHealth
+                        .isCoolingDown(it.id)
                 }
             )
         return order.map { sources[it] }

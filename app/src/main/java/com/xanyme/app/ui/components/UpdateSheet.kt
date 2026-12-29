@@ -81,7 +81,10 @@ fun UpdateAvailableSheet(
     isTv: Boolean,
     currentVersion: String,
     release: UpdateNotice.ReleaseInfo,
-    onLater: () -> Unit
+    onLater: () -> Unit,
+    // Skip this version (Aperture small borrowing): silence
+    // only this version; the next release prompts again.
+    onSkip: () -> Unit = onLater
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,6 +99,7 @@ fun UpdateAvailableSheet(
     }
     val downloadFocus = remember { FocusRequester() }
     val laterFocus = remember { FocusRequester() }
+    val skipFocus = remember { FocusRequester() }
     var downloadFocused by remember(release.version) {
         mutableStateOf(false)
     }
@@ -289,6 +293,7 @@ fun UpdateAvailableSheet(
                         .focusRequester(laterFocus)
                         .focusProperties {
                             right = downloadFocus
+                            down = skipFocus
                         }
                         .tvFocus(
                             isTv, RoundedCornerShape(14.dp)
@@ -313,6 +318,7 @@ fun UpdateAvailableSheet(
                         }
                         .focusProperties {
                             left = laterFocus
+                            down = skipFocus
                         }
                         .tvFocus(
                             isTv, RoundedCornerShape(14.dp)
@@ -328,6 +334,19 @@ fun UpdateAvailableSheet(
                         maxLines = 1
                     )
                 }
+            }
+            Spacer(Modifier.height(6.dp))
+            androidx.compose.material3.TextButton(
+                onClick = { if (!downloading) onSkip() },
+                enabled = !downloading,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .focusRequester(skipFocus)
+                    .focusProperties { up = downloadFocus }
+                    .tvFocus(isTv, RoundedCornerShape(14.dp))
+            ) {
+                Text("Skip this version", color = SheetMuted)
             }
         }
     }

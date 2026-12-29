@@ -29,6 +29,35 @@ object Diagnostics {
     const val SUMMARY_MAX = 300
     const val DETAIL_MAX = 4000
 
+    /** Filter categories (Aperture small borrowing):
+     *  plain buckets by stage words. Pure. */
+    fun categoryOf(stage: String): String {
+        val s = stage.lowercase()
+        return when {
+            "play" in s || "stream" in s || "video" in s ||
+                "episode" in s || "resolve" in s -> "Playback"
+            "source" in s || "search" in s || "catalog" in s ||
+                "install" in s || "repo" in s -> "Sources"
+            else -> "System"
+        }
+    }
+
+    val FILTERS = listOf("All", "Playback", "Sources", "System")
+
+    /** Summary counts line, e.g. "12 reports · 5
+     *  playback · 4 sources · 3 system". Pure. */
+    fun summaryCounts(stages: List<String>): String {
+        if (stages.isEmpty()) return "No reports saved"
+        val counts = stages.groupingBy { categoryOf(it) }
+            .eachCount()
+        val parts = listOf("Playback", "Sources", "System")
+            .mapNotNull { name ->
+                counts[name]?.let { "$it ${name.lowercase()}" }
+            }
+        return "${stages.size} reports" +
+            if (parts.isEmpty()) "" else " · " + parts.joinToString(" · ")
+    }
+
     suspend fun record(
         db: AppDatabase,
         sourceName: String,

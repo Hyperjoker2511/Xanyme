@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,6 +80,17 @@ fun DiagnosticsScreen(
     val entries by db.diagnostics().recent().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var expandedId by remember { mutableStateOf<Long?>(null) }
+    // Filter chips + summary counts (Aperture small
+    // borrowing): All / Playback / Sources / System.
+    var diagFilter by remember { mutableStateOf("All") }
+    val visibleEntries = if (diagFilter == "All") {
+        entries
+    } else {
+        entries.filter {
+            com.xanyme.app.data.Diagnostics.categoryOf(it.stage) ==
+                diagFilter
+        }
+    }
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(
         androidx.compose.ui.platform.LocalContext.current, isTv
     )
@@ -106,7 +118,9 @@ fun DiagnosticsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "Source and playback problems — newest first",
+                        com.xanyme.app.data.Diagnostics
+                            .summaryCounts(entries.map { it.stage }) +
+                            " — newest first",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 4.dp)
@@ -235,6 +249,49 @@ fun DiagnosticsScreen(
                 }
             }
         }
+        if (entries.isNotEmpty()) {
+            item {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    com.xanyme.app.data.Diagnostics.FILTERS.forEach { name ->
+                        val selected = diagFilter == name
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        SurfaceFill
+                                    }
+                                )
+                                .tvFocus(
+                                    isTv,
+                                    RoundedCornerShape(percent = 50)
+                                )
+                                .clickable { diagFilter = name }
+                                .padding(
+                                    horizontal = 16.dp, vertical = 8.dp
+                                )
+                        ) {
+                            Text(
+                                name,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onBackground
+                                },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
         if (entries.isEmpty()) {
             item {
                 Text(
@@ -245,7 +302,7 @@ fun DiagnosticsScreen(
                 )
             }
         }
-        items(entries, key = { it.id }) { entry ->
+        items(visibleEntries, key = { it.id }) { entry ->
             val expanded = expandedId == entry.id
             Column(
                 modifier = Modifier

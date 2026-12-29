@@ -214,7 +214,12 @@ fun PosterActionsDialog(
     // long-pressed poster came from the Continue Watching row.
     // Clears the show's saved progress; the library is untouched
     // and playing the show again re-enters it. No confirm step.
-    onRemoveFromContinueWatching: (() -> Unit)? = null
+    onRemoveFromContinueWatching: (() -> Unit)? = null,
+    // Remembered stream (Aperture adapt): indicator +
+    // easy clear, shown only when a stream is remembered
+    // for this show. Visible here and in Details doors.
+    rememberedLabel: String? = null,
+    onForgetRemembered: (() -> Unit)? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -273,6 +278,15 @@ fun PosterActionsDialog(
                             .fillMaxWidth().height(56.dp)
                             .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text(detailsLabel, fontSize = 18.sp) }
+                }
+                if (rememberedLabel != null && onForgetRemembered != null) {
+                    Button(
+                        onClick = { onDismiss(); onForgetRemembered() },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth().height(56.dp)
+                            .tvFocus(isTv, RoundedCornerShape(12.dp), focusedScale = 1.03f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                    ) { Text(rememberedLabel, fontSize = 16.sp, maxLines = 1) }
                 }
                 if (onRemoveFromContinueWatching != null) {
                     Button(
