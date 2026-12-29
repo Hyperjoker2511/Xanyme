@@ -543,6 +543,20 @@ class NetworkHelper(context: Context) {
         return unlockUserAgents[key]
     }
 
+    /** Forget any stored Unlock UA lockstep entry for [host]
+     *  and its www/bare twin (domain change / cookie reset). */
+    fun clearUnlockUserAgentFor(host: String) {
+        val key = com.xanyme.app.data.UnlockReplay
+            .userAgentHostKey(host) ?: return
+        unlockUserAgents.remove(key)
+        unlockUserAgentAt.remove(key)
+        runCatching {
+            appContext.getSharedPreferences(
+                "unlock_ua_lockstep", Context.MODE_PRIVATE
+            ).edit().remove(key).apply()
+        }
+    }
+
     /**
      * The one UA write for every OkHttp road: the
      * host's captured Unlock UA when one stands

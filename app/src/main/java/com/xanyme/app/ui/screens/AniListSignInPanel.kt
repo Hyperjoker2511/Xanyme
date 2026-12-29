@@ -756,7 +756,7 @@ fun AniListSignInPanel(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF02A9FF)),
+                        .background(com.xanyme.app.ui.theme.SemanticColors.AnilistBlue),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("AL", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)

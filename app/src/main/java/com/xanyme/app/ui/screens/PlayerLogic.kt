@@ -700,18 +700,24 @@ internal fun effectiveSubType(
     embeddedTextTracks: Boolean = false,
     embeddedAudioLangs: List<String> = emptyList(),
     remembered: String = ""
-): String = when {
-    link.subType.isNotEmpty() -> link.subType
-    // Borrowed subtitle files (1.22.41) are another
-    // server's — they never prove THIS server is Soft.
-    link.subtitleUrls.isNotEmpty() &&
-        link.borrowedSubtitlesFrom.isBlank() -> "soft"
-    link.audioUrls.any { audioTrackIsDub(it.first) } -> "dub"
-    embeddedTextTracks -> "soft"
-    embeddedAudioLangs.any { audioTrackIsDub(it) } &&
-        originalAudioPickIndex(embeddedAudioLangs) < 0 -> "dub"
-    remembered in setOf("hard", "soft", "dub") -> remembered
-    else -> ""
+): String {
+    val hasOwnSubFiles = link.subtitleUrls.isNotEmpty() &&
+        link.borrowedSubtitlesFrom.isBlank()
+    return when {
+        // A mislabeled "hard" title must not hide real selectable
+        // subtitle files or embedded text tracks that arrived.
+        link.subType == "hard" && (hasOwnSubFiles || embeddedTextTracks) -> "soft"
+        link.subType.isNotEmpty() -> link.subType
+        // Borrowed subtitle files (1.22.41) are another
+        // server's — they never prove THIS server is Soft.
+        hasOwnSubFiles -> "soft"
+        link.audioUrls.any { audioTrackIsDub(it.first) } -> "dub"
+        embeddedTextTracks -> "soft"
+        embeddedAudioLangs.any { audioTrackIsDub(it) } &&
+            originalAudioPickIndex(embeddedAudioLangs) < 0 -> "dub"
+        remembered in setOf("hard", "soft", "dub") -> remembered
+        else -> ""
+    }
 }
 
 /** Remembered quality types (1.22.11): one
@@ -3384,8 +3390,17 @@ internal fun buildAudioMediaItem(
     override: com.xanyme.app.data.StreamTyping.MimeOverride =
         com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
 ): MediaItem {
+    val effectiveOverride = if (
+        override == com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS &&
+        com.xanyme.app.data.StreamTyping.hasProgressiveExtension(url)
+    ) {
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+    } else {
+        override
+    }
     val builder = MediaItem.Builder().setUri(url)
-    com.xanyme.app.data.StreamTyping.mimeFor(url, override)?.let { builder.setMimeType(it) }
+    com.xanyme.app.data.StreamTyping.mimeFor(url, effectiveOverride)
+        ?.let { builder.setMimeType(it) }
     return builder.build()
 }
 
@@ -4643,19 +4658,190 @@ internal fun videoVariantOptions(
     )
 }
 
-/** One audio row per language (1.22.41, Aniyomi-clear,
- *  same rule subtitles already had): same-language
- *  twins are one choice — the selected one wins, else
- *  the first. A track naming no language keeps its
- *  exact identity and is never deleted. At most one
- *  row stays selected. */
+/**
+ * Identifies semantically distinct audio variants within the same
+ * language (e.g. Commentary, Audio Description, Instrumental,
+ * Atmos, 5.1/7.1 surround) so deduplicating identical stream
+ * renditions never hides real choices from the viewer.
+ */
+internal fun audioVariantQualifier(
+    label: String?,
+    format: Format? = null
+): String {
+    val text = listOfNotNull(label, format?.label)
+        .joinToString(" ")
+        .lowercase()
+    val tags = mutableListOf<String>()
+    if (text.contains("commentary")) tags += "commentary"
+    if (text.contains("description") ||
+        Regex("""\b(ad|audio\s*desc)\b""").containsMatchIn(text) ||
+        (format != null && (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO) != 0)
+    ) {
+        tags += "ad"
+    }
+    if (text.contains("instrumental") || text.contains("karaoke") ||
+        text.contains("music only") || text.contains("sing")) {
+        tags += "inst"
+    }
+    if (text.contains("atmos")) tags += "atmos"
+    if (text.contains("7.1") || format?.channelCount == 8) {
+        tags += "7.1"
+    } else if (text.contains("5.1") || format?.channelCount == 6) {
+        tags += "5.1"
+    } else if (text.contains("mono") || format?.channelCount == 1) {
+        tags += "mono"
+    }
+    return tags.joinToString("+")
+}
+
+private fun shortVideoCodecName(format: Format): String? {
+    val mime = format.sampleMimeType?.lowercase().orEmpty()
+    val codec = format.codecs?.lowercase().orEmpty()
+    return when {
+        mime.contains("hevc") || codec.startsWith("hvc1") || codec.startsWith("hev1") -> "HEVC"
+        mime.contains("av01") || codec.startsWith("av01") -> "AV1"
+        mime.contains("vp9") || codec.startsWith("vp09") || codec.startsWith("vp9") -> "VP9"
+        mime.contains("avc") || codec.startsWith("avc1") || codec.startsWith("avc3") -> "H.264"
+        mime.contains("mpeg4") -> "MPEG-4"
+        else -> format.sampleMimeType?.substringAfter('/')?.uppercase()
+            ?.takeIf { it.isNotBlank() && it != "UNKNOWN" }
+    }
+}
+
+private fun shortAudioCodecName(format: Format): String? {
+    val mime = format.sampleMimeType?.lowercase().orEmpty()
+    val codec = format.codecs?.lowercase().orEmpty()
+    return when {
+        mime.contains("eac3") || codec.contains("ec-3") -> "E-AC-3"
+        mime.contains("ac3") || codec.contains("ac-3") -> "AC-3"
+        mime.contains("opus") || codec.contains("opus") -> "Opus"
+        mime.contains("flac") -> "FLAC"
+        mime.contains("mp4a") || mime.contains("aac") || codec.startsWith("mp4a") -> "AAC"
+        mime.contains("mpeg") -> "MP3"
+        mime.contains("vorbis") -> "Vorbis"
+        mime.contains("dts") -> "DTS"
+        else -> format.sampleMimeType?.substringAfter('/')?.uppercase()
+            ?.takeIf { it.isNotBlank() && it != "UNKNOWN" }
+    }
+}
+
+/**
+ * Compact technical stream summary (resolution · codec · fps ·
+ * bitrate · audio codec/channels) derived solely from Media3's
+ * currently selected video/audio Formats. Empty string when no
+ * track details are available yet.
+ */
+internal fun streamInfoPillSummary(tracks: Tracks?): String {
+    if (tracks == null) return ""
+    val videoFormat = tracks.groups
+        .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+        ?.let { g ->
+            (0 until g.length)
+                .firstOrNull { g.isTrackSelected(it) }
+                ?.let { g.getTrackFormat(it) }
+        }
+    val audioFormat = tracks.groups
+        .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        ?.let { g ->
+            (0 until g.length)
+                .firstOrNull { g.isTrackSelected(it) }
+                ?.let { g.getTrackFormat(it) }
+        }
+    val parts = mutableListOf<String>()
+    if (videoFormat != null) {
+        if (videoFormat.height > 0) parts += "${videoFormat.height}p"
+        shortVideoCodecName(videoFormat)?.let { parts += it }
+        if (videoFormat.frameRate > 0f && videoFormat.frameRate < 240f) {
+            val fps = videoFormat.frameRate
+            val rounded = kotlin.math.round(fps)
+            parts += if (kotlin.math.abs(fps - rounded) < 0.1f) {
+                "${rounded.toInt()} fps"
+            } else {
+                String.format(java.util.Locale.US, "%.2f fps", fps)
+            }
+        }
+        val bps = when {
+            videoFormat.averageBitrate > 0 -> videoFormat.averageBitrate
+            videoFormat.bitrate > 0 -> videoFormat.bitrate
+            else -> 0
+        }
+        if (bps >= 1_000_000) {
+            parts += String.format(java.util.Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+        } else if (bps > 0) {
+            parts += "${bps / 1000} kbps"
+        }
+    }
+    if (audioFormat != null) {
+        val audParts = mutableListOf<String>()
+        shortAudioCodecName(audioFormat)?.let { audParts += it }
+        when (audioFormat.channelCount) {
+            8 -> audParts += "7.1"
+            6 -> audParts += "5.1"
+            2 -> audParts += "Stereo"
+            1 -> audParts += "Mono"
+            else -> if (audioFormat.channelCount > 0) audParts += "${audioFormat.channelCount}ch"
+        }
+        if (audParts.isNotEmpty()) parts += audParts.joinToString(" ")
+    }
+    return parts.joinToString(" · ")
+}
+
+/**
+ * Summarizes unsupported tracks of [trackType] (e.g. AC-3/DTS
+ * audio or PGS/SSA subtitles the device decoder rejects) so the
+ * panel explains why they are missing and can offer External
+ * player handoff instead of silently hiding them.
+ */
+internal fun unsupportedTrackSummary(
+    tracks: Tracks?,
+    trackType: Int
+): String {
+    if (tracks == null) return ""
+    val labels = tracks.groups
+        .filter { it.type == trackType }
+        .flatMap { g ->
+            (0 until g.length)
+                .filter { !g.isTrackSupported(it) }
+                .map { i ->
+                    val f = g.getTrackFormat(i)
+                    val lang = canonicalLanguageName(f.language)
+                        ?: f.label?.takeIf { it.isNotBlank() }
+                    val codec = when (trackType) {
+                        C.TRACK_TYPE_AUDIO -> shortAudioCodecName(f)
+                        else -> f.sampleMimeType?.substringAfter('/')?.uppercase()
+                    }
+                    listOfNotNull(lang, codec).joinToString(" ")
+                        .ifBlank { codec ?: "unknown format" }
+                }
+        }
+        .distinct()
+    if (labels.isEmpty()) return ""
+    val kind = if (trackType == C.TRACK_TYPE_AUDIO) "audio" else "subtitle"
+    val count = labels.size
+    val noun = if (count == 1) "track" else "tracks"
+    return "$count unsupported $kind $noun (${labels.take(3).joinToString(", ")}) " +
+        "can't decode in the built-in player."
+}
+
+/** One audio row per language + distinct variant (1.22.41,
+ *  Aniyomi-clear, same rule subtitles already had): same-
+ *  language identical twins are one choice — the selected
+ *  one wins, else the first — while distinct variants like
+ *  Commentary, 5.1, or Atmos remain selectable. A track
+ *  naming no language keeps its exact identity and is never
+ *  deleted. At most one row stays selected. */
 internal fun dedupeTrackOptions(options: List<TrackOption>): List<TrackOption> {
     val deduped = options.groupBy { option ->
         val f = option.format
         val lang = canonicalLanguageName(f?.language)
             ?: canonicalLanguageName(f?.label)
         if (lang != null) {
-            "lang:" + lang.lowercase()
+            val variant = audioVariantQualifier(option.label, f)
+            if (variant.isNotEmpty()) {
+                "lang:${lang.lowercase()}|$variant"
+            } else {
+                "lang:${lang.lowercase()}"
+            }
         } else {
             val id = f?.id?.takeIf { it.isNotBlank() }
             if (f != null && id != null) {

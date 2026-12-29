@@ -670,6 +670,13 @@ internal fun PlayerSettingsPanel(
     // Borrowed subtitle files (1.22.41): named honestly
     // in the Subtitles section; timing may differ.
     borrowedSubtitlesFrom: String = "",
+    // Compact resolution · codec · fps · bitrate · audio pill
+    // derived from Media3's selected formats.
+    streamInfoSummary: String = "",
+    // Honest summaries of device-unsupported audio/text tracks
+    // so they are never silently hidden.
+    unsupportedAudioNote: String = "",
+    unsupportedSubtitleNote: String = "",
     subtitleMode: String,
     onSubtitleMode: (String) -> Unit,
     onSubtitle: (TrackOption) -> Unit,
@@ -769,6 +776,13 @@ internal fun PlayerSettingsPanel(
     val qualityServers = effectiveQualityRows.map { it.server }
     val qualityResolutions = effectiveQualityRows.map { it.resolution }
     val qualityIndices = effectiveQualityRows.map { it.linkIndex }
+    // Keep failed servers retryable under "DIDN'T ANSWER" without
+    // showing the exact same server a second time under "NOT TRIED YET".
+    val untriedPendingServers = qualityPendingServers.filterNot { pending ->
+        qualityDroppedServers.any { dropped ->
+            dropped.equals(pending, ignoreCase = true)
+        }
+    }
     // Playing row inside the union list: the caller
     // indexes the fresh rows, the union may hold
     // earlier rows too — map by link identity so the
@@ -902,9 +916,8 @@ internal fun PlayerSettingsPanel(
                         )
                     } else Modifier
                 )
-                // Current panel surface unchanged; TV and
-                // landscape keep the exact previous look.
-                .background(Color(0xFF121216))
+                // Unified dark overlay surface token (stays dark even in Light theme).
+                .background(com.xanyme.app.ui.theme.PlayerOverlayColors.Surface)
                 .panelActivityObserver(onActivity)
                 // Exit-aware containment (1.22.11, row 97):
                 // open = trap; exiting = non-focusable, no
@@ -955,7 +968,7 @@ internal fun PlayerSettingsPanel(
                 } else {
                     episodeLabel
                 },
-                color = Color(0xFF999999),
+                color = com.xanyme.app.ui.theme.PlayerOverlayColors.Muted,
                 fontSize = if (isTv) su(14f) else 14.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
             )
@@ -1108,6 +1121,30 @@ internal fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
+                            if (streamInfoSummary.isNotBlank()) {
+                                item(key = "q:stream-info") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 8.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg)
+                                            .border(
+                                                1.dp,
+                                                com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            streamInfoSummary,
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            fontSize = if (isTv) su(13f) else 12.sp,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
                             if (!isTv && (!tracksReady ||
                                 qualityPendingBusy != null)
                             ) {
@@ -1218,23 +1255,23 @@ internal fun PlayerSettingsPanel(
                             // names: tapping one extracts
                             // exactly that server (walk
                             // gates bypassed) and plays it.
-                            if (qualityPendingServers
+                            if (untriedPendingServers
                                     .isNotEmpty()
                             ) {
                                 item(key = "q:pending-head") {
                                     PlayerSettingsGroupHeader(
                                         "NOT TRIED YET — " +
-                                            qualityPendingServers
+                                            untriedPendingServers
                                                 .size,
                                         isTv
                                     )
                                 }
                                 items(
-                                    qualityPendingServers.size,
+                                    untriedPendingServers.size,
                                     key = { "q:pending:$it" }
                                 ) { pi ->
                                     val pendingName =
-                                        qualityPendingServers[pi]
+                                        untriedPendingServers[pi]
                                     val busy =
                                         qualityPendingBusy ==
                                             pendingName
@@ -1815,6 +1852,39 @@ internal fun PlayerSettingsPanel(
                                     isTv
                                 )
                             }
+                        } else if (streamInfoSummary.isNotBlank()) {
+                            item(key = "aud:stream-info") {
+                                PlayerSettingsNote(
+                                    "Stream: $streamInfoSummary",
+                                    isTv
+                                )
+                            }
+                        }
+                        if (unsupportedAudioNote.isNotBlank()) {
+                            item(key = "aud:unsupported") {
+                                PlayerSettingsNote(
+                                    unsupportedAudioNote,
+                                    isTv
+                                )
+                            }
+                            if (onExternalPlayer != null) {
+                                item(key = "aud:unsupported-ext") {
+                                    PlayerSettingsRow(
+                                        label = "Open in External player",
+                                        detail = "Play this stream in another player app for unsupported audio",
+                                        selected = false,
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = {
+                                            focusRestore.onRowSelected("aud:unsupported-ext")
+                                            onExternalPlayer()
+                                        },
+                                        focusKey = "aud:unsupported-ext",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("aud:unsupported-ext")
+                                    )
+                                }
+                            }
                         }
                         if (!isTv && expanded == "audio" &&
                             audioOptions.isNotEmpty()
@@ -1933,6 +2003,32 @@ internal fun PlayerSettingsPanel(
                         }
                     }
                     if (expanded == "subs") {
+                        if (unsupportedSubtitleNote.isNotBlank()) {
+                            item(key = "sub:unsupported") {
+                                PlayerSettingsNote(
+                                    unsupportedSubtitleNote,
+                                    isTv
+                                )
+                            }
+                            if (onExternalPlayer != null) {
+                                item(key = "sub:unsupported-ext") {
+                                    PlayerSettingsRow(
+                                        label = "Open in External player",
+                                        detail = "Play this stream in another player app for unsupported subtitles",
+                                        selected = false,
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = {
+                                            focusRestore.onRowSelected("sub:unsupported-ext")
+                                            onExternalPlayer()
+                                        },
+                                        focusKey = "sub:unsupported-ext",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("sub:unsupported-ext")
+                                    )
+                                }
+                            }
+                        }
                         if (subtitleOptions.isEmpty()) {
                             item {
                                 PlayerSettingsNote(
@@ -2717,20 +2813,20 @@ internal fun PlayerSettingsPanel(
                             focusGate = gateFor("server:row:$si")
                         )
                     }
-                    if (qualityPendingServers.isNotEmpty()) {
+                    if (untriedPendingServers.isNotEmpty()) {
                         item(key = "server:pending-head") {
                             PlayerSettingsGroupHeader(
                                 "NOT TRIED YET — " +
-                                    qualityPendingServers.size,
+                                    untriedPendingServers.size,
                                 isTv
                             )
                         }
                         items(
-                            qualityPendingServers.size,
+                            untriedPendingServers.size,
                             key = { "server:pending:$it" }
                         ) { pi ->
                             val pendingName =
-                                qualityPendingServers[pi]
+                                untriedPendingServers[pi]
                             val busy =
                                 qualityPendingBusy == pendingName
                             PlayerSettingsRow(
@@ -5076,7 +5172,7 @@ internal fun PhoneEpisodesPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(340.dp)
-                .background(Color(0xFF121216))
+                .background(com.xanyme.app.ui.theme.PlayerOverlayColors.Surface)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
                 // Tap consumer, not a dead clickable focus

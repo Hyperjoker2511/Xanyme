@@ -8637,16 +8637,25 @@ internal fun PlayerCore(
                 key = "ext:$idx:${entry.first}"
             ) to entry.second
         } ?: emptyList()
-        // One row per language (1.22.41): same-language
-        // separate files are one choice, selected wins.
+        // One row per language + distinct variant (1.22.41):
+        // identical same-language separate files collapse,
+        // while Commentary / 5.1 / Atmos / AD stay distinct.
         all.groupBy { (option, url) ->
-            canonicalLanguageName(option.label)?.lowercase()
-                ?: url
+            val lang = canonicalLanguageName(option.label)?.lowercase()
+            if (lang != null) {
+                val variant = audioVariantQualifier(option.label)
+                if (variant.isNotEmpty()) "$lang|$variant" else lang
+            } else {
+                url
+            }
         }.values.map { dupes ->
             (dupes.firstOrNull { it.first.selected }
                 ?: dupes.first()).first
         }
     }
+    val streamInfoSummary = streamInfoPillSummary(tracks)
+    val unsupportedAudioNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_AUDIO)
+    val unsupportedSubtitleNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_TEXT)
     // Resolution variants of the playing stream (Quality
     // panel): from Media3's track list only — no extra
     // fetch for any server, playing or not.
@@ -12025,6 +12034,9 @@ internal fun PlayerCore(
                     borrowedSubtitlesFrom =
                         currentLink?.borrowedSubtitlesFrom
                             ?: "",
+                    streamInfoSummary = streamInfoSummary,
+                    unsupportedAudioNote = unsupportedAudioNote,
+                    unsupportedSubtitleNote = unsupportedSubtitleNote,
                     subtitleMode = subPref,
                     onSubtitleMode = { selectSubtitleMode(it) },
                     onSubtitle = { selectSubtitle(it) },

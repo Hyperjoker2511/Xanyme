@@ -164,18 +164,18 @@ class HeroBackdropProofTest {
     }
 
     private fun isBg(c: Int): Boolean =
-        kotlin.math.abs(AndroidColor.red(c) - 0x0B) <= 6 &&
-            kotlin.math.abs(AndroidColor.green(c) - 0x0B) <= 6 &&
-            kotlin.math.abs(AndroidColor.blue(c) - 0x0F) <= 6
+        kotlin.math.abs(AndroidColor.red(c) - 0x05) <= 6 &&
+            kotlin.math.abs(AndroidColor.green(c) - 0x05) <= 6 &&
+            kotlin.math.abs(AndroidColor.blue(c) - 0x07) <= 6
 
     /** The flat exact TvColors.Bg (±1 per channel) — the
      *  colour an unpainted pad strip / page background
      *  carries, as opposed to a scrim composite over art or
      *  Surface2. */
     private fun isFlatBg(c: Int): Boolean =
-        kotlin.math.abs(AndroidColor.red(c) - 0x0B) <= 1 &&
-            kotlin.math.abs(AndroidColor.green(c) - 0x0B) <= 1 &&
-            kotlin.math.abs(AndroidColor.blue(c) - 0x0F) <= 1
+        kotlin.math.abs(AndroidColor.red(c) - 0x05) <= 1 &&
+            kotlin.math.abs(AndroidColor.green(c) - 0x05) <= 1 &&
+            kotlin.math.abs(AndroidColor.blue(c) - 0x07) <= 1
 
     private fun isArt(c: Int): Boolean =
         AndroidColor.blue(c) > 150 && AndroidColor.red(c) in 70..150 &&

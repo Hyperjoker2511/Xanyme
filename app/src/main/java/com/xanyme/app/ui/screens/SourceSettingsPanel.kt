@@ -724,12 +724,13 @@ private fun SourceDomainSection(
     }
 
     fun clearStale(vararg hosts: String?) {
-        val jar = runCatching {
-            eu.kanade.tachiyomi.network.NetworkHelper
-                .get().cookieJar
+        val network = runCatching {
+            eu.kanade.tachiyomi.network.NetworkHelper.get()
         }.getOrNull()
+        val jar = network?.cookieJar
         hosts.filterNotNull().distinct().forEach { host ->
             runCatching { jar?.clearForHost(host) }
+            runCatching { network?.clearUnlockUserAgentFor(host) }
         }
         SourceRateGate.clearBreakers(sourceId)
         SourceHealth.remove(sourceId)
@@ -758,6 +759,12 @@ private fun SourceDomainSection(
                     else -> SourceDomain.hostOf(mirror)
                         ?: mirror
                 }
+                val allowed = runCatching {
+                    pref.onPreferenceChangeListener
+                        ?.onPreferenceChange(pref, formatted)
+                        ?: true
+                }.getOrDefault(true)
+                if (!allowed) return false
                 runCatching { pref.text = formatted }
                     .isSuccess &&
                     pref.text == formatted
@@ -768,6 +775,12 @@ private fun SourceDomainSection(
                 val match = values.firstOrNull {
                     SourceDomain.normalizeMirror(it) == mirror
                 } ?: return false
+                val allowed = runCatching {
+                    pref.onPreferenceChangeListener
+                        ?.onPreferenceChange(pref, match)
+                        ?: true
+                }.getOrDefault(true)
+                if (!allowed) return false
                 runCatching { pref.value = match }
                     .isSuccess && pref.value == match
             }
@@ -1001,12 +1014,21 @@ private fun SourceDomainSection(
             return
         }
         profile = toSave
-        // Old-host cookies cleared only when old removed;
-        // new-domain clearance/session is PRESERVED.
-        if (toSave.removedHosts.isNotEmpty()) {
-            clearStale(
-                *toSave.removedHosts.toTypedArray()
-            )
+        // Old-host cookies/UA cleared when old is removed
+        // OR when main moved to a different host; new-domain
+        // clearance/session is PRESERVED.
+        val prevHost = SourceDomain.hostOf(
+            beforeProfile.mainBase ?: beforeProfile.rewriteFromBase ?: declaredBase
+        )
+        val nextHost = SourceDomain.hostOf(toSave.mainBase)
+        val movedHost = prevHost != null && nextHost != null &&
+            !SourceDomain.sameSiteHost(prevHost, nextHost)
+        val hostsToClear = buildSet {
+            addAll(toSave.removedHosts)
+            if (movedHost && prevHost != null) add(prevHost)
+        }
+        if (hostsToClear.isNotEmpty()) {
+            clearStale(*hostsToClear.toTypedArray())
         } else {
             SourceRateGate.clearBreakers(sourceId)
             SourceHealth.remove(sourceId)
@@ -1256,25 +1278,26 @@ private fun SourceDomainSection(
     fun DomainButton(
         label: String,
         primary: Boolean = false,
+        widthFraction: Float = 0.48f,
         modifier: Modifier = Modifier,
         onClick: () -> Unit
     ) {
-        // Comfortable size, two per row (owner: compact
-        // never small; TV D-pad walks reading order).
+        // Comfortable size, balanced rows on phone and TV
+        // (compact never small; TV D-pad walks reading order).
         val sized = modifier
-            .fillMaxWidth(0.48f)
+            .fillMaxWidth(widthFraction)
             .height(48.dp)
-            .tvFocus(isTv, RoundedCornerShape(12.dp))
+            .tvFocus(isTv, RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
         if (primary) {
             Button(
                 onClick = onClick,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
                 modifier = sized
             ) { Text(label, maxLines = 1, softWrap = false) }
         } else {
             OutlinedButton(
                 onClick = onClick,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
                 modifier = sized
             ) { Text(label, maxLines = 1, softWrap = false) }
         }
@@ -1288,7 +1311,9 @@ private fun SourceDomainSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DomainButton(
-            if (testing) "Checking…" else "Check"
+            if (testing) "Checking…" else "Check",
+            primary = true,
+            widthFraction = 1f
         ) {
             val mirror = SourceDomain.normalizeMirror(text)
             if (mirror == null) {
@@ -1747,6 +1772,41 @@ private fun SourceDomainSection(
             note = "Restored to the source default. " +
                 "All domain changes reverted."
             onChanged()
+        }
+        DomainButton("Clear cookies") {
+            val activeUrl = SourceDomain.normalizeMirror(text)
+                ?: nowBase ?: profile.effectiveBase
+            val hosts = listOfNotNull(
+                SourceDomain.hostOf(activeUrl),
+                SourceDomain.hostOf(nowBase),
+                SourceDomain.hostOf(declaredBase),
+                SourceDomain.hostOf(profile.mainBase)
+            ).distinct()
+            if (hosts.isEmpty()) {
+                note = "No site host known yet to clear cookies for."
+            } else {
+                clearStale(*hosts.toTypedArray())
+                note = "Cleared cookies, saved clearance & rate-limit " +
+                    "state for ${hosts.joinToString(", ")}."
+                onChanged()
+            }
+        }
+    }
+    run {
+        val statusUrl = SourceDomain.normalizeMirror(text)
+            ?: nowBase ?: profile.effectiveBase
+        if (statusUrl != null) {
+            val count = com.xanyme.app.data.SourceWebUnlock
+                .cookieCountFor(statusUrl)
+            val hasClr = com.xanyme.app.data.SourceWebUnlock
+                .clearanceFor(statusUrl)
+            Text(
+                "Saved cookies: $count · Clearance: " +
+                    if (hasClr) "yes" else "none",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                modifier = Modifier.padding(top = 6.dp)
+            )
         }
     }
     Spacer(modifier = Modifier.height(10.dp))

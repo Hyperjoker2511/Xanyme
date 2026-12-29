@@ -1251,7 +1251,7 @@ internal fun AppearancePreviewMock(isTv: Boolean) {
         else -> MaterialTheme.colorScheme.background
     }
     val cardBg = when {
-        dark && AppearanceStore.amoled -> Color(0xFF101014)
+        dark && AppearanceStore.amoled -> Color(0xFF0E0E12)
         isTv -> TvColors.Card
         else -> com.xanyme.app.ui.components.Pack.Card
     }

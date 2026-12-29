@@ -2364,7 +2364,13 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(edgesCandidate.dp)
-                    .border(3.dp, Color(0xFFB388FF), RoundedCornerShape(6.dp))
+                    .border(
+                        3.dp,
+                        com.xanyme.app.ui.theme.AccentStore.current.color.takeIf {
+                            it != Color.Black
+                        } ?: Color.White,
+                        RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusSmall)
+                    )
             ) {
                 Text(
                     "TOP LEFT",
@@ -2482,13 +2488,19 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                             // Fixed bright fill on the black
                             // overlay (primary is near-black
                             // in Light with the white accent).
-                            containerColor = Color(0xFFB388FF),
+                            containerColor = com.xanyme.app.ui.theme.AccentStore.current.color.takeIf {
+                                it != Color.Black
+                            } ?: Color.White,
                             contentColor = Color(0xFF0B0B10)
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
                         modifier = Modifier
                             .height(52.dp)
-                            .tvFocus(isTv, RoundedCornerShape(12.dp), ringColor = Color(0xFF0B0B10))
+                            .tvFocus(
+                                isTv,
+                                RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
+                                ringColor = Color(0xFF0B0B10)
+                            )
                     ) {
                         Text("Use this margin", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }

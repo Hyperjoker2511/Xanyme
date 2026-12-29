@@ -461,7 +461,7 @@ object SourceWebUnlock {
             sourceName = request.sourceName,
             cookieCount = cookieCount,
             nonce = nonce,
-            clearance = clearanceFor(request.url),
+            clearance = (visitedUrls() + request.url).any { clearanceFor(it) },
             host = request.host,
             videoServerHost = request.videoServerHost,
             purpose = purposeOverride ?: request.purpose
@@ -745,8 +745,11 @@ object SourceWebUnlock {
     internal fun isChallengePage(url: String?, title: String?): Boolean {
         val u = url.orEmpty().lowercase()
         if (u.contains("/cdn-cgi/challenge") ||
+            u.contains("/cdn-cgi/l/chk_") ||
             u.contains("__cf_chl") ||
-            u.contains("/.well-known/ddos-guard")
+            u.contains("/.well-known/ddos-guard") ||
+            u.contains("challenges.cloudflare.com") ||
+            u.contains("/turnstile")
         ) {
             return true
         }
@@ -754,8 +757,19 @@ object SourceWebUnlock {
         return t == "just a moment..." ||
             t.startsWith("just a moment") ||
             t.contains("checking your browser") ||
+            t.contains("checking if the site connection is secure") ||
             t.contains("attention required") ||
-            t.contains("verify you are human")
+            t.contains("verify you are human") ||
+            t.contains("ddos-guard") ||
+            t.startsWith("un instant") ||
+            t.startsWith("um momento") ||
+            t.startsWith("ein moment") ||
+            t.startsWith("un momento") ||
+            t.startsWith("bir dakika") ||
+            t.contains("稍候") ||
+            t.contains("お待ちください") ||
+            t.contains("잠시만") ||
+            t.contains("подождите")
     }
 
     /**
@@ -908,6 +922,87 @@ object SourceWebUnlock {
                 )
                 // Changed-value re-imports refresh the jar
                 // entry but are not new cookies saved.
+                stored += minOf(imported, newIdentities)
+            }
+        }
+        runCatching { manager.flush() }
+        return stored
+    }
+
+    /** Snapshot current clearance fingerprints across
+     *  [urls] and their www/bare twins without clearing
+     *  anything — used by SESSION-mode Unlock so newly
+     *  earned clearance cookies are kept on Done while
+     *  stale pre-existing ones are not re-imported. */
+    fun snapshotClearanceFingerprints(
+        urls: Collection<String>
+    ): Map<String, Set<Int>> {
+        val manager = runCatching { CookieManager.getInstance() }
+            .getOrNull() ?: return emptyMap()
+        val maps = mutableListOf<Map<String, Set<Int>>>()
+        val probes = LinkedHashSet<String>()
+        for (url in urls) {
+            probes += url
+            probes += hostVariants(url)
+        }
+        for (probe in probes) {
+            maps += clearanceFingerprints(
+                runCatching { manager.getCookie(probe) }.getOrNull()
+            )
+        }
+        return mergeFingerprints(maps)
+    }
+
+    /** Capture ordinary cookies plus any clearance cookie
+     *  whose value was freshly earned/changed compared to
+     *  [baselineClearance]. Stale pre-existing clearance
+     *  values are skipped honestly. */
+    fun captureCookiesWithFreshClearance(
+        urls: Collection<String>,
+        baselineClearance: Map<String, Set<Int>>
+    ): Int {
+        val jar = runCatching { NetworkHelper.get().cookieJar }
+            .getOrNull() ?: return 0
+        val manager = runCatching { CookieManager.getInstance() }
+            .getOrNull() ?: return 0
+        var stored = 0
+        val seenCookies = mutableMapOf<String, String>()
+        val probes = LinkedHashSet<String>()
+        for (url in urls) {
+            probes += url
+            probes += hostVariants(url)
+        }
+        for (probe in probes) {
+            val parsed = probe.toHttpUrlOrNull() ?: continue
+            val rawHeader = runCatching { manager.getCookie(probe) }
+                .getOrNull() ?: continue
+            val filtered = rawHeader.split(';')
+                .map { it.trim() }
+                .filter { part ->
+                    val eq = part.indexOf('=')
+                    if (eq <= 0) return@filter false
+                    val name = part.substring(0, eq).trim().lowercase()
+                    val value = part.substring(eq + 1).trim()
+                    if (name !in CLEARANCE_COOKIES) return@filter true
+                    val fp = "$name=$value".hashCode()
+                    value.isNotEmpty() &&
+                        fp !in baselineClearance[name].orEmpty()
+                }
+                .joinToString("; ")
+                .ifBlank { null }
+            val (pairs, newIdentities) = freshCookiePairs(
+                eu.kanade.tachiyomi.network.AndroidCookieJar
+                    .importDomainFor(parsed.host),
+                filtered,
+                seenCookies
+            )
+            if (pairs.isNotEmpty()) {
+                val imported = jar.importCookieHeader(
+                    parsed,
+                    pairs.joinToString("; ") {
+                        "${it.first}=${it.second}"
+                    }
+                )
                 stored += minOf(imported, newIdentities)
             }
         }

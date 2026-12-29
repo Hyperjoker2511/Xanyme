@@ -499,21 +499,18 @@ private fun DownloadsPhone(
         item {
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        androidx.compose.ui.graphics.Color(0xFFFBBF24)
-                            .copy(alpha = 0.10f)
-                    )
+                    .clip(RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusCard))
+                    .background(com.xanyme.app.ui.theme.SemanticColors.WarningBg)
                     .padding(ad.dp(16f))
             ) {
-                Text("⚠", color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
+                Text("⚠", color = com.xanyme.app.ui.theme.SemanticColors.WarningText,
                     fontSize = ad.sp(17f))
                 Text(
                     "Xanyme only saves plain, unprotected streams. " +
                         "If a stream is protected, the download is refused " +
                         "and you can still watch it online. Subtitles are " +
                         "saved with each episode.",
-                    color = androidx.compose.ui.graphics.Color(0xFFFDE68A),
+                    color = com.xanyme.app.ui.theme.SemanticColors.WarningText,
                     fontSize = ad.sp(13f), lineHeight = ad.sp(19f),
                     modifier = Modifier.padding(start = 10.dp)
                 )
@@ -572,17 +569,18 @@ private fun DownloadPhoneCard(
     val context = LocalContext.current
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val isDone = item.state == DownloadState.DONE
+    val cardShape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusCard)
     Column(
         modifier = Modifier.fillMaxWidth()
-            .cardGlowShadow(RoundedCornerShape(12.dp))
-            .clip(RoundedCornerShape(12.dp))
+            .cardGlowShadow(cardShape)
+            .clip(cardShape)
             .background(com.xanyme.app.ui.components.Pack.Card)
             .padding(ad.dp(12f))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier.width(ad.dp(112f)).height(ad.dp(63f))
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
                     .background(com.xanyme.app.ui.components.Pack.Card2)
                     .then(
                         if (isDone) Modifier.clickable { onPlay(item) }
@@ -607,7 +605,7 @@ private fun DownloadPhoneCard(
                 if (isDone) {
                     Box(
                         modifier = Modifier.size(ad.dp(36f))
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
                             .background(
                                 com.xanyme.app.ui.components.Pack.Text
                                     .copy(alpha = 0.9f)
@@ -637,7 +635,7 @@ private fun DownloadPhoneCard(
                 )
                 Text(stateLine(item),
                     color = if (item.state == DownloadState.FAILED)
-                        androidx.compose.ui.graphics.Color(0xFFF87171)
+                        com.xanyme.app.ui.theme.SemanticColors.Error
                     else com.xanyme.app.ui.components.Pack.Muted,
                     fontSize = ad.sp(12f), maxLines = 2,
                     modifier = Modifier.padding(top = 4.dp))

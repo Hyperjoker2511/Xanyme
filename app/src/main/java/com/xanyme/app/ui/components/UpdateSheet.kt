@@ -70,10 +70,10 @@ object UpdatePrompt {
 }
 
 private val SheetViolet = Color(0xFF8B5CF6)
-private val SheetBg = Color(0xFF0B0B0F)
-private val SheetCard = Color(0xFF17141F)
-private val SheetText = Color.White
-private val SheetMuted = Color(0xFFB8B2C7)
+private val SheetBg = Color(0xFF050507)
+private val SheetCard = Color(0xFF14141A)
+private val SheetText = Color(0xFFF4F2FA)
+private val SheetMuted = Color(0xFFA7A3B8)
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable

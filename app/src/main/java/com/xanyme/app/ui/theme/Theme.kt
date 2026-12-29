@@ -92,6 +92,36 @@ val DividerDark: Color
     get() = if (AppearanceStore.darkActive) Color(0xFF23232B)
     else Color(0xFFDCDCE4)
 
+/**
+ * Shared semantic status colors used across mobile and TV screens
+ * so warnings, errors, success states, and AniList accents stay
+ * visually consistent everywhere instead of drifting per screen.
+ */
+object SemanticColors {
+    val Warning = Color(0xFFFBBF24)
+    val WarningText = Color(0xFFFDE68A)
+    val WarningBg = Color(0xFFFBBF24).copy(alpha = 0.14f)
+    val Error = Color(0xFFF87171)
+    val ErrorBg = Color(0xFFF87171).copy(alpha = 0.14f)
+    val Success = Color(0xFF4ADE80)
+    val Info = Color(0xFF60A5FA)
+    val AnilistBlue = Color(0xFF02A9FF)
+    val ScoreGold = Color(0xFFFFC53D)
+}
+
+/**
+ * Always-dark overlay colors for video player sheets and HUDs.
+ * Video playback stays dark even when the viewer selects Light
+ * theme, so these never flip to white behind white overlay text.
+ */
+object PlayerOverlayColors {
+    val Surface = Color(0xFF101014)
+    val SurfaceRaised = Color(0xFF1B1B22)
+    val Muted = Color(0xFFA7A3B8)
+    val PillBg = Color.White.copy(alpha = 0.08f)
+    val PillBorder = Color.White.copy(alpha = 0.12f)
+}
+
 // Full Bleed surfaces (DESIGN-V1 tokens): translucent white fills over
 // the canvas / artwork — never solid grey boxes.
 val SurfaceFill: Color

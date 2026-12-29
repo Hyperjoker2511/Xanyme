@@ -641,7 +641,7 @@ fun LibraryScreen(
                     Box(
                         modifier = Modifier.width(48.dp).height(48.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF02A9FF)),
+                            .background(com.xanyme.app.ui.theme.SemanticColors.AnilistBlue),
                         contentAlignment = Alignment.Center
                     ) {
                         Text("AL", color = Color.White, fontSize = 17.sp,

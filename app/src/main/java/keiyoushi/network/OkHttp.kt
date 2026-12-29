@@ -1,5 +1,6 @@
 package keiyoushi.network
 
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.normalizeUrlForHttp
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,16 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import java.util.concurrent.TimeUnit
+
+internal fun throwForHttpError(res: Response): Nothing {
+    val err = HttpException(res.code).apply {
+        cfMitigated = res.header("cf-mitigated")
+        server = res.header("Server")
+        retryAfter = res.header("Retry-After")
+    }
+    res.close()
+    throw err
+}
 
 /**
  * Suspend HTTP helpers, mirroring the extension API's keiyoushi.network.
@@ -28,8 +39,7 @@ suspend fun OkHttpClient.get(
     }.build()
     val res = newCall(req).await()
     if (ensureSuccess && !res.isSuccessful) {
-        res.close()
-        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+        throwForHttpError(res)
     }
     res
 }
@@ -51,8 +61,7 @@ suspend fun OkHttpClient.post(
     }.build()
     val res = newCall(req).await()
     if (ensureSuccess && !res.isSuccessful) {
-        res.close()
-        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+        throwForHttpError(res)
     }
     res
 }
@@ -68,8 +77,7 @@ suspend fun OkHttpClient.put(
     }.build()
     val res = newCall(req).await()
     if (ensureSuccess && !res.isSuccessful) {
-        res.close()
-        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+        throwForHttpError(res)
     }
     res
 }
@@ -84,8 +92,7 @@ suspend fun OkHttpClient.head(
     }.build()
     val res = newCall(req).await()
     if (ensureSuccess && !res.isSuccessful) {
-        res.close()
-        throw java.io.IOException("HTTP ${res.code} ${res.message}")
+        throwForHttpError(res)
     }
     res
 }

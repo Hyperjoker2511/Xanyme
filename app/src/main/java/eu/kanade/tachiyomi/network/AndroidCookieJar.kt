@@ -50,6 +50,16 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 persist(domain, stored)
             }
         }
+        // Mirror OkHttp Set-Cookie headers into WebView's
+        // CookieManager so extensions that run an internal
+        // WebView see session/auth cookies earned over HTTP.
+        runCatching {
+            val manager = android.webkit.CookieManager.getInstance()
+            val target = url.toString()
+            for (cookie in cookies) {
+                manager.setCookie(target, cookie.toString())
+            }
+        }
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -66,6 +76,37 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 // so a host-specific cookie shadows a parent
                 // one of the same name/path.
                 byIdentity.putIfAbsent(cookie.identityKey(), cookie)
+            }
+        }
+        // WebView bridge: extensions that solve checks or
+        // store tokens inside their own WebView write only
+        // to CookieManager. Read any missing cookies from
+        // there (never overwriting jar entries; safely
+        // no-ops on JVM unit tests where CookieManager is stubbed).
+        val presentNames = byIdentity.values.mapTo(mutableSetOf()) {
+            it.name.lowercase()
+        }
+        runCatching {
+            val manager = android.webkit.CookieManager.getInstance()
+            val header = manager.getCookie(url.toString())
+            val domain = importDomainFor(url.host)
+            val expiresAt = now + IMPORT_TTL_MS
+            for ((name, value) in parseCookieHeader(header)) {
+                if (name.lowercase() in presentNames) continue
+                val bridged = runCatching {
+                    Cookie.Builder()
+                        .name(name)
+                        .value(value)
+                        .domain(domain)
+                        .path("/")
+                        .expiresAt(expiresAt)
+                        .apply { if (url.isHttps) secure() }
+                        .build()
+                }.getOrNull() ?: continue
+                if (bridged.matches(url)) {
+                    byIdentity.putIfAbsent(bridged.identityKey(), bridged)
+                    presentNames += name.lowercase()
+                }
             }
         }
         return byIdentity.values.filter { it.matches(url) }
@@ -184,6 +225,24 @@ class AndroidCookieJar(context: Context) : CookieJar {
                     persist(key, finalKept)
                 }
             }
+        }
+        // Keep WebView CookieManager in sync so cleared
+        // old-domain cookies are not resurrected by the
+        // WebView bridge on the next request.
+        runCatching {
+            val manager = android.webkit.CookieManager.getInstance()
+            val twin = if (clean.startsWith("www.")) bare else "www.$bare"
+            for (h in listOf(clean, twin).distinct()) {
+                val target = "https://$h/"
+                val header = manager.getCookie(target) ?: continue
+                for ((name, _) in parseCookieHeader(header)) {
+                    val exp = "$name=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+                    manager.setCookie(target, exp)
+                    manager.setCookie(target, "$exp; Domain=$h")
+                    manager.setCookie(target, "$exp; Domain=.$bare")
+                }
+            }
+            manager.flush()
         }
         return removed
     }

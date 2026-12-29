@@ -3638,7 +3638,7 @@ fun DetailsScreen(
                                     Spacer(modifier = Modifier.width(du(6f)))
                                     Text(
                                         failoverNote!!,
-                                        color = Color(0xFFFDE68A),
+                                        color = com.xanyme.app.ui.theme.SemanticColors.WarningText,
                                         fontSize = su(11f)
                                     )
                                 }
@@ -8173,7 +8173,7 @@ private fun TvEpisodeRangeRail(
 
 private val TvEmerald: Color = Color(0xFF34D399)
 private val TvSky: Color = Color(0xFF38BDF8)
-private val TvAmber: Color = Color(0xFFFBBF24)
+private val TvAmber: Color = com.xanyme.app.ui.theme.SemanticColors.Warning
 
 /**
  * The Resume/Play label (the phone branch's logic, 1.1.8,

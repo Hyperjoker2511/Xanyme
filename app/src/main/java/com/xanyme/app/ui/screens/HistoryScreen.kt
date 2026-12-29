@@ -785,7 +785,7 @@ private fun PhoneHistory(
             confirmButton = {
                 androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), onClick = {
                     clearOpen = false; onClearAll()
-                }) { Text("Clear history", color = Color(0xFFF87171)) }
+                }) { Text("Clear history", color = com.xanyme.app.ui.theme.SemanticColors.Error) }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(shape = RoundedCornerShape(12.dp), 

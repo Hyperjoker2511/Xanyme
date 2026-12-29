@@ -195,9 +195,9 @@ class Round1172ProofTest {
     }
 
     private fun isBg(c: Int): Boolean =
-        kotlin.math.abs(AndroidColor.red(c) - 0x0B) <= 6 &&
-            kotlin.math.abs(AndroidColor.green(c) - 0x0B) <= 6 &&
-            kotlin.math.abs(AndroidColor.blue(c) - 0x0F) <= 6
+        kotlin.math.abs(AndroidColor.red(c) - 0x05) <= 6 &&
+            kotlin.math.abs(AndroidColor.green(c) - 0x05) <= 6 &&
+            kotlin.math.abs(AndroidColor.blue(c) - 0x07) <= 6
 
     private fun screenshotsDir(): File {
         var dir: File? = File(System.getProperty("user.dir")).absoluteFile

@@ -69,6 +69,7 @@ abstract class AniSource : AniSourceBase() {
         } else {
             fetchAnimeUpdate(anime, emptyList(), fetchDetails = true, fetchEpisodes = false).anime
         }
+        if (updated.url.isBlank()) updated.url = anime.url
         return updated.apply { initialized = true }
     }
 
@@ -135,7 +136,8 @@ abstract class AniSource : AniSourceBase() {
 
     final override suspend fun getHosterList(episode: SEpisode): List<Hoster> = fetchHosterList(episode)
 
-    final override suspend fun getVideoList(hoster: Hoster): List<Video> = fetchVideoList(hoster)
+    final override suspend fun getVideoList(hoster: Hoster): List<Video> =
+        hoster.videoList ?: fetchVideoList(hoster)
 
     final override suspend fun resolveVideo(video: Video): Video? = fetchResolvedVideo(video)
 

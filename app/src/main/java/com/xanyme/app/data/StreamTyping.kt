@@ -26,12 +26,39 @@ import androidx.media3.common.MimeTypes
  */
 object StreamTyping {
 
+    private val PROGRESSIVE_EXTENSIONS = listOf(
+        ".mp4", ".mkv", ".webm", ".avi", ".mov",
+        ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".flac", ".wav"
+    )
+
+    internal fun hasProgressiveExtension(url: String): Boolean {
+        val path = url.lowercase().substringBefore('?').substringBefore('#')
+        return PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }
+    }
+
     fun explicitMime(url: String): String? {
         val u = url.lowercase()
         val path = u.substringBefore('?').substringBefore('#')
+        val progressive = PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }
         return when {
             path.endsWith(".m3u8") || u.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || u.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            !progressive && (
+                u.contains("mime=hls") ||
+                    u.contains("type=hls") ||
+                    u.contains("format=hls") ||
+                    u.contains("type=m3u8") ||
+                    u.contains("format=m3u8") ||
+                    path.contains("/hls/")
+                ) -> MimeTypes.APPLICATION_M3U8
+            !progressive && (
+                u.contains("mime=dash") ||
+                    u.contains("type=dash") ||
+                    u.contains("format=dash") ||
+                    u.contains("type=mpd") ||
+                    u.contains("format=mpd") ||
+                    path.contains("/dash/")
+                ) -> MimeTypes.APPLICATION_MPD
             else -> null
         }
     }

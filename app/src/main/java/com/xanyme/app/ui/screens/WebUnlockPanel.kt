@@ -332,6 +332,17 @@ private fun WebUnlockPanel(
     // the AndroidView factory), and hand the gate the
     // stale fingerprints so a leftover copy can never be
     // mistaken for a fresh pass.
+    val sessionBaselineClearance = remember(request.session) {
+        if (request.purpose ==
+            SourceWebUnlock.UnlockPurpose.SESSION
+        ) {
+            SourceWebUnlock.snapshotClearanceFingerprints(
+                listOf(request.url)
+            )
+        } else {
+            emptyMap()
+        }
+    }
     val gate = remember {
         UnlockGate(
             // View/session never destroys existing
@@ -431,11 +442,21 @@ private fun WebUnlockPanel(
         if (finished) return
         finished = true
         webView?.url?.let { noteVisited(it) }
-        val count = SourceWebUnlock.captureCookies(
-            visitedUrls(), includeClearance = false
-        )
-        val clearance =
-            SourceWebUnlock.clearanceFor(request.url)
+        val count = if (viewMode) {
+            SourceWebUnlock.captureCookies(
+                visitedUrls(), includeClearance = false
+            )
+        } else {
+            // Preserve any clearance cookie freshly earned
+            // or rotated during this Unlock site session
+            // while never re-importing stale pre-existing ones.
+            SourceWebUnlock.captureCookiesWithFreshClearance(
+                visitedUrls(), sessionBaselineClearance
+            )
+        }
+        val clearance = (visitedUrls() + request.url).any {
+            SourceWebUnlock.clearanceFor(it)
+        }
         if (clearance || sessionEarned) {
             SourceWebUnlock.rememberCapturedUserAgent(
                 visitedUrls() + request.url,
@@ -444,7 +465,8 @@ private fun WebUnlockPanel(
         }
         status = when {
             viewMode -> "Done viewing."
-            sessionEarned -> "Saved. Finishing…"
+            sessionEarned -> "Session saved. Retrying…"
+            clearance -> "Saved $count cookies (clearance: yes). Retrying…"
             else -> "Finishing…"
         }
         pendingResultCount = count
@@ -800,7 +822,11 @@ private fun WebUnlockPanel(
                             ) {
                                 "The exact page still " +
                                     "answers with a check " +
-                                    "on the app's road. "
+                                    "on the app's road " +
+                                    "(some sites bind checks " +
+                                    "to HTTP/3 — try Reload " +
+                                    "or clearing this source's " +
+                                    "cookies in Source settings). "
                             } else {
                                 ""
                             }) +

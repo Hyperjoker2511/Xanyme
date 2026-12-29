@@ -545,7 +545,8 @@ object SourceDomain {
         when (keyFlat) {
             "domain", "baseurl", "mirror", "siteurl",
             "customdomain", "preferreddomain",
-            "sitedomain" -> score += 50
+            "sitedomain", "customurl", "websiteurl",
+            "siteaddress", "altdomain", "fallbackdomain" -> score += 50
             "hostname", "host", "url" -> {
                 // Bare url/host only corroborated.
                 if (!valuesCorroborate) return 0
@@ -554,7 +555,10 @@ object SourceDomain {
             else -> {
                 if (keyFlat.contains("domain") ||
                     keyFlat.contains("mirror") ||
-                    keyFlat.contains("baseurl")
+                    keyFlat.contains("baseurl") ||
+                    keyFlat.contains("siteurl") ||
+                    keyFlat.contains("customurl") ||
+                    keyFlat.contains("websiteurl")
                 ) {
                     score += 30
                 }
@@ -907,7 +911,7 @@ object SourceDomain {
      *  legacy id profiles claim only while
      *  unambiguous. Same-host differing mains claim
      *  neither (existing collision rule). */
-    private fun computeRewrites(
+    internal fun computeRewrites(
         profiles: Map<String, Profile>
     ): Map<String, Pair<String, String>> {
         val registered = LoadedExtensions.allRegistered()
@@ -937,7 +941,23 @@ object SourceDomain {
                 }
             }
             if (claimsHost) {
-                claim(profile.rewriteFromBase, profile.mainBase)
+                val mainTarget = profile.mainBase
+                    ?: profile.mirrors.firstOrNull()?.takeIf {
+                        val fromHost = hostOf(profile.rewriteFromBase)
+                            ?.removePrefix("www.")
+                        fromHost != null && fromHost in profile.removedHosts.map { r ->
+                            r.lowercase().removePrefix("www.")
+                        }
+                    }
+                claim(profile.rewriteFromBase, mainTarget)
+                for ((oldMapped, newMapped) in profile.hostMappings) {
+                    val o = oldMapped.lowercase().trimEnd('.')
+                    val n = normalizeRewriteTarget(newMapped) ?: continue
+                    val oBare = o.removePrefix("www.")
+                    if (oBare.isBlank()) continue
+                    claims.getOrPut(oBare) { mutableSetOf() }
+                        .add("https://$oBare" to n)
+                }
             }
         }
         val next = HashMap<String, Pair<String, String>>()

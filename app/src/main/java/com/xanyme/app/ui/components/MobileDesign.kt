@@ -56,7 +56,7 @@ object Pack {
             !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
                 Color(0xFFF4F4F7)
             com.xanyme.app.ui.theme.AppearanceStore.amoled -> Color.Black
-            else -> Color(0xFF0A0A0C)
+            else -> Color(0xFF050507)
         }
     val Surface: Color
         get() = when {
@@ -64,33 +64,33 @@ object Pack {
                 Color.White
             com.xanyme.app.ui.theme.AppearanceStore.amoled ->
                 Color(0xFF0A0A0A)
-            else -> Color(0xFF121215)
+            else -> Color(0xFF101014)
         }
     val Card: Color
         get() = when {
             !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
                 Color.White
             com.xanyme.app.ui.theme.AppearanceStore.amoled ->
-                Color(0xFF101013)
-            else -> Color(0xFF1A1A1F)
+                Color(0xFF0E0E12)
+            else -> Color(0xFF14141A)
         }
     val Card2: Color
         get() = when {
             !com.xanyme.app.ui.theme.AppearanceStore.darkActive ->
                 Color(0xFFE8E8EE)
             com.xanyme.app.ui.theme.AppearanceStore.amoled ->
-                Color(0xFF16161A)
-            else -> Color(0xFF25252C)
+                Color(0xFF1A1A1A)
+            else -> Color(0xFF1B1B22)
         }
     val Muted: Color
         get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
-            Color(0xFF9B9BA7)
+            Color(0xFFA7A3B8)
         } else {
-            Color(0xFF5C5C68)
+            Color(0xFF55555F)
         }
     val Text: Color
         get() = if (com.xanyme.app.ui.theme.AppearanceStore.darkActive) {
-            Color.White
+            Color(0xFFF4F2FA)
         } else {
             Color(0xFF141419)
         }
@@ -330,14 +330,14 @@ fun MobileSoftButton(
     Box(
         modifier = modifier.height(ad.dp(heightDp.toFloat())).clip(RoundedCornerShape(12.dp))
             .background(
-                if (danger) Color(0xFFEF4444).copy(alpha = 0.15f) else Pack.Card2
+                if (danger) com.xanyme.app.ui.theme.SemanticColors.ErrorBg else Pack.Card2
             )
             .packPress(onClick).padding(horizontal = ad.dp(16f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            color = if (danger) Color(0xFFF87171) else Pack.Text,
+            color = if (danger) com.xanyme.app.ui.theme.SemanticColors.Error else Pack.Text,
             fontSize = ad.sp(14f), fontWeight = FontWeight.SemiBold,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis
         )
