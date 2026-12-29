@@ -44,6 +44,7 @@ import com.xanyme.app.data.DownloadEngine
 import com.xanyme.app.data.DownloadItem
 import com.xanyme.app.data.DownloadState
 import com.xanyme.app.data.DownloadStore
+import com.xanyme.app.data.downloadBadges
 import com.xanyme.app.data.LocalEpisode
 import com.xanyme.app.data.LocalPlaybackRequest
 import com.xanyme.app.data.LocalPlaybackStore
@@ -371,7 +372,10 @@ private fun TvDownloadRow(
                 maxLines = 1
             )
             Text(
-                text = "Episode ${item.episodeNumber}",
+                text = "Episode ${item.episodeNumber}" +
+                    downloadBadges(item).takeIf { it.isNotEmpty() }
+                        ?.joinToString(" · ", prefix = " · ")
+                        .orEmpty(),
                 color = TvColors.Secondary,
                 fontSize = su(13f)
             )
@@ -637,11 +641,30 @@ private fun DownloadPhoneCard(
                     else com.xanyme.app.ui.components.Pack.Muted,
                     fontSize = ad.sp(12f), maxLines = 2,
                     modifier = Modifier.padding(top = 4.dp))
-                if (item.subtitlePaths.isNotEmpty()) {
-                    Text("Subtitles included",
-                        color = androidx.compose.ui.graphics.Color(0xFF7DD3FC),
-                        fontSize = ad.sp(12f), fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 4.dp))
+                // Quality/CC badges (Aperture adopt).
+                val badges = downloadBadges(item)
+                if (badges.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        badges.forEach { badge ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(percent = 50))
+                                    .background(com.xanyme.app.ui.components.Pack.Card2)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    badge,
+                                    color = com.xanyme.app.ui.components.Pack.Text,
+                                    fontSize = ad.sp(11f),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

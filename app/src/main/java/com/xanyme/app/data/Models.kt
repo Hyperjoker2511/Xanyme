@@ -139,6 +139,11 @@ data class Media(
     val recommendations: MediaRecommendations? = null
 ) {
     fun scoreText(): String? = averageScore?.let { "%.1f".format(it / 10.0) }
+
+    /** Single corner badge (Aperture adopt): one pill only —
+     *  Airing first, then Movie, then episode count. Rating
+     *  and year live under the title, never stacked badges. */
+    fun cornerBadgeLabel(): String? = cornerBadgeLabel(status, format, episodes)
     fun titleText(): String = title?.display() ?: "Unknown"
     fun coverUrl(): String? =
         upgradeAniListCoverUrl(coverImage?.extraLarge ?: coverImage?.large)
@@ -161,6 +166,14 @@ data class Media(
  * upscale blur, so rewrite those segments up to large.
  * Non-AniList URLs (source thumbnails) pass through.
  */
+/** Pure single-badge rule (Aperture adopt), for tests. */
+fun cornerBadgeLabel(status: String?, format: String?, episodes: Int?): String? = when {
+    status.equals("RELEASING", ignoreCase = true) -> "Airing"
+    format.equals("MOVIE", ignoreCase = true) -> "Movie"
+    episodes != null && episodes > 1 -> "$episodes eps"
+    else -> null
+}
+
 fun upgradeAniListCoverUrl(url: String?): String? {
     if (url == null || "anilistcdn" !in url) return url
     return url

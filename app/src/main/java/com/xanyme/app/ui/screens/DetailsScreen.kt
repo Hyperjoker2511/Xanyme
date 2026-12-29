@@ -5839,7 +5839,30 @@ fun DetailsScreen(
                             fontSize = 16.sp
                         )
                     }
-                    TextButton(shape = RoundedCornerShape(12.dp), 
+                    // Watched up to here (Aperture adopt):
+                    // the same markEpisode road, named for
+                    // what it does — every episode up to
+                    // this one counts as watched.
+                    if (n > watchedEp && n > 1) {
+                        OutlinedButton(
+                            onClick = {
+                                epActionFor = null
+                                markEpisode(n, watched = true)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = SurfaceVariantDark,
+                                contentColor = com.xanyme.app.ui.theme.TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .tvFocus(isTv, RoundedCornerShape(12.dp))
+                        ) {
+                            Text("Watched up to here", fontSize = 16.sp)
+                        }
+                    }
+                    TextButton(shape = RoundedCornerShape(12.dp),
                         onClick = { epActionFor = null },
                         modifier = Modifier.tvFocus(isTv, RoundedCornerShape(12.dp))
                     ) {

@@ -326,6 +326,9 @@ fun LibraryScreen(
     var selectedStatus by remember { mutableStateOf("WATCHING") }
     // Phone status filter (1.21.0 redesign chips).
     var phoneFilter by remember { mutableStateOf("WATCHING") }
+    // In-list filter (Aperture adopt): title filter, shown
+    // on phone only when the library is big enough to need it.
+    var phoneTitleFilter by remember { mutableStateOf("") }
     // Live from the store: a Settings pick applies here
     // without waiting for this screen to be recreated.
     val phoneSort =
@@ -561,7 +564,14 @@ fun LibraryScreen(
             "DROPPED" -> dropped
             else -> library
         }
-        val shownEntries = sortLibraryEntries(baseEntries, phoneSort)
+        val titleFiltered = if (phoneTitleFilter.isBlank()) {
+            baseEntries
+        } else {
+            baseEntries.filter {
+                it.title.contains(phoneTitleFilter.trim(), ignoreCase = true)
+            }
+        }
+        val shownEntries = sortLibraryEntries(titleFiltered, phoneSort)
         val phoneGrid =
             com.xanyme.app.ui.theme.AppearanceStore.libraryView == "grid"
         // Poster size on phone (was dead here): grid density
@@ -722,6 +732,16 @@ fun LibraryScreen(
                             )
                         }
                     }
+                }
+                if (library.size > 24) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = phoneTitleFilter,
+                        onValueChange = { phoneTitleFilter = it },
+                        singleLine = true,
+                        placeholder = { Text("Filter this list…") },
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 12.dp)
+                    )
                 }
                 com.xanyme.app.ui.components.MobileSoftButton(
                     label = "Airing this week",

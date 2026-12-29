@@ -1,5 +1,14 @@
 package com.xanyme.app.ui.screens
 
+/** History watch-totals header (Aperture adopt), pure. */
+internal fun historyTotalsLabel(episodes: Int, shows: Int): String =
+    if (episodes <= 0) {
+        "Watched on this device, newest first — history doesn't sync"
+    } else {
+        "$episodes episode${if (episodes == 1) "" else "s"} · " +
+            "$shows show${if (shows == 1) "" else "s"} watched on this device"
+    }
+
 import androidx.compose.foundation.background
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
@@ -267,7 +276,7 @@ fun HistoryScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        "Watched on this device, newest first — history doesn't sync",
+                        historyTotalsLabel(history.size, animeRows.size),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = su(15f),
                         modifier = Modifier.padding(top = 4.dp)
@@ -579,7 +588,10 @@ private fun PhoneHistory(
                 title = "History",
                 subtitle = if (history.isEmpty())
                     "Everything you watch on this device shows up here"
-                else "${history.size} episodes watched on this device",
+                else historyTotalsLabel(
+                    history.size,
+                    history.map { it.mediaId }.distinct().size
+                ),
                 right = if (history.isNotEmpty()) {
                     {
                         Box(

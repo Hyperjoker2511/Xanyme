@@ -1418,31 +1418,48 @@ fun PosterCard(
                 placeholderCacheKey =
                     posterPlaceholderCacheKey(media.coverUrl())
             )
-            if (!isTv && badge == null && AppearanceStore.cardScore) {
-                media.scoreText()?.let { sc ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.60f))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("★ $sc", fontSize = 11.sp, color = Color.White,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                    }
+            // Single corner badge discipline (Aperture
+            // adopt): exactly one pill — caller's badge
+            // first, then Airing/Movie/N eps, then score.
+            // Rating also rides the meta line under the
+            // title; badges never stack.
+            val cornerBadge = badge
+                ?: media.cornerBadgeLabel()
+                ?: if (!isTv && AppearanceStore.cardScore) {
+                    media.scoreText()?.let { "★ $it" }
+                } else {
+                    null
                 }
-            }
-            if (badge != null) {
+            if (cornerBadge != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.primary)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(
+                            if (badge != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.Black.copy(alpha = 0.55f)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            Color.White.copy(alpha = 0.18f),
+                            RoundedCornerShape(percent = 50)
+                        )
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    Text(badge, fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text(
+                        cornerBadge, fontSize = 11.sp,
+                        color = if (badge != null) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            Color.White
+                        },
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
             // Visible actions door (1.5.0): the poster actions

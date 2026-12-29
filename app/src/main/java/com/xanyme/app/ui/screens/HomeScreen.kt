@@ -928,6 +928,18 @@ fun HomeScreen(
     // Watching row — only those cards offer "Remove from
     // Continue Watching" in the menu (1.3.0).
     var actionFromCw by remember { mutableStateOf(false) }
+    // CW remove with Undo (Aperture adopt): the dismissal
+    // key + captured progress rows, held briefly so Undo
+    // restores the exact card. No server names, ever.
+    var cwUndo by remember {
+        mutableStateOf<Triple<String?, String, List<com.xanyme.app.data.WatchProgress>>?>(null)
+    }
+    LaunchedEffect(cwUndo) {
+        if (cwUndo != null) {
+            kotlinx.coroutines.delay(8_000L)
+            cwUndo = null
+        }
+    }
     // Update sheet (1.23.0) owns the new-version road
     // now (MainActivity's daily check + sheet); Home no
     // longer runs its own check or banner, so the viewer
@@ -1888,6 +1900,72 @@ fun HomeScreen(
                 )
             }
         }
+        // CW Undo banner (Aperture adopt): plain words, one
+        // Undo door, auto-expires. On TV it is focusable
+        // but never claims focus — the rail/rows keep the
+        // viewer's place.
+        cwUndo?.let { (dismissKey, title, captured) ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(
+                        start = 20.dp, end = 20.dp,
+                        bottom = if (tv) 36.dp else 96.dp
+                    )
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(Color.Black.copy(alpha = 0.88f))
+                    .border(
+                        1.dp, Color.White.copy(alpha = 0.22f),
+                        RoundedCornerShape(percent = 50)
+                    )
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    "Removed $title from Continue Watching",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 420.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .then(
+                            if (tv) {
+                                Modifier.tvBoxFocus(
+                                    RoundedCornerShape(percent = 50)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable {
+                            scope.launch {
+                                dismissKey?.let {
+                                    CwDismissals.undismiss(context, it)
+                                }
+                                captured.forEach {
+                                    db.progress().upsert(it)
+                                }
+                                cwUndo = null
+                                reloadKey++
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Undo",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
         // Long-press poster actions (Play / My List / Details).
         actionMedia?.let { am ->
             PosterActionsDialog(
@@ -1929,10 +2007,17 @@ fun HomeScreen(
                             // watched count, so a tracker-
                             // derived card leaves too without
                             // touching the synced status.
-                            continueItems.firstOrNull { it.first.id == am.id }
+                            val dismissKey = continueItems
+                                .firstOrNull { it.first.id == am.id }
                                 ?.second?.dismissKey
-                                ?.let { CwDismissals.dismiss(context, it) }
+                            val captured = db.progress().forMedia(am.id)
+                            dismissKey?.let {
+                                CwDismissals.dismiss(context, it)
+                            }
                             db.progress().deleteForMedia(am.id)
+                            cwUndo = Triple(
+                                dismissKey, am.titleText(), captured
+                            )
                             reloadKey++
                         }
                     }
@@ -5228,10 +5313,16 @@ private fun TvPosterCard(
             } else {
                 null
             }
-            if (score != null) {
+            // Single corner badge discipline (Aperture
+            // adopt): one pill — Airing/Movie/N eps first,
+            // score only when none applies. Rating rides
+            // the title row below; never two badges.
+            val cornerBadge = media.cornerBadgeLabel()
+                ?: score?.let { "★ $it" }
+            if (cornerBadge != null) {
                 // Cleaner badge pill (1.23.9): full-pill
                 // shape, hairline edge so it separates from
-                // bright poster art; same place, same words.
+                // bright poster art.
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -5247,14 +5338,8 @@ private fun TvPosterCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(du(3f))
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = null,
-                        tint = TvColors.Gold,
-                        modifier = Modifier.size(du(TvHomeSpec.BADGE_STAR))
-                    )
                     Text(
-                        text = score,
+                        text = cornerBadge,
                         color = Color.White,
                         fontSize = su(TvHomeSpec.BADGE_TEXT),
                         fontWeight = FontWeight.W700,
@@ -5284,30 +5369,6 @@ private fun TvPosterCard(
                     metaFontSize = su(TvHomeSpec.POSTER_TITLE),
                     modifier = Modifier.align(Alignment.BottomStart)
                 )
-            }
-            val format = media.format
-            if (!format.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(du(6f))
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(
-                            1.dp,
-                            Color.White.copy(alpha = 0.18f),
-                            RoundedCornerShape(percent = 50)
-                        )
-                        .padding(horizontal = du(7f), vertical = du(3f))
-                ) {
-                    Text(
-                        text = format,
-                        color = Color.White,
-                        fontSize = su(TvHomeSpec.BADGE_TEXT),
-                        fontWeight = FontWeight.W700,
-                        maxLines = 1
-                    )
-                }
             }
         }
         // Card title / episode count (1.22.8): both Settings
@@ -5353,11 +5414,25 @@ private fun TvPosterCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                if (com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
+                // Rating under the title (single-badge
+                // discipline); episodes when score is off.
+                val rightLabel = if (
+                    com.xanyme.app.ui.theme.AppearanceStore.cardScore
+                ) {
+                    media.scoreText()?.let { "★ $it" }
+                } else {
+                    null
+                } ?: if (
+                    com.xanyme.app.ui.theme.AppearanceStore.cardEpisodes &&
                     media.episodes != null
                 ) {
+                    "${media.episodes} Ep"
+                } else {
+                    null
+                }
+                if (rightLabel != null) {
                     Text(
-                        text = "${media.episodes} Ep",
+                        text = rightLabel,
                         color = TvColors.Tertiary,
                         fontSize = su(TvHomeSpec.POSTER_TITLE),
                         fontWeight = FontWeight.SemiBold,

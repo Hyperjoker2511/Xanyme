@@ -295,6 +295,16 @@ object CwDismissals {
         val capped = if (next.size > 200) next.drop(next.size - 200).toSet() else next
         prefs.edit().putStringSet(KEY, capped).apply()
     }
+
+    /** Undo a dismissal (Aperture adopt: CW remove with
+     *  Undo). Only the named key returns; the caller
+     *  restores the progress rows it captured. */
+    fun undismiss(context: Context, key: String) {
+        val prefs = context.applicationContext
+            .getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val next = (prefs.getStringSet(KEY, emptySet()) ?: emptySet()) - key
+        prefs.edit().putStringSet(KEY, next).apply()
+    }
 }
 
 /** The tracker whose list Continue Watching is derived from,

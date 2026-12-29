@@ -29,7 +29,19 @@ data class DownloadItem(
     val plainError: String?,
     val createdAt: Long,
     val subtitlePaths: List<String> = emptyList(),
-    val progressPercent: Int = -1
+    val progressPercent: Int = -1,
+    // Screen-facing quality fact (Aperture adopt: download
+    // card badges). Mirrors StoredDownload.resolution;
+    // enriched by DownloadStore.all()/get(), never a
+    // second source of truth.
+    val resolution: Int? = null
+)
+
+/** Download card badges (Aperture adopt), pure: quality
+ *  and CC only when actually known — never invented. */
+fun downloadBadges(item: DownloadItem): List<String> = listOfNotNull(
+    item.resolution?.takeIf { it > 0 }?.let { "${it}p" },
+    if (item.subtitlePaths.isNotEmpty()) "CC" else null
 )
 
 /**
@@ -83,10 +95,13 @@ object DownloadStore {
         }
     }
 
-    fun all(): List<DownloadItem> = synchronized(lock) { rows.map { it.item } }
+    fun all(): List<DownloadItem> = synchronized(lock) {
+        rows.map { it.item.copy(resolution = it.resolution) }
+    }
 
     fun get(id: String): DownloadItem? = synchronized(lock) {
-        rows.firstOrNull { it.item.id == id }?.item
+        rows.firstOrNull { it.item.id == id }
+            ?.let { it.item.copy(resolution = it.resolution) }
     }
 
     /** The whole stored row (stream facts included), for the engine. */
