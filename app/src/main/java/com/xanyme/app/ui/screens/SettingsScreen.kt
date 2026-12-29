@@ -1584,6 +1584,15 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 selected = AppearanceStore.animationMode.toString()
             ) { AppearanceStore.setAnimationMode(context, it.toInt()) }
         }
+        if (settingsMatches("reset appearance defaults customization") && sectionVisible("appearance")) item {
+            SettingRow(
+                "Reset appearance",
+                "Back to the perfect defaults. Accent colour stays",
+                "",
+                isTv = isTv,
+                trailingButton = "Reset"
+            ) { AppearanceStore.resetAppearance(context) }
+        }
         if (settingsMatches("amoled black oled theme") && sectionVisible("appearance")) item {
             SettingSwitch(
                 "AMOLED pure black",

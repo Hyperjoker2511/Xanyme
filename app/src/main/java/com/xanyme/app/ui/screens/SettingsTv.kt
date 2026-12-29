@@ -1943,6 +1943,15 @@ internal fun TvSettingsHub(
                                     }
                                     TvSettingDivider()
                                     TvSettingRow(
+                                        icon = Icons.Filled.Tune,
+                                        title = "Reset appearance",
+                                        subtitle = "Back to the perfect defaults. Accent colour stays",
+                                        value = "Reset"
+                                    ) {
+                                        AppearanceStore.resetAppearance(context)
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
                                         icon = Icons.Filled.Palette,
                                         title = "AMOLED pure black",
                                         subtitle = "True-black backgrounds in Dark theme",

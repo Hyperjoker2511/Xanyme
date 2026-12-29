@@ -629,6 +629,21 @@ object AppearanceStore {
             p.getBoolean(KEY_SHOW_SOURCE_BUTTON, true)
     }
 
+    /** Step 6 customization: one-tap back to the
+     *  perfect defaults. Clears only appearance_* keys
+     *  (accent colour, accounts, library, sources and
+     *  playback choices stay), then re-reads defaults
+     *  live so every row shows the reset at once. */
+    fun resetAppearance(context: Context) {
+        val p = prefs(context)
+        val editor = p.edit()
+        p.all.keys
+            .filter { it.startsWith("appearance_") }
+            .forEach { editor.remove(it) }
+        editor.apply()
+        init(context)
+    }
+
     fun setAmoled(context: Context, value: Boolean) {
         amoled = value
         prefs(context).edit().putBoolean(KEY_AMOLED, value).apply()
