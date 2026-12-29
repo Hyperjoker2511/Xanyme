@@ -528,7 +528,7 @@ internal fun PlayerSheetSwitcher(
                 .FloatingToolbarDefaults
                 .standardFloatingToolbarColors(
                     toolbarContainerColor =
-                        Color(0xFF211A30),
+                        Color(0xFF121216),
                     toolbarContentColor = Color.White
                 )
         ) {
@@ -852,20 +852,18 @@ internal fun PlayerSettingsPanel(
                             .width(if (isTv) du(420f) else 360.dp)
                     }
                 )
-                .clip(
+                .then(
                     if (bottomSheet) {
-                        RoundedCornerShape(
-                            topStart = 28.dp, topEnd = 28.dp
+                        Modifier.clip(
+                            RoundedCornerShape(
+                                topStart = 28.dp, topEnd = 28.dp
+                            )
                         )
-                    } else {
-                        RoundedCornerShape(
-                            topStart = 24.dp, bottomStart = 24.dp
-                        )
-                    }
+                    } else Modifier
                 )
-                // Our violet AMOLED surface, not a global
-                // expressive theme switch (owner pick).
-                .background(Color(0xFF16121F))
+                // Current panel surface unchanged; TV and
+                // landscape keep the exact previous look.
+                .background(Color(0xFF121216))
                 .panelActivityObserver(onActivity)
                 // Exit-aware containment (1.22.11, row 97):
                 // open = trap; exiting = non-focusable, no
@@ -931,7 +929,7 @@ internal fun PlayerSettingsPanel(
                 )
                 Spacer(Modifier.height(10.dp))
             }
-            if (quick) {
+            if (quick && !isTv) {
                 PlayerSheetSwitcher(
                     door = door,
                     isTv = isTv,
@@ -1050,8 +1048,8 @@ internal fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
-                            if (!tracksReady ||
-                                qualityPendingBusy != null
+                            if (!isTv && (!tracksReady ||
+                                qualityPendingBusy != null)
                             ) {
                                 item(key = "q:wavy") {
                                     LinearWavyProgressIndicator(
@@ -2378,8 +2376,8 @@ internal fun PlayerSettingsPanel(
                             "SERVERS — THIS EPISODE", isTv
                         )
                     }
-                    if (!tracksReady ||
-                        qualityPendingBusy != null
+                    if (!isTv && (!tracksReady ||
+                        qualityPendingBusy != null)
                     ) {
                         item(key = "server:wavy") {
                             LinearWavyProgressIndicator(
