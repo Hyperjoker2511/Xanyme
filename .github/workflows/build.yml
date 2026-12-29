@@ -76,10 +76,45 @@ jobs:
           ANILIST_CLIENT_SECRET: ${{ secrets.ANILIST_CLIENT_SECRET }}
         run: gradle assembleRelease -Pxanyme.proofBuild=true --stacktrace
 
+      - name: Sign release APK
+        id: sign
+        if: ${{ !contains(github.event.head_commit.message, '[no-apk]') }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "No KEYSTORE_BASE64 secret configured; leaving APK unsigned."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          KS="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$KS"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$KS"
+          BT_DIR="$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)"
+          OUT_DIR="app/build/outputs/apk/release"
+          UNSIGNED="$OUT_DIR/app-release-unsigned.apk"
+          ALIGNED="$OUT_DIR/app-release-aligned.apk"
+          SIGNED="$OUT_DIR/Xanyme-release.apk"
+          "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+          "$BT_DIR/apksigner" sign \
+            --ks "$KS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASSWORD \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          "$BT_DIR/apksigner" verify "$SIGNED"
+          rm -f "$ALIGNED" "$UNSIGNED"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK artifact
         if: ${{ !contains(github.event.head_commit.message, '[no-apk]') }}
         uses: actions/upload-artifact@v4
         with:
           name: Xanyme-release
-          path: app/build/outputs/apk/release/*.apk
+          path: ${{ steps.sign.outputs.signed == 'true' && 'app/build/outputs/apk/release/Xanyme-release.apk' || 'app/build/outputs/apk/release/*.apk' }}
           if-no-files-found: error
