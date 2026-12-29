@@ -567,9 +567,9 @@ class StreamWalkPolicyTest {
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, false) >=
                 sourceMs
         )
-        assertTrue(
-            p.extractionLegMs(p.FIRST_CANDIDATE_MS, true) >=
-                sourceMs
+        assertEquals(
+            8_500L,
+            p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
         // Step 2 caps: later hosters get 8s (tunable,
         // unproven); a slower server stays pending for
