@@ -946,8 +946,10 @@ internal fun PlayerSettingsPanel(
                 Spacer(Modifier.height(if (isTv) du(10f) else 10.dp))
             }
             androidx.compose.foundation.lazy.LazyColumn(
-                state = androidx.compose.foundation.lazy
-                    .rememberLazyListState(door),
+                state = remember(door) {
+                    androidx.compose.foundation.lazy
+                        .LazyListState()
+                },
                 modifier = Modifier
                     .clip(androidx.compose.ui.graphics.RectangleShape)
                     .focusRestorer()
