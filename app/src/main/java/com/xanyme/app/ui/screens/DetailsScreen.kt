@@ -2600,16 +2600,17 @@ fun DetailsScreen(
                 val fade = com.xanyme.app.ui.theme
                     .dynamicPosterColor(m.coverImage?.color)
                     ?: MaterialTheme.colorScheme.primary
-                Box(
-                    modifier = Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0f to fade.copy(alpha = 0.45f),
-                                0.55f to fade.copy(alpha = 0.12f),
-                                1f to TvColors.Bg
-                            )
+                val colourBrush = remember(fade, TvColors.Bg) {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to fade.copy(alpha = 0.45f),
+                            0.55f to fade.copy(alpha = 0.12f),
+                            1f to TvColors.Bg
                         )
                     )
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize().background(colourBrush)
                 )
             }
             if (tvDetailsBg == com.xanyme.app.ui.theme
@@ -2619,22 +2620,23 @@ fun DetailsScreen(
                     com.xanyme.app.ui.theme.AppearanceStore
                         .detailsBlur
                 )
-                AsyncImage(
-                    model = coil.request.ImageRequest.Builder(tvContext)
+                val washUrl = m.bannerImage ?: m.coverUrl()
+                val washRequest = remember(tvContext, washUrl, wash.first, wash.second) {
+                    coil.request.ImageRequest.Builder(tvContext)
                         // Stable road (owner 2026-12-18):
                         // banner first else poster, loaded
                         // SMALL and stretched = very blurry
                         // colour glow. Decode size is the
                         // blur pick (Patch F1); Strong keeps
                         // the shipped 96x54 exactly.
-                        .data(m.bannerImage ?: m.coverUrl())
+                        .data(washUrl)
                         .size(wash.first, wash.second)
                         .precision(coil.size.Precision.EXACT)
-                        .memoryCacheKey(
-                            "${m.bannerImage ?: m.coverUrl()}" +
-                                "@${wash.first}x${wash.second}"
-                        )
-                        .crossfade(false).build(),
+                        .memoryCacheKey("$washUrl@${wash.first}x${wash.second}")
+                        .crossfade(false).build()
+                }
+                AsyncImage(
+                    model = washRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
@@ -2652,38 +2654,37 @@ fun DetailsScreen(
             // cover the full frame: art still washes through
             // on the right, but never at full strength under
             // text. Image loading untouched.
-            Box(
-                modifier = Modifier.fillMaxSize().background(
-                    // Lighter top/right so colours show,
-                    // stronger bottom for rows (owner
-                    // 2026-12-18: quite black now). Left
-                    // stays darkest under poster/title.
-                    Brush.verticalGradient(
-                        // README-size pass: lighter top
-                        // (0.18->0.08, 0.52->0.35) so art
-                        // shows; bottom stays solid for rows.
-                        colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.35f),
-                            0.42f to TvColors.Bg.copy(alpha = 0.62f),
-                            0.78f to TvColors.Bg.copy(alpha = 0.82f),
-                            1f to TvColors.Bg
-                        )
+            val tvBgColor = TvColors.Bg
+            val tvVerticalScrim = remember(tvBgColor) {
+                Brush.verticalGradient(
+                    // README-size pass: lighter top
+                    // (0.18->0.08, 0.52->0.35) so art
+                    // shows; bottom stays solid for rows.
+                    colorStops = arrayOf(
+                        0f to tvBgColor.copy(alpha = 0.35f),
+                        0.42f to tvBgColor.copy(alpha = 0.62f),
+                        0.78f to tvBgColor.copy(alpha = 0.82f),
+                        1f to tvBgColor
                     )
                 )
+            }
+            val tvHorizontalScrim = remember(tvBgColor) {
+                Brush.horizontalGradient(
+                    // Lighter right (0.72/0.38/0.08 ->
+                    // 0.55/0.24/0.03); left still darkest
+                    // under poster/title.
+                    colorStops = arrayOf(
+                        0f to tvBgColor.copy(alpha = 0.55f),
+                        0.5f to tvBgColor.copy(alpha = 0.24f),
+                        1f to tvBgColor.copy(alpha = 0.03f)
+                    )
+                )
+            }
+            Box(
+                modifier = Modifier.fillMaxSize().background(tvVerticalScrim)
             )
             Box(
-                modifier = Modifier.fillMaxSize().background(
-                    Brush.horizontalGradient(
-                        // Lighter right (0.72/0.38/0.08 ->
-                        // 0.55/0.24/0.03); left still darkest
-                        // under poster/title.
-                        colorStops = arrayOf(
-                            0f to TvColors.Bg.copy(alpha = 0.55f),
-                            0.5f to TvColors.Bg.copy(alpha = 0.24f),
-                            1f to TvColors.Bg.copy(alpha = 0.03f)
-                        )
-                    )
-                )
+                modifier = Modifier.fillMaxSize().background(tvHorizontalScrim)
             )
             // 1.17.1 (Defect 1): every edge of this pane is
             // at least the safe frame's inset — the design
@@ -8829,6 +8830,14 @@ internal fun TvDetailsEpRow(
     // 1.23.13 scroll fix: title precedence is pure in
     // its inputs; memoize so focus recomposition of
     // the row does not re-derive it every press.
+    val r16 = du(16f)
+    val r6 = du(6f)
+    val r4 = du(4f)
+    val r3 = du(3f)
+    val rowShape = remember(r16) { RoundedCornerShape(r16) }
+    val thumbShape = remember(r6) { RoundedCornerShape(r6) }
+    val checkShape = remember(r4) { RoundedCornerShape(r4) }
+    val chipShape = remember(r3) { RoundedCornerShape(r3) }
     val epTitle = remember(epNum, aniTitle, zipTitle, srcName) {
         aniTitle?.takeIf {
             it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
@@ -8856,7 +8865,7 @@ internal fun TvDetailsEpRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clip(RoundedCornerShape(du(16f)))
+                .clip(rowShape)
                 // Opaque row fill (ghosting fix): translucent
                 // white over the page printed scrolling text
                 // through. Checked keeps its border; locked
@@ -8864,12 +8873,12 @@ internal fun TvDetailsEpRow(
                 .background(TvColors.Surface)
                 .then(
                     if (selectMode && checked && !locked) {
-                        Modifier.border(2.dp, TvColors.FocusRing, RoundedCornerShape(du(16f)))
+                        Modifier.border(2.dp, TvColors.FocusRing, rowShape)
                     } else {
                         Modifier
                     }
                 )
-                .tvRowFocus(true, RoundedCornerShape(du(16f)))
+                .tvRowFocus(true, rowShape)
                 .focusGate(rowGate)
                 .then(
                     if (rowFocusGate != null) {
@@ -8917,7 +8926,7 @@ internal fun TvDetailsEpRow(
                 Box(
                     modifier = Modifier
                         .size(du(15f))
-                        .clip(RoundedCornerShape(du(4f)))
+                        .clip(checkShape)
                         .background(
                             if (checked && !locked) AccentStore.current.color else Color.Transparent
                         )
@@ -8928,7 +8937,7 @@ internal fun TvDetailsEpRow(
                                 Modifier.border(
                                     du(1.5f),
                                     TvColors.Text.copy(alpha = if (locked) 0.20f else 0.60f),
-                                    RoundedCornerShape(du(4f))
+                                    checkShape
                                 )
                             }
                         ),
@@ -8947,7 +8956,7 @@ internal fun TvDetailsEpRow(
                 modifier = Modifier
                     .width(du(104f))
                     .height(du(58.5f))
-                    .clip(RoundedCornerShape(du(6f)))
+                    .clip(thumbShape)
                     .background(TvColors.Surface2),
                 contentAlignment = Alignment.Center
             ) {
@@ -8971,7 +8980,7 @@ internal fun TvDetailsEpRow(
                             .align(Alignment.TopStart)
                             .padding(du(3f))
                             .size(du(11f))
-                            .clip(RoundedCornerShape(du(6f)))
+                            .clip(thumbShape)
                             .background(TvEmerald),
                         contentAlignment = Alignment.Center
                     ) {
@@ -8983,7 +8992,7 @@ internal fun TvDetailsEpRow(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(du(3f))
-                            .clip(RoundedCornerShape(du(3f)))
+                            .clip(chipShape)
                             .background(Color.Black.copy(alpha = 0.60f))
                             .padding(horizontal = du(4f), vertical = du(1f))
                     ) {

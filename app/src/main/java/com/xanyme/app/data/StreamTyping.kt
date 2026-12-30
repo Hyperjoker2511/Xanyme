@@ -55,8 +55,18 @@ object StreamTyping {
         val path = u.substringBefore('?').substringBefore('#')
         val progressive = PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }
         return when {
+            u.startsWith("rtsp://") || u.startsWith("rtsps://") -> MimeTypes.APPLICATION_RTSP
             path.endsWith(".m3u8") || u.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || u.contains(".mpd") -> MimeTypes.APPLICATION_MPD
+            !progressive && (
+                path.endsWith(".ism") ||
+                    path.endsWith(".isml") ||
+                    path.contains(".ism/manifest") ||
+                    path.contains(".isml/manifest") ||
+                    u.contains("format=smoothstreaming") ||
+                    u.contains("mime=ism") ||
+                    u.contains("type=ss")
+                ) -> MimeTypes.APPLICATION_SS
             !progressive && (
                 u.contains("mime=hls") ||
                     u.contains("type=hls") ||
@@ -77,15 +87,43 @@ object StreamTyping {
         }
     }
 
+    /**
+     * Sniff the real stream container/manifest type from the first bytes
+     * (and Content-Type header as backstop). Handles extension-less links,
+     * proxied playlists, and lying CDN Content-Type headers.
+     */
+    fun sniffStreamMime(headBytes: ByteArray, contentType: String? = null): String? {
+        if (headBytes.isNotEmpty()) {
+            val headText = runCatching {
+                String(headBytes, 0, minOf(headBytes.size, 1024), Charsets.UTF_8)
+            }.getOrDefault("").trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            val lower = headText.lowercase()
+            when {
+                lower.startsWith("#extm3u") -> return MimeTypes.APPLICATION_M3U8
+                lower.contains("<mpd") || lower.contains("urn:mpeg:dash:schema:mpd") ->
+                    return MimeTypes.APPLICATION_MPD
+                lower.contains("<smoothstreamingmedia") -> return MimeTypes.APPLICATION_SS
+            }
+        }
+        val type = contentType?.lowercase().orEmpty()
+        return when {
+            "mpegurl" in type || "application/x-mpegurl" in type -> MimeTypes.APPLICATION_M3U8
+            "dash+xml" in type -> MimeTypes.APPLICATION_MPD
+            "vnd.ms-sstr+xml" in type -> MimeTypes.APPLICATION_SS
+            else -> null
+        }
+    }
+
     /** How a prepare() call should type its MediaItem. */
-    enum class MimeOverride { AUTO, FORCE_HLS, FORCE_UNTYPED }
+    enum class MimeOverride { AUTO, FORCE_HLS, FORCE_DASH, FORCE_SS, FORCE_UNTYPED }
 
     /** The MIME type a MediaItem for [url] should carry under
      *  [override]: AUTO applies [explicitMime], then the
-     *  learned hidden-HLS shapes; FORCE_HLS is the recovery
-     *  retry for a stream whose bytes defeated the extractors;
-     *  FORCE_UNTYPED is the reverse safety for a URL that
-     *  declared a format it doesn't actually serve. */
+     *  learned hidden-HLS shapes; FORCE_HLS / FORCE_DASH /
+     *  FORCE_SS are the recovery retries for a stream whose
+     *  bytes defeated the extractors; FORCE_UNTYPED is the
+     *  reverse safety for a URL that declared a format it
+     *  doesn't actually serve. */
     fun mimeFor(url: String, override: MimeOverride): String? = when (override) {
         MimeOverride.AUTO -> explicitMime(url)
             ?: if (isLearnedHls(url)) {
@@ -94,6 +132,8 @@ object StreamTyping {
                 null
             }
         MimeOverride.FORCE_HLS -> MimeTypes.APPLICATION_M3U8
+        MimeOverride.FORCE_DASH -> MimeTypes.APPLICATION_MPD
+        MimeOverride.FORCE_SS -> MimeTypes.APPLICATION_SS
         MimeOverride.FORCE_UNTYPED -> null
     }
 

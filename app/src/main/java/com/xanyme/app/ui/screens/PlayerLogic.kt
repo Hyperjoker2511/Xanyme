@@ -2211,7 +2211,7 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
     // shapes are repaired, and a video whose own URL can't be
     // made usable is skipped by the caller (per-item tolerance) —
     // one malformed link never kills the whole list.
-    val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(videoUrl, baseUrl) ?: return null
+    val url = eu.kanade.tachiyomi.network.normalizeUrlForPlayback(videoUrl, baseUrl) ?: return null
     // 1.22.8 (row 77): the audio tracks' own lang words ride
     // into the parse, so a dub carried as separate audio is
     // grouped/labelled Dub, never Soft sub by fallback.
@@ -2232,7 +2232,7 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
         // type guess does not erase source fact.
         subtitleUrls = run {
             subtitleTracks.mapNotNull { t ->
-                eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+                eu.kanade.tachiyomi.network.normalizeUrlForPlayback(t.url, baseUrl)
                     ?.let { t.lang to it }
             }.distinctBy { (lang, u) ->
                 (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
@@ -2242,7 +2242,7 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
         // along too — up to 1.1.5 they were dropped here, so a source
         // could offer a dub the viewer could never hear.
         audioUrls = audioTracks.mapNotNull { t ->
-            eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)
+            eu.kanade.tachiyomi.network.normalizeUrlForPlayback(t.url, baseUrl)
                 ?.let { t.lang to it }
         }.distinctBy { (lang, u) ->
             (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
@@ -3415,7 +3415,8 @@ internal fun subtitleMime(url: String): String {
  *  failure — that proves nothing about the file. */
 internal fun fetchSubtitleHead(
     subUrl: String,
-    headers: Map<String, String>
+    headers: Map<String, String>,
+    onCleanHeadersUsed: () -> Unit = {}
 ): Triple<String, Int, String?>? {
     if (subUrl.startsWith("file:", ignoreCase = true)) {
         val path = Uri.parse(subUrl).path ?: return null
@@ -3502,11 +3503,126 @@ internal fun fetchSubtitleHead(
     val first = request(withRange = true)
     // A server that refuses ranges still gets one plain
     // chance before any verdict is read from it.
-    return if (first.second == 416) {
+    val afterRange = if (first.second == 416) {
         request(withRange = false)
     } else {
         first
     }
+    // Cross-host subtitle CDNs often return HTTP 401/403 when sent the
+    // video hoster's Referer/Origin/Cookie. Retry once with clean headers
+    // (User-Agent + Accept only) before calling the subtitle dead.
+    if (afterRange.second == 401 || afterRange.second == 403) {
+        val cleaned = cleanSubtitleHeadersFor(headers)
+        if (cleaned.size != headers.size) {
+            val cleanBuilder = okhttp3.Request.Builder().url(subUrl)
+            cleaned.forEach { (name, value) ->
+                runCatching { cleanBuilder.header(name, value) }
+            }
+            cleanBuilder.header(
+                "Accept",
+                "text/vtt, application/x-subrip, text/plain, */*"
+            )
+            val cleanAttempt = runCatching {
+                client.newCall(cleanBuilder.build()).execute().use { response ->
+                    val body = response.body
+                    val head = if (body == null) {
+                        ""
+                    } else {
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(8192)
+                            var read = 0
+                            while (read < buffer.size) {
+                                val n = input.read(buffer, read, buffer.size - read)
+                                if (n <= 0) break
+                                read += n
+                            }
+                            String(buffer.copyOf(read), Charsets.UTF_8)
+                        }
+                    }
+                    Triple(head, response.code, response.header("Content-Type"))
+                }
+            }.getOrNull()
+            if (cleanAttempt != null && cleanAttempt.second in 200..299) {
+                onCleanHeadersUsed()
+                return cleanAttempt
+            }
+        }
+    }
+    return afterRange
+}
+
+/** Keep only safe non-identifying headers when retrying cross-host subtitles. */
+internal fun cleanSubtitleHeadersFor(headers: Map<String, String>): Map<String, String> =
+    headers.filterKeys { name ->
+        !name.equals("Referer", ignoreCase = true) &&
+            !name.equals("Origin", ignoreCase = true) &&
+            !name.equals("Cookie", ignoreCase = true) &&
+            !name.equals("Authorization", ignoreCase = true) &&
+            !name.equals("Host", ignoreCase = true) &&
+            !name.equals("Content-Length", ignoreCase = true) &&
+            !name.equals("Connection", ignoreCase = true)
+    }
+
+/**
+ * Fallback headers for HTTP 403 stream recovery: strips a conflicting
+ * foreign Referer/Origin/Cookie while keeping User-Agent and the rest,
+ * so CDNs that reject the embed's hoster referer get one clean try.
+ */
+internal fun fallbackStreamHeadersFor(headers: Map<String, String>): Map<String, String> =
+    headers.filterKeys { name ->
+        !name.equals("Referer", ignoreCase = true) &&
+            !name.equals("Origin", ignoreCase = true) &&
+            !name.equals("Host", ignoreCase = true) &&
+            !name.equals("Content-Length", ignoreCase = true) &&
+            !name.equals("Connection", ignoreCase = true)
+    }.ifEmpty { mapOf("User-Agent" to DEFAULT_UA) }
+
+/**
+ * Bounded 4 KB sniff of a stream URL's leading bytes and Content-Type
+ * so universal container/manifest recovery picks HLS, DASH, or
+ * SmoothStreaming from real bytes instead of guessing from extensions.
+ */
+internal fun fetchStreamHead(
+    streamUrl: String,
+    headers: Map<String, String>
+): Pair<ByteArray, String?>? {
+    if (!streamUrl.startsWith("http://", ignoreCase = true) &&
+        !streamUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        return null
+    }
+    val client = eu.kanade.tachiyomi.network.NetworkHelper
+        .get().client.newBuilder()
+        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+    val builder = okhttp3.Request.Builder().url(streamUrl)
+    headers.forEach { (name, value) ->
+        if (!name.equals("Host", ignoreCase = true) &&
+            !name.equals("Content-Length", ignoreCase = true) &&
+            !name.equals("Connection", ignoreCase = true)
+        ) {
+            runCatching { builder.header(name, value) }
+        }
+    }
+    builder.header("Range", "bytes=0-4095")
+    return runCatching {
+        client.newCall(builder.build()).execute().use { response ->
+            if (response.code !in 200..299 && response.code != 206) return@use null
+            val body = response.body ?: return@use null
+            val bytes = body.byteStream().use { input ->
+                val buffer = ByteArray(4096)
+                var read = 0
+                while (read < buffer.size) {
+                    val n = input.read(buffer, read, buffer.size - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                buffer.copyOf(read)
+            }
+            bytes to response.header("Content-Type")
+        }
+    }.getOrNull()
 }
 
 internal fun sniffSubtitleMime(
@@ -3520,6 +3636,8 @@ internal fun sniffSubtitleMime(
     when {
         lower.startsWith("webvtt") -> return MimeTypes.TEXT_VTT
         lower.contains("[script info]") ||
+            lower.contains("[v4+ styles]") ||
+            lower.contains("[v4 styles]") ||
             (lower.contains("[events]") &&
                 lower.contains("dialogue:")) ->
             return MimeTypes.TEXT_SSA

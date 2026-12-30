@@ -224,15 +224,15 @@ private fun darkColors(accent: Color, onAccent: Color) = darkColorScheme(
 private fun lightColors(accent: Color, onAccent: Color) = lightColorScheme(
     primary = accent,
     onPrimary = onAccent,
-    background = Color(0xFFF6F6F8),
-    onBackground = Color(0xFF111114),
+    background = Color(0xFFF4F4F7),
+    onBackground = Color(0xFF141419),
     surface = Color.White,
-    onSurface = Color(0xFF111114),
-    surfaceVariant = Color(0xFFE8E8EC),
-    onSurfaceVariant = Color(0xFF55555E),
+    onSurface = Color(0xFF141419),
+    surfaceVariant = Color(0xFFE8E8EE),
+    onSurfaceVariant = Color(0xFF55555F),
     secondary = accent,
     onSecondary = onAccent,
-    outline = Color(0xFFD8D8DE)
+    outline = Color(0xFFDCDCE4)
 )
 
 @OptIn(ExperimentalMaterial3Api::class)

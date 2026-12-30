@@ -251,6 +251,11 @@ dependencies {
     // manifest had no media source to play it with at all. Same
     // 1.7.1 pin as the rest of the stack.
     implementation("androidx.media3:media3-exoplayer-dash:1.7.1")
+    // SmoothStreaming + RTSP (universal link support): .ism/.isml
+    // manifests and rtsp:// live/VOD links play natively alongside
+    // HLS, DASH, and progressive containers. Same 1.7.1 pin.
+    implementation("androidx.media3:media3-exoplayer-smoothstreaming:1.7.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.7.1")
     implementation("androidx.media3:media3-ui:1.7.1")
     // Playback streams ride the same OkHttp client as everything
     // else (1.1.4) — including its DNS-over-HTTPS resolver — instead

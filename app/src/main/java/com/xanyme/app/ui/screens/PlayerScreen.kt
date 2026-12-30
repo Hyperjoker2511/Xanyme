@@ -2161,6 +2161,9 @@ internal fun PlayerCore(
         )
     }
     var preparedLinkUrl by remember { mutableStateOf("") }
+    var streamSniffRetriedIndex by remember { mutableStateOf(-1) }
+    var headerRetriedIndex by remember { mutableStateOf(-1) }
+    var cleanSubtitleUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Cross-source failover state (1.1.9): the source name to
     // credit in notes/diagnostics (seeded from the caller, then
     // tracked locally as failovers land), and whether the error
@@ -4156,7 +4159,8 @@ internal fun PlayerCore(
         startAtMs: Long,
         play: Boolean,
         mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
-            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO,
+        useFallbackHeaders: Boolean = false
     ) {
         // Record how this prepare typed its link (ready
         // learns a proved hidden-HLS shape; a format
@@ -4244,6 +4248,11 @@ internal fun PlayerCore(
         } else {
             val sharedClient =
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
+            val baseStreamHeaders = if (useFallbackHeaders) {
+                fallbackStreamHeadersFor(streamHeadersFor(playLink))
+            } else {
+                streamHeadersFor(playLink)
+            }
             // App-road marker (stripped by the shared
             // interceptor): playback HTTP is never
             // deadline-cancelled by a resolving
@@ -4251,15 +4260,18 @@ internal fun PlayerCore(
             val streamHttpFactory = OkHttpDataSource.Factory(
                 sharedClient
             ).setDefaultRequestProperties(
-                streamHeadersFor(playLink) +
+                baseStreamHeaders +
                     ("X-Xanyme-App-Road" to "1")
             )
+            val linkCleanSubs = if (borrowedSubtitleUrls.isEmpty()) {
+                playLink.subtitleUrls.map { it.second }.filter { it in cleanSubtitleUrls }.toSet()
+            } else {
+                emptySet()
+            }
             val httpFactory: androidx.media3.datasource
                 .DataSource.Factory =
-                if (borrowedSubtitleUrls.isEmpty()) {
-                    streamHttpFactory
-                } else {
-                    SubtitleHeaderRoutingFactory(
+                when {
+                    borrowedSubtitleUrls.isNotEmpty() -> SubtitleHeaderRoutingFactory(
                         streamFactory = streamHttpFactory,
                         subtitleFactory =
                             OkHttpDataSource.Factory(sharedClient)
@@ -4269,6 +4281,17 @@ internal fun PlayerCore(
                                 ),
                         subtitleUrls = borrowedSubtitleUrls
                     )
+                    linkCleanSubs.isNotEmpty() -> SubtitleHeaderRoutingFactory(
+                        streamFactory = streamHttpFactory,
+                        subtitleFactory =
+                            OkHttpDataSource.Factory(sharedClient)
+                                .setDefaultRequestProperties(
+                                    cleanSubtitleHeadersFor(streamHeadersFor(playLink)) +
+                                        ("X-Xanyme-App-Road" to "1")
+                                ),
+                        subtitleUrls = linkCleanSubs
+                    )
+                    else -> streamHttpFactory
                 }
             // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
@@ -4637,6 +4660,8 @@ internal fun PlayerCore(
                 softwareRetryUsed = false
                 hlsRetriedIndex = -1
                 untypedRetriedIndex = -1
+                streamSniffRetriedIndex = -1
+                headerRetriedIndex = -1
                 mergeFallbackUsed = false; mergeHeardRetryUsed = false
                 applyServerAudioIntent(ranked[0], prevDubLang)
                 streamError = null
@@ -5019,6 +5044,8 @@ internal fun PlayerCore(
                         softwareRetryUsed = false
                         hlsRetriedIndex = -1
                         untypedRetriedIndex = -1
+                        streamSniffRetriedIndex = -1
+                        headerRetriedIndex = -1
                         mergeFallbackUsed = false; mergeHeardRetryUsed = false
                         // Label = playback (fresh-review fix):
                         // the picked source's first server sets
@@ -5716,9 +5743,12 @@ internal fun PlayerCore(
         // good borrowed file dead.
         val headers = subtitleHeadersFor(link)
         scope.launch {
+            var usedCleanHeaders = false
             val fetched = withContext(Dispatchers.IO) {
                 runCatching {
-                    fetchSubtitleHead(subUrl, headers)
+                    fetchSubtitleHead(subUrl, headers) {
+                        usedCleanHeaders = true
+                    }
                 }.getOrNull()
             }
             if (fetched == null) {
@@ -5863,21 +5893,36 @@ internal fun PlayerCore(
                 }
                 return@launch
             }
+            val needsCleanPrepare = usedCleanHeaders && subUrl !in cleanSubtitleUrls
+            if (needsCleanPrepare) {
+                cleanSubtitleUrls = cleanSubtitleUrls + subUrl
+            }
             val sniffed = sniffSubtitleMime(head, contentType)
-                ?: return@launch
+            if (sniffed == null) {
+                if (needsCleanPrepare) {
+                    prepare(
+                        nowLink,
+                        exoPlayer.currentPosition.coerceAtLeast(0L),
+                        exoPlayer.playWhenReady
+                    )
+                }
+                return@launch
+            }
             subtitleFormatProvedKeys =
                 subtitleFormatProvedKeys + formatKey
             val currentMime = subtitleMimeOverrides[formatKey]
                 ?: subtitleMime(subUrl)
-            if (sniffed != currentMime) {
-                subtitleMimeOverrides =
-                    subtitleMimeOverrides + (formatKey to sniffed)
-                showSubtitleNote(
-                    "subformat:$formatKey",
-                    "Subtitles: $displayLang file was " +
-                        "actually ${subtitleFormatName(sniffed)}" +
-                        " — reloading it"
-                )
+            if (sniffed != currentMime || needsCleanPrepare) {
+                if (sniffed != currentMime) {
+                    subtitleMimeOverrides =
+                        subtitleMimeOverrides + (formatKey to sniffed)
+                    showSubtitleNote(
+                        "subformat:$formatKey",
+                        "Subtitles: $displayLang file was " +
+                            "actually ${subtitleFormatName(sniffed)}" +
+                            " — reloading it"
+                    )
+                }
                 prepare(
                     nowLink,
                     exoPlayer.currentPosition.coerceAtLeast(0L),
@@ -8077,6 +8122,71 @@ internal fun PlayerCore(
                         }
                         }
                     }
+                    // Universal stream sniff: when a link's format
+                    // wasn't recognised, probe its first 4 KB + Content-Type
+                    // so extension-less or lying-extension HLS/DASH/SS links
+                    // retry with the exact right Media3 source before guessing.
+                    containerUnsupported && failedLink != null &&
+                        streamSniffRetriedIndex != currentIndex &&
+                        (failedLink.url.startsWith("http://", true) ||
+                            failedLink.url.startsWith("https://", true)) -> {
+                        streamSniffRetriedIndex = currentIndex
+                        val targetIdx = currentIndex
+                        val targetUrl = failedLink.url
+                        val resumeAt = positionMs
+                        val autoMime = com.xanyme.app.data.StreamTyping.mimeFor(
+                            targetUrl,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                        )
+                        scope.launch {
+                            val sniffed = withContext(Dispatchers.IO) {
+                                fetchStreamHead(targetUrl, streamHeadersFor(failedLink))
+                                    ?.let { (bytes, ct) ->
+                                        com.xanyme.app.data.StreamTyping.sniffStreamMime(bytes, ct)
+                                    }
+                            }
+                            if (currentIndex != targetIdx ||
+                                videos.getOrNull(currentIndex)?.url != targetUrl
+                            ) {
+                                return@launch
+                            }
+                            val nextOverride = when {
+                                sniffed == MimeTypes.APPLICATION_MPD &&
+                                    autoMime != MimeTypes.APPLICATION_MPD ->
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_DASH
+                                sniffed == MimeTypes.APPLICATION_SS &&
+                                    autoMime != MimeTypes.APPLICATION_SS ->
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_SS
+                                sniffed == MimeTypes.APPLICATION_M3U8 &&
+                                    autoMime != MimeTypes.APPLICATION_M3U8 -> {
+                                    hlsRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                                }
+                                hlsRetriedIndex != targetIdx &&
+                                    com.xanyme.app.data.StreamTyping
+                                        .hiddenHlsRetryEligible(targetUrl) -> {
+                                    hlsRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                                }
+                                formatFailure && failedWasLearnedHls &&
+                                    untypedRetriedIndex != targetIdx -> {
+                                    untypedRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                                }
+                                untypedRetriedIndex != targetIdx &&
+                                    com.xanyme.app.data.StreamTyping.explicitMime(targetUrl) != null -> {
+                                    untypedRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                                }
+                                else -> null
+                            }
+                            if (nextOverride != null) {
+                                prepare(failedLink, resumeAt, true, nextOverride)
+                            } else {
+                                streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                            }
+                        }
+                    }
                     // The bytes defeated the extractors and this
                     // link was NOT already typed as HLS: retry the
                     // SAME link typed as HLS before walking away
@@ -8130,6 +8240,23 @@ internal fun PlayerCore(
                         prepare(
                             failedLink, positionMs, true,
                             com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                        )
+                    }
+                    // Universal HTTP 403 header recovery: some CDNs refuse
+                    // playback when sent a foreign Referer/Origin header.
+                    // Try once without Referer/Origin before moving on.
+                    failedLink != null &&
+                        headerRetriedIndex != currentIndex &&
+                        com.xanyme.app.data.Diagnostics.isHttpAuthFailureText(chain) &&
+                        fallbackStreamHeadersFor(streamHeadersFor(failedLink)).size !=
+                        streamHeadersFor(failedLink).size -> {
+                        headerRetriedIndex = currentIndex
+                        playerNote = "Server refused headers — retrying with compatible headers…"
+                        prepare(
+                            failedLink,
+                            exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L),
+                            true,
+                            useFallbackHeaders = true
                         )
                     }
                     // Self-healing decoder retry (1.15.0, C-B7):
@@ -8385,6 +8512,8 @@ internal fun PlayerCore(
             mergeFallbackUsed = false; mergeHeardRetryUsed = false
             hlsRetriedIndex = -1
             untypedRetriedIndex = -1
+            streamSniffRetriedIndex = -1
+            headerRetriedIndex = -1
             showSourceOffer = false
             // The first server's own type sets the audio
             // (1.22.9): with hard-sub the default first server
@@ -10283,6 +10412,8 @@ internal fun PlayerCore(
                             if (link != null) {
                                 hlsRetriedIndex = -1
                                 untypedRetriedIndex = -1
+                                streamSniffRetriedIndex = -1
+                                headerRetriedIndex = -1
                                 streamError = null
                                 prepare(link, positionMs, true)
                             } else {
@@ -10389,6 +10520,17 @@ internal fun PlayerCore(
                     // one bottom-offset budget (row 127).
                     view.resizeMode = PlayerPrefs.resizeMode(resizePref)
                     subtitleViewRef = view.subtitleView
+                    if (exoPlayer.currentCues.cues.isNotEmpty()) {
+                        view.subtitleView?.setCues(
+                            cappedSubtitleCues(
+                                exoPlayer.currentCues.cues,
+                                view.subtitleView?.width ?: 0,
+                                view.subtitleView?.height ?: 0,
+                                view.subtitleView?.paddingBottom ?: 0,
+                                PlayerPrefs.subtitleTextSizeFraction(subSize)
+                            )
+                        )
+                    }
                     view.subtitleView?.apply {
                         // Patch D uniform look: embedded
                         // styles AND embedded font sizes stay

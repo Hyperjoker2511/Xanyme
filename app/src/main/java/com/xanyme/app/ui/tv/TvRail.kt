@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -46,6 +47,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
 import com.xanyme.app.ui.components.focusGate
 import com.xanyme.app.ui.components.navGlass
 import androidx.compose.ui.graphics.Color
@@ -253,6 +255,7 @@ fun TvRail(
     // viewer has already driven past.
     val doorClaimScope = rememberCoroutineScope()
     val doorClaimJob = remember { arrayOfNulls<Job>(1) }
+    val focusManager = LocalFocusManager.current
     fun handleKey(index: Int, key: TvRailKey) {
         // Arrival law: any rail-driving key after
         // settle cancels a still-waiting arrival claim
@@ -333,7 +336,7 @@ fun TvRail(
                         "current route and its host tried " +
                         "same-frame (no stale door)."
                 )
-                if (key == TvRailKey.RIGHT) {
+                val entered = if (key == TvRailKey.RIGHT) {
                     coordinator.enterActivePageFromRail(
                         action.route
                     )
@@ -342,6 +345,23 @@ fun TvRail(
                         action.route, action.intent
                     )
                     coordinator.tryEnterActivePage(action.route)
+                }
+                if (!entered) {
+                    val hostGate = coordinator.activeHostGateFor(action.route)
+                    if (hostGate != null) {
+                        doorClaimJob[0] = doorClaimScope.launch {
+                            val landed = hostGate.claim(600L)
+                            if (!landed && coordinator.railFocused) {
+                                runCatching {
+                                    focusManager.moveFocus(FocusDirection.Right)
+                                }
+                            }
+                        }
+                    } else {
+                        runCatching {
+                            focusManager.moveFocus(FocusDirection.Right)
+                        }
+                    }
                 }
             }
             is TvRailAction.Navigate -> {

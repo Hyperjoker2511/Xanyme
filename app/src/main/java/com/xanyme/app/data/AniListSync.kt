@@ -219,8 +219,9 @@ private const val SKEW_LIMIT_MS = 120_000L
  *  Foreground / Home / Library / Details triggers and any
  *  push-flush pull first when stale, so the other device's
  *  watching lands here within minutes, not hours. */
-const val SYNC_PULL_FRESH_MS = 3L * 60L * 1000L
-private const val PUSH_DEBOUNCE_MS = 10_000L
+const val SYNC_PULL_FRESH_MS = 45_000L
+private const val PERIODIC_PULL_MS = 2L * 60L * 1000L
+private const val PUSH_DEBOUNCE_MS = 4_000L
 
 /** Remote → local status (§5.2). REPEATING maps to WATCHING;
  *  the raw remote status is preserved in sync-state. */
@@ -493,7 +494,11 @@ object AniListSync {
                         }
                         stamp > 0L && stamp <= nowMs() - PUSH_DEBOUNCE_MS
                     }
-                    if (ready) syncNow(appContext, full = false)
+                    when {
+                        ready -> syncNow(appContext, full = false)
+                        nowMs() - AniListAuth.lastPullAt(appContext) >= PERIODIC_PULL_MS ->
+                            syncNow(appContext, full = true)
+                    }
                 }
             }
         }
@@ -636,7 +641,7 @@ object AniListSync {
                             continue
                         }
                         allEntries.putIfAbsent(mediaId, entry)
-                        if (group.isCustomList == false) {
+                        if (group.isCustomList != true) {
                             importable.putIfAbsent(mediaId, entry)
                         }
                     }

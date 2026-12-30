@@ -497,25 +497,29 @@ internal fun PlayerSheetSwitcher(
     ) {
         for ((key, label) in PLAYER_SHEET_PHONE_LABELS) {
             val selected = door == key
+            val pillFill = if (selected) {
+                AccentStore.current.color.takeIf {
+                    !com.xanyme.app.ui.theme.AppearanceStore.materialYou
+                } ?: Color.White
+            } else {
+                com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+            }
+            val pillBorder = if (selected) {
+                pillFill
+            } else {
+                com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
+            }
+            val pillContent = if (selected) {
+                val lum = 0.299f * pillFill.red + 0.587f * pillFill.green + 0.114f * pillFill.blue
+                if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
+            } else {
+                Color.White
+            }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (selected) {
-                            AccentStore.current.color
-                        } else {
-                            Color.White.copy(alpha = 0.07f)
-                        }
-                    )
-                    .border(
-                        1.dp,
-                        if (selected) {
-                            AccentStore.current.color
-                        } else {
-                            Color.White.copy(alpha = 0.16f)
-                        },
-                        RoundedCornerShape(999.dp)
-                    )
+                    .background(pillFill)
+                    .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                     .clickable { onDoor(key) }
                     .padding(
                         horizontal = 16.dp, vertical = 11.dp
@@ -525,21 +529,13 @@ internal fun PlayerSheetSwitcher(
                 Icon(
                     icons[key] ?: Icons.Filled.Settings,
                     contentDescription = null,
-                    tint = if (selected) {
-                        AccentStore.onColor
-                    } else {
-                        Color.White
-                    },
+                    tint = pillContent,
                     modifier = Modifier.size(19.dp)
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
                     label,
-                    color = if (selected) {
-                        AccentStore.onColor
-                    } else {
-                        Color.White
-                    },
+                    color = pillContent,
                     fontSize = 15.sp,
                     fontWeight =
                         androidx.compose.ui.text.font
@@ -1979,15 +1975,25 @@ internal fun PlayerSettingsPanel(
                                                 qualityDetails
                                                     .getOrNull(e)
                                             } else {
-                                                plainPhoneQualityDetail(
-                                                    qualityDetails
-                                                        .getOrNull(e)
-                                                ) ?: if (
-                                                    e == effectiveCurrentQuality
-                                                ) {
-                                                    "Playing now"
-                                                } else {
-                                                    null
+                                                val rawDetail = plainPhoneQualityDetail(
+                                                    qualityDetails.getOrNull(e)
+                                                )
+                                                val groupInfo = plainPhoneQualityGroup(
+                                                    qualityGroups.getOrNull(e)
+                                                        ?: "Type not stated"
+                                                )
+                                                val srvInfo = cleanPhoneServerName(serverOf(e))
+                                                when {
+                                                    rawDetail != null && e == effectiveCurrentQuality ->
+                                                        "$rawDetail · Playing now"
+                                                    rawDetail != null -> rawDetail
+                                                    e == effectiveCurrentQuality &&
+                                                        !groupInfo.equals("Not stated", ignoreCase = true) ->
+                                                        "$groupInfo · $srvInfo · Playing now"
+                                                    e == effectiveCurrentQuality -> "Playing now"
+                                                    !groupInfo.equals("Not stated", ignoreCase = true) ->
+                                                        "$groupInfo · $srvInfo"
+                                                    else -> null
                                                 }
                                             },
                                             isTv = isTv,

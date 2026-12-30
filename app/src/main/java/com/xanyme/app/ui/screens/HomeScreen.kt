@@ -4313,11 +4313,11 @@ fun TvHero(
                     // ~1900x400 — EXACT 1280x720 upscale-decoded
                     // its height), with the row poster's cached
                     // cover decode as the instant placeholder.
+                    val heroUrls = remember(stageMedia.bannerImage, stageMedia.coverUrl()) {
+                        listOf(stageMedia.bannerImage, stageMedia.coverUrl())
+                    }
                     ArtImageWithFallback(
-                        urls = listOf(
-                            stageMedia.bannerImage,
-                            stageMedia.coverUrl()
-                        ),
+                        urls = heroUrls,
                         title = "",
                         decodeWidthPx = 1280,
                         decodeHeightPx = 720,
@@ -4340,26 +4340,29 @@ fun TvHero(
                     // no poster colour = no wash, the shipped
                     // hero exactly. The stage crossfades it
                     // with the art it belongs to.
-                    com.xanyme.app.ui.theme
-                        .dynamicPosterColor(
+                    val ambientColor = remember(stageMedia.coverImage?.color) {
+                        com.xanyme.app.ui.theme.dynamicPosterColor(
                             stageMedia.coverImage?.color
-                        )?.let { ambient ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colorStops = arrayOf(
-                                                0.40f to Color.Transparent,
-                                                0.80f to ambient.copy(
-                                                    alpha = 0.20f
-                                                ),
-                                                1f to Color.Transparent
-                                            )
-                                        )
-                                    )
+                        )
+                    }
+                    ambientColor?.let { ambient ->
+                        val ambientBrush = remember(ambient) {
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.40f to Color.Transparent,
+                                    0.80f to ambient.copy(
+                                        alpha = 0.20f
+                                    ),
+                                    1f to Color.Transparent
+                                )
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(ambientBrush)
+                        )
+                    }
                     // The hero-fix mockup's scrims (1.17.2 —
                     // the approved mockup supersedes design
                     // v2's stops for the hero): left black

@@ -339,7 +339,10 @@ object MalApi {
                 // postToken folds both into detail text, so treat
                 // an HTTP answer as rejection and anything else
                 // as "try the current token / try again later".
-                if (result.detail.startsWith("Token endpoint answered HTTP 4")) {
+                val authRejected = result.errorCategory in setOf(
+                    "invalid_grant", "invalid_client", "unauthorized_client", "invalid_request"
+                ) || result.detail.startsWith("Token endpoint answered HTTP 401")
+                if (authRejected) {
                     MalAuth.markExpired(context)
                     null
                 } else if (forceRefresh) {
@@ -915,8 +918,9 @@ object MalSync {
     // foreground / Home / Library / Details pull when the
     // last complete pull is older than this.
     private const val PULL_FRESH_MS = SYNC_PULL_FRESH_MS
-    private const val WATCH_DEBOUNCE_MS = 10_000L
-    private const val PUSH_DEBOUNCE_MS = 5_000L
+    private const val PERIODIC_PULL_MS = 2L * 60L * 1000L
+    private const val WATCH_DEBOUNCE_MS = 4_000L
+    private const val PUSH_DEBOUNCE_MS = 3_000L
     private const val PUSH_GAP_MS = 250L
     private const val BACKOFF_BASE_MS = 30_000L
     private const val BACKOFF_CAP_MS = 15L * 60L * 1000L
@@ -1051,6 +1055,17 @@ object MalSync {
     private fun startWatcher(context: Context) {
         if (!watcherStarted.compareAndSet(false, true)) return
         val appContext = context.applicationContext
+        appScope.launch {
+            while (true) {
+                delay(30_000L)
+                if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) continue
+                if (!autoAllowed()) continue
+                if (_uiState.value is SyncUiState.Running) continue
+                if (System.currentTimeMillis() - MalAuth.lastPullAt(appContext) >= PERIODIC_PULL_MS) {
+                    runCatching { syncNow(appContext, full = true) }
+                }
+            }
+        }
         appScope.launch {
             // Every library write emits here; collectLatest +
             // delay is the debounce (a burst of writes becomes

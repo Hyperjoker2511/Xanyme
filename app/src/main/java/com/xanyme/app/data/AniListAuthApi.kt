@@ -196,9 +196,25 @@ class AniListAuthClient internal constructor(
         return try {
             val response = block()
             noteHeaders(response)
+            val parsedBody = response.body() ?: if (!response.isSuccessful) {
+                runCatching {
+                    val errText = response.errorBody()?.string()
+                    if (!errText.isNullOrBlank()) {
+                        @Suppress("UNCHECKED_CAST")
+                        Gson().fromJson(
+                            errText,
+                            GraphQlResponse::class.java
+                        ) as? GraphQlResponse<T>
+                    } else {
+                        null
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
             AuthCallResult(
                 httpStatus = response.code(),
-                body = response.body(),
+                body = parsedBody,
                 dateMs = response.headers().getDate("Date")?.time
             )
         } catch (e: kotlinx.coroutines.CancellationException) {

@@ -546,14 +546,18 @@ class TvShellFocusCoordinator {
      * last row instead of stranding the viewer on the
      * rail. Right never marks the token user-cancelled.
      */
-    fun enterActivePageFromRail(currentRoute: String) {
+    fun enterActivePageFromRail(currentRoute: String): Boolean {
         // Actual current route only (1.22.21): a stale host
         // registration from the previous page must never
         // mint/claim for its old door while another page
         // shows (History/Search, Downloads/Home mismatch).
         requestEnter(currentRoute, TvEnterIntent.RESTORE)
-        activeHost(currentRoute)?.gate?.tryRequestFocus()
+        return activeHost(currentRoute)?.gate?.tryRequestFocus() == true
     }
+
+    /** The active host gate for [route], if one is registered. */
+    fun activeHostGateFor(route: String): FocusGate? =
+        activeHost(route)?.gate
 
     /** Same-frame enter attempt, only for [route]'s own host. */
     fun tryEnterActivePage(route: String): Boolean =
