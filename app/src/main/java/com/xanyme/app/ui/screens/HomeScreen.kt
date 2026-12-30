@@ -3069,7 +3069,7 @@ private fun TvHomeScreen(
     val tvAiringToday = remember(topAiring, trending, popularSeason) {
         airingTodayOf(topAiring + trending + popularSeason)
     }
-    val tvOrderedRows: List<Triple<String, String, List<Media>>> = remember(
+    val orderedRows: List<Triple<String, String, List<Media>>> = remember(
         tvAiringToday, upcoming, tvGenreByName, popularSeason,
         recommendations, topAiring, trending, homeRowOrder
     ) {
@@ -3095,11 +3095,11 @@ private fun TvHomeScreen(
             }
         ) { it.first }
     }
-    val tvShownRows = remember(tvOrderedRows, visibleHomeRows) {
-        tvOrderedRows.filter { it.first in visibleHomeRows }
+    val shownRows = remember(orderedRows, visibleHomeRows) {
+        orderedRows.filter { it.first in visibleHomeRows }
     }
     val returnTarget: Pair<Int, Int>? = remember(
-        cwItems, tvOrderedRows, loading, pendingRows, failedRows,
+        cwItems, orderedRows, loading, pendingRows, failedRows,
         cwLoaded, localLoaded, allSourcesDown, updateAvailable,
         visibleHomeRows, returnIdAtEntry, returnRowKeyAtEntry
     ) {
@@ -3111,8 +3111,8 @@ private fun TvHomeScreen(
             if (updateAvailable != null) idx++
             val cwRowItems = cwItems.map { it.first }
             val cwOccupies = cwItems.isNotEmpty() || !cwLoaded || !localLoaded
-            val rowKeys = listOf("cw") + tvOrderedRows.map { it.first }
-            val rowLists = listOf(cwRowItems) + tvOrderedRows.map { it.third }
+            val rowKeys = listOf("cw") + orderedRows.map { it.first }
+            val rowLists = listOf(cwRowItems) + orderedRows.map { it.third }
             for (i in rowKeys.indices) {
                 val items = rowLists[i]
                 val key = rowKeys[i]
@@ -3743,7 +3743,6 @@ private fun TvHomeScreen(
                         // Row keys are the HomeLoads pending
                         // keys, so the skeleton test below is
                         // the same key the loader publishes.
-                        val shownRows = tvShownRows
                         val firstRowKey = when {
                             cwItems.isNotEmpty() && "cw" in visibleHomeRows -> "cw"
                             else -> shownRows.firstOrNull { it.third.isNotEmpty() }?.first

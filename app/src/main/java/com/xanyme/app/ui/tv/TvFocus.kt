@@ -173,9 +173,18 @@ fun Modifier.tvFloatFocus(
         },
         label = "tvFloatScale"
     )
-    val showRing = focused && focusStyle !=
-        com.xanyme.app.ui.theme.AppearanceStore
-            .TV_FOCUS_SCALE_UP
+    val ringAlpha = animateFloatAsState(
+        targetValue = if (focused && focusStyle !=
+            com.xanyme.app.ui.theme.AppearanceStore
+                .TV_FOCUS_SCALE_UP
+        ) {
+            1f
+        } else {
+            0f
+        },
+        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal)
+        label = "tvFloatRing"
+    )
     val elevation = if (focused) (if (glow) 18.dp else 10.dp) else 0.dp
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
@@ -226,20 +235,23 @@ fun Modifier.tvFloatFocus(
             val keylineStroke = Stroke(keyline)
             onDrawWithContent {
                 drawContent()
-                if (showRing) {
+                val a = ringAlpha.value
+                if (a > 0.01f) {
                     translate(ringDepth, ringDepth) {
                         drawPath(
                             ringPath,
                             color = if (ring) glowColor else ringColor,
-                            alpha = 1f,
+                            alpha = a,
                             style = ringStroke
                         )
                     }
+                    // Dark keyline just inside the ring (1.23.9):
+                    // keeps the ring crisp against bright posters.
                     translate(keylineDepth, keylineDepth) {
                         drawPath(
                             keylinePath,
                             color = Color.Black,
-                            alpha = 0.45f,
+                            alpha = 0.45f * a,
                             style = keylineStroke
                         )
                     }
