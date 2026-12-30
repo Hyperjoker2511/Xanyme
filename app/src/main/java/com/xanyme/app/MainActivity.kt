@@ -1540,6 +1540,9 @@ fun XanymeApp(db: AppDatabase) {
                             // page, like Library entries.
                             onOpenSourceShow = { token ->
                                 openSourceDetails(token)
+                            },
+                            onResumeEpisode = { id, ep ->
+                                navController.navigate("player/$id/$ep")
                             }
                         )
                         }

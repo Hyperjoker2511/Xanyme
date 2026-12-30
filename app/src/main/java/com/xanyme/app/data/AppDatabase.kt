@@ -339,7 +339,7 @@ interface ProgressDao {
 
 @Dao
 abstract class HistoryDao {
-    @Query("SELECT * FROM history ORDER BY watchedAt DESC LIMIT 500")
+    @Query("SELECT * FROM history ORDER BY watchedAt DESC LIMIT 2000")
     abstract fun all(): Flow<List<HistoryEntry>>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -403,7 +403,9 @@ abstract class HistoryDao {
             "coverUrl = CASE WHEN coverUrl IS NULL OR TRIM(coverUrl) = '' THEN COALESCE(" +
             "(SELECT l.coverUrl FROM library l WHERE l.mediaId = history.mediaId), coverUrl) " +
             "ELSE coverUrl END " +
-            "WHERE TRIM(title) = '' OR coverUrl IS NULL OR TRIM(coverUrl) = ''"
+            "WHERE (TRIM(title) = '' OR coverUrl IS NULL OR TRIM(coverUrl) = '') " +
+            "AND EXISTS (SELECT 1 FROM library l WHERE l.mediaId = history.mediaId " +
+            "AND (TRIM(l.title) <> '' OR (l.coverUrl IS NOT NULL AND TRIM(l.coverUrl) <> '')))"
     )
     abstract suspend fun healBlankFromLibrary()
 

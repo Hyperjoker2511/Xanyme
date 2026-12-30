@@ -151,7 +151,11 @@ fun HistoryScreen(
     // open — phone row showed a play icon, TV row was
     // focusable pass-through. It opens its source page
     // now, exactly like Library's openEntry.
-    onOpenSourceShow: (String) -> Unit = {}
+    onOpenSourceShow: (String) -> Unit = {},
+    // Resume door (1.23.17): play this exact episode
+    // (saved progress resumes the place). Card tap
+    // still opens Details.
+    onResumeEpisode: (Int, Int) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val navClearance =
@@ -183,9 +187,23 @@ fun HistoryScreen(
     }
     val history: List<HistoryEntry> = remember(rawHistory, libraryRows) {
         val libraryById = libraryRows.associateBy { it.mediaId }
-        dedupeHistoryEntries(rawHistory).map { entry ->
+        val deduped = dedupeHistoryEntries(rawHistory)
+        deduped.map { entry ->
             val lib = libraryById[entry.mediaId]
-            healHistoryEntry(entry, lib?.title, lib?.coverUrl)
+            // Sibling heal before any placeholder: another
+            // episode of the same show may carry the title.
+            val sibling = deduped
+                .filter { it.mediaId == entry.mediaId }
+                .sortedByDescending { it.watchedAt }
+            healHistoryEntry(
+                entry,
+                lib?.title ?: sibling.firstOrNull {
+                    it.title.isNotBlank()
+                }?.title,
+                lib?.coverUrl ?: sibling.firstOrNull {
+                    !it.coverUrl.isNullOrBlank()
+                }?.coverUrl
+            )
         }
     }
     // 1.22.2: TvShell already insets tab content inside the
@@ -277,6 +295,7 @@ fun HistoryScreen(
             progressByMedia = progressByMedia,
             sidePad = sidePad,
             onOpenEntry = { openEntry(it) },
+            onResumeEpisode = onResumeEpisode,
             onBrowse = onBrowse,
             onRemove = { e ->
                 kotlinx.coroutines.CoroutineScope(
@@ -412,7 +431,7 @@ fun HistoryScreen(
         }
         itemsIndexed(
             animeRows,
-            key = { i, e -> "${e.mediaId}-$i" }
+            key = { _, e -> "hist-tv-${e.mediaId}" }
         ) { index, entry ->
             val progress = progressByMedia[entry.mediaId]?.let { rows ->
                 rows.firstOrNull { it.episode == entry.episode } ?: rows.firstOrNull()
@@ -604,7 +623,7 @@ private fun HistoryRow(
                 )
         ) {
             Text(
-                "▶ Resume",
+                "▶ Open",
                 color = MaterialTheme.colorScheme.onPrimary,
                 fontSize = if (isTv) su(14f) else 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -637,6 +656,7 @@ private fun PhoneHistory(
     progressByMedia: Map<Int, List<com.xanyme.app.data.WatchProgress>>,
     sidePad: androidx.compose.ui.unit.Dp,
     onOpenEntry: (HistoryEntry) -> Unit,
+    onResumeEpisode: (Int, Int) -> Unit,
     onBrowse: () -> Unit,
     onRemove: (HistoryEntry) -> Unit,
     onClearAll: () -> Unit
@@ -897,7 +917,7 @@ private fun PhoneHistory(
                             Text("✕", color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.5f),
                                 fontSize = ad.sp(16f),
                                 modifier = Modifier.clickable { onRemove(entry) }
-                                    .padding(start = ad.dp(8f), bottom = ad.dp(4f)))
+                                    .padding(ad.dp(10f)))
                         }
                         Row(
                             modifier = Modifier.padding(top = ad.dp(6f)),
@@ -915,7 +935,7 @@ private fun PhoneHistory(
                             }
                             Box(
                                 modifier = Modifier.clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .padding(horizontal = ad.dp(8f), vertical = ad.dp(3f))
                             ) {
                                 Text(
@@ -935,7 +955,7 @@ private fun PhoneHistory(
                                     .padding(top = ad.dp(10f))
                                     .height(ad.dp(5f))
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f))
                             ) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth(fraction)
@@ -957,14 +977,26 @@ private fun PhoneHistory(
                             Box(
                                 modifier = Modifier.clip(RoundedCornerShape(14.dp))
                                     .background(MaterialTheme.colorScheme.primary)
-                                    .clickable { onOpenEntry(entry) }
+                                    .clickable {
+                                        if (entry.mediaId > 0) {
+                                            onResumeEpisode(
+                                                entry.mediaId, entry.episode
+                                            )
+                                        } else {
+                                            onOpenEntry(entry)
+                                        }
+                                    }
                                     .padding(
                                         horizontal = ad.dp(14f),
                                         vertical = ad.dp(7f)
                                     )
                             ) {
                                 Text(
-                                    if (finished) "Watch again" else "▶ Resume",
+                                    when {
+                                        entry.mediaId <= 0 -> "▶ Open"
+                                        finished -> "Watch again"
+                                        else -> "▶ Resume"
+                                    },
                                     color = MaterialTheme.colorScheme.onPrimary,
                                     fontSize = ad.sp(12.5f),
                                     fontWeight = FontWeight.Bold, maxLines = 1)

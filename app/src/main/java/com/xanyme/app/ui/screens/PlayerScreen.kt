@@ -2281,7 +2281,19 @@ internal fun PlayerCore(
     var externalResumeAtLaunchMs by remember {
         mutableLongStateOf(0L)
     }
-    var watchedMarked by remember { mutableStateOf(false) }
+    var watchedMarked by remember(mediaId, episodeNumber) {
+        mutableStateOf(false)
+    }
+    // History write throttle (1.23.17 review): first
+    // persist writes, then at most once a minute or
+    // when a blank title becomes real — no 5s write
+    // churn / Flow invalidation during playback.
+    var lastHistoryWriteMs by remember(mediaId, episodeNumber) {
+        mutableLongStateOf(0L)
+    }
+    var lastHistoryTitle by remember(mediaId, episodeNumber) {
+        mutableStateOf("")
+    }
     // External player: the Settings choice, read once when
     // this episode's core opens (each episode gets a fresh
     // core, so "ask" asks every episode and "external"
@@ -6531,20 +6543,29 @@ internal fun PlayerCore(
         // piled up per session. A blank title/cover from
         // a title-less road heals from the Library here,
         // and the DAO never lets blank erase real.
-        val libraryHeal = if (title.isBlank() || coverUrl.isNullOrBlank()) {
-            db.library().get(mid)
-        } else {
-            null
-        }
-        db.history().insert(
-            HistoryEntry(
-                mediaId = mid,
-                title = title.ifBlank { libraryHeal?.title.orEmpty() },
-                coverUrl = coverUrl?.takeIf { it.isNotBlank() }
-                    ?: libraryHeal?.coverUrl,
-                episode = episodeNumber
+        val nowMs = System.currentTimeMillis()
+        val titleBecameReal = lastHistoryTitle.isBlank() &&
+            title.isNotBlank()
+        if (lastHistoryWriteMs == 0L || titleBecameReal ||
+            nowMs - lastHistoryWriteMs >= 60_000L
+        ) {
+            val libraryHeal = if (title.isBlank() || coverUrl.isNullOrBlank()) {
+                db.library().get(mid)
+            } else {
+                null
+            }
+            db.history().insert(
+                HistoryEntry(
+                    mediaId = mid,
+                    title = title.ifBlank { libraryHeal?.title.orEmpty() },
+                    coverUrl = coverUrl?.takeIf { it.isNotBlank() }
+                        ?: libraryHeal?.coverUrl,
+                    episode = episodeNumber
+                )
             )
-        )
+            lastHistoryWriteMs = nowMs
+            lastHistoryTitle = title
+        }
         // Mark watched at (Patch F3): the viewer's
         // 70/80/90/100 pick, 90 default (was fixed 92).
         if (dur > 0 && pos.toDouble() / dur.toDouble() >=
