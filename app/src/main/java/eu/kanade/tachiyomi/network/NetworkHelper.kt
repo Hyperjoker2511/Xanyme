@@ -776,16 +776,7 @@ class NetworkHelper(context: Context) {
                             sent.url.host, oldHost,
                             newHost, removed
                         ),
-                        error = error?.let {
-                            // Our own blocked-host words
-                            // are safe and plain; other
-                            // messages may carry URLs,
-                            // so only the class is kept.
-                            it.message?.takeIf { m ->
-                                m.startsWith("blocked:")
-                            } ?: it::class.simpleName
-                                ?: "network error"
-                        }
+                        error = error?.let { ledgerErrorLabel(it) }
                     )
                 )
                 return
@@ -826,6 +817,50 @@ class NetworkHelper(context: Context) {
                 )
             }
         }
+    }
+
+    /** Safe allow-list error label for CallLedger: never echoes raw messages or URLs. */
+    private fun ledgerErrorLabel(error: Throwable): String {
+        error.message?.takeIf { it.startsWith("blocked:") }?.let { return it }
+        val simple = error::class.simpleName ?: "network error"
+        val msg = error.message?.lowercase().orEmpty()
+        if (error is java.net.SocketException) {
+            val kind = when {
+                msg.contains("reset") -> "reset"
+                msg.contains("broken pipe") -> "broken pipe"
+                msg.contains("closed") -> "closed"
+                msg.contains("abort") -> "aborted"
+                msg.contains("unreachable") -> "unreachable"
+                msg.contains("permission") || msg.contains("eperm") -> "permission"
+                else -> null
+            }
+            return if (kind != null) "$simple ($kind)" else simple
+        }
+        return simple
+    }
+
+    private fun isTransientSocketFailure(error: java.io.IOException): Boolean {
+        if (error is java.net.SocketException || error is java.io.EOFException) {
+            val msg = error.message?.lowercase().orEmpty()
+            // Do not retry explicit local permission failures.
+            if (msg.contains("permission") || msg.contains("eperm")) return false
+            return true
+        }
+        val name = error::class.simpleName.orEmpty()
+        return name == "StreamResetException" || name == "ConnectionShutdownException"
+    }
+
+    private fun canReplayForSocketRetry(
+        request: okhttp3.Request,
+        call: okhttp3.Call,
+        deadlineEntry: RequestDeadline.Entry?
+    ): Boolean {
+        if (call.isCanceled()) return false
+        if (deadlineEntry?.cancelled?.get() == true) return false
+        val remaining = deadlineEntry?.let { it.deadlineAtMs - System.currentTimeMillis() }
+        if (remaining != null && remaining < 2_000L) return false
+        val body = request.body
+        return body == null || (!body.isOneShot() && !body.isDuplex())
     }
 
     // Domain-changer redirect guard: a request the
@@ -976,16 +1011,40 @@ class NetworkHelper(context: Context) {
             RequestDeadline.applyToChain(chain, deadlineEntry)
                 .proceed(sentRequest)
         } catch (e: java.io.IOException) {
-            // Global road ledger: armed sessions only,
-            // never app-service traffic (Patch 3).
-            if (!appRoad) {
-                ledgerRecord(
-                    0L, originalRequest.url.host,
-                    sentRequest, null, e,
-                    stageSuffix = " (global road)"
-                )
+            if (!appRoad &&
+                isTransientSocketFailure(e) &&
+                canReplayForSocketRetry(sentRequest, chain.call(), deadlineEntry)
+            ) {
+                runCatching { client.connectionPool.evictAll() }
+                val retryReq = sentRequest.newBuilder()
+                    .header("Connection", "close")
+                    .build()
+                val retryCall = http1RetryClient.newCall(retryReq)
+                RequestDeadline.registerCall(deadlineEntry, retryCall)
+                try {
+                    retryCall.execute()
+                } catch (retryErr: java.io.IOException) {
+                    ledgerRecord(
+                        0L, originalRequest.url.host,
+                        retryReq, null, retryErr,
+                        stageSuffix = " (global road, h1 retry)"
+                    )
+                    throw retryErr
+                } finally {
+                    RequestDeadline.unregisterCall(deadlineEntry, retryCall)
+                }
+            } else {
+                // Global road ledger: armed sessions only,
+                // never app-service traffic (Patch 3).
+                if (!appRoad) {
+                    ledgerRecord(
+                        0L, originalRequest.url.host,
+                        sentRequest, null, e,
+                        stageSuffix = " (global road)"
+                    )
+                }
+                throw e
             }
-            throw e
         } finally {
             RequestDeadline.unregisterCall(
                 deadlineEntry, chain.call()
@@ -1172,6 +1231,26 @@ class NetworkHelper(context: Context) {
         .callTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    // Dedicated fresh-socket HTTP/1.1 client used ONLY for a single retry
+    // after a transient SocketException / EOFException / HTTP/2 reset.
+    // Shares DNS, cookieJar, cache, and domainRewriteGuard, with no
+    // userAgentInterceptor to avoid recursive retry.
+    private val http1RetryClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(dns)
+            .cookieJar(cookieJar)
+            .cache(client.cache)
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .connectionPool(okhttp3.ConnectionPool(2, 30, TimeUnit.SECONDS))
+            .retryOnConnectionFailure(true)
+            .addNetworkInterceptor(domainRewriteGuard)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
     /** Row 333 source-scoped client, reviewer-fixed:
      *  rewrite uses ONLY this source's domain profile
      *  (same-host sources cannot collide), mirrors are
@@ -1223,17 +1302,40 @@ class NetworkHelper(context: Context) {
                         .applyToChain(chain, entry)
                         .proceed(sentFast)
                 } catch (e: java.io.IOException) {
-                    // Armed browse/Test records even on
-                    // the no-profile fast path (an empty
-                    // catalog with no domain change is
-                    // exactly the report case); unarmed
-                    // failures record too. Success
-                    // unarmed: gate inside, no record.
-                    ledgerRecord(
-                        sourceId, original.url.host,
-                        sentFast, null, e
-                    )
-                    throw e
+                    if (isTransientSocketFailure(e) &&
+                        canReplayForSocketRetry(sentFast, chain.call(), entry)
+                    ) {
+                        runCatching { sourceClient.connectionPool.evictAll() }
+                        val retryReq = sentFast.newBuilder()
+                            .header("Connection", "close")
+                            .build()
+                        val retryCall = http1RetryClient.newCall(retryReq)
+                        RequestDeadline.registerCall(entry, retryCall)
+                        try {
+                            retryCall.execute()
+                        } catch (retryErr: java.io.IOException) {
+                            ledgerRecord(
+                                sourceId, original.url.host,
+                                retryReq, null, retryErr,
+                                stageSuffix = " (h1 retry)"
+                            )
+                            throw retryErr
+                        } finally {
+                            RequestDeadline.unregisterCall(entry, retryCall)
+                        }
+                    } else {
+                        // Armed browse/Test records even on
+                        // the no-profile fast path (an empty
+                        // catalog with no domain change is
+                        // exactly the report case); unarmed
+                        // failures record too. Success
+                        // unarmed: gate inside, no record.
+                        ledgerRecord(
+                            sourceId, original.url.host,
+                            sentFast, null, e
+                        )
+                        throw e
+                    }
                 } finally {
                     RequestDeadline.unregisterCall(
                         entry, chain.call()
