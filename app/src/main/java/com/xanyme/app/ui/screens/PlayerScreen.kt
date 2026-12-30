@@ -12425,8 +12425,6 @@ internal fun PlayerCore(
         // 1.22.9 fresh review): a quiet pill low on the
         // picture when the player recovered on its own.
         // Servers that didn't answer are named ONLY in the
-        },
-        {
         // Quality panel, never here (owner, 1.22.27). It
         // rides playerNoteAlpha, NOT the chrome: hiding the
         // controls (tap-off, 5 s auto-hide) must not take
