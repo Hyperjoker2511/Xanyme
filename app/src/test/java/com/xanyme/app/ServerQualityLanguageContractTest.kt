@@ -413,7 +413,7 @@ class ServerQualityLanguageContractTest {
         )
         // Stable focus keys, not positions.
         assertTrue(panels.contains("\"q:pending:\" +"))
-        assertFalse(panels.contains("\"q:pending:$pi\""))
-        assertFalse(panels.contains("\"server:row:$si\""))
+        assertFalse(panels.contains("\"q:pending:\$pi\""))
+        assertFalse(panels.contains("\"server:row:\$si\""))
     }
 }
