@@ -2975,10 +2975,10 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(12f)))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
-                                        RoundedCornerShape(du(12f)),
+                                        RoundedCornerShape(du(10f)),
                                         focusedBorder = AccentStore.onColor,
                                         focusedFill = Color.Transparent,
                                         focusedScale = 1.03f
@@ -3014,9 +3014,9 @@ fun DetailsScreen(
                                 Row(
                                     modifier = Modifier
                                         .height(du(32f))
-                                        .clip(RoundedCornerShape(du(12f)))
+                                        .clip(RoundedCornerShape(du(10f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(du(12f)), focusedScale = 1.03f)
+                                        .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
                                         .padding(horizontal = du(18f)),
                                     horizontalArrangement = Arrangement.Center,
@@ -3047,12 +3047,12 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(12f)))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
                                     .tvBoxFocus(
-                                        RoundedCornerShape(du(12f)),
+                                        RoundedCornerShape(du(10f)),
                                         focusedBorder = if (selectMode) {
                                             AccentStore.onColor
                                         } else {
@@ -3104,9 +3104,9 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(12f)))
+                                    .clip(RoundedCornerShape(du(10f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(du(12f)), focusedScale = 1.03f)
+                                    .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
                                     .focusRequester(statusButtonFocusRequester)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
@@ -8141,9 +8141,9 @@ private fun TvSmallButton(
     Box(
         modifier = modifier
             .height(du(30f))
-            .clip(RoundedCornerShape(du(12f)))
+            .clip(RoundedCornerShape(du(10f)))
             .background(TvColors.Surface2)
-            .tvBoxFocus(RoundedCornerShape(du(12f)))
+            .tvBoxFocus(RoundedCornerShape(du(10f)))
             .clickable { onClick() }
             .padding(horizontal = du(12f)),
         contentAlignment = Alignment.Center
