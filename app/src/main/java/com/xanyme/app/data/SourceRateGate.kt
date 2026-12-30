@@ -1013,7 +1013,7 @@ object SourceRateGate {
                 if (clearOnSuccess && sideEffectGuard()) {
                     clearBreaker(gate, road)
                 }
-                result
+                return result
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {

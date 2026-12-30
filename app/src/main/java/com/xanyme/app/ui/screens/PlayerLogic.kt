@@ -2256,7 +2256,7 @@ internal fun parseSecondaryCues(raw: String): List<SecondaryCue> {
     }
     val out = mutableListOf<SecondaryCue>()
     val blocks = raw.replace("\r\n", "\n")
-        .split(Regex("\n\s*\n"))
+        .split(Regex("\n\\s*\n"))
     for (block in blocks) {
         val lines = block.lines().map { it.trim() }
             .filter { it.isNotEmpty() }

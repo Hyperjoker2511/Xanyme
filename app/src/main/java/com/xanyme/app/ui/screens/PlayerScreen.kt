@@ -2749,6 +2749,18 @@ internal fun PlayerCore(
     var subtitleReattachKey by remember {
         mutableStateOf("")
     }
+    /** This show's manual intent says subtitles Off. It
+     *  outranks the global subtitle preference (which a
+     *  pick on another show may have turned back on —
+     *  source-only plays have no per-show subPref store):
+     *  apply/sniff/heal/external all honour it, and a
+     *  manual subtitle pick in this player updates the
+     *  intent first, so turning subtitles on still works.
+     *  Declared here, above its first uses (the donor
+     *  check and the late-arrival merge): a local fun
+     *  is only visible after its declaration. */
+    fun subtitleIntentOff(): Boolean =
+        playbackIntent?.subtitleMode == "off"
     fun provenNoTextUrls(): Set<String> {
         val link = videos.getOrNull(currentIndex)
             ?: return emptySet()
@@ -3080,16 +3092,6 @@ internal fun PlayerCore(
             playerNote = text
         }
     }
-
-    /** This show's manual intent says subtitles Off. It
-     *  outranks the global subtitle preference (which a
-     *  pick on another show may have turned back on —
-     *  source-only plays have no per-show subPref store):
-     *  apply/sniff/heal/external all honour it, and a
-     *  manual subtitle pick in this player updates the
-     *  intent first, so turning subtitles on still works. */
-    fun subtitleIntentOff(): Boolean =
-        playbackIntent?.subtitleMode == "off"
 
     /** Persist this show's manual intent. Called ONLY from a
      *  manual Quality pick and from manual audio/subtitle

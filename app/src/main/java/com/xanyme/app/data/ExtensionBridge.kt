@@ -2347,7 +2347,13 @@ object ExtensionBridge {
         // Plain label (language included) of this
         // hoster, threaded to its late arrival so a
         // success removes only its own dropped row.
-        val displayName: String = ""
+        val displayName: String = "",
+        // Play road resolved the preferred/representative
+        // videos only; variants with no usable stated
+        // address defer to the Quality drain (1.23.16,
+        // row 635), so the walk keeps this hoster
+        // pending for that drain.
+        val deferredVariants: Boolean = false
     )
 
     /** Crude type read of a server/video name — ordering
