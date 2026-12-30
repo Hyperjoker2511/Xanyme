@@ -4972,6 +4972,7 @@ internal fun TvPosterRow(
     val glowRoom =
         com.xanyme.app.ui.theme.AppearanceStore.glowRoom
     val glowPadU = if (glowRoom) 14f else 0f
+    val distinctItems = remember(items) { items.distinctBy { it.id } }
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
         Spacer(
@@ -5007,7 +5008,6 @@ internal fun TvPosterRow(
                 )
             )
         ) {
-            val distinctItems = remember(items) { items.distinctBy { it.id } }
             itemsIndexed(distinctItems, key = { _, it -> "home-${it.id}" }, contentType = { _, _ -> "poster" }) { index, media ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
