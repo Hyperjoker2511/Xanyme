@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -418,13 +419,9 @@ fun TvRail(
                 val pillShape =
                     RoundedCornerShape(du(TvRailSpec.TILE_RADIUS))
                 val isSettingsDoor = item.route == "settings"
-                if (isSettingsDoor) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = du(TvRailSpec.TILE - 8f), height = 1.dp)
-                            .background(TvColors.Text.copy(alpha = 0.22f))
-                    )
-                }
+                val dividerGapDp = du(TvRailSpec.TILE_GAP / 2f)
+                val dividerColor = TvColors.Text.copy(alpha = 0.24f)
+                val tileSizeDp = du(TvRailSpec.TILE)
                 val pillFill by animateColorAsState(
                     targetValue = when {
                         selected -> AccentStore.current.color
@@ -563,7 +560,24 @@ fun TvRail(
                         // the stronger wash (or accent
                         // fill when selected) + its label
                         // showing; one outline, the bar's.
-                        .background(pillFill, pillShape),
+                        .background(pillFill, pillShape)
+                        .then(
+                            if (isSettingsDoor) {
+                                Modifier.drawBehind {
+                                    val y = -dividerGapDp.toPx()
+                                    val pad = 4.dp.toPx()
+                                    val w = tileSizeDp.toPx()
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = androidx.compose.ui.geometry.Offset(pad, y),
+                                        end = androidx.compose.ui.geometry.Offset(w - pad, y),
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
