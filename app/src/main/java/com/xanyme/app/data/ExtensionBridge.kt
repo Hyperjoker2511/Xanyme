@@ -509,6 +509,19 @@ object ExtensionBridge {
             }
     }
 
+    /** The plain label one hoster answers to, language
+     *  included ("AniDB · Japanese"), derived ONE way
+     *  for its dropped row and for its late success
+     *  arrival alike — the two must agree exactly, or a
+     *  success cannot tell which dropped row is its own
+     *  among same-named language servers. */
+    private fun hosterDisplayName(hoster: Hoster): String =
+        StreamWalkPolicy.hosterDisplayLabel(
+            hoster.hosterName,
+            hoster.videoList.orEmpty().map { it.videoTitle },
+            hoster.internalData
+        )
+
     /** One dropped hoster with its plain label/reason
      *  filled from the hoster itself (carried titles /
      *  explicit internal data state its language). */
@@ -519,14 +532,81 @@ object ExtensionBridge {
     ): DroppedHoster = DroppedHoster(
         hosterName = hoster.hosterName,
         detail = detail,
-        displayName = StreamWalkPolicy.hosterDisplayLabel(
-            hoster.hosterName,
-            hoster.videoList.orEmpty().map { it.videoTitle },
-            hoster.internalData
-        ),
+        displayName = hosterDisplayName(hoster),
         plainReason = error?.let { plainReason(it) }
             ?: StreamWalkPolicy.failedPlainReason(detail)
     )
+
+    /**
+     * Identity of one dropped server for dedupe (second
+     * check P2-2): raw name + plain label + failure
+     * detail. Name + detail alone collapsed same-named
+     * language servers — two "AniDB" hosters (Japanese,
+     * English) failing the same way produced identical
+     * details, so one language's dropped row vanished.
+     * The label carries the stated language, so both
+     * survive; a true repeat of the same server failing
+     * the same way still dedupes to one row. Pure, for
+     * the contract tests.
+     */
+    internal fun droppedHosterDedupeKey(
+        dropped: DroppedHoster
+    ): String = dropped.hosterName.trim().lowercase() +
+        "|" + dropped.label.trim().lowercase() +
+        "|" + dropped.detail
+
+    /**
+     * Dropped rows left after one hoster finally answers
+     * (second check P2-2): only the row that is THIS
+     * server — same raw name AND same plain label
+     * (language included) — is removed. Removing by raw
+     * name alone took every same-named language server's
+     * dropped row with it, so a still-dead English
+     * server vanished from Quality the moment its
+     * Japanese namesake answered. A blank [displayName]
+     * (no label was threaded) falls back to the label
+     * the raw name alone derives, which matches only a
+     * dropped row that likewise stated no language —
+     * never a language row it cannot prove is its own.
+     * Pure, for the contract tests.
+     */
+    internal fun droppedAfterArrivalSuccess(
+        current: List<DroppedHoster>,
+        hosterName: String,
+        displayName: String
+    ): List<DroppedHoster> {
+        val wantLabel = displayName.ifBlank {
+            StreamWalkPolicy.hosterDisplayLabel(hosterName)
+        }
+        return current.filterNot {
+            it.hosterName.equals(hosterName, ignoreCase = true) &&
+                it.label.equals(wantLabel, ignoreCase = true)
+        }
+    }
+
+    /**
+     * Merge late dropped rows into the ones already
+     * shown (second check P2-2): an incoming row is a
+     * duplicate only when name, label (language),
+     * plain reason and detail all match a row already
+     * present. Deduping by raw name alone refused the
+     * second language's dropped row outright — it
+     * vanished before ever being shown. Rows already
+     * shown are kept exactly as they are (their order
+     * and any same-label twins among them are the
+     * viewer's current truth); only incoming repeats
+     * are refused. Pure, for the contract tests.
+     */
+    internal fun mergeLateDropped(
+        current: List<DroppedHoster>,
+        incoming: List<DroppedHoster>
+    ): List<DroppedHoster> {
+        fun key(d: DroppedHoster): String =
+            droppedHosterDedupeKey(d) + "|" +
+                d.reason.trim().lowercase()
+        val known = current.map { key(it) }.toMutableSet()
+        return current + incoming.filter { known.add(key(it)) }
+    }
 
     // Dropped hosters from the most recent videos() call per
     // source+episode, consumed once by the caller that asked
@@ -608,7 +688,12 @@ object ExtensionBridge {
         val hosterName: String,
         val videos: List<Video>,
         val dropped: List<DroppedHoster> = emptyList(),
-        val atMs: Long
+        val atMs: Long,
+        // Plain label (language included) of the hoster
+        // that answered, derived exactly as its dropped
+        // row's label was: a success removes only its
+        // own dropped row among same-named servers.
+        val displayName: String = ""
     )
 
     private val lateSeq = java.util.concurrent.atomic.AtomicLong(0L)
@@ -694,7 +779,7 @@ object ExtensionBridge {
                     (old.videos + add.videos)
                         .distinctBy { videoDedupeKey(it) },
                     (old.dropped + add.dropped).distinctBy {
-                        it.hosterName + "|" + it.detail
+                        droppedHosterDedupeKey(it)
                     },
                     add.atMs
                 )
@@ -710,7 +795,8 @@ object ExtensionBridge {
                     hosterName = outcome.hosterName,
                     videos = fresh,
                     dropped = outcome.dropped,
-                    atMs = now
+                    atMs = now,
+                    displayName = outcome.displayName
                 )
             )
         }
@@ -994,7 +1080,8 @@ object ExtensionBridge {
             listOf(
                 droppedHoster(hoster, t.stackTraceToString(), t)
             ),
-            listOf(t)
+            listOf(t),
+            displayName = hosterDisplayName(hoster)
         )
     }
 
@@ -1472,7 +1559,8 @@ object ExtensionBridge {
                 key, pending.source, pending.episode,
                 HosterOutcome(
                     outcome.hosterName, rewritten,
-                    outcome.dropped, outcome.errors
+                    outcome.dropped, outcome.errors,
+                    displayName = outcome.displayName
                 )
             )
         }
@@ -1571,7 +1659,8 @@ object ExtensionBridge {
                 key, source, episode,
                 HosterOutcome(
                     outcome.hosterName, rewritten,
-                    outcome.dropped, outcome.errors
+                    outcome.dropped, outcome.errors,
+                    displayName = outcome.displayName
                 )
             )
         }
@@ -1728,7 +1817,7 @@ object ExtensionBridge {
                     compareByDescending<Video> { it.preferred }
                 )
             val allDropped = (result.dropped + lateDropped)
-                .distinctBy { it.hosterName + "|" + it.detail }
+                .distinctBy { droppedHosterDedupeKey(it) }
             // Second-domain Unlock door: a stream failure
             // whose evidence carries a valid marker host
             // (and is not a 429) records a non-blocking
@@ -2013,7 +2102,11 @@ object ExtensionBridge {
         val hosterName: String,
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
-        val errors: List<Throwable>
+        val errors: List<Throwable>,
+        // Plain label (language included) of this
+        // hoster, threaded to its late arrival so a
+        // success removes only its own dropped row.
+        val displayName: String = ""
     )
 
     /** Crude type read of a server/video name — ordering
@@ -2845,7 +2938,8 @@ object ExtensionBridge {
                 listOf(
                     droppedHoster(hoster, t.stackTraceToString(), t)
                 ),
-                listOf(t)
+                listOf(t),
+                displayName = hosterDisplayName(hoster)
             )
         }
         if (vids.isEmpty()) {
@@ -2857,7 +2951,8 @@ object ExtensionBridge {
                 listOf(
                     droppedHoster(hoster, err.stackTraceToString(), err)
                 ),
-                listOf(err)
+                listOf(err),
+                displayName = hosterDisplayName(hoster)
             )
         }
         // Extension's own sortVideos honoured before resolve.
@@ -2997,7 +3092,8 @@ object ExtensionBridge {
                 ),
                 postDeadline
             ),
-            dropped, errors
+            dropped, errors,
+            displayName = hosterDisplayName(hoster)
         )
     }
 

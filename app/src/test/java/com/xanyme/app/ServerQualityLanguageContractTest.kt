@@ -1,6 +1,7 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.Diagnostics
+import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.data.StreamWalkPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -279,6 +280,124 @@ class ServerQualityLanguageContractTest {
         assertTrue(bridge.contains("videoLanguageSignature"))
         assertTrue(bridge.contains("val label: String"))
         assertTrue(bridge.contains("val reason: String"))
+    }
+
+    @Test fun sameNamedLanguageDroppedServersNeverVanish() {
+        // Second check P2-2: two "AniDB" servers, Japanese
+        // and English, failing the same way. Every dedupe /
+        // removal road keyed on the raw name (plus detail)
+        // collapsed or removed both; the plain label
+        // carries the language and must be in the identity.
+        val detail = "java.net.SocketTimeoutException: timed out"
+        val ja = ExtensionBridge.DroppedHoster(
+            hosterName = "AniDB", detail = detail,
+            displayName = "AniDB \u00b7 Japanese",
+            plainReason = "Timed out"
+        )
+        val en = ExtensionBridge.DroppedHoster(
+            hosterName = "AniDB", detail = detail,
+            displayName = "AniDB \u00b7 English",
+            plainReason = "Timed out"
+        )
+        // Bridge dedupe: same name + same detail, different
+        // language label -> both rows survive; an exact
+        // repeat of one server still dedupes to one.
+        assertTrue(
+            ExtensionBridge.droppedHosterDedupeKey(ja) !=
+                ExtensionBridge.droppedHosterDedupeKey(en)
+        )
+        assertEquals(
+            listOf(ja, en),
+            listOf(ja, en, ja).distinctBy {
+                ExtensionBridge.droppedHosterDedupeKey(it)
+            }
+        )
+        // Arrival success removes only its own language's
+        // row; the still-dead namesake stays named.
+        assertEquals(
+            listOf(en),
+            ExtensionBridge.droppedAfterArrivalSuccess(
+                listOf(ja, en), "AniDB", "AniDB \u00b7 Japanese"
+            )
+        )
+        assertEquals(
+            listOf(ja),
+            ExtensionBridge.droppedAfterArrivalSuccess(
+                listOf(ja, en), "anidb", "anidb \u00b7 english"
+            )
+        )
+        // No label threaded: a language row is never
+        // removed on the raw name alone (unproven), while
+        // a row that stated no language still clears.
+        assertEquals(
+            listOf(ja, en),
+            ExtensionBridge.droppedAfterArrivalSuccess(
+                listOf(ja, en), "AniDB", ""
+            )
+        )
+        val plain = ExtensionBridge.DroppedHoster(
+            hosterName = "VidCloud", detail = detail,
+            displayName = "VidCloud", plainReason = "Timed out"
+        )
+        assertEquals(
+            emptyList<ExtensionBridge.DroppedHoster>(),
+            ExtensionBridge.droppedAfterArrivalSuccess(
+                listOf(plain), "VidCloud", ""
+            )
+        )
+        // Late dropped merge: the second language's row is
+        // shown, an exact repeat is refused, and a later
+        // different failure of the same server is its own
+        // row. Rows already shown are never collapsed.
+        assertEquals(
+            listOf(ja, en),
+            ExtensionBridge.mergeLateDropped(
+                listOf(ja), listOf(en, ja)
+            )
+        )
+        val jaLater = ja.copy(
+            detail = "HTTP 403", plainReason = "Blocked"
+        )
+        assertEquals(
+            listOf(ja, jaLater),
+            ExtensionBridge.mergeLateDropped(
+                listOf(ja), listOf(jaLater)
+            )
+        )
+        assertEquals(
+            listOf(ja, ja, en),
+            ExtensionBridge.mergeLateDropped(
+                listOf(ja, ja), listOf(en)
+            )
+        )
+    }
+
+    @Test fun droppedIdentityWiringUsesLabelEverywhere() {
+        val bridge = src("data/ExtensionBridge.kt")
+        val player = src("ui/screens/PlayerScreen.kt")
+        // Both bridge dedupe sites key on the label-aware
+        // identity; the name+detail key is gone.
+        assertTrue(
+            bridge.split("droppedHosterDedupeKey(it)").size >= 3
+        )
+        assertFalse(
+            bridge.contains("it.hosterName + \"|\" + it.detail")
+        )
+        // The answering hoster's label is threaded from
+        // the hoster itself to its late arrival, so the
+        // success road can match its own dropped row.
+        assertTrue(
+            bridge.contains("displayName = hosterDisplayName(hoster)")
+        )
+        assertTrue(
+            bridge.contains("displayName = outcome.displayName")
+        )
+        // Player merge/removal go through the label-aware
+        // helpers; raw-name dedupe is gone.
+        assertTrue(player.contains("droppedAfterArrivalSuccess("))
+        assertTrue(player.contains("mergeLateDropped("))
+        assertTrue(player.contains("arrival.displayName"))
+        assertFalse(player.contains("knownNames"))
     }
 
     @Test fun panelQualityServerWiring() {

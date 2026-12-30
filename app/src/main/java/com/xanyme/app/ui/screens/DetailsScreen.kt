@@ -858,11 +858,28 @@ internal fun tvRangeRailScrollTarget(
     else -> activeIndex
 }
 
-/** [tvDetailsBringIntoViewDistance] as the body list's spec. */
+/**
+ * [tvDetailsBringIntoViewDistance] as a bring-into-view
+ * spec, axis-agnostic: the body list passes its bottom /
+ * top margins, the nested horizontal rows (episode range
+ * rail, genres, sources, seasons, tags) pass a small
+ * symmetric margin for both edges. The horizontal rows
+ * used to re-provide the PLATFORM spec, whose pivot
+ * dragged a newly focused chip toward a fixed fraction
+ * of the row instead of scrolling the minimum distance
+ * (second check P2-1): holding Left/Right through the
+ * range chips jumped instead of travelling chip to
+ * chip, and its 300 ms tween lagged key repeat exactly
+ * as the body's did. Same minimal distance, same pacing
+ * (120 ms On, snap Reduced/Off) on both axes; layout,
+ * padding and chip geometry are untouched. Symmetric
+ * horizontal margins also keep the rule identical in
+ * RTL, where start/end swap.
+ */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private class TvDetailsBringIntoViewSpec(
-    private val bottomMarginPx: Float,
-    private val topMarginPx: Float,
+    private val endMarginPx: Float,
+    private val startMarginPx: Float,
     private val motionOn: Boolean
 ) : BringIntoViewSpec {
     // Deprecated upstream ("customization is no longer
@@ -880,7 +897,7 @@ private class TvDetailsBringIntoViewSpec(
         size: Float,
         containerSize: Float
     ): Float = tvDetailsBringIntoViewDistance(
-        offset, size, containerSize, bottomMarginPx, topMarginPx
+        offset, size, containerSize, endMarginPx, startMarginPx
     )
 }
 
@@ -2378,11 +2395,11 @@ fun DetailsScreen(
         // contentPadding below only provide the room for
         // that scroll. Provided around the pane Column
         // below; the body's nested horizontal LazyRows /
-        // range rails re-provide the PLATFORM spec (the
-        // HomeScreen pattern), so horizontal strip
-        // behaviour is untouched and the margin governs
-        // the vertical body list only.
-        val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
+        // range rails re-provide the HORIZONTAL spec below
+        // (same minimal distance + pacing, small symmetric
+        // margins), so the body's 72du bottom margin never
+        // governs a horizontal row's trailing edge and no
+        // row falls back to the platform pivot.
         val tvSpecSafeFrame = LocalTvSafeFrame.current
         val tvBodyBottomMarginPx = with(tvDensity) {
             if (selectMode && tab == 1) {
@@ -2402,6 +2419,21 @@ fun DetailsScreen(
         ) {
             TvDetailsBringIntoViewSpec(
                 tvBodyBottomMarginPx, tvBodyTopMarginPx, tvMotionOn
+            )
+        }
+        // Horizontal rows (range rail / genres / sources /
+        // seasons / tags): 12du clear of either edge — the
+        // body's top margin, symmetric — so a focused chip
+        // or card scrolls only enough to sit fully inside
+        // the row, never to a pivot. The first chip's
+        // leading ask clamps at the list start, so opening
+        // a row never scrolls it.
+        val tvRowMarginPx = with(tvDensity) { du(12f).toPx() }
+        val tvRowBringIntoViewSpec = remember(
+            tvRowMarginPx, tvMotionOn
+        ) {
+            TvDetailsBringIntoViewSpec(
+                tvRowMarginPx, tvRowMarginPx, tvMotionOn
             )
         }
         fun exitSelectMode() {
@@ -2735,7 +2767,7 @@ fun DetailsScreen(
             // tabs non-sticky. The Box is the list's focus
             // host for player/sheet return. Bring-into-view
             // spec (bottom margin) governs this list; nested
-            // horizontal rows re-provide the platform spec.
+            // horizontal rows re-provide the row spec.
             CompositionLocalProvider(
                 LocalBringIntoViewSpec provides tvBodyBringIntoViewSpec
             ) {
@@ -3289,7 +3321,7 @@ fun DetailsScreen(
                             Column {
                                 TvDetailsSectionLabel("Seasons")
                                 CompositionLocalProvider(
-                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    LocalBringIntoViewSpec provides tvRowBringIntoViewSpec
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -3309,10 +3341,10 @@ fun DetailsScreen(
                         item {
                             Column {
                                 TvDetailsSectionLabel("Genres")
-                                // Horizontal row: platform bring-into-view spec,
+                                // Horizontal row: minimal-distance row spec,
                                 // not the body margin spec (see above).
                                 CompositionLocalProvider(
-                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    LocalBringIntoViewSpec provides tvRowBringIntoViewSpec
                                 ) {
                                 LazyRow(
                                     modifier = Modifier
@@ -3372,10 +3404,10 @@ fun DetailsScreen(
                         item {
                             Column {
                                 TvDetailsSectionLabel("Tags")
-                                // Horizontal row: platform bring-into-view spec,
+                                // Horizontal row: minimal-distance row spec,
                                 // not the body margin spec (see above).
                                 CompositionLocalProvider(
-                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    LocalBringIntoViewSpec provides tvRowBringIntoViewSpec
                                 ) {
                                 LazyRow(
                                     modifier = Modifier.padding(top = du(6f)),
@@ -3798,18 +3830,18 @@ fun DetailsScreen(
                                             }
                                         }
                                     }
-                                    // Horizontal row: platform
-                                    // bring-into-view spec, not
-                                    // the body margin spec (see
-                                    // above) — this rail was the
-                                    // one horizontal row missing
-                                    // the re-provide, so the
-                                    // vertical 72du bottom margin
-                                    // governed its right edge and
-                                    // chip focus scrolled early
-                                    // and far.
+                                    // Horizontal row: the
+                                    // minimal-distance row spec,
+                                    // not the body margin spec
+                                    // (see above) — the vertical
+                                    // 72du bottom margin must
+                                    // never govern this rail's
+                                    // trailing edge, and the
+                                    // platform pivot must never
+                                    // drag a focused range chip
+                                    // across the row.
                                     CompositionLocalProvider(
-                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                        LocalBringIntoViewSpec provides tvRowBringIntoViewSpec
                                     ) {
                                     LazyRow(
                                         state = tvRangeRowState,
@@ -3992,10 +4024,10 @@ fun DetailsScreen(
                                 TvSmallButton("Go to Sources", onClick = onOpenSources)
                             }
                         } else {
-                            // Horizontal row: platform bring-into-view spec,
+                            // Horizontal row: minimal-distance row spec,
                             // not the body margin spec (see above).
                             CompositionLocalProvider(
-                                LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                LocalBringIntoViewSpec provides tvRowBringIntoViewSpec
                             ) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(du(8f))) {
                                 item {

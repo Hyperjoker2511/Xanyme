@@ -1322,10 +1322,12 @@ fun TvPageFocusHost(
         if (claimRunState.capMs < 0L) {
             claimRunState.capMs =
                 preferredGraceCapNow ?: Long.MAX_VALUE
-        } else if (preferredGraceCapNow != null) {
-            claimRunState.capMs = minOf(
-                claimRunState.capMs, preferredGraceCapNow
-            )
+        } else {
+            preferredGraceCapNow?.let { capNow ->
+                claimRunState.capMs = minOf(
+                    claimRunState.capMs, capNow
+                )
+            }
         }
         val claimCapMs: Long? =
             claimRunState.capMs.takeIf { it != Long.MAX_VALUE }

@@ -18,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** Tracker-first Continue Watching: the synced library
  *  derives the row, local progress only refines it, and the
@@ -403,6 +404,81 @@ class ContinueWatchingTest {
         // motionScrollToItem's rule for programmatic scrolls.
         assertEquals(120, tvDetailsBringIntoViewScrollMs(true))
         assertEquals(null, tvDetailsBringIntoViewScrollMs(false))
+    }
+
+    @Test
+    fun detailsRowBringIntoView_minimumScrollSymmetricMargins() {
+        // Second check P2-1: the horizontal rows (range
+        // rail / genres / sources) share the body's
+        // minimal-distance rule with symmetric 12 margins
+        // instead of the platform pivot, which dragged a
+        // focused chip toward a fixed fraction of the row.
+        // Fully visible chip: no scroll at all.
+        assertEquals(
+            0f,
+            tvDetailsBringIntoViewDistance(
+                offset = 200f, size = 60f, containerSize = 900f,
+                bottomMarginPx = 12f, topMarginPx = 12f
+            )
+        )
+        // Crossing the trailing edge (holding Right):
+        // scroll only enough to rest the chip 12 clear of
+        // the edge — 870+60-(900-12)=42, never a pivot jump.
+        assertEquals(
+            42f,
+            tvDetailsBringIntoViewDistance(
+                offset = 870f, size = 60f, containerSize = 900f,
+                bottomMarginPx = 12f, topMarginPx = 12f
+            )
+        )
+        // Crossing the leading edge (holding Left back):
+        // scroll up only enough to rest it at the margin.
+        assertEquals(
+            -42f,
+            tvDetailsBringIntoViewDistance(
+                offset = -30f, size = 60f, containerSize = 900f,
+                bottomMarginPx = 12f, topMarginPx = 12f
+            )
+        )
+        // A card too wide for both margins (a source card
+        // in a narrow row) aligns its leading edge.
+        assertEquals(
+            88f,
+            tvDetailsBringIntoViewDistance(
+                offset = 100f, size = 890f, containerSize = 900f,
+                bottomMarginPx = 12f, topMarginPx = 12f
+            )
+        )
+    }
+
+    @Test
+    fun detailsHorizontalRows_useRowSpecNotPlatformPivot() {
+        // Every nested horizontal row in the TV Details
+        // body re-provides the minimal-distance row spec;
+        // none may fall back to the platform pivot spec,
+        // and the body keeps its own margin spec.
+        val roots = listOf(
+            File("app/src/main/java/com/xanyme/app"),
+            File("src/main/java/com/xanyme/app")
+        )
+        val root = roots.firstOrNull { it.exists() } ?: roots[0]
+        val details = File(
+            root, "ui/screens/DetailsScreen.kt"
+        ).readText()
+        assertFalse(details.contains("platformBringIntoViewSpec"))
+        assertEquals(
+            5,
+            details.split(
+                "LocalBringIntoViewSpec provides " +
+                    "tvRowBringIntoViewSpec"
+            ).size - 1
+        )
+        assertTrue(
+            details.contains(
+                "LocalBringIntoViewSpec provides " +
+                    "tvBodyBringIntoViewSpec"
+            )
+        )
     }
 
     @Test

@@ -2713,14 +2713,18 @@ internal fun PlayerCore(
                 val fresh = incoming.filter { linkKey(it) !in known }
                 if (fresh.isNotEmpty()) {
                     videos = videos + fresh
-                    // This hoster answered: it is no longer
-                    // a dropped server in the Quality header.
+                    // This hoster answered: its own dropped
+                    // row leaves the Quality header — only
+                    // that row. Same-named language servers
+                    // (AniDB Japanese / English) keep theirs:
+                    // removal matches name AND plain label,
+                    // never the raw name alone.
                     currentDroppedHosters =
-                        currentDroppedHosters.filter {
-                            !it.hosterName.equals(
-                                arrival.hosterName, ignoreCase = true
-                            )
-                        }
+                        ExtensionBridge.droppedAfterArrivalSuccess(
+                            currentDroppedHosters,
+                            arrival.hosterName,
+                            arrival.displayName
+                        )
                     // No toast for late servers (owner,
                     // 1.22.27): they are in the Quality
                     // panel when the viewer opens it.
@@ -2729,12 +2733,15 @@ internal fun PlayerCore(
             if (arrival.dropped.isNotEmpty() &&
                 arrival.videos.isEmpty()
             ) {
-                val knownNames = currentDroppedHosters
-                    .map { it.hosterName.lowercase() }.toSet()
-                currentDroppedHosters = currentDroppedHosters +
-                    arrival.dropped.filter {
-                        it.hosterName.lowercase() !in knownNames
-                    }
+                // Dedup by name + label (language) +
+                // reason/detail, never raw name alone:
+                // the second same-named language server's
+                // dropped row must be shown, not refused
+                // as a repeat of the first.
+                currentDroppedHosters =
+                    ExtensionBridge.mergeLateDropped(
+                        currentDroppedHosters, arrival.dropped
+                    )
             }
             // Every arrival refreshes the union of
             // pickable (pending + failed) servers.
