@@ -2273,6 +2273,25 @@ fun DetailsScreen(
         // mode's Downloaded locks read it, keyed by (mediaId,
         // episode number, the effective source's id).
         val downloadItems by DownloadEngine.items.collectAsState()
+        // 1.23.13 scroll fix: the episode tab's download
+        // lookups were rebuilt inside the LazyColumn DSL
+        // on every pane recomposition. Hoisted and
+        // remembered here; same keys, same values.
+        val tvSelSourceId = selected?.source?.id?.toString().orEmpty()
+        val tvDownloadedEps = remember(downloadItems, mediaId, tvSelSourceId) {
+            downloadItems
+                .filter {
+                    it.mediaId == mediaId && it.sourceId == tvSelSourceId &&
+                        it.state == DownloadState.DONE
+                }
+                .map { it.episodeNumber }
+                .toSet()
+        }
+        val tvDownloadsByEp = remember(downloadItems, mediaId, tvSelSourceId) {
+            downloadItems.filter {
+                it.mediaId == mediaId && it.sourceId == tvSelSourceId
+            }.associateBy { it.episodeNumber }
+        }
         // Saveable: survives the player/related push-pop so
         // return is recognised as a return (restore place),
         // not a fresh entry (claim Play at top).
@@ -3404,13 +3423,7 @@ fun DetailsScreen(
                             // the show; the list is always there.
                             val sel = selected
                             val selSourceId = sel?.source?.id?.toString().orEmpty()
-                            val downloadedEps = downloadItems
-                                .filter {
-                                    it.mediaId == mediaId && it.sourceId == selSourceId &&
-                                        it.state == DownloadState.DONE
-                                }
-                                .map { it.episodeNumber }
-                                .toSet()
+                            val downloadedEps = tvDownloadedEps
                             if (sel == null) {
                                 item {
                                     Column {
@@ -3734,9 +3747,7 @@ fun DetailsScreen(
                                     }
                                 }
                             }
-                            val downloadsByEp = downloadItems.filter {
-                                it.mediaId == mediaId && it.sourceId == selSourceId
-                            }.associateBy { it.episodeNumber }
+                            val downloadsByEp = tvDownloadsByEp
                             val tvDisplayEps = if (epChunks.size > 1) activeChunk else anchoredEps
                             itemsIndexed(
                                 tvDisplayEps,
@@ -8725,14 +8736,19 @@ internal fun TvDetailsEpRow(
     // then the source's own name; a bare AniList title
     // remains the last resort before the "Episode N"
     // fallback at the Text below, exactly as before.
-    val epTitle = aniTitle?.takeIf {
-        it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
-    }
-        ?: zipTitle?.trim()?.takeIf {
+    // 1.23.13 scroll fix: title precedence is pure in
+    // its inputs; memoize so focus recomposition of
+    // the row does not re-derive it every press.
+    val epTitle = remember(epNum, aniTitle, zipTitle, srcName) {
+        aniTitle?.takeIf {
             it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
         }
-        ?: srcName?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
-        ?: aniTitle?.takeIf { it.isNotBlank() }
+            ?: zipTitle?.trim()?.takeIf {
+                it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+            }
+            ?: srcName?.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+            ?: aniTitle?.takeIf { it.isNotBlank() }
+    }
     val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
         ?: showDurationMins?.takeIf { it > 0 }?.toLong()
     Row(
@@ -8962,7 +8978,13 @@ internal fun TvDetailsEpRow(
                 // audit's text column clean in all three
                 // row states). Absent AniZip data → no line,
                 // the row keeps its previous height.
-                val synopsis = cleanSynopsisText(zipSynopsis)
+                // 1.23.13 scroll fix: synopsis cleaning
+                // builds several Regex objects per call;
+                // memoize it so a focus move recomposing
+                // the row does not re-clean the same text.
+                val synopsis = remember(zipSynopsis) {
+                    cleanSynopsisText(zipSynopsis)
+                }
                 if (!compactEp && !synopsis.isNullOrBlank()) {
                     Text(
                         synopsis,

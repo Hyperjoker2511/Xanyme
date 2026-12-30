@@ -4023,6 +4023,29 @@ private fun TvHomeScreen(
                 } else {
                     animeContentGate
                 },
+                // 1.23.13 (owner 1.23.12 TV proof:
+                // Home-only nav entry stuck 3-5 s, then
+                // landed by itself): cap the preferred
+                // grace at the arrival beat ONLY when no
+                // remembered-poster return is pending
+                // and a content gate is named. A pending
+                // return keeps the long grace so the
+                // return scroll can compose the poster
+                // and land same-place; hero-off rows
+                // still loading (no gate named) keep it
+                // too. Detached hero Play with nothing
+                // to restore no longer strands the
+                // viewer behind the 2.5 s grace.
+                preferredGraceCapMs = if (
+                    (returnIdAtEntry == null ||
+                        returnResolved) &&
+                    animeContentGate != null
+                ) {
+                    com.xanyme.app.ui.tv
+                        .TV_ARRIVAL_NO_FALLBACK_GRACE_MS
+                } else {
+                    null
+                },
                 onFreshTopEnter = {
                     returnResolved = true
                     TvFocusMemory.lastDetailsId = null
@@ -5511,6 +5534,12 @@ private fun TvContinueWatchingRow(
     val glowRoom =
         com.xanyme.app.ui.theme.AppearanceStore.glowRoom
     val glowPadU = if (glowRoom) 14f else 0f
+    // 1.23.13 scroll fix: same distinct memo the
+    // poster rows already have; the CW row rebuilt
+    // the distinct list on every recomposition.
+    val distinctCwItems = remember(items) {
+        items.distinctBy { it.first.id }
+    }
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle("Continue Watching")
         Spacer(
@@ -5543,7 +5572,7 @@ private fun TvContinueWatchingRow(
                 )
             )
         ) {
-            itemsIndexed(items.distinctBy { it.first.id }, key = { _, it -> "cw-${it.first.id}" }, contentType = { _, _ -> "poster" }) { index, (media, cwEntry) ->
+            itemsIndexed(distinctCwItems, key = { _, it -> "cw-${it.first.id}" }, contentType = { _, _ -> "poster" }) { index, (media, cwEntry) ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 // 1.22.15 (row 129): column scroll + row

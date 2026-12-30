@@ -80,6 +80,28 @@ class Release1230ContractTest {
         )
     }
 
+    @Test fun homeGraceCapOnlyWhenNoReturnPending() {
+        // 1.23.13: Home caps the preferred grace only
+        // with no remembered-poster return pending and
+        // a named content gate; the host rung keeps
+        // the long grace while a restore is in flight,
+        // and the cap is floored at the claim's first
+        // run. Same-place paths keep the long grace.
+        val home = src("ui/screens/HomeScreen.kt")
+        assertTrue(home.contains("preferredGraceCapMs = if ("))
+        assertTrue(home.contains("returnIdAtEntry == null"))
+        assertTrue(home.contains("animeContentGate != null"))
+        val host = src("ui/tv/TvFocusHost.kt")
+        assertTrue(host.contains("preferredGraceCapMs: Long? = null"))
+        assertTrue(host.contains("claimRunState.firstRunAt"))
+        assertTrue(host.contains("hostGraceDeadline"))
+        assertTrue(
+            host.contains(
+                "claimRunState.restoreInvokedAt != 0L"
+            )
+        )
+    }
+
     @Test fun noLateHostJumpWhileRailFocused() {
         fun decide(windowOpen: Boolean) =
             tvShouldClaimHostLastResort(

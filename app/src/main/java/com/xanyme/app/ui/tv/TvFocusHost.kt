@@ -924,6 +924,15 @@ fun TvPageFocusHost(
     // restore, and the two roads never blur.
     freshTopTargetGate: FocusGate? = null,
     onFreshTopEnter: () -> Unit = {},
+    // 1.23.13: a page may cap the preferred grace for
+    // THIS entry when it knows no same-place return is
+    // pending (Home: no remembered poster awaiting
+    // restore, so a detached hero Play rung must not
+    // strand the viewer on the rail for the long
+    // grace — the owner's Home-only 3-5 s stall).
+    // Null keeps the stored long grace exactly, which
+    // is every other page and every pending return.
+    preferredGraceCapMs: Long? = null,
     // A same-window overlay over this page (Home's
     // poster-actions / trailer): the entry claim stands
     // down behind it and re-runs when it closes.
@@ -953,6 +962,7 @@ fun TvPageFocusHost(
     val stageInteractive =
         com.xanyme.app.ui.theme.LocalTabStageInteractive.current
     val onFreshTopEnterNow by rememberUpdatedState(onFreshTopEnter)
+    val preferredGraceCapNow by rememberUpdatedState(preferredGraceCapMs)
     // Registration generation (see coordinator): captured
     // once, every witness/unregister is generation-guarded.
     val registrationSeq = remember(route, hostGate) {
@@ -1212,6 +1222,10 @@ fun TvPageFocusHost(
         if (claimRunState.token != token) {
             claimRunState.reset(token)
         }
+        if (claimRunState.firstRunAt == 0L) {
+            claimRunState.firstRunAt =
+                SystemClock.uptimeMillis()
+        }
         if (pageFocusObserved()) {
             claimRunState.sawPageFocus = true
         }
@@ -1461,8 +1475,18 @@ fun TvPageFocusHost(
                     it.isAttached &&
                         it !in claimRunState.spentGates
                 } == true
-            val effectiveGraceDeadline =
-                if (claimOrigin == TvClaimOrigin.ARRIVAL) {
+            // 1.23.13: a page-supplied grace cap (Home
+            // with no return pending) shortens the
+            // stored long grace for the fallback rung,
+            // floored at this claim's first run so a
+            // late-starting claim still gets the cap
+            // window instead of an already-expired
+            // grace. No cap: the stored window exactly
+            // as before (same-place returns and every
+            // other page keep the long grace).
+            val pageGraceCapMs = preferredGraceCapNow
+            val effectiveGraceDeadline = when {
+                claimOrigin == TvClaimOrigin.ARRIVAL ->
                     minOf(
                         preferredGraceDeadline,
                         coordinator.tokenMintedAtMs +
@@ -1472,8 +1496,29 @@ fun TvPageFocusHost(
                                 fallbackAttached
                             )
                     )
-                } else {
+                pageGraceCapMs != null -> minOf(
+                    preferredGraceDeadline,
+                    maxOf(
+                        coordinator.tokenMintedAtMs +
+                            pageGraceCapMs,
+                        claimRunState.firstRunAt +
+                            pageGraceCapMs
+                    )
+                )
+                else -> preferredGraceDeadline
+            }
+            // The host last-resort rung keeps the long
+            // grace while a live restore is in flight:
+            // the restore coroutine may legitimately
+            // need past the cap (column + row scroll +
+            // attach wait), and a host Default-jump
+            // would land on the wrong poster and block
+            // the restore's own claim.
+            val hostGraceDeadline =
+                if (claimRunState.restoreInvokedAt != 0L) {
                     preferredGraceDeadline
+                } else {
+                    effectiveGraceDeadline
                 }
             val claimFallbackNow = fallbackAttached &&
                 !pageFocusObserved() &&
@@ -1529,7 +1574,7 @@ fun TvPageFocusHost(
                             },
                     graceExpired =
                         SystemClock.uptimeMillis() >=
-                            effectiveGraceDeadline,
+                            hostGraceDeadline,
                     origin = claimOrigin,
                     railFocused = coordinator.railFocused,
                     arrivalWindowOpen = tvArrivalWindowOpen(
@@ -2152,6 +2197,11 @@ private class ClaimRunState {
     var restoreGate: FocusGate? = null
     var restoreInvokedAt: Long = 0L
     var firstTryAt: Long = 0L
+    // First claim-loop run under this token: floors a
+    // page's grace cap so a late-starting claim (stage
+    // curtain, chat return, host swap) still gets its
+    // cap window; churn restarts never move it.
+    var firstRunAt: Long = 0L
     var sawPageFocus: Boolean = false
     // Rung fallthrough: the rung currently being tried,
     // since when, and the gates already spent (attached
@@ -2166,6 +2216,7 @@ private class ClaimRunState {
         restoreGate = null
         restoreInvokedAt = 0L
         firstTryAt = 0L
+        firstRunAt = 0L
         sawPageFocus = false
         rungGate = null
         rungFirstTryAt = 0L

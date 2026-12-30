@@ -229,14 +229,34 @@ fun Modifier.tvFloatFocus(
             }
             val ringDepth = stroke / 2f
             val keylineDepth = stroke + keyline / 2f
-            val ringPath = buildInsetPath(ringDepth)
-            val keylinePath = buildInsetPath(keylineDepth)
+            // 1.23.13 scroll fix: build the ring paths
+            // only for the focused card. The cache block
+            // runs for every card on first draw, so the
+            // unconditional build paid two outlines +
+            // paths for every unfocused poster scrolling
+            // into view (the pre-drawWithCache code only
+            // built them while the ring was visible).
+            // Ring alpha snaps with focus, so a focused
+            // card always rebuilds with paths and an
+            // unfocused one never draws them.
+            val ringPath = if (focused) {
+                buildInsetPath(ringDepth)
+            } else {
+                null
+            }
+            val keylinePath = if (focused) {
+                buildInsetPath(keylineDepth)
+            } else {
+                null
+            }
             val ringStroke = Stroke(stroke)
             val keylineStroke = Stroke(keyline)
             onDrawWithContent {
                 drawContent()
                 val a = ringAlpha.value
-                if (a > 0.01f) {
+                if (a > 0.01f && ringPath != null &&
+                    keylinePath != null
+                ) {
                     translate(ringDepth, ringDepth) {
                         drawPath(
                             ringPath,
