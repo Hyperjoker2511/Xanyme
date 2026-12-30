@@ -3064,11 +3064,44 @@ private fun TvHomeScreen(
     // order (a row occupies its slot whether it renders
     // posters or its skeleton). Null while the poster is in
     // no published row.
+    val homeRowOrder = com.xanyme.app.ui.theme.AppearanceStore.homeRowOrder
+    val tvGenreByName = remember(genreRows) { genreRows.toMap() }
+    val tvAiringToday = remember(topAiring, trending, popularSeason) {
+        airingTodayOf(topAiring + trending + popularSeason)
+    }
+    val tvOrderedRows: List<Triple<String, String, List<Media>>> = remember(
+        tvAiringToday, upcoming, tvGenreByName, popularSeason,
+        recommendations, topAiring, trending, homeRowOrder
+    ) {
+        com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
+            listOf(
+                Triple("airingToday", "Airing today", tvAiringToday),
+                Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
+                Triple(
+                    HomeLoads.genreRowKey(HOME_GENRES[0]),
+                    HOME_GENRES[0],
+                    tvGenreByName[HOME_GENRES[0]] ?: emptyList()
+                ),
+                Triple("season", "Popular", popularSeason),
+                Triple(HomeLoads.KEY_RECOMMEND, "Recommend", recommendations),
+                Triple("airing", "Top Airing", topAiring),
+                Triple("trending", "Trending", trending)
+            ) + HOME_GENRES.drop(1).map { genre ->
+                Triple(
+                    HomeLoads.genreRowKey(genre),
+                    genre,
+                    tvGenreByName[genre] ?: emptyList()
+                )
+            }
+        ) { it.first }
+    }
+    val tvShownRows = remember(tvOrderedRows, visibleHomeRows) {
+        tvOrderedRows.filter { it.first in visibleHomeRows }
+    }
     val returnTarget: Pair<Int, Int>? = remember(
-        cwItems, upcoming, popularSeason, recommendations,
-        topAiring, trending, genreRows, loading, pendingRows, failedRows,
+        cwItems, tvOrderedRows, loading, pendingRows, failedRows,
         cwLoaded, localLoaded, allSourcesDown, updateAvailable,
-        visibleHomeRows
+        visibleHomeRows, returnIdAtEntry, returnRowKeyAtEntry
     ) {
         val id = returnIdAtEntry
         var found: Pair<Int, Int>? = null
@@ -3076,40 +3109,19 @@ private fun TvHomeScreen(
             var idx = 1 // the hero item
             if (allSourcesDown) idx++
             if (updateAvailable != null) idx++
-            val genreByName = genreRows.toMap()
-            val rows: List<Pair<List<Media>, Boolean>> =
-                listOf(
-                    cwItems.map { it.first } to
-                        (cwItems.isNotEmpty() || !cwLoaded || !localLoaded)
-                ) + listOf(
-                    upcoming to true,
-                    (genreByName[HOME_GENRES[0]] ?: emptyList()) to true,
-                    popularSeason to true,
-                    recommendations to true,
-                    topAiring to true,
-                    trending to true
-                ) + HOME_GENRES.drop(1).map { genre ->
-                    (genreByName[genre] ?: emptyList<Media>()) to true
-                }
-            // A content row occupies its slot when it shows
-            // posters OR its skeleton; the skeleton test
-            // needs the row key, so the walk is index-based
-            // over the same key order as the items block.
-            val rowKeys: List<String> =
-                listOf("cw") + com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
-                    listOf(
-                        HomeLoads.KEY_UPCOMING, HomeLoads.genreRowKey(HOME_GENRES[0]),
-                        "season", HomeLoads.KEY_RECOMMEND, "airing", "trending"
-                    ) + HOME_GENRES.drop(1).map { HomeLoads.genreRowKey(it) }
-                ) { it }
-            for (i in rows.indices) {
-                val (items, cwOccupies) = rows[i]
+            val cwRowItems = cwItems.map { it.first }
+            val cwOccupies = cwItems.isNotEmpty() || !cwLoaded || !localLoaded
+            val rowKeys = listOf("cw") + tvOrderedRows.map { it.first }
+            val rowLists = listOf(cwRowItems) + tvOrderedRows.map { it.third }
+            for (i in rowKeys.indices) {
+                val items = rowLists[i]
+                val key = rowKeys[i]
                 // A toggled-off row (1.22.11) occupies no slot.
-                val occupies = rowKeys[i] in visibleHomeRows && if (i == 0) {
+                val occupies = key in visibleHomeRows && if (i == 0) {
                     cwOccupies
                 } else {
                     items.isNotEmpty() || loading ||
-                        rowKeys[i] in pendingRows || rowKeys[i] in failedRows
+                        key in pendingRows || key in failedRows
                 }
                 if (!occupies) continue
                 // Row identity first: with a remembered row,
@@ -3117,7 +3129,7 @@ private fun TvHomeScreen(
                 // same media in an earlier row is a different
                 // place and must not claim the return.
                 val at = if (returnRowKeyAtEntry == null ||
-                    rowKeys[i] == returnRowKeyAtEntry
+                    key == returnRowKeyAtEntry
                 ) {
                     items.indexOfFirst { it.id == id }
                 } else {
@@ -3731,39 +3743,7 @@ private fun TvHomeScreen(
                         // Row keys are the HomeLoads pending
                         // keys, so the skeleton test below is
                         // the same key the loader publishes.
-                        val genreByName = genreRows.toMap()
-                        // KuroX use-now (1.22.74): Airing
-                        // today derived from rows already
-                        // loaded (nextAiringAt today, local
-                        // day) — no extra AniList request
-                        // competing with a Details tap.
-                        val airingToday =
-                            airingTodayOf(topAiring + trending + popularSeason)
-                        val orderedRows: List<Triple<String, String, List<Media>>> =
-                            com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
-                                listOf(
-                                    Triple("airingToday", "Airing today", airingToday),
-                                    Triple(HomeLoads.KEY_UPCOMING, "Upcoming", upcoming),
-                                    Triple(
-                                        HomeLoads.genreRowKey(HOME_GENRES[0]),
-                                        HOME_GENRES[0],
-                                        genreByName[HOME_GENRES[0]] ?: emptyList()
-                                    ),
-                                    Triple("season", "Popular", popularSeason),
-                                    Triple(HomeLoads.KEY_RECOMMEND, "Recommend", recommendations),
-                                    Triple("airing", "Top Airing", topAiring),
-                                    Triple("trending", "Trending", trending)
-                                ) + HOME_GENRES.drop(1).map { genre ->
-                                    Triple(
-                                        HomeLoads.genreRowKey(genre),
-                                        genre,
-                                        genreByName[genre] ?: emptyList()
-                                    )
-                                }
-                            ) { it.first }
-                        val shownRows = orderedRows.filter {
-                            it.first in visibleHomeRows
-                        }
+                        val shownRows = tvShownRows
                         val firstRowKey = when {
                             cwItems.isNotEmpty() && "cw" in visibleHomeRows -> "cw"
                             else -> shownRows.firstOrNull { it.third.isNotEmpty() }?.first
@@ -5308,9 +5288,10 @@ private fun TvPosterCard(
             val artUrls = remember(media.id, media.bannerImage) {
                 listOf(media.coverUrl(), media.bannerImage)
             }
+            val titleText = remember(media.id) { media.titleText() }
             ArtImageWithFallback(
                 urls = artUrls,
-                title = media.titleText(),
+                title = titleText,
                 decodeWidthPx = decodeW,
                 decodeHeightPx = decodeH,
                 modifier = Modifier.fillMaxSize(),
@@ -5321,20 +5302,13 @@ private fun TvPosterCard(
                     Modifier.tvImageReveal(loaded)
                 }
             )
-            val score = if (
-                com.xanyme.app.ui.theme.AppearanceStore.cardScore
-            ) {
-                media.scoreText()
-            } else {
-                null
+            val showCardScore = com.xanyme.app.ui.theme.AppearanceStore.cardScore
+            val cornerBadge = remember(media.id, showCardScore) {
+                val score = if (showCardScore) media.scoreText() else null
+                media.cornerBadgeLabel() ?: score?.let { "★ $it" }
             }
-            // Single corner badge discipline (Aperture
-            // adopt): one pill — Airing/Movie/N eps first,
-            // score only when none applies. Rating rides
-            // the title row below; never two badges.
-            val cornerBadge = media.cornerBadgeLabel()
-                ?: score?.let { "★ $it" }
             if (cornerBadge != null) {
+                val badgeShape = remember { RoundedCornerShape(percent = 50) }
                 // Cleaner badge pill (1.23.9): full-pill
                 // shape, hairline edge so it separates from
                 // bright poster art.
@@ -5342,12 +5316,12 @@ private fun TvPosterCard(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(du(6f))
-                        .clip(RoundedCornerShape(percent = 50))
+                        .clip(badgeShape)
                         .background(Color.Black.copy(alpha = 0.55f))
                         .border(
                             1.dp,
                             Color.White.copy(alpha = 0.18f),
-                            RoundedCornerShape(percent = 50)
+                            badgeShape
                         )
                         .padding(horizontal = du(7f), vertical = du(3f)),
                     verticalAlignment = Alignment.CenterVertically,
@@ -5781,18 +5755,28 @@ private fun TvContinueWatchingCard(
     onLongClick: () -> Unit
 ) {
     val focusReporter = LocalTvFocusReporter.current
-    val artShape = RoundedCornerShape(
-        du(
-            com.xanyme.app.ui.theme.AppearanceStore
-                .cardRoundnessDp.toFloat()
-        )
-    )
-    val exact = entry.progress
-    val fraction = if (exact != null && exact.durationMs > 0) {
-        (exact.positionMs.toFloat() / exact.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    val roundnessDp = com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp
+    val cwRadius = du(roundnessDp.toFloat())
+    val artShape = remember(cwRadius) { RoundedCornerShape(cwRadius) }
+    val glowColorHex = media.coverImage?.color
+    val dynamicPosterOn = com.xanyme.app.ui.theme.AppearanceStore.dynamicPosterColor
+    val currentAccent = com.xanyme.app.ui.theme.AccentStore.current.color
+    val cardGlowColor = remember(glowColorHex, dynamicPosterOn, currentAccent) {
+        com.xanyme.app.ui.theme.heroAccentColor(glowColorHex)
     }
+    val exact = entry.progress
+    val fraction = remember(exact?.positionMs, exact?.durationMs) {
+        if (exact != null && exact.durationMs > 0) {
+            (exact.positionMs.toFloat() / exact.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    }
+    val artUrls = remember(media.id, media.bannerImage) {
+        listOf(media.bannerImage, media.coverUrl())
+    }
+    val titleText = remember(media.id) { media.titleText() }
+    val placeholderKey = remember(media.id) { posterPlaceholderCacheKey(media.coverUrl()) }
     // Row entrance (1.16.0, Part B): the pack's stagger, as
     // on the poster cards.
     Column(
@@ -5810,8 +5794,7 @@ private fun TvContinueWatchingCard(
                 // never showed.
                 .tvFloatFocus(
                     1.05f, artShape,
-                    glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color),
+                    glowColor = cardGlowColor,
                     glowRing = true
                 )
                 .clip(artShape)
@@ -5836,23 +5819,17 @@ private fun TvContinueWatchingCard(
                     }
                 }
         ) {
-            // Banner -> cover -> title placeholder, never
-            // blank (1.22.15, row 123); INEXACT decode capped
-            // at 960x540 (the old 2x-slot EXACT request
-            // upscale-decoded the ~1900x400 banner's height),
-            // the row poster's cached cover as placeholder,
-            // reveal on the painter's loaded state.
+            // Banner -> cover -> title placeholder, capped at
+            // 480x270 (4x less decode/RAM than 960x540 per card).
             ArtImageWithFallback(
-                urls = listOf(media.bannerImage, media.coverUrl()),
-                title = media.titleText(),
-                decodeWidthPx = 960,
-                decodeHeightPx = 540,
+                urls = artUrls,
+                title = titleText,
+                decodeWidthPx = 480,
+                decodeHeightPx = 270,
                 modifier = Modifier.fillMaxSize(),
                 placeholderBackground = TvColors.Surface2,
                 placeholderText = TvColors.Secondary,
-                placeholderCacheKey = posterPlaceholderCacheKey(
-                    media.coverUrl()
-                ),
+                placeholderCacheKey = placeholderKey,
                 placeholderFontSize = su(14f),
                 imageModifier = { loaded ->
                     Modifier.tvImageReveal(loaded)

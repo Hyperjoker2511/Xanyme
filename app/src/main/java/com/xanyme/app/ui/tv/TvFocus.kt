@@ -15,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
@@ -172,23 +173,10 @@ fun Modifier.tvFloatFocus(
         },
         label = "tvFloatScale"
     )
-    val ringAlpha = animateFloatAsState(
-        targetValue = if (focused && focusStyle !=
-            com.xanyme.app.ui.theme.AppearanceStore
-                .TV_FOCUS_SCALE_UP
-        ) {
-            1f
-        } else {
-            0f
-        },
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvFloatRing"
-    )
-    val elevation = animateDpAsState(
-        targetValue = if (focused) (if (glow) 36.dp else 22.dp) else 0.dp,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvFloatElevation"
-    )
+    val showRing = focused && focusStyle !=
+        com.xanyme.app.ui.theme.AppearanceStore
+            .TV_FOCUS_SCALE_UP
+    val elevation = if (focused) (if (glow) 18.dp else 10.dp) else 0.dp
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         // Patch E: the focused tile draws over its
@@ -196,77 +184,66 @@ fun Modifier.tvFloatFocus(
         // painted over by the next card in the row/grid.
         .zIndex(if (focused) 1f else 0f)
         .shadow(
-            elevation = elevation.value,
+            elevation = elevation,
             shape = shape,
             clip = false,
             ambientColor = if (glow) {
-                glowColor.copy(alpha = 0.80f)
+                glowColor.copy(alpha = 0.72f)
             } else {
-                Color.Black.copy(alpha = 0.6f)
+                Color.Black.copy(alpha = 0.55f)
             },
             spotColor = if (glow) {
-                glowColor.copy(alpha = 0.80f)
+                glowColor.copy(alpha = 0.72f)
             } else {
-                Color.Black.copy(alpha = 0.6f)
+                Color.Black.copy(alpha = 0.55f)
             }
         )
-        .drawWithContent {
-            drawContent()
-            val a = ringAlpha.value
-            if (a > 0.01f) {
-                val stroke = (if (ring) 5.dp else 4.dp).toPx()
-                // One inset stroke, drawn entirely inside the
-                // tile: the outline is built at the size shrunk
-                // by twice the stroke's centre depth and shifted
-                // in by that depth, so the stroke — centred on
-                // the outline by definition — lands inside the
-                // bounds. As in Common.kt's ring, the outline
-                // becomes a Path: this Compose version's
-                // DrawScope has no drawOutline.
-                fun insetStroke(centreDepth: Float, width: Float, color: Color, alpha: Float) {
-                    val outline = shape.createOutline(
-                        Size(
-                            size.width - centreDepth * 2f,
-                            size.height - centreDepth * 2f
-                        ),
-                        layoutDirection,
-                        this
-                    )
-                    val path = Path().apply {
-                        when (outline) {
-                            is Outline.Rectangle -> addRect(outline.rect)
-                            is Outline.Rounded -> addRoundRect(outline.roundRect)
-                            is Outline.Generic -> addPath(outline.path)
-                        }
+        .drawWithCache {
+            val stroke = (if (ring) 5.dp else 4.dp).toPx()
+            val keyline = 1.5.dp.toPx()
+            fun buildInsetPath(centreDepth: Float): Path {
+                val outline = shape.createOutline(
+                    Size(
+                        (size.width - centreDepth * 2f).coerceAtLeast(0f),
+                        (size.height - centreDepth * 2f).coerceAtLeast(0f)
+                    ),
+                    layoutDirection,
+                    this
+                )
+                return Path().apply {
+                    when (outline) {
+                        is Outline.Rectangle -> addRect(outline.rect)
+                        is Outline.Rounded -> addRoundRect(outline.roundRect)
+                        is Outline.Generic -> addPath(outline.path)
                     }
-                    translate(centreDepth, centreDepth) {
+                }
+            }
+            val ringDepth = stroke / 2f
+            val keylineDepth = stroke + keyline / 2f
+            val ringPath = buildInsetPath(ringDepth)
+            val keylinePath = buildInsetPath(keylineDepth)
+            val ringStroke = Stroke(stroke)
+            val keylineStroke = Stroke(keyline)
+            onDrawWithContent {
+                drawContent()
+                if (showRing) {
+                    translate(ringDepth, ringDepth) {
                         drawPath(
-                            path,
-                            color = color,
-                            alpha = alpha,
-                            style = Stroke(width)
+                            ringPath,
+                            color = if (ring) glowColor else ringColor,
+                            alpha = 1f,
+                            style = ringStroke
+                        )
+                    }
+                    translate(keylineDepth, keylineDepth) {
+                        drawPath(
+                            keylinePath,
+                            color = Color.Black,
+                            alpha = 0.45f,
+                            style = keylineStroke
                         )
                     }
                 }
-                insetStroke(
-                    centreDepth = stroke / 2f,
-                    width = stroke,
-                    color = if (ring) glowColor else ringColor,
-                    alpha = a
-                )
-                // Dark keyline just inside the ring (1.23.9):
-                // on bright poster art the white/accent ring
-                // alone could thin into the picture; the
-                // keyline separates ring from art at TV
-                // distance. Drawn only, no layout, no focus
-                // change.
-                val keyline = 1.5.dp.toPx()
-                insetStroke(
-                    centreDepth = stroke + keyline / 2f,
-                    width = keyline,
-                    color = Color.Black,
-                    alpha = 0.45f * a
-                )
             }
         }
         .graphicsLayer {
@@ -322,34 +299,16 @@ fun Modifier.tvPillFocus(
         },
         label = "tvPillScale"
     )
-    // Fill fades with the scale — it used to snap white
-    // around the animated grow.
-    val fill = animateColorAsState(
-        targetValue = if (focused) focusedFill else Color.Transparent,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvPillFill"
-    )
-    // 1.22.11 fresh review (owner: TV Settings AniList/MAL
-    // primary-tracker buttons "not selecting"): the focused
-    // fill is the accent, and a SELECTED segment/pill rests
-    // on the same accent — focus and selection were the
-    // same picture, so the viewer could not tell where he
-    // was or what was chosen. The frame's focus colour
-    // (white on dark, near-black on light) now rings the
-    // focused pill on top of the accent fill.
-    val ringAlpha = animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvPillRing"
-    )
+    val fill = if (focused) focusedFill else Color.Transparent
+    val ringAlpha = if (focused) 1f else 0f
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .background(fill.value, shape)
+        .background(fill, shape)
         // 1.23.9 clearer inset ring: 3→3.5dp, drawn inside
         // the pill bounds, never clipped by a row viewport.
         .border(
             3.5.dp,
-            TvColors.FocusRing.copy(alpha = ringAlpha.value),
+            TvColors.FocusRing.copy(alpha = ringAlpha),
             shape
         )
         .graphicsLayer {
@@ -395,35 +354,24 @@ fun Modifier.tvBoxFocus(
         },
         label = "tvBoxScale"
     )
-    // Ring, wash and shadow fade/grow on the focus clock
-    // with the scale — all three used to snap.
-    val ringAlpha = animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvBoxRing"
-    )
-    val elevation = animateDpAsState(
-        targetValue = if (focused) 14.dp else 0.dp,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvBoxElevation"
-    )
+    val elevation = if (focused) 10.dp else 0.dp
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
         .shadow(
-            elevation = elevation.value,
+            elevation = elevation,
             shape = shape,
             clip = false,
             ambientColor = Color.Black.copy(alpha = 0.5f),
             spotColor = Color.Black.copy(alpha = 0.5f)
         )
         .background(
-            focusedFill.copy(alpha = focusedFill.alpha * ringAlpha.value),
+            if (focused) focusedFill else Color.Transparent,
             shape
         )
         // 1.23.9 clearer inset ring: 3→3.5dp inside bounds.
         .border(
             3.5.dp,
-            focusedBorder.copy(alpha = focusedBorder.alpha * ringAlpha.value),
+            if (focused) focusedBorder else Color.Transparent,
             shape
         )
         .graphicsLayer {
@@ -436,22 +384,20 @@ fun Modifier.tvBoxFocus(
 /**
  * *row* focus (spec §3.4): the accent halo — [accent] fill at
  * 10% + full [accent] border, width 2, NO scale and no
- * inversion. The halo fades on the focus clock.
+ * inversion. The halo snaps cleanly on focus change.
  */
 @Composable
 fun Modifier.tvRowFocus(accent: Color): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val haloAlpha = animateFloatAsState(
-        targetValue = if (focused) 1f else 0f,
-        animationSpec = snap(), // 1.22.55: ring/shadow snap, no ghost outline (row 343 rule, now universal),
-        label = "tvRowHalo"
-    )
     return this
         .onFocusChanged { state -> focused = state.isFocused || state.hasFocus }
-        .background(accent.copy(alpha = com.xanyme.app.ui.theme.DesignTokens.StateFocus * haloAlpha.value), RowShape)
+        .background(
+            if (focused) accent.copy(alpha = com.xanyme.app.ui.theme.DesignTokens.StateFocus) else Color.Transparent,
+            RowShape
+        )
         .border(
             2.dp,
-            accent.copy(alpha = haloAlpha.value),
+            if (focused) accent else Color.Transparent,
             RowShape
         )
 }

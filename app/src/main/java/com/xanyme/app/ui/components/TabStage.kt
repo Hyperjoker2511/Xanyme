@@ -396,75 +396,85 @@ fun TabStage(
         if (state.transitionId == 0 || !state.transitioning) {
             return@LaunchedEffect
         }
+        val myTransitionId = state.transitionId
         // Focus inside the leaving page must not keep
         // driving it; focus on the rail/nav (outside the
         // stage) is untouched.
         if (stageHasFocus) focusManager.clearFocus()
-        when (state.kind) {
-            TabTransitionKind.Instant -> Unit
-            TabTransitionKind.Curtain -> {
-                val anim = state.progress
-                if (state.reversing) {
-                    // Spring back on the same edge; inner
-                    // life reverses with it, nothing snaps.
-                    anim.animateTo(
-                        0f,
-                        spring(
-                            dampingRatio = 0.95f,
-                            stiffness = 460f
-                        )
-                    )
-                    state.incoming = null
-                    state.reversing = false
-                } else {
-                    anim.animateTo(
-                        1f,
-                        spring(
-                            dampingRatio = 0.92f,
-                            stiffness = 420f
-                        )
-                    )
+        try {
+            when (state.kind) {
+                TabTransitionKind.Instant -> {
                     state.incoming?.let { state.base = it }
                     state.incoming = null
+                    state.veilPending?.let { state.base = it }
+                    state.veilPending = null
+                    state.reversing = false
                 }
-                state.settled = state.base
-                state.transitioning = false
+                TabTransitionKind.Curtain -> {
+                    val anim = state.progress
+                    if (state.reversing) {
+                        // Spring back on the same edge; inner
+                        // life reverses with it, nothing snaps.
+                        anim.animateTo(
+                            0f,
+                            spring(
+                                dampingRatio = 0.95f,
+                                stiffness = 460f
+                            )
+                        )
+                        state.incoming = null
+                        state.reversing = false
+                    } else {
+                        anim.animateTo(
+                            1f,
+                            spring(
+                                dampingRatio = 0.92f,
+                                stiffness = 420f
+                            )
+                        )
+                        state.incoming?.let { state.base = it }
+                        state.incoming = null
+                    }
+                }
+                TabTransitionKind.Veil -> {
+                    val anim = state.veil
+                    // Cover (from wherever the veil currently is),
+                    // swap atomically at full cover, reveal.
+                    val coverDistance = 1f - anim.value
+                    if (coverDistance > 0f) {
+                        anim.animateTo(
+                            1f,
+                            tween(
+                                (MotionPolicy.VEIL_HALF_MS * coverDistance)
+                                    .toInt().coerceAtLeast(1),
+                                easing = XMotion.Standard
+                            )
+                        )
+                    }
+                    state.veilPending?.let { state.base = it }
+                    state.veilPending = null
+                    // Entrance snap AT the atomic swap, under
+                    // full cover — a parallel fixed delay
+                    // landed after reveal on rapid retargets
+                    // and the header jumped (fresh review).
+                    state.entrance.snapTo(0f)
+                    if (anim.value > 0f) {
+                        anim.animateTo(
+                            0f,
+                            tween(
+                                (MotionPolicy.VEIL_HALF_MS *
+                                    anim.value).toInt()
+                                    .coerceAtLeast(1),
+                                easing = XMotion.Standard
+                            )
+                        )
+                    }
+                }
             }
-            TabTransitionKind.Veil -> {
-                val anim = state.veil
-                // Cover (from wherever the veil currently is),
-                // swap atomically at full cover, reveal.
-                val coverDistance = 1f - anim.value
-                if (coverDistance > 0f) {
-                    anim.animateTo(
-                        1f,
-                        tween(
-                            (MotionPolicy.VEIL_HALF_MS * coverDistance)
-                                .toInt().coerceAtLeast(1),
-                            easing = XMotion.Standard
-                        )
-                    )
-                }
-                state.veilPending?.let { state.base = it }
-                state.veilPending = null
-                // Entrance snap AT the atomic swap, under
-                // full cover — a parallel fixed delay
-                // landed after reveal on rapid retargets
-                // and the header jumped (fresh review).
-                state.entrance.snapTo(0f)
-                if (anim.value > 0f) {
-                    anim.animateTo(
-                        0f,
-                        tween(
-                            (MotionPolicy.VEIL_HALF_MS *
-                                anim.value).toInt()
-                                .coerceAtLeast(1),
-                            easing = XMotion.Standard
-                        )
-                    )
-                }
-                // Publish only after the reveal: TV focus
-                // timing starts from a fully shown page.
+        } finally {
+            // Never strand transitioning = true (which blocks TV rail
+            // Right/OK permanently) unless a newer transition took over.
+            if (state.transitionId == myTransitionId) {
                 state.settled = state.base
                 state.transitioning = false
             }

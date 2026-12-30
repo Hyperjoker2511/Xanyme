@@ -33,6 +33,13 @@ enum class NavGlassTier { Liquid, Frosted }
 
 fun Context.navGlassTier(): NavGlassTier {
     if (com.xanyme.app.ui.theme.DeviceTier.weak) return NavGlassTier.Frosted
+    // TV boxes (even 4 GB+ API 31+) use budget GPUs where full-screen
+    // Haze RenderEffect blur stalls every scroll frame; keep crisp
+    // frosted glass on TV and real blur on capable phones.
+    val uiMode = getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+    if (uiMode?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) {
+        return NavGlassTier.Frosted
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return NavGlassTier.Frosted
     val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         ?: return NavGlassTier.Frosted
