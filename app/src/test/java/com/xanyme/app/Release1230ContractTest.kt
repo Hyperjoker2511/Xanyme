@@ -80,30 +80,45 @@ class Release1230ContractTest {
         )
     }
 
-    @Test fun homeGraceCapEveryOrigin() {
-        // Home cap binds arrival, explicit and
-        // recovery, pending return included; detached
-        // preferred + attached fallback + nothing to
-        // restore yields at once (cap 0). No first-run
-        // floor, no restore bypass of the host grace.
+    @Test fun homeClaimRunsStableGraceNoCap() {
+        // Copy-stable: Home supplies no grace cap to
+        // the host — arrival/explicit/recovery run the
+        // stable windows pinned above. The extracted
+        // preferred/fallback gate vals stay, and
+        // TV_HOME_CLAIM_CAP_MS now bounds only Home's
+        // own entry scrolls / restore attach waits.
         val home = src("ui/screens/HomeScreen.kt")
-        assertTrue(home.contains("preferredGraceCapMs = if ("))
-        assertTrue(home.contains("homeReturnPending"))
+        assertFalse(home.contains("preferredGraceCapMs"))
+        assertFalse(home.contains("homeReturnPending"))
         assertTrue(home.contains("TV_HOME_CLAIM_CAP_MS"))
+        assertTrue(home.contains("homePreferredGate"))
         assertTrue(home.contains("homeFallbackGate"))
         assertTrue(
             home.contains(
                 "firstRowEntryTarget?.isAttached == true"
             )
         )
+        // Host is the stable claim machine: timeout
+        // auto-recovery mint (bounded to one per
+        // entry), no rail landing, no settled-token
+        // block, no force-fallback, no cap plumbing.
         val host = src("ui/tv/TvFocusHost.kt")
-        assertTrue(host.contains("preferredGraceCapMs: Long? = null"))
-        assertTrue(host.contains("claimRunState.capMs"))
-        assertTrue(host.contains("hardDeadlineMs"))
-        assertTrue(host.contains("landRailAfterTimeout"))
-        assertFalse(
+        assertFalse(host.contains("preferredGraceCapMs"))
+        assertFalse(host.contains("landRailAfterTimeout"))
+        assertFalse(host.contains("settledToken"))
+        assertFalse(host.contains("forceFallback"))
+        assertFalse(host.contains("cancelClaimAndLandRail"))
+        assertTrue(host.contains("autoRecoveryToken"))
+        assertTrue(
             host.contains("requestAutoRecoveryAfterTimeout")
         )
+        // Shell preview observes only: recovery mint
+        // on a focus-nowhere press, never consumed,
+        // never a claim cancel.
+        val shell = src("ui/tv/TvShell.kt")
+        assertTrue(shell.contains("tvShouldRecoverFocus("))
+        assertTrue(shell.contains("requestRecoveryEnter("))
+        assertFalse(shell.contains("cancelClaimAndLandRail"))
     }
 
     @Test fun noLateHostJumpWhileRailFocused() {

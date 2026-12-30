@@ -91,7 +91,7 @@ enum class TvEnterIntent { RESTORE, FRESH_TOP }
  *  the whole claim deadline — preferred/fallback were
  *  never tried, focus stayed nowhere, and only going
  *  to another page reset it. */
-private const val TV_RUNG_BUDGET_MS = TV_CLAIM_RUNG_BUDGET_MS
+private const val TV_RUNG_BUDGET_MS = 300L
 
 /** A claim running this long with focus still nowhere
  *  is spent: recovery preempts it instead of standing
@@ -151,26 +151,6 @@ class TvShellFocusCoordinator {
         private set
 
     private var userRailToken: Int = -1
-
-    // The token whose grace/restore waits a viewer's
-    // press has forced to the fallback/host rung (see
-    // tvForceFallbackOnPress). Token-scoped: a fresh
-    // mint never inherits a previous entry's force.
-    private var forceFallbackToken: Int = -1
-
-    fun isForceFallback(token: Int): Boolean =
-        forceFallbackToken == token && token > 0
-
-    /** Force [route]'s running claim to its fallback
-     *  now (shell recovery press / focus-loss): same
-     *  token, same deadline, no fresh grace. */
-    fun forceFallback(route: String) {
-        if (entryIntentRoute == route && entryToken > 0 &&
-            !activePageHasFocus
-        ) {
-            forceFallbackToken = entryToken
-        }
-    }
 
     // Host registrations by route (see registerActivePage):
     // the CURRENT route's registration is the active host;
@@ -334,52 +314,24 @@ class TvShellFocusCoordinator {
      *  press after the claim settled or timed out mints
      *  afresh, so re-entering from the rail always works). */
     fun requestEnter(route: String, intent: TvEnterIntent) {
-        // Re-press forces, never re-mints (1.23.13
-        // Home freeze): a duplicate enter behind a
-        // live/spent claim ends that claim's grace and
-        // restore-pending waits at once — the fallback
-        // (or host Default onto attached rows) lands
-        // this frame through the enter lambda / claim
-        // loop, on the SAME token and deadline. The
-        // old roads spent the press (duplicate-suppress
-        // behind a live claim) or minted a fresh long
-        // grace (preempt), so pressing again never
-        // shortened the freeze. An attached preferred
-        // rung still wins; focus in the page is left
-        // exactly where it is.
-        if (isDuplicateEnter(route, intent)) {
-            // First explicit press behind an ARRIVAL
-            // claim is not a re-press: the viewer never
-            // asked for the arrival's short grace, so
-            // honour/upgrade the running claim to
-            // explicit — same token, same mint/deadline,
-            // same restore/same-place target — instead
-            // of forcing the fallback past the place
-            // they asked to return to. A further press
-            // (now behind an explicit claim), a spent
-            // claim, or an already-forced one still
-            // forces below.
-            if (tvUpgradeArrivalOnExplicitPress(
-                    origin = entryOrigin,
-                    duplicateEnter = true,
-                    claimSpent = claimSpent(route),
-                    forceFallbackAlready =
-                        isForceFallback(entryToken)
-                )
-            ) {
-                entryOrigin = TvClaimOrigin.EXPLICIT
-                pendingFreshRoute = null
-                pendingSuppressRoute = null
-                return
-            }
-            if (tvForceFallbackOnPress(
-                    duplicateEnter = true,
-                    claimInFlight = claimInFlightFor(route),
-                    pageFocusObserved = activePageHasFocus
-                )
-            ) {
-                forceFallbackToken = entryToken
-            }
+        // Re-press preempt: a duplicate enter behind a
+        // SPENT claim (focus still not observed in the
+        // page) is the viewer's explicit recovery
+        // press, not the same entry — mint afresh so
+        // the ladder restarts with spent rungs cleared
+        // and the host is tried same-frame again,
+        // instead of duplicate-suppressing every press
+        // until the stuck claim's own deadline (or
+        // another page) reset things. A live claim
+        // still duplicate-suppresses exactly as before.
+        if (isDuplicateEnter(route, intent) &&
+            !tvShouldPreemptEnterOnRepress(
+                duplicateEnter = true,
+                claimSpent = claimSpent(route),
+                pageFocusObserved = activePageHasFocus,
+                origin = entryOrigin
+            )
+        ) {
             pendingFreshRoute = null
             return
         }
@@ -413,18 +365,6 @@ class TvShellFocusCoordinator {
             requestEnter(route, TvEnterIntent.RESTORE)
             return
         }
-        // A claim already running IS the recovery road:
-        // force its fallback now instead of minting a
-        // fresh token with a fresh long grace behind
-        // it (press after press restarting the wait).
-        // Only with no claim running does recovery mint
-        // — and a capped page bounds that mint too.
-        if (claimInFlightFor(route) &&
-            entryIntentRoute == route
-        ) {
-            forceFallback(route)
-            return
-        }
         entryIntentRoute = route
         entryIntent = TvEnterIntent.RESTORE
         entryOrigin = TvClaimOrigin.RECOVERY
@@ -434,52 +374,39 @@ class TvShellFocusCoordinator {
         tokenMintedAtMs = SystemClock.uptimeMillis()
     }
 
-    /**
-     * Timeout/cancel landing: a claim that ended
-     * without landing and left focus NOWHERE puts
-     * focus on the showing route's rail door at once
-     * — never ownerless, never an auto-retry mint
-     * with another grace. The viewer's next Right is
-     * a fresh bounded explicit entry. False when
-     * focus already has an owner (rail/page/outside
-     * control/overlay) or the route moved on.
-     */
-    fun landRailAfterTimeout(
-        route: String,
-        token: Int,
-        externalFocusHeld: Boolean = false
-    ): Boolean {
-        if (currentRoute != route || token != entryToken) {
-            return false
-        }
-        if (tvTimeoutLanding(
-                railFocused = railFocused,
-                pageFocused = activePageHasFocus,
-                externalFocusHeld = externalFocusHeld ||
-                    this.externalFocusHeld,
-                overlayOpen = overlayOpen
-            ) != TvTimeoutLanding.RAIL
-        ) {
-            return false
-        }
-        return railGateFor(route).tryRequestFocus()
-    }
+    // The token minted by the last end-of-claim auto
+    // recovery: that claim timing out must not mint
+    // another, or a genuinely unlandable page would
+    // retry forever with no viewer press. One auto
+    // retry per entry; the viewer's next press (shell
+    // key recovery) or a route change is the next road.
+    private var autoRecoveryToken: Int = -1
 
-    /** Rail-driving press with focus nowhere: cancel
-     *  the running claim and land the rail door, so
-     *  Up/Down/Left always has an owner to move from
-     *  instead of minting a recovery grace. */
-    fun cancelClaimAndLandRail(
+    /**
+     * End-of-claim recovery: a claim that TIMED OUT with
+     * focus still nowhere mints one recovery entry at
+     * once, instead of leaving the screen focus-dead
+     * until the viewer's next press happened to land
+     * after the claim ended. The retry's ladder starts
+     * with any poisoned rung already cleared by the
+     * timed-out claim's fallthrough, so it can land
+     * where the first could not. False (no mint) when
+     * focus is somewhere, the route moved on, no host
+     * is registered, or this entry already auto-retried.
+     */
+    fun requestAutoRecoveryAfterTimeout(
         route: String,
-        railRoute: String = route
+        timedOutToken: Int
     ): Boolean {
-        markUserRailInput()
-        if (railFocused || activePageHasFocus ||
-            externalFocusHeld || overlayOpen
+        if (timedOutToken == autoRecoveryToken) return false
+        if (currentRoute != route || railFocused ||
+            activePageHasFocus || !hostRegisteredFor(route)
         ) {
             return false
         }
-        return railGateFor(railRoute).tryRequestFocus()
+        requestRecoveryEnter(route)
+        autoRecoveryToken = entryToken
+        return true
     }
 
     // No rail-open flag (1.22.21 root-cause round): the
@@ -509,26 +436,6 @@ class TvShellFocusCoordinator {
         } else if (overlayRoute == route) {
             overlayRoute = null
             overlayOpen = false
-        }
-    }
-
-    // Deliberate outside control holding focus (a
-    // page's pill/sibling control): the shell's
-    // focus-nowhere press road and the timeout rail
-    // landing must treat it as an owner, never steal
-    // from it. Cleared on route change away and on
-    // host unregister, like the overlay flag.
-    var externalFocusHeld: Boolean by mutableStateOf(false)
-        private set
-    private var externalFocusRoute: String? = null
-
-    fun noteExternalFocus(route: String, held: Boolean) {
-        if (held) {
-            externalFocusRoute = route
-            externalFocusHeld = true
-        } else if (externalFocusRoute == route) {
-            externalFocusRoute = null
-            externalFocusHeld = false
         }
     }
 
@@ -569,12 +476,6 @@ class TvShellFocusCoordinator {
         if (overlayRoute != null && overlayRoute != route) {
             overlayRoute = null
             overlayOpen = false
-        }
-        if (externalFocusRoute != null &&
-            externalFocusRoute != route
-        ) {
-            externalFocusRoute = null
-            externalFocusHeld = false
         }
     }
 
@@ -749,9 +650,6 @@ class TvShellFocusCoordinator {
             registrationTick++
         }
         if (overlayRoute == route) noteOverlay(route, false)
-        if (externalFocusRoute == route) {
-            noteExternalFocus(route, false)
-        }
     }
 
     internal fun isActiveHost(route: String, gate: FocusGate, seq: Int): Boolean {
@@ -1026,15 +924,6 @@ fun TvPageFocusHost(
     // restore, and the two roads never blur.
     freshTopTargetGate: FocusGate? = null,
     onFreshTopEnter: () -> Unit = {},
-    // A page may cap the preferred grace for every
-    // entry (Home, 1.23.13 freeze): the cap binds
-    // ARRIVAL, EXPLICIT and RECOVERY alike, pending
-    // return and focus-nowhere included, and the
-    // claim's hard deadline is cap + one rung budget
-    // from token mint — no floor, extension or churn
-    // restart may push past it. Null keeps the stored
-    // long grace exactly (every other page).
-    preferredGraceCapMs: Long? = null,
     // A same-window overlay over this page (Home's
     // poster-actions / trailer): the entry claim stands
     // down behind it and re-runs when it closes.
@@ -1064,7 +953,6 @@ fun TvPageFocusHost(
     val stageInteractive =
         com.xanyme.app.ui.theme.LocalTabStageInteractive.current
     val onFreshTopEnterNow by rememberUpdatedState(onFreshTopEnter)
-    val preferredGraceCapNow by rememberUpdatedState(preferredGraceCapMs)
     // Registration generation (see coordinator): captured
     // once, every witness/unregister is generation-guarded.
     val registrationSeq = remember(route, hostGate) {
@@ -1130,9 +1018,6 @@ fun TvPageFocusHost(
     LaunchedEffect(route, overlayOpen) {
         coordinator.noteOverlay(route, overlayOpen)
     }
-    LaunchedEffect(route, externalFocusHeld) {
-        coordinator.noteExternalFocus(route, externalFocusHeld)
-    }
 
     // Preferred/fallback identity are keys too: a preferred
     // gate that only appears once data lands (Home's
@@ -1162,15 +1047,6 @@ fun TvPageFocusHost(
         if (!coordinator.isActiveHost(route, hostGate, registrationSeq[0])) {
             return@LaunchedEffect
         }
-        // Settled token: gate churn (hero rotation, data
-        // republish, a late poster gate) re-running this
-        // effect must never re-claim under a token whose
-        // outcome already landed — that late steal, long
-        // past the deadline, was part of the Home freeze
-        // shape. The next press/route mints afresh.
-        if (claimRunState.settledToken == token) {
-            return@LaunchedEffect
-        }
         val freshTop = intent == TvEnterIntent.FRESH_TOP
         // Cancelled BEFORE the fresh-top side effect
         // (P1-3): a viewer driving the rail during the
@@ -1180,12 +1056,6 @@ fun TvPageFocusHost(
         // runs the side effect then.
         if (coordinator.wasCancelledByUserRailInput(token)) {
             val outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
-            claimRunState.settledToken = token
-            // Cancelled with focus nowhere still lands
-            // the rail — never ownerless.
-            coordinator.landRailAfterTimeout(
-                route, token, externalFocusObserved()
-            )
             coordinator.probeDeduped(
                 "claim:$route:cancelled", "Focus claim",
                 "Focus claim on $route: stood down — the viewer used the rail",
@@ -1204,8 +1074,7 @@ fun TvPageFocusHost(
                 coordinator.entryOrigin,
                 coordinator.railFocused,
                 SystemClock.uptimeMillis(),
-                coordinator.tokenMintedAtMs,
-                preferredGraceCapNow
+                coordinator.tokenMintedAtMs
             )
         ) {
             freshInvokedToken[0] = token
@@ -1252,7 +1121,6 @@ fun TvPageFocusHost(
                 return
             }
             coordinator.noteClaimDelivered(route, token)
-            claimRunState.settledToken = token
             onClaimOutcome(
                 TvClaimOutcome(
                     TvClaimOutcomeKind.DELIVERED,
@@ -1313,39 +1181,7 @@ fun TvPageFocusHost(
             return@LaunchedEffect
         }
 
-        if (claimRunState.token != token) {
-            claimRunState.reset(token)
-        }
-        // Capture the page cap once per token; later
-        // readings may only shorten it (see
-        // ClaimRunState.capMs), never extend it.
-        if (claimRunState.capMs < 0L) {
-            claimRunState.capMs =
-                preferredGraceCapNow ?: Long.MAX_VALUE
-        } else {
-            preferredGraceCapNow?.let { capNow ->
-                claimRunState.capMs = minOf(
-                    claimRunState.capMs, capNow
-                )
-            }
-        }
-        val claimCapMs: Long? =
-            claimRunState.capMs.takeIf { it != Long.MAX_VALUE }
-        val hardDeadlineMs: Long? = claimCapMs?.let {
-            tvClaimHardDeadlineMs(
-                coordinator.tokenMintedAtMs, it
-            )
-        }
-        // The attach wait lives inside the cap too: a
-        // late host cannot hold the claim past it.
-        val attachWaitMs = hardDeadlineMs?.let {
-            minOf(
-                500L,
-                (it - SystemClock.uptimeMillis())
-                    .coerceAtLeast(0L)
-            )
-        } ?: 500L
-        hostGate.awaitAttached(attachWaitMs)
+        hostGate.awaitAttached(500L)
         // The claim window is fixed ONCE per token in the
         // coordinator (reviewer P1: no deadline extension
         // on churn). Preferred grace: when the page HAS a
@@ -1368,23 +1204,13 @@ fun TvPageFocusHost(
         // deadline past its pending window — computed
         // from the restore's ORIGINAL invocation time
         // (claimRunState), so restarts extend nothing.
-        var deadline = hardDeadlineMs?.let {
-            minOf(windowDeadline, it)
-        } ?: windowDeadline
-        // Var, upgraded live in the loop: a first
-        // explicit press behind this arrival claim
-        // flips the coordinator's origin to EXPLICIT
-        // on the same token (requestEnter), and the
-        // running loop must honour that upgrade —
-        // arrival grace/deadline stand-downs no longer
-        // apply — without a re-mint or a new deadline.
-        var claimOrigin = coordinator.entryOrigin
+        var deadline = windowDeadline
+        val claimOrigin = coordinator.entryOrigin
         var triedKind: TvClaimTargetKind? = null
         var triedGate: FocusGate? = null
         var outcome: TvClaimOutcome? = null
-        if (claimRunState.firstRunAt == 0L) {
-            claimRunState.firstRunAt =
-                SystemClock.uptimeMillis()
+        if (claimRunState.token != token) {
+            claimRunState.reset(token)
         }
         if (pageFocusObserved()) {
             claimRunState.sawPageFocus = true
@@ -1395,16 +1221,6 @@ fun TvPageFocusHost(
         val claimRun = coordinator.beginClaim(route, token)
         try {
         while (outcome == null) {
-            // Arrival -> explicit upgrade only (see
-            // claimOrigin above); never a downgrade —
-            // a fresh arrival mints a new token and
-            // cancels this effect.
-            if (claimOrigin == TvClaimOrigin.ARRIVAL &&
-                coordinator.entryOrigin ==
-                TvClaimOrigin.EXPLICIT
-            ) {
-                claimOrigin = TvClaimOrigin.EXPLICIT
-            }
             if (coordinator.wasCancelledByUserRailInput(token)) {
                 outcome = TvClaimOutcome(TvClaimOutcomeKind.CANCELLED, null, null)
                 break
@@ -1483,47 +1299,13 @@ fun TvPageFocusHost(
             // in the page yet, so the claim keeps trying
             // until its deadline. A restore still in flight
             // is exempt — Right-from-rail waits on it.
-            // Live cap: a shortening reading (detached
-            // hero + attached rows appearing mid-claim)
-            // binds this running loop at once; a
-            // lengthening reading never extends it.
-            val liveCapMs: Long? = listOfNotNull(
-                claimCapMs, preferredGraceCapNow
-            ).minOrNull()
-            if (liveCapMs != null) {
-                claimRunState.capMs = minOf(
-                    claimRunState.capMs, liveCapMs
-                )
+            val restoreInFlight = lastFocusedGate.value.let { lg ->
+                lg != null && !lg.isAttached && lg.hasLiveRestore &&
+                    claimRunState.restoreInvokedAt != 0L &&
+                    SystemClock.uptimeMillis() -
+                    claimRunState.restoreInvokedAt <
+                    tvRestorePendingMs(claimOrigin)
             }
-            val liveHardDeadlineMs: Long? =
-                liveCapMs?.let {
-                    tvClaimHardDeadlineMs(
-                        coordinator.tokenMintedAtMs, it
-                    )
-                }
-            // Past the hard deadline (late claim start,
-            // cap shortened mid-claim, or the deadline
-            // itself): one immediate fallback/host try,
-            // then the timeout rail landing — never
-            // another wait, never ownerless.
-            val pastHardDeadline =
-                liveHardDeadlineMs != null &&
-                    SystemClock.uptimeMillis() >
-                    liveHardDeadlineMs
-            val forceFallback =
-                coordinator.isForceFallback(token) ||
-                    pastHardDeadline
-            val restoreInFlight = !forceFallback &&
-                lastFocusedGate.value.let { lg ->
-                    lg != null && !lg.isAttached &&
-                        lg.hasLiveRestore &&
-                        claimRunState.restoreInvokedAt != 0L &&
-                        SystemClock.uptimeMillis() -
-                        claimRunState.restoreInvokedAt <
-                        tvRestorePendingMs(
-                            claimOrigin, liveCapMs
-                        )
-                }
             if (coordinator.railFocused &&
                 !restoreInFlight &&
                 (claimRunState.sawPageFocus ||
@@ -1547,16 +1329,8 @@ fun TvPageFocusHost(
                     claimOrigin,
                     coordinator.railFocused,
                     SystemClock.uptimeMillis(),
-                    coordinator.tokenMintedAtMs,
-                    liveCapMs
-                ) &&
-                // Past the hard deadline gets ONE
-                // fallback/host try this frame, then the
-                // timeout rail landing below — it lands
-                // something at once, never reopens a
-                // grace wait.
-                !(liveCapMs != null &&
-                    !claimRunState.forcedTryDone)
+                    coordinator.tokenMintedAtMs
+                )
             ) {
                 outcome = TvClaimOutcome(
                     TvClaimOutcomeKind.TIMEOUT, triedKind, null
@@ -1605,9 +1379,6 @@ fun TvPageFocusHost(
                 deadline = maxOf(
                     deadline, rungNowMs + TV_RUNG_BUDGET_MS + 150L
                 )
-                if (liveHardDeadlineMs != null) {
-                    deadline = minOf(deadline, liveHardDeadlineMs)
-                }
                 coordinator.probeDeduped(
                     "claim:$route:rung-spent", "Focus claim",
                     "Focus claim on $route: a ladder rung " +
@@ -1642,9 +1413,7 @@ fun TvPageFocusHost(
                     SystemClock.uptimeMillis()
                 runCatching { lastGate?.restoreAction?.invoke() }
             }
-            if (claimRunState.restoreInvokedAt != 0L &&
-                liveHardDeadlineMs == null
-            ) {
+            if (claimRunState.restoreInvokedAt != 0L) {
                 deadline = maxOf(
                     deadline,
                     claimRunState.restoreInvokedAt +
@@ -1664,12 +1433,9 @@ fun TvPageFocusHost(
             // the 2 GB box; only after it expires may the
             // preferred/fallback rungs claim.
             val restorePending = restorable &&
-                !forceFallback &&
                 SystemClock.uptimeMillis() -
                 claimRunState.restoreInvokedAt <
-                    tvRestorePendingMs(
-                        claimOrigin, liveCapMs
-                    )
+                    tvRestorePendingMs(claimOrigin)
             // Recovery is not entry (reviewer P0/P1): the
             // preferred grace exists so a viewer whose
             // focus is VISIBLE on the rail waits for the
@@ -1695,26 +1461,8 @@ fun TvPageFocusHost(
                     it.isAttached &&
                         it !in claimRunState.spentGates
                 } == true
-            // Capped page (Home): grace from token mint
-            // for EVERY origin — arrival, explicit,
-            // recovery, focus nowhere, pending return —
-            // with no first-run floor extending it. A
-            // late-starting claim goes straight to the
-            // fallback/host/rail instead of reopening
-            // the wait. Uncapped pages keep the stored
-            // window (arrival rail cap as before).
-            val effectiveGraceDeadline = when {
-                liveCapMs != null -> minOf(
-                    preferredGraceDeadline,
-                    coordinator.tokenMintedAtMs +
-                        tvPreferredGraceMs(
-                            claimOrigin,
-                            coordinator.railFocused,
-                            fallbackAttached,
-                            liveCapMs
-                        )
-                )
-                claimOrigin == TvClaimOrigin.ARRIVAL ->
+            val effectiveGraceDeadline =
+                if (claimOrigin == TvClaimOrigin.ARRIVAL) {
                     minOf(
                         preferredGraceDeadline,
                         coordinator.tokenMintedAtMs +
@@ -1724,41 +1472,16 @@ fun TvPageFocusHost(
                                 fallbackAttached
                             )
                     )
-                else -> preferredGraceDeadline
-            }
-            // Uncapped: the host rung keeps the long
-            // grace while a live restore is in flight.
-            // Capped: restore-pending itself blocks the
-            // host rung inside the cap, so the grace
-            // deadline stands for every rung.
-            val hostGraceDeadline =
-                if (liveCapMs == null &&
-                    claimRunState.restoreInvokedAt != 0L
-                ) {
-                    preferredGraceDeadline
                 } else {
-                    effectiveGraceDeadline
+                    preferredGraceDeadline
                 }
             val claimFallbackNow = fallbackAttached &&
                 !pageFocusObserved() &&
-                (forceFallback ||
-                    if (liveCapMs != null) {
-                        // Capped: the preferred rung gets
-                        // its bounded chance (same-place
-                        // poster composing) even with
-                        // focus nowhere, then the
-                        // fallback lands — never the long
-                        // grace, never instant stealing
-                        // from a composing return.
+                (!coordinator.railFocused ||
+                    (claimOrigin ==
+                        TvClaimOrigin.ARRIVAL &&
                         SystemClock.uptimeMillis() >=
-                            effectiveGraceDeadline
-                    } else {
-                        !coordinator.railFocused ||
-                            (claimOrigin ==
-                                TvClaimOrigin.ARRIVAL &&
-                                SystemClock.uptimeMillis() >=
-                                effectiveGraceDeadline)
-                    })
+                        effectiveGraceDeadline))
             // The host last-resort rung (see
             // tvShouldClaimHostLastResort): Home's named
             // rungs can all name the one hero Play gate,
@@ -1804,9 +1527,9 @@ fun TvPageFocusHost(
                             namedRungGates.all {
                                 it in claimRunState.spentGates
                             },
-                    graceExpired = forceFallback ||
+                    graceExpired =
                         SystemClock.uptimeMillis() >=
-                            hostGraceDeadline,
+                            effectiveGraceDeadline,
                     origin = claimOrigin,
                     railFocused = coordinator.railFocused,
                     arrivalWindowOpen = tvArrivalWindowOpen(
@@ -1814,15 +1537,7 @@ fun TvPageFocusHost(
                         coordinator.railFocused,
                         SystemClock.uptimeMillis(),
                         coordinator.tokenMintedAtMs
-                    ),
-                    claimWindowOpen = forceFallback ||
-                        tvArrivalWindowOpen(
-                            claimOrigin,
-                            coordinator.railFocused,
-                            SystemClock.uptimeMillis(),
-                            coordinator.tokenMintedAtMs,
-                            liveCapMs
-                        )
+                    )
                 )
             if (namedRungGates.isEmpty() && !overlayOpenNow &&
                 !externalFocusObserved() &&
@@ -1837,9 +1552,6 @@ fun TvPageFocusHost(
                     effectiveGraceDeadline +
                         TV_RUNG_BUDGET_MS + 150L
                 )
-                if (liveHardDeadlineMs != null) {
-                    deadline = minOf(deadline, liveHardDeadlineMs)
-                }
             }
             val rungGate: FocusGate? = when {
                 // FRESH_TOP (OK Home): page-top target only,
@@ -1854,7 +1566,7 @@ fun TvPageFocusHost(
                     freshTopTargetGate
                 freshTop && freshTopTargetGate != null &&
                     freshTopTargetGate !in claimRunState.spentGates &&
-                    !claimFallbackNow && !forceFallback &&
+                    !claimFallbackNow &&
                     SystemClock.uptimeMillis() < effectiveGraceDeadline ->
                     null
                 freshTop && fallbackAnchorGate?.let {
@@ -1902,7 +1614,7 @@ fun TvPageFocusHost(
                 // instead of sitting dead out the grace.
                 preferredTargetGate != null &&
                     preferredTargetGate !in claimRunState.spentGates &&
-                    !claimFallbackNow && !forceFallback &&
+                    !claimFallbackNow &&
                     claimRunState.restoreInvokedAt == 0L &&
                     SystemClock.uptimeMillis() < effectiveGraceDeadline ->
                     null
@@ -1947,11 +1659,6 @@ fun TvPageFocusHost(
                             SystemClock.uptimeMillis() +
                                 TV_RUNG_BUDGET_MS + 150L
                         )
-                        if (liveHardDeadlineMs != null) {
-                            deadline = minOf(
-                                deadline, liveHardDeadlineMs
-                            )
-                        }
                         coordinator.probeDeduped(
                             "claim:$route:host-last-resort",
                             "Focus claim",
@@ -1983,13 +1690,6 @@ fun TvPageFocusHost(
                 // and fall through — neither settles the
                 // claim as delivered.
                 rungGate.tryRequestFocus()
-                if (forceFallback &&
-                    liveHardDeadlineMs != null &&
-                    SystemClock.uptimeMillis() >
-                    liveHardDeadlineMs
-                ) {
-                    claimRunState.forcedTryDone = true
-                }
             }
             if (externalFocusObserved() &&
                 !pageFocusObserved()
@@ -2031,11 +1731,6 @@ fun TvPageFocusHost(
                     deadline,
                     coordinator.tokenMintedAtMs +
                         TV_ARRIVAL_DEADLINE_MS
-                )
-            }
-            if (liveHardDeadlineMs != null) {
-                deadline = minOf(
-                    deadline, liveHardDeadlineMs
                 )
             }
             if (SystemClock.uptimeMillis() >= deadline) {
@@ -2086,31 +1781,31 @@ fun TvPageFocusHost(
                     "viewer's own rail input while it was running."
             )
         }
-        claimRunState.settledToken = token
-        // Timeout/cancel with focus nowhere lands the
-        // rail at once — never ownerless, and never an
-        // auto-retry mint reopening a grace wait. The
-        // viewer's next Right is a fresh bounded entry;
-        // a pending Home return stays pending for it
-        // (Home's outcome handler keeps it unresolved
-        // when its poster never composed).
-        if (settled.kind != TvClaimOutcomeKind.DELIVERED &&
-            coordinator.landRailAfterTimeout(
-                route, token, externalFocusObserved()
+        onClaimOutcome(settled)
+        // End-of-claim recovery: timed out with focus
+        // still nowhere (not rail, not page, not the
+        // page's outside control, no overlay) — mint
+        // one recovery entry now rather than leaving
+        // the screen focus-dead until a later press.
+        // Bounded to one auto retry per entry inside
+        // the coordinator.
+        if (settled.kind == TvClaimOutcomeKind.TIMEOUT &&
+            !externalFocusObserved() && !overlayOpenNow &&
+            coordinator.requestAutoRecoveryAfterTimeout(
+                route, token
             )
         ) {
             coordinator.probeDeduped(
-                "claim:$route:timeout-rail", "Focus claim",
-                "Focus claim on $route: ended with focus " +
-                    "nowhere — rail landed",
+                "claim:$route:timeout-recovery", "Focus claim",
+                "Focus claim on $route: timed out with " +
+                    "focus nowhere — recovery entry minted",
                 "The entry claim for token $token on " +
-                    "$route ended ${settled.kind} with " +
-                    "focus held by neither page nor rail; " +
-                    "the rail door took focus so the next " +
-                    "press always has an owner."
+                    "$route timed out and focus was held " +
+                    "by neither page nor rail; one " +
+                    "recovery entry was minted at once " +
+                    "(poisoned rungs already cleared)."
             )
         }
-        onClaimOutcome(settled)
         } finally {
             coordinator.endClaim(claimRun)
         }
@@ -2153,30 +1848,35 @@ fun TvPageFocusHost(
         ) {
             return@LaunchedEffect
         }
-        // Short grace for a focus move still in flight
-        // (old node lost, new node not yet reported)
-        // and for a dialog's framework focus return —
-        // bounded, so focus-nowhere never sits ownerless
-        // behind a multi-second wait.
-        delay(400L)
-        if (pageFocusObserved() ||
-            externalFocusObserved() || overlayOpenNow ||
-            coordinator.railFocused ||
-            !windowInfo.isWindowFocused ||
-            coordinator.currentRoute != route
-        ) {
-            return@LaunchedEffect
-        }
-        // A claim already in flight is forced to its
-        // fallback now (same token/deadline); only with
-        // no claim running does recovery mint — bounded
-        // by the page cap where one is supplied. No
-        // waiting out a stuck claim, no fresh long
-        // grace behind it.
-        if (coordinator.claimInFlight(route)) {
-            coordinator.forceFallback(route)
-            coordinator.tryEnterActivePage(route)
-            return@LaunchedEffect
+        // Grace for a focus move still in flight (old
+        // node lost, new node not yet reported) and for
+        // a dialog's framework focus return.
+        delay(700L)
+        // A claim already in flight IS recovery only
+        // while it is live. Standing down behind it
+        // unconditionally spent this recovery: the
+        // claim timed out (or churn-restarted) with
+        // focus still nowhere and nothing re-fired
+        // until another page reset things. Wait for
+        // the claim to END, bounded; a claim still
+        // running past the wait — or past its spent
+        // threshold — is preempted by the mint below.
+        var waitedMs = 0L
+        while (true) {
+            if (pageFocusObserved() ||
+                externalFocusObserved() || overlayOpenNow ||
+                !windowInfo.isWindowFocused
+            ) {
+                return@LaunchedEffect
+            }
+            if (!coordinator.claimInFlight(route) ||
+                coordinator.claimSpent(route) ||
+                waitedMs >= 3_000L
+            ) {
+                break
+            }
+            delay(150L)
+            waitedMs += 150L
         }
         if (!tvShouldRecoverFocus(
                 isTabRoute = coordinator.currentRoute == route,
@@ -2184,8 +1884,9 @@ fun TvPageFocusHost(
                 pageFocused = pageFocusObserved(),
                 hostRegisteredForRoute =
                     coordinator.hostRegisteredFor(route),
-                claimInFlight = false,
-                claimSpent = false
+                claimInFlight = coordinator.claimInFlight(route),
+                claimSpent = coordinator.claimSpent(route) ||
+                    waitedMs >= 3_000L
             )
         ) {
             return@LaunchedEffect
@@ -2252,21 +1953,6 @@ fun TvPageFocusHost(
                     // then, so a same-frame OK could land on
                     // the deep last row before the claim's
                     // scroll-to-top ran (reviewer P1).
-                    // Cap for this enter: the claim's
-                    // captured cap and the page's current
-                    // reading, whichever is shorter — an
-                    // enter can never outrun the claim
-                    // budget it belongs to.
-                    val enterCapMs: Long? = listOfNotNull(
-                        preferredGraceCapNow,
-                        claimRunState.capMs.takeIf {
-                            it in 0L until Long.MAX_VALUE
-                        }
-                    ).minOrNull()
-                    val forceEnter = coordinator
-                        .isForceFallback(
-                            coordinator.entryToken
-                        )
                     if (coordinator
                             .wasCancelledByUserRailInput(
                                 coordinator.entryToken
@@ -2278,40 +1964,6 @@ fun TvPageFocusHost(
                         // fresh explicit token first, so
                         // the real enter road is untouched.
                         FocusRequester.Cancel
-                    } else if (forceEnter &&
-                        coordinator.currentRoute == route &&
-                        !overlayOpenNow &&
-                        !externalFocusObserved()
-                    ) {
-                        // Forcing press: attached same-place
-                        // / preferred rung still wins,
-                        // otherwise the fallback — or host
-                        // Default onto the attached rows
-                        // when every named gate is detached
-                        // (detached hero never blocks rows).
-                        // Same token, no grace reopened,
-                        // even past the hard deadline: the
-                        // press itself is the bound.
-                        val freshEnter = coordinator
-                            .intentFor(route) ==
-                            TvEnterIntent.FRESH_TOP
-                        val forcedGate = if (freshEnter) {
-                            freshTopTargetGate
-                                ?.takeIf { it.isAttached }
-                                ?: fallbackAnchorGate
-                                    ?.takeIf { it.isAttached }
-                                ?: preferredTargetGate
-                                    ?.takeIf { it.isAttached }
-                        } else {
-                            lastFocusedGate.value
-                                ?.takeIf { it.isAttached }
-                                ?: preferredTargetGate
-                                    ?.takeIf { it.isAttached }
-                                ?: fallbackAnchorGate
-                                    ?.takeIf { it.isAttached }
-                        }
-                        forcedGate?.requesterOrDefault()
-                            ?: FocusRequester.Default
                     } else if (hostLastResortArmedToken[0] != -1 &&
                         hostLastResortArmedToken[0] ==
                         coordinator.entryToken &&
@@ -2326,8 +1978,7 @@ fun TvPageFocusHost(
                             coordinator.entryOrigin,
                             coordinator.railFocused,
                             SystemClock.uptimeMillis(),
-                            coordinator.tokenMintedAtMs,
-                            enterCapMs
+                            coordinator.tokenMintedAtMs
                         )
                     ) {
                         // The claim's last resort, armed
@@ -2345,8 +1996,7 @@ fun TvPageFocusHost(
                             coordinator.entryOrigin,
                             coordinator.railFocused,
                             SystemClock.uptimeMillis(),
-                            coordinator.tokenMintedAtMs,
-                            enterCapMs
+                            coordinator.tokenMintedAtMs
                         )
                     ) {
                         // Arrival stood down on the rail
@@ -2387,15 +2037,13 @@ fun TvPageFocusHost(
                         restoreEnter.gate === last &&
                         now - restoreEnter.invokedAtMs <
                         tvRestorePendingMs(
-                            coordinator.entryOrigin,
-                            enterCapMs
+                            coordinator.entryOrigin
                         ) &&
                         tvArrivalWindowOpen(
                             coordinator.entryOrigin,
                             coordinator.railFocused,
                             now,
-                            coordinator.tokenMintedAtMs,
-                            enterCapMs
+                            coordinator.tokenMintedAtMs
                         )
                     if (last != null && !last.isAttached &&
                         last.hasLiveRestore &&
@@ -2504,21 +2152,6 @@ private class ClaimRunState {
     var restoreGate: FocusGate? = null
     var restoreInvokedAt: Long = 0L
     var firstTryAt: Long = 0L
-    var firstRunAt: Long = 0L
-    // The page's grace cap captured at this token's
-    // first claim run (-1 = uncapped page). Later cap
-    // changes may only SHORTEN it (detached hero +
-    // attached rows appearing mid-claim), never
-    // extend the deadline past the captured cap.
-    var capMs: Long = -1L
-    // Token whose outcome already settled: gate churn
-    // re-running the effect under it must never
-    // re-claim (a late gate appearance stealing focus
-    // seconds after the timeout landed the rail).
-    var settledToken: Int = -1
-    // A forcing press past the hard deadline gets ONE
-    // fallback/host try, then the rail landing.
-    var forcedTryDone: Boolean = false
     var sawPageFocus: Boolean = false
     // Rung fallthrough: the rung currently being tried,
     // since when, and the gates already spent (attached
@@ -2533,9 +2166,6 @@ private class ClaimRunState {
         restoreGate = null
         restoreInvokedAt = 0L
         firstTryAt = 0L
-        firstRunAt = 0L
-        capMs = -1L
-        forcedTryDone = false
         sawPageFocus = false
         rungGate = null
         rungFirstTryAt = 0L

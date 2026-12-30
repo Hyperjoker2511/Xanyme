@@ -1,22 +1,21 @@
 package com.xanyme.app
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 1.23.14 TV Home scroll fix: one scroll driver per axis.
- *
- * The rows used to re-provide the platform bring-into-view
- * pivot while their onFocused centring animated the same
- * LazyRow — two animators cancelling each other at every
- * D-pad repeat, which read as static/jerky scrolling.
- * These pins keep the pivot out of the rows, keep the
- * short ease-out tween on both axes, and keep hero
- * rotation out of a held scroll. Layout, resting places
- * and focus order are unchanged (rowCentreDeltaPx's
- * arithmetic is pinned pure in HomeLayoutTest).
+ * Copy-stable TV Home scroll (v1.23.0 behaviour): the
+ * column spec reproduces the platform pivot below the
+ * hero, the nested rows re-provide the platform spec,
+ * and each row's onFocused centring scrolls through
+ * motionScrollToItem with the rowFocusScrollOffset end
+ * clamp. The 1.23.14 single-driver experiment (no-scroll
+ * row spec, live-offset delta centring, 150 ms tween,
+ * minimal column distance) is removed — these pins keep
+ * it out. Hero rotation still waits out a held scroll.
  */
 class HomeScrollSingleDriverContractTest {
     private fun home(): String {
@@ -29,41 +28,54 @@ class HomeScrollSingleDriverContractTest {
     }
 
     @Test
-    fun rowsHaveOneHorizontalDriver() {
+    fun rowsReprovidePlatformSpecAndCentreOnFocus() {
         val src = home()
-        // The platform pivot is never re-provided to a row.
-        assertFalse(src.contains("platformBringIntoViewSpec"))
-        // Both rows (Continue Watching + poster rows) get
-        // the no-scroll spec; centring drives the row.
-        assertTrue(
-            src.split("HomeRowBringIntoViewSpec").size >= 4
-        )
+        // Platform spec captured before the column
+        // override, re-provided to both rows (Continue
+        // Watching + poster rows) exactly as stable.
         assertTrue(
             src.contains(
-                "private object HomeRowBringIntoViewSpec"
+                "val platformBringIntoViewSpec = " +
+                    "LocalBringIntoViewSpec.current"
             )
         )
-        // Both rows centre through the tween helper.
-        assertTrue(
-            src.split("centreFocusedRowItem(").size >= 4
+        assertEquals(
+            2,
+            src.split(
+                "LocalBringIntoViewSpec provides " +
+                    "platformBringIntoViewSpec"
+            ).size - 1
         )
+        // Both rows centre the focused card through
+        // motionScrollToItem + rowFocusScrollOffset.
+        assertEquals(
+            2,
+            src.split("rowState.motionScrollToItem(").size - 1
+        )
+        assertTrue(src.contains("rowFocusScrollOffset("))
+        // The single-driver experiment stays out.
+        assertFalse(src.contains("HomeRowBringIntoViewSpec"))
+        assertFalse(src.contains("centreFocusedRowItem"))
+        assertFalse(src.contains("rowCentreDeltaPx"))
     }
 
     @Test
-    fun focusScrollUsesShortEaseOutTween() {
+    fun columnUsesStablePivotSpec() {
         val src = home()
-        // Column bring-into-view overrides the default
-        // spring with the short tween (snap when reduced).
-        assertTrue(src.contains("override val scrollAnimationSpec"))
+        // Below-hero focus: platform pivot arithmetic,
+        // interface-default animation — no minimal
+        // distance, no scrollAnimationSpec override,
+        // no short tween.
         assertTrue(
             src.contains(
-                "tween(HOME_FOCUS_SCROLL_MS, easing = TvEaseOutCubic)"
+                "return pivotScrollDistance(" +
+                    "offset, size, containerSize)"
             )
         )
-        // Row centring animates by the live-offset delta
-        // on the same tween, not the spring scroll-to-item
-        // (that road remains only for an uncomposed card).
-        assertTrue(src.contains("animateScrollBy("))
+        assertFalse(src.contains("minimalScrollDistance"))
+        assertFalse(src.contains("override val scrollAnimationSpec"))
+        assertFalse(src.contains("HOME_FOCUS_SCROLL_MS"))
+        assertFalse(src.contains("animateScrollBy("))
     }
 
     @Test

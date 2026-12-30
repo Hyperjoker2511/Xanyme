@@ -596,6 +596,76 @@ internal fun PlayerSpeedSegmented(
 }
 
 /**
+ * Volume-boost pills, one row both faces: the choices
+ * and labels come from the one shared list
+ * (PlayerPrefs.BOOST_CHOICES_MB + volumeBoostLabel) —
+ * the Audio sheet's old hand-written pills topped out
+ * at +9 dB while the gear list offered +10 dB, so the
+ * same setting read as two different ladders. Phone
+ * renders this BEFORE the audio tracks (below the fold
+ * it was undiscoverable); TV keeps its after-tracks
+ * position so the D-pad walk is unchanged.
+ */
+@Composable
+internal fun BoostPillRow(
+    isTv: Boolean,
+    boostMb: Int,
+    onBoost: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        horizontalArrangement =
+            androidx.compose.foundation.layout.Arrangement
+                .spacedBy(8.dp)
+    ) {
+        PlayerPrefs.BOOST_CHOICES_MB.forEach { gainMb ->
+            val active = boostMb == gainMb
+            com.xanyme.app.ui.components.XanymeBadgePill(
+                label = volumeBoostLabel(gainMb),
+                isTv = isTv,
+                containerColor = if (active) {
+                    AccentStore.current.color
+                } else {
+                    com.xanyme.app.ui.theme
+                        .PlayerOverlayColors.PillBg
+                },
+                contentColor = if (active) {
+                    AccentStore.onColor
+                } else {
+                    Color.White.copy(alpha = 0.88f)
+                },
+                borderColor = if (active) {
+                    null
+                } else {
+                    com.xanyme.app.ui.theme
+                        .PlayerOverlayColors.PillBorder
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(if (isTv) 42.dp else 38.dp)
+                    .tvFocus(
+                        isTv,
+                        RoundedCornerShape(percent = 50),
+                        // Active pill is accent-filled:
+                        // ring in the on-accent ink so TV
+                        // focus stays visible on the fill
+                        // (Common.kt accent-filled rule);
+                        // inactive keeps the default ring.
+                        ringColor = if (active) {
+                            AccentStore.onColor
+                        } else {
+                            null
+                        }
+                    )
+                    .clickable { onBoost(gainMb) }
+            )
+        }
+    }
+}
+
+/**
  * Player settings — Option A Clean List (1.22.6, owner pick).
  * ONE grouped list, same groups/rows/order on phone and TV:
  * This episode / Subtitles / Audio / Playback / Skip & next /
@@ -776,7 +846,8 @@ internal fun PlayerSettingsPanel(
     // a reused linkIndex from being shadowed by an older row.
     fun qualityRowIdentity(
         row: com.xanyme.app.data.StreamEngine.QualityPanelRow
-    ): String = "${row.linkIndex}|${row.group}|${row.server}|${row.label}"
+    ): String = "${row.linkIndex}|${row.group}|${row.server}|" +
+        "${row.language}|${row.label}"
     val lockedQuality = remember(
         episodeLabel, initialExpanded, qualityUnionKey
     ) {
@@ -799,6 +870,7 @@ internal fun PlayerSettingsPanel(
     val qualityGroups = remember(effectiveQualityRows) { effectiveQualityRows.map { it.group } }
     val qualityDetails = remember(effectiveQualityRows) { effectiveQualityRows.map { it.detail } }
     val qualityServers = remember(effectiveQualityRows) { effectiveQualityRows.map { it.server } }
+    val qualityLanguages = remember(effectiveQualityRows) { effectiveQualityRows.map { it.language } }
     val qualityResolutions = remember(effectiveQualityRows) { effectiveQualityRows.map { it.resolution } }
     val qualityIndices = remember(effectiveQualityRows) { effectiveQualityRows.map { it.linkIndex } }
     // Same server across the pending/failed lists:
@@ -806,7 +878,12 @@ internal fun PlayerSettingsPanel(
     // language the other side's raw name lacks
     // ("AniDB · Japanese" vs "AniDB"), or the same
     // whole-name key (language included, so Japanese
-    // and English rows never merge).
+    // and English rows never merge). The bare-vs-
+    // suffixed arm is a NAME match only: hiding a
+    // pending row or resolving a dropped row's retry
+    // also needs [serverLanguagesAgree], so a bare
+    // row of other/unknown language never merges a
+    // language-stated row into itself.
     fun sameServerRow(a: String, b: String): Boolean {
         if (a.equals(b, ignoreCase = true)) return true
         if (a.startsWith("$b ·", ignoreCase = true) ||
@@ -820,6 +897,33 @@ internal fun PlayerSettingsPanel(
             com.xanyme.app.data.StreamWalkPolicy
                 .serverNameKey(b)
     }
+    // Language agreement for server-row identity
+    // (reviewer P2): stated languages must agree
+    // before one row may hide or stand in for
+    // another. Both unstated agrees (bare vs bare);
+    // one side unstated never agrees with a stated
+    // language — a bare "AniDB" dropped/working row
+    // is other/unknown language, not proof the
+    // "AniDB · Japanese" pending row answered or
+    // failed. A multi-language row agrees with a
+    // row stating one of its languages.
+    fun serverLanguagesAgree(
+        langsA: List<String>,
+        langsB: List<String>
+    ): Boolean =
+        if (langsA.isEmpty() || langsB.isEmpty()) {
+            langsA.isEmpty() && langsB.isEmpty()
+        } else {
+            langsA.containsAll(langsB) ||
+                langsB.containsAll(langsA)
+        }
+    fun serverLanguagesAgree(a: String, b: String): Boolean =
+        serverLanguagesAgree(
+            com.xanyme.app.data.StreamWalkPolicy
+                .statedLanguages(a),
+            com.xanyme.app.data.StreamWalkPolicy
+                .statedLanguages(b)
+        )
     fun droppedReasonFor(name: String): String? =
         qualityDroppedReasons.entries.firstOrNull {
             sameServerRow(it.key, name)
@@ -835,31 +939,31 @@ internal fun PlayerSettingsPanel(
         // list itself never shrinks, but showing it in
         // both places is a duplicate, not retention).
         // Language-aware: Japanese pending never hides
-        // behind the same server's English working row.
+        // behind the same server's English — or bare,
+        // language-unstated — working row, and a bare
+        // pending row never hides behind a language-
+        // stated working row either.
         fun alreadyWorking(pending: String): Boolean =
             effectiveQualityRows.any { row ->
                 val server = row.server.trim()
                     .ifBlank { "Server" }
-                val groupLangs = com.xanyme.app.data
+                val rowLangs = com.xanyme.app.data
                     .StreamWalkPolicy
                     .statedLanguages(
-                        row.group + " " + row.detail
+                        row.group + " " + row.language +
+                            " " + row.detail + " " + server
                     )
                 val pendingLangs = com.xanyme.app.data
                     .StreamWalkPolicy
                     .statedLanguages(pending)
-                val languageAgrees =
-                    pendingLangs.isEmpty() ||
-                        groupLangs.containsAll(pendingLangs) ||
-                        com.xanyme.app.data.StreamWalkPolicy
-                            .statedLanguages(server)
-                            .containsAll(pendingLangs)
-                languageAgrees &&
-                    sameServerRow(pending, server)
+                serverLanguagesAgree(
+                    pendingLangs, rowLangs
+                ) && sameServerRow(pending, server)
             }
         qualityPendingServers.filterNot { pending ->
             qualityDroppedServers.any { dropped ->
-                sameServerRow(dropped, pending)
+                sameServerRow(dropped, pending) &&
+                    serverLanguagesAgree(dropped, pending)
             } || alreadyWorking(pending)
         }
     }
@@ -869,9 +973,9 @@ internal fun PlayerSettingsPanel(
     val workingServerCount = remember(effectiveQualityRows) {
         effectiveQualityRows
             .map {
-                it.group.lowercase() + "|" +
-                    it.server.trim().ifBlank { "Server" }
-                        .lowercase()
+                qualityServerKey(
+                    it.group, it.server, it.language
+                )
             }
             .distinct()
             .size
@@ -899,7 +1003,8 @@ internal fun PlayerSettingsPanel(
         qualityPreferredType,
         qualityPreferredServer,
         qualityPreferredLanguage,
-        qualityDetails
+        qualityDetails,
+        qualityLanguages
     ) {
         fun rankOf(pos: Int): Int = subTypeRank(
             when {
@@ -925,7 +1030,8 @@ internal fun PlayerSettingsPanel(
                         server.equals(preferred, ignoreCase = true) || (
                             preferred.startsWith(server, ignoreCase = true) &&
                                 langPart.isNotBlank() &&
-                                (qualityGroups.getOrNull(it) ?: "").contains(langPart, ignoreCase = true)
+                                ((qualityGroups.getOrNull(it) ?: "").contains(langPart, ignoreCase = true) ||
+                                    (qualityLanguages.getOrNull(it) ?: "").equals(langPart, ignoreCase = true))
                             )
                         )
                     if (preferredHere) 0 else 1
@@ -939,7 +1045,9 @@ internal fun PlayerSettingsPanel(
                         .languageRank(
                             (qualityGroups.getOrNull(it)
                                 ?: "") + " " +
-                                qualityServerOf(it),
+                                qualityServerOf(it) + " " +
+                                (qualityLanguages
+                                    .getOrNull(it) ?: ""),
                             listOfNotNull(
                                 qualityDetails.getOrNull(it)
                             ),
@@ -948,13 +1056,21 @@ internal fun PlayerSettingsPanel(
                 }
                 .thenBy { (qualityGroups.getOrNull(it) ?: "").lowercase() }
                 .thenBy { qualityServerOf(it).lowercase() }
+                .thenBy {
+                    (qualityLanguages.getOrNull(it) ?: "")
+                        .lowercase()
+                }
                 .thenByDescending { qualityResolutions.getOrNull(it) ?: 0 }
                 .thenBy { it }
         )
         val gCounts = qualityGroups.groupingBy { it }.eachCount()
         val sCounts = ordered.groupingBy {
-            (qualityGroups.getOrNull(it) ?: "Type not stated") +
-                "|" + qualityServerOf(it).lowercase()
+            qualityServerKey(
+                qualityGroups.getOrNull(it)
+                    ?: "Type not stated",
+                qualityServerOf(it),
+                qualityLanguages.getOrNull(it) ?: ""
+            )
         }.eachCount()
         val entries: List<Any> = buildList {
             var lastGroup: String? = null
@@ -967,14 +1083,47 @@ internal fun PlayerSettingsPanel(
                     lastGroup = group
                     lastServer = null
                 }
-                val serverKey = group + "|" + qualityServerOf(pos).lowercase()
+                val serverKey = qualityServerKey(
+                    group,
+                    qualityServerOf(pos),
+                    qualityLanguages.getOrNull(pos) ?: ""
+                )
                 if (serverKey != lastServer) {
                     lastServer = serverKey
                     if ((sCounts[serverKey] ?: 0) > 1) {
+                        // Header states server + language
+                        // once ("AniDB · Japanese"); a
+                        // server already naming the
+                        // language (word or code) is
+                        // stripped first, never doubled.
+                        val rowLanguage =
+                            qualityLanguages
+                                .getOrNull(pos)
+                                ?.trim().orEmpty()
+                        val serverDisplay =
+                            qualityServerOf(pos)
+                        val plainServerDisplay =
+                            if (rowLanguage.isBlank()) {
+                                serverDisplay
+                            } else {
+                                qualityServerWithoutLanguage(
+                                    serverDisplay,
+                                    rowLanguage
+                                )
+                            }
+                        val headerDisplay = when {
+                            rowLanguage.isBlank() ->
+                                serverDisplay
+                            plainServerDisplay.isBlank() ->
+                                rowLanguage
+                            else ->
+                                "$plainServerDisplay · " +
+                                    rowLanguage
+                        }
                         add(
                             "qs:" + serverKey + "\u0001" +
                                 headerSeq++ + "\u0002" +
-                                qualityServerOf(pos)
+                                headerDisplay
                         )
                     }
                 }
@@ -1459,11 +1608,34 @@ internal fun PlayerSettingsPanel(
                             // pending servers.
                             if (hasVariants) {
                                 item(key = "qv:header") {
+                                    // Variants belong to the
+                                    // playing row: its language
+                                    // rides the header once, so
+                                    // a Japanese/English choice
+                                    // is never lost above bare
+                                    // resolution rows.
+                                    val variantLanguage =
+                                        qualityLanguages
+                                            .getOrNull(
+                                                effectiveCurrentQuality
+                                            )?.trim().orEmpty()
+                                    val variantBase = if (isTv) {
+                                        "RESOLUTION — THIS SERVER"
+                                    } else {
+                                        "RESOLUTION"
+                                    }
                                     PlayerSettingsGroupHeader(
-                                        if (isTv) {
-                                            "RESOLUTION — THIS SERVER"
+                                        if (variantLanguage
+                                                .isBlank() ||
+                                            variantBase.contains(
+                                                variantLanguage,
+                                                ignoreCase = true
+                                            )
+                                        ) {
+                                            variantBase
                                         } else {
-                                            "RESOLUTION"
+                                            "$variantBase · " +
+                                                variantLanguage
                                         },
                                         isTv
                                     )
@@ -1691,7 +1863,7 @@ internal fun PlayerSettingsPanel(
                                             isTv
                                         )
                                     } else {
-                                        // qs:<group>|<server>
+                                        // qs:<group>|<server>|<language>
                                         // \u0001<seq>\u0002<display>
                                         val qsBody = e
                                             .removePrefix("qs:")
@@ -1712,9 +1884,38 @@ internal fun PlayerSettingsPanel(
                                             if (isTv) {
                                                 "$plainServer — $count resolutions"
                                             } else {
-                                                cleanPhoneServerName(
+                                                // Clean the server
+                                                // part only: the
+                                                // " · Language"
+                                                // suffix must
+                                                // survive phone
+                                                // cleaning.
+                                                val keyLanguage =
+                                                    serverKey
+                                                        .substringAfterLast("|")
+                                                val suffix =
                                                     plainServer
-                                                )
+                                                        .substringAfterLast(
+                                                            " · ", ""
+                                                        )
+                                                if (keyLanguage
+                                                        .isNotBlank() &&
+                                                    suffix.equals(
+                                                        keyLanguage,
+                                                        ignoreCase = true
+                                                    )
+                                                ) {
+                                                    cleanPhoneServerName(
+                                                        plainServer
+                                                            .substringBeforeLast(
+                                                                " · "
+                                                            )
+                                                    ) + " · " + suffix
+                                                } else {
+                                                    cleanPhoneServerName(
+                                                        plainServer
+                                                    )
+                                                }
                                             },
                                             isTv
                                         )
@@ -1727,48 +1928,51 @@ internal fun PlayerSettingsPanel(
                                                 effectiveQualityRows[e]
                                             )
                                         PlayerSettingsRow(
-                                            label = if (isTv) {
-                                                qualityRowDisplayLabel(
-                                                    qualities[e],
-                                                    qualityResolutions
-                                                        .getOrNull(e),
-                                                    serverCounts[
-                                                        (qualityGroups
+                                            // One label helper both
+                                            // faces: language first
+                                            // when known, server
+                                            // named in single rows,
+                                            // plain resolution only
+                                            // when no language is
+                                            // stated. Phone keeps
+                                            // its cleaned server
+                                            // name; TV its plain
+                                            // hoster label.
+                                            label = qualityRowDisplayLabel(
+                                                qualities[e],
+                                                qualityResolutions
+                                                    .getOrNull(e),
+                                                serverCounts[
+                                                    qualityServerKey(
+                                                        qualityGroups
                                                             .getOrNull(e)
-                                                            ?: "Type not stated") +
-                                                            "|" +
-                                                            serverOf(e)
-                                                                .lowercase()
-                                                    ] ?: 1
-                                                )
-                                            } else {
-                                                val res =
-                                                    qualityResolutions
+                                                            ?: "Type not stated",
+                                                        serverOf(e),
+                                                        qualityLanguages
+                                                            .getOrNull(e)
+                                                            ?: ""
+                                                    )
+                                                ] ?: 1,
+                                                language =
+                                                    qualityLanguages
                                                         .getOrNull(e)
-                                                val count =
-                                                    serverCounts[
-                                                        (qualityGroups
-                                                            .getOrNull(e)
-                                                            ?: "Type not stated") +
-                                                            "|" +
-                                                            serverOf(e)
-                                                                .lowercase()
-                                                    ] ?: 1
-                                                when {
-                                                    res != null &&
-                                                        count > 1 ->
-                                                        "${res}p"
-                                                    res != null ->
-                                                        "${res}p · " +
-                                                            cleanPhoneServerName(
-                                                                com.xanyme.app.data.StreamWalkPolicy.hosterDisplayLabel(serverOf(e))
+                                                        ?: "",
+                                                server = run {
+                                                    val plain =
+                                                        com.xanyme.app.data
+                                                            .StreamWalkPolicy
+                                                            .hosterDisplayLabel(
+                                                                serverOf(e)
                                                             )
-                                                    else ->
+                                                    if (isTv) {
+                                                        plain
+                                                    } else {
                                                         cleanPhoneServerName(
-                                                            com.xanyme.app.data.StreamWalkPolicy.hosterDisplayLabel(serverOf(e))
+                                                            plain
                                                         )
+                                                    }
                                                 }
-                                            },
+                                            ),
                                             selected =
                                                 e == effectiveCurrentQuality,
                                             detail = if (isTv) {
@@ -1846,12 +2050,23 @@ internal fun PlayerSettingsPanel(
                                             .hosterDisplayLabel(
                                                 droppedName
                                             )
+                                    // Retry resolves only a
+                                    // language-agreeing pending
+                                    // row: a bare dropped row
+                                    // never extracts a stated-
+                                    // language variant (that row
+                                    // stays tappable itself under
+                                    // NOT TRIED YET).
                                     val pickLabel =
                                         qualityPendingServers
                                             .firstOrNull {
                                                 sameServerRow(
                                                     it, droppedName
-                                                )
+                                                ) &&
+                                                    serverLanguagesAgree(
+                                                        it,
+                                                        droppedName
+                                                    )
                                             }
                                     val plainReason =
                                         droppedReasonFor(
@@ -2092,6 +2307,26 @@ internal fun PlayerSettingsPanel(
                                 }
                             }
                         }
+                        // Phone: boost FIRST, before the
+                        // audio tracks — below them it sat
+                        // under the fold and read as missing.
+                        // TV keeps the after-tracks position
+                        // below (D-pad walk unchanged).
+                        if (!isTv) {
+                            item(key = "aud:boost-head") {
+                                PlayerSettingsGroupHeader(
+                                    "AUDIO BOOST / NIGHT MODE",
+                                    isTv
+                                )
+                            }
+                            item(key = "aud:boost-row") {
+                                BoostPillRow(
+                                    isTv = isTv,
+                                    boostMb = boostMb,
+                                    onBoost = onBoost
+                                )
+                            }
+                        }
                         if (!isTv && expanded == "audio" &&
                             audioOptions.isNotEmpty()
                         ) {
@@ -2186,51 +2421,19 @@ internal fun PlayerSettingsPanel(
                                 focusGate = gateFor(option.key)
                             )
                         }
-                        item(key = "aud:boost-head") {
-                            PlayerSettingsGroupHeader(
-                                "AUDIO BOOST / NIGHT MODE",
-                                isTv
-                            )
-                        }
-                        item(key = "aud:boost-row") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf(
-                                    0 to "Off",
-                                    300 to "+3 dB",
-                                    600 to "+6 dB",
-                                    900 to "+9 dB"
-                                ).forEach { (gainMb, gainLabel) ->
-                                    val active = boostMb == gainMb
-                                    com.xanyme.app.ui.components.XanymeBadgePill(
-                                        label = gainLabel,
-                                        isTv = isTv,
-                                        containerColor = if (active) {
-                                            AccentStore.current.color
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
-                                        },
-                                        contentColor = if (active) {
-                                            AccentStore.onColor
-                                        } else {
-                                            Color.White.copy(alpha = 0.88f)
-                                        },
-                                        borderColor = if (active) {
-                                            null
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(if (isTv) 42.dp else 38.dp)
-                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
-                                            .clickable { onBoost(gainMb) }
-                                    )
-                                }
+                        if (isTv) {
+                            item(key = "aud:boost-head") {
+                                PlayerSettingsGroupHeader(
+                                    "AUDIO BOOST / NIGHT MODE",
+                                    isTv
+                                )
+                            }
+                            item(key = "aud:boost-row") {
+                                BoostPillRow(
+                                    isTv = isTv,
+                                    boostMb = boostMb,
+                                    onBoost = onBoost
+                                )
                             }
                         }
                     }
@@ -3047,10 +3250,14 @@ internal fun PlayerSettingsPanel(
                         >()
                     fun addServerRow(pos: Int) {
                         val row = effectiveQualityRows[pos]
-                        val key = row.group.lowercase() +
-                            "|" + row.server.trim()
-                                .ifBlank { "Server" }
-                                .lowercase()
+                        // Language in the key: same-server
+                        // Japanese/English are two Server
+                        // rows, never one merged choice.
+                        val key = qualityServerKey(
+                            row.group,
+                            row.server,
+                            row.language
+                        )
                         serverGroups.getOrPut(key) {
                             mutableListOf()
                         } += IndexedValue(pos, row)
@@ -3097,12 +3304,36 @@ internal fun PlayerSettingsPanel(
                             .distinct().sortedDescending()
                         val rowKey = "server:row:" +
                             serverFirst[si].key
+                        // Label states the language once
+                        // ("AniDB · Japanese") so the two
+                        // same-server rows tell apart at a
+                        // glance; a name already carrying
+                        // it (word/code) is cleaned first.
+                        val serverLanguage = rows.first()
+                            .value.language.trim()
+                        val displayServer = if (isTv) {
+                            plainServer
+                        } else {
+                            cleanPhoneServerName(plainServer)
+                        }
+                        val serverLabel = when {
+                            serverLanguage.isBlank() ->
+                                displayServer
+                            else -> {
+                                val bare =
+                                    qualityServerWithoutLanguage(
+                                        displayServer,
+                                        serverLanguage
+                                    )
+                                if (bare.isBlank()) {
+                                    serverLanguage
+                                } else {
+                                    "$bare · $serverLanguage"
+                                }
+                            }
+                        }
                         PlayerSettingsRow(
-                            label = if (isTv) {
-                                plainServer
-                            } else {
-                                cleanPhoneServerName(plainServer)
-                            },
+                            label = serverLabel,
                             detail = listOfNotNull(
                                 if (isTv) {
                                     first.group.ifBlank { null }
@@ -3218,12 +3449,19 @@ internal fun PlayerSettingsPanel(
                         ) { di ->
                             val droppedName =
                                 qualityDroppedServers[di]
+                            // Same language gate as the
+                            // Quality sheet: a bare dropped
+                            // row never resolves a stated-
+                            // language pending variant.
                             val pickLabel =
                                 qualityPendingServers
                                     .firstOrNull {
                                         sameServerRow(
                                             it, droppedName
-                                        )
+                                        ) &&
+                                            serverLanguagesAgree(
+                                                it, droppedName
+                                            )
                                     }
                             val plainReason =
                                 droppedReasonFor(droppedName)

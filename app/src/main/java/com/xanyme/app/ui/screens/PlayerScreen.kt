@@ -1735,6 +1735,14 @@ internal fun PlayerCore(
     var retryTick by remember { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
+    // Play intent (exoPlayer.playWhenReady) as state:
+    // buffering alone does not say the viewer wants
+    // playback — pausing mid-buffer leaves STATE_
+    // BUFFERING with no intent, and consumers that
+    // hold the screen awake must tell the two apart.
+    // Mirrored by onPlayWhenReadyChanged below; a
+    // fresh player starts with no intent.
+    var playIntent by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     // Exact duration from saved progress (a previous watch
@@ -3738,6 +3746,39 @@ internal fun PlayerCore(
             }
         }
     }
+    // Keep-screen-on: while actually playing (or
+    // buffering toward play) the screen must not sleep
+    // mid-episode; paused, in PiP (the small window
+    // needs no wake lock on the main screen), or
+    // leaving the player clears it, so a paused player
+    // never holds the display awake. Buffering holds
+    // the flag only with play intent (reviewer P2):
+    // pausing mid-buffer keeps STATE_BUFFERING, and
+    // buffering alone held the screen awake paused.
+    DisposableEffect(isPlaying, buffering, playIntent, inPip) {
+        val activity = context.findActivity()
+        if (activity != null) {
+            if ((isPlaying || (buffering && playIntent)) &&
+                !inPip
+            ) {
+                activity.window.addFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_KEEP_SCREEN_ON
+                )
+            } else {
+                activity.window.clearFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_KEEP_SCREEN_ON
+                )
+            }
+        }
+        onDispose {
+            context.findActivity()?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams
+                    .FLAG_KEEP_SCREEN_ON
+            )
+        }
+    }
     // Volume boost consumer (1.22.6): LoudnessEnhancer on the
     // player's audio session. Recreated per player instance /
     // gain; released on dispose. A device that refuses the
@@ -5020,6 +5061,8 @@ internal fun PlayerCore(
         exoPlayer = newPlayer
         isPlaying = false
         buffering = false
+        // Fresh instance carries no play intent.
+        playIntent = false
         runCatching { oldPlayer.release() }
         controlsVisible = true
         if (!com.xanyme.app.data.SourceWebUnlock
@@ -7181,6 +7224,13 @@ internal fun PlayerCore(
 
     DisposableEffect(Unit) {
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(
+                playWhenReady: Boolean,
+                reason: Int
+            ) {
+                playIntent = playWhenReady
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) externalParked = false
@@ -12081,6 +12131,9 @@ internal fun PlayerCore(
                                 server = videoLinkServerName(
                                     videos[idx], rowTypeForRow
                                 ).ifBlank { "Server" },
+                                language = qualityRowLanguage(
+                                    videos[idx], rowTypeForRow
+                                ),
                                 resolution =
                                     videoLinkResolution(videos[idx]),
                                 linkIndex = idx,

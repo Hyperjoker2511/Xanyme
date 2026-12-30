@@ -1,15 +1,15 @@
 package com.xanyme.app
 
-import com.xanyme.app.ui.screens.minimalScrollDistance
 import java.io.File
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Aperture batch A (TV): small pieces + minimal
- *  bring-into-view + text-field D-pad exit + TV image
- *  discipline. Rail/layout/focus law unchanged. */
+/** Aperture batch A (TV): small pieces + text-field
+ *  D-pad exit + TV image discipline. Rail/layout/focus
+ *  law is the stable (v1.23.0) law — the minimal
+ *  bring-into-view experiment was removed in the
+ *  copy-stable round. */
 class ApertureTvBatchContractTest {
     private fun src(path: String): String {
         val roots = listOf(
@@ -18,28 +18,6 @@ class ApertureTvBatchContractTest {
         )
         val root = roots.firstOrNull { it.exists() } ?: roots[0]
         return File(root, path).readText()
-    }
-
-    @Test
-    fun minimalBringIntoView() {
-        // Already inside the safe zone: no scroll at all.
-        assertEquals(0f, minimalScrollDistance(200f, 200f, 1080f), 0.01f)
-        // Below: lift only the shortfall to the 92% line.
-        assertEquals(
-            1000f + 200f - 1080f * 0.92f,
-            minimalScrollDistance(1000f, 200f, 1080f), 0.01f
-        )
-        // Above: pull down only to the 8% line.
-        assertEquals(
-            -100f - 1080f * 0.08f,
-            minimalScrollDistance(-100f, 200f, 1080f), 0.01f
-        )
-        // Taller than the zone: align top to the air line.
-        assertEquals(
-            300f - 1080f * 0.08f,
-            minimalScrollDistance(300f, 1000f, 1080f), 0.01f
-        )
-        assertEquals(0f, minimalScrollDistance(10f, 10f, 0f), 0.01f)
     }
 
     @Test
@@ -57,9 +35,10 @@ class ApertureTvBatchContractTest {
         assertFalse(hero.contains(".blur("))
         // Cleaner badge pills on TV poster cards.
         assertTrue(home.contains("Cleaner badge pill"))
-        // Minimal bring-into-view replaces the pivot.
-        assertTrue(home.contains("minimalScrollDistance(offset, size, containerSize)"))
-        assertFalse(home.contains("pivotScrollDistance"))
+        // Stable column spec: platform pivot arithmetic
+        // below the hero, no minimal-distance experiment.
+        assertTrue(home.contains("pivotScrollDistance(offset, size, containerSize)"))
+        assertFalse(home.contains("minimalScrollDistance"))
     }
 
     @Test
@@ -93,6 +72,12 @@ class ApertureTvBatchContractTest {
         val shell = src("ui/tv/TvShell.kt")
         val logic = src("ui/tv/TvNavLogic.kt")
         assertTrue(shell.contains("TvRail("))
+        // Stable shell preview: observe-only recovery,
+        // never consumes, never cancels a claim to land
+        // the rail.
+        assertTrue(shell.contains("tvShouldRecoverFocus("))
+        assertTrue(shell.contains("requestRecoveryEnter("))
+        assertFalse(shell.contains("cancelClaimAndLandRail"))
         assertTrue(logic.contains("enum class TvRailKey"))
         assertTrue(logic.contains("TvRailAction.FocusRail"))
     }

@@ -9,7 +9,6 @@ import com.xanyme.app.data.partialCompletedHeal
 import com.xanyme.app.ui.screens.phoneDetailsTabFontSp
 import com.xanyme.app.ui.screens.phoneDetailsTabWeight
 import com.xanyme.app.ui.screens.tvDetailsBringIntoViewDistance
-import com.xanyme.app.ui.screens.tvDetailsBringIntoViewScrollMs
 import com.xanyme.app.ui.screens.tvRangeRailScrollTarget
 import com.xanyme.app.data.parseMalUpdatedAt
 import com.xanyme.app.data.primaryTrackerWarning
@@ -395,24 +394,10 @@ class ContinueWatchingTest {
     }
 
     @Test
-    fun detailsBringIntoView_scrollPacingKeepsAheadOfKeyRepeat() {
-        // 1.23.14: holding Down/Up through a long episode
-        // list restarted the platform's 300 ms tween on
-        // every key repeat, so the scroll lagged the focus
-        // ring until it stalled and jumped. On gets a short
-        // tween; Reduced/Off snap (null), matching
-        // motionScrollToItem's rule for programmatic scrolls.
-        assertEquals(120, tvDetailsBringIntoViewScrollMs(true))
-        assertEquals(null, tvDetailsBringIntoViewScrollMs(false))
-    }
-
-    @Test
-    fun detailsRowBringIntoView_minimumScrollSymmetricMargins() {
-        // Second check P2-1: the horizontal rows (range
-        // rail / genres / sources) share the body's
-        // minimal-distance rule with symmetric 12 margins
-        // instead of the platform pivot, which dragged a
-        // focused chip toward a fixed fraction of the row.
+    fun detailsBringIntoViewDistance_margins() {
+        // The body spec's distance rule with symmetric
+        // 12 margins (the horizontal rows themselves
+        // re-provide the platform spec — pinned below).
         // Fully visible chip: no scroll at all.
         assertEquals(
             0f,
@@ -452,11 +437,15 @@ class ContinueWatchingTest {
     }
 
     @Test
-    fun detailsHorizontalRows_useRowSpecNotPlatformPivot() {
-        // Every nested horizontal row in the TV Details
-        // body re-provides the minimal-distance row spec;
-        // none may fall back to the platform pivot spec,
-        // and the body keeps its own margin spec.
+    fun detailsHorizontalRows_usePlatformSpec() {
+        // Copy-stable: every nested horizontal row in
+        // the TV Details body (seasons / genres / tags /
+        // range rail / sources) re-provides the PLATFORM
+        // spec captured before the body override; the
+        // body keeps its own margin spec with no
+        // scrollAnimationSpec override. The episode
+        // range rail itself (tvRangeRailScrollTarget)
+        // is kept — only its spec returns to stable.
         val roots = listOf(
             File("app/src/main/java/com/xanyme/app"),
             File("src/main/java/com/xanyme/app")
@@ -465,14 +454,21 @@ class ContinueWatchingTest {
         val details = File(
             root, "ui/screens/DetailsScreen.kt"
         ).readText()
-        assertFalse(details.contains("platformBringIntoViewSpec"))
+        assertTrue(
+            details.contains(
+                "val platformBringIntoViewSpec = " +
+                    "LocalBringIntoViewSpec.current"
+            )
+        )
         assertEquals(
             5,
             details.split(
                 "LocalBringIntoViewSpec provides " +
-                    "tvRowBringIntoViewSpec"
+                    "platformBringIntoViewSpec"
             ).size - 1
         )
+        assertFalse(details.contains("tvRowBringIntoViewSpec"))
+        assertFalse(details.contains("scrollAnimationSpec"))
         assertTrue(
             details.contains(
                 "LocalBringIntoViewSpec provides " +

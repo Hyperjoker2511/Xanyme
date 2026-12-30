@@ -415,5 +415,27 @@ class ServerQualityLanguageContractTest {
         assertTrue(panels.contains("\"q:pending:\" +"))
         assertFalse(panels.contains("\"q:pending:\$pi\""))
         assertFalse(panels.contains("\"server:row:\$si\""))
+        // Language agreement gates every server-row
+        // merge (reviewer P2): a bare dropped/working
+        // row never hides a language-stated pending
+        // row, and a dropped row's retry never
+        // resolves a different-language pending row.
+        // Occurrences: two overload definitions + the
+        // string overload's inner call + alreadyWorking
+        // + the dropped filter + both pickLabel sites
+        // (Quality sheet and Server sheet).
+        assertTrue(
+            panels.split("serverLanguagesAgree(").size - 1 >= 7
+        )
+        assertTrue(
+            panels.contains(
+                "serverLanguagesAgree(dropped, pending)"
+            )
+        )
+        // The old bare-pending-agrees-with-anything arm
+        // in alreadyWorking is gone.
+        assertFalse(
+            panels.contains("pendingLangs.isEmpty() ||")
+        )
     }
 }

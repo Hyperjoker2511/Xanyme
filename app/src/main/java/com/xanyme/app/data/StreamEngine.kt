@@ -387,6 +387,11 @@ object StreamEngine {
         val group: String = "",
         val detail: String = "",
         val server: String = "",
+        // Plain row language (audio when known, else the
+        // title language): rows state it themselves, so
+        // same-server Japanese/English choices never read
+        // as bare identical resolutions. "" = not stated.
+        val language: String = "",
         val resolution: Int? = null,
         val linkIndex: Int = -1,
         val badge: String = ""

@@ -1742,25 +1742,125 @@ internal fun videoLinkRowLabel(
 }
 
 /**
- * Quality row label under its server header (Patch A):
- * when one server offers several resolutions, the server
- * is named ONCE as the header and each row is the plain
- * resolution only ("1080p"). A single-row server keeps
- * its full "Server · 1080p" row unchanged, and a row
- * with no known resolution keeps its full label rather
- * than collapsing to a blank/duplicated row. Pure, so
- * the contract tests drive it directly.
+ * Identity of one server choice inside Quality: group +
+ * server + language. The same server in Japanese and
+ * English is two choices (AniDB jpn/eng) — keying on
+ * group+server alone merged their counts, headers and
+ * Server-tab rows into one indistinguishable choice.
+ */
+internal fun qualityServerKey(
+    group: String,
+    server: String,
+    language: String
+): String =
+    group.trim().lowercase() + "|" +
+        server.trim().ifBlank { "Server" }.lowercase() +
+        "|" + language.trim().lowercase()
+
+/** Language codes that may ride a server name for the
+ *  plain language the row already states ("AniDB jpn"
+ *  under a Japanese row reads the code twice). */
+private val QUALITY_LANGUAGE_CODES = mapOf(
+    "japanese" to listOf("jpn", "ja"),
+    "english" to listOf("eng", "en"),
+    "chinese" to listOf("chi", "zho", "zh"),
+    "korean" to listOf("kor", "ko"),
+    "hindi" to listOf("hin", "hi"),
+    "tamil" to listOf("tam", "ta"),
+    "telugu" to listOf("tel", "te"),
+    "spanish" to listOf("spa", "es"),
+    "portuguese" to listOf("por", "pt"),
+    "french" to listOf("fra", "fr"),
+    "german" to listOf("deu", "de"),
+    "italian" to listOf("ita", "it"),
+    "russian" to listOf("rus", "ru"),
+    "arabic" to listOf("ara", "ar"),
+    "indonesian" to listOf("ind", "id"),
+    "thai" to listOf("tha", "th"),
+    "vietnamese" to listOf("vie", "vi")
+)
+
+/** Server name with the row's own language (word or
+ *  code) removed, so the label states it exactly once,
+ *  first: "AniDB · Japanese"/"AniDB jpn" -> "AniDB". */
+internal fun qualityServerWithoutLanguage(
+    server: String,
+    language: String
+): String {
+    val words = listOf(language) +
+        (QUALITY_LANGUAGE_CODES[language.lowercase()]
+            ?: emptyList())
+    var cleaned = server
+    for (word in words) {
+        cleaned = cleaned.replace(
+            Regex(
+                "\\b" + Regex.escape(word) + "\\b",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+    }
+    return cleaned
+        .replace(Regex("(\\s*[·•|]\\s*)+"), " · ")
+        .replace(Regex("\\s+"), " ")
+        .trim(' ', '·', '•', '|', '-', '_')
+}
+
+/**
+ * Quality row label (Patch A, language rows): the row
+ * states its language itself when one is known — the
+ * group header alone left same-server Japanese/English
+ * rows reading as bare identical "1080p" choices.
+ * Multi-row server (named once in its "AniDB ·
+ * Japanese" header): "Japanese · 1080p". Single-row
+ * server: "Japanese · AniDB · 1080p". No known
+ * language: unchanged — multi-row plain "1080p",
+ * single-row its full label, and a row with no known
+ * resolution never collapses to a blank row. One
+ * helper for phone and TV, so the faces cannot drift.
+ * Pure, so the contract tests drive it directly.
  */
 internal fun qualityRowDisplayLabel(
     fullLabel: String,
     resolution: Int?,
-    serverRowCount: Int
-): String =
-    if (serverRowCount > 1 && resolution != null) {
-        "${resolution}p"
-    } else {
-        fullLabel
+    serverRowCount: Int,
+    language: String = "",
+    server: String = ""
+): String {
+    val lang = language.trim()
+    if (lang.isBlank()) {
+        // Unchanged content, one order both faces:
+        // multi-row plain resolution; single-row
+        // "Server · 1080p" (the caller's display-cleaned
+        // server when given, else the full label as-is).
+        return when {
+            serverRowCount > 1 && resolution != null ->
+                "${resolution}p"
+            server.isNotBlank() && resolution != null ->
+                "${server.trim()} · ${resolution}p"
+            server.isNotBlank() -> server.trim()
+            else -> fullLabel
+        }
     }
+    if (resolution != null && serverRowCount > 1) {
+        return "$lang · ${resolution}p"
+    }
+    val plainServer = qualityServerWithoutLanguage(
+        server.ifBlank {
+            fullLabel.replace(
+                Regex(
+                    "\\s*·\\s*\\d{3,4}p\\s*$",
+                    RegexOption.IGNORE_CASE
+                ), ""
+            )
+        },
+        lang
+    )
+    return listOfNotNull(
+        lang,
+        plainServer.takeIf { it.isNotBlank() },
+        resolution?.let { "${it}p" }
+    ).joinToString(" · ")
+}
 
 /**
  * One server row's plain label with its type (1.22.7):
@@ -1804,10 +1904,10 @@ internal fun videoLinkLabel(
  * as if English were heard. Subtitle languages ride
  * the row detail either way.
  */
-internal fun qualityGroupLabel(
+internal fun qualityAudioLanguage(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link)
-): String {
+): String? {
     val titleLang = titleLanguageOf(link)
     val explicitAudio = TITLE_LANGUAGES.firstOrNull { lang ->
         Regex(
@@ -1830,7 +1930,7 @@ internal fun qualityGroupLabel(
                     "ind", "tha", "vie"
                 )
             }
-    val audioLang = explicitAudio
+    return explicitAudio
         ?: statedAudio.singleOrNull()
         // Multi-audio groups under its original/first
         // language (1.22.42): "Japanese · Soft sub" with
@@ -1844,6 +1944,29 @@ internal fun qualityGroupLabel(
         ?: titleLang?.takeIf {
             effectiveType == "dub" || bareCodeServer
         }
+}
+
+/**
+ * The language one Quality ROW states: the known audio
+ * language, else the title language (a Soft/Hard title
+ * language is the subtitle language — still the word
+ * that tells this row from its same-server sibling).
+ * "" when the source stated neither; never invented.
+ */
+internal fun qualityRowLanguage(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String =
+    qualityAudioLanguage(link, effectiveType)
+        ?: titleLanguageOf(link)
+        ?: ""
+
+internal fun qualityGroupLabel(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val titleLang = titleLanguageOf(link)
+    val audioLang = qualityAudioLanguage(link, effectiveType)
     val typeWords = if (effectiveType.isEmpty()) {
         genericSubLabel(link) ?: subTypeLabel(effectiveType)
     } else {

@@ -1,10 +1,15 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.ExtensionLoader
+import com.xanyme.app.data.StreamEngine
 import com.xanyme.app.data.StreamWalkPolicy
+import com.xanyme.app.data.VideoLink
 import com.xanyme.app.ui.screens.SETTINGS_SEARCH_KEYS
 import com.xanyme.app.ui.screens.browseReportCopyText
+import com.xanyme.app.ui.screens.qualityAudioLanguage
 import com.xanyme.app.ui.screens.qualityRowDisplayLabel
+import com.xanyme.app.ui.screens.qualityRowLanguage
+import com.xanyme.app.ui.screens.qualityServerKey
 import com.xanyme.app.ui.screens.settingsSearchMatches
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,9 +154,10 @@ class PatchAContractTest {
         assertTrue(browse.contains("isRateLimitedText"))
     }
 
-    // A4: server named once as a header, quality rows
-    // resolution-only, single-row servers unchanged,
-    // type sections + counts untouched.
+    // A4: server named once as a header; rows state
+    // their language when known (never bare identical
+    // resolutions), no-language rows unchanged, type
+    // sections + counts untouched.
     @Test
     fun qualityServerNamedOnce() {
         assertEquals(
@@ -172,6 +178,47 @@ class PatchAContractTest {
             "Nero",
             qualityRowDisplayLabel("Nero", null, 3)
         )
+        // Known language: multi-row states it before the
+        // resolution; single-row names server too; a
+        // server already carrying the language/code
+        // never states it twice.
+        assertEquals(
+            "Japanese · 1080p",
+            qualityRowDisplayLabel(
+                "AniDB · 1080p", 1080, 2,
+                language = "Japanese", server = "AniDB"
+            )
+        )
+        assertEquals(
+            "Japanese · AniDB · 1080p",
+            qualityRowDisplayLabel(
+                "AniDB · 1080p", 1080, 1,
+                language = "Japanese", server = "AniDB"
+            )
+        )
+        assertEquals(
+            "English · AniDB · 1080p",
+            qualityRowDisplayLabel(
+                "AniDB eng · 1080p", 1080, 1,
+                language = "English", server = "AniDB eng"
+            )
+        )
+        assertEquals(
+            "Japanese · AniDB · 1080p",
+            qualityRowDisplayLabel(
+                "AniDB · Japanese · 1080p", 1080, 1,
+                language = "Japanese",
+                server = "AniDB · Japanese"
+            )
+        )
+        // No language with a display server: same
+        // content, one order both faces.
+        assertEquals(
+            "AniDB · 1080p",
+            qualityRowDisplayLabel(
+                "AniDB · 1080p", 1080, 1, server = "AniDB"
+            )
+        )
         val panels = src("ui/screens/PlayerPanels.kt")
         // Header entry emitted only for multi-row servers
         // and rendered as plain (non-focusable) text, so
@@ -181,6 +228,171 @@ class PatchAContractTest {
         assertTrue(panels.contains("qualityRowDisplayLabel("))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
         assertTrue(panels.contains("\" videos\""))
+        // Language rides identity/server keys and the
+        // qs header ("AniDB · Japanese"), and the
+        // variant header appends it once.
+        assertTrue(panels.contains("qualityServerKey("))
+        assertTrue(panels.contains("qualityLanguages"))
+        assertTrue(panels.contains("headerDisplay"))
+        assertTrue(panels.contains("variantLanguage"))
+    }
+
+    // AniDB shape: jpn/eng on the SAME server are two
+    // choices — language extracted from the bare codes,
+    // server keys/counts split by language, rows tell
+    // apart without reading the group header.
+    @Test
+    fun aniDbSameServerLanguagesStaySeparate() {
+        val jpn = VideoLink(
+            url = "https://cdn.example.com/jpn/index.m3u8",
+            quality = "AniDB jpn 1080p",
+            subType = "soft"
+        )
+        val eng = VideoLink(
+            url = "https://cdn.example.com/eng/index.m3u8",
+            quality = "AniDB eng 1080p",
+            subType = "dub"
+        )
+        assertEquals(
+            "Japanese", qualityAudioLanguage(jpn, "soft")
+        )
+        assertEquals(
+            "English", qualityAudioLanguage(eng, "dub")
+        )
+        assertEquals(
+            "Japanese", qualityRowLanguage(jpn, "soft")
+        )
+        assertEquals(
+            "English", qualityRowLanguage(eng, "dub")
+        )
+        // Title-language fallback: a Soft title language
+        // is the subtitle language, still the row word;
+        // nothing stated invents nothing.
+        val englishSoft = jpn.copy(
+            quality = "English Soft sub · Vid"
+        )
+        assertEquals(
+            null, qualityAudioLanguage(englishSoft, "soft")
+        )
+        assertEquals(
+            "English",
+            qualityRowLanguage(englishSoft, "soft")
+        )
+        assertEquals(
+            "",
+            qualityRowLanguage(
+                jpn.copy(quality = "Vid 1080p"), "soft"
+            )
+        )
+
+        fun row(language: String, resolution: Int) =
+            StreamEngine.QualityPanelRow(
+                label = "AniDB · ${resolution}p",
+                group = "Soft sub",
+                server = "AniDB",
+                language = language,
+                resolution = resolution
+            )
+        val rows = listOf(
+            row("Japanese", 1080), row("Japanese", 720),
+            row("English", 1080), row("English", 720)
+        )
+        val counts = rows.groupingBy {
+            qualityServerKey(it.group, it.server, it.language)
+        }.eachCount()
+        // Two server choices of two resolutions each —
+        // never one merged AniDB bucket of four.
+        assertEquals(2, counts.size)
+        assertEquals(setOf(2), counts.values.toSet())
+        assertTrue(
+            qualityServerKey(
+                "Soft sub", "AniDB", "Japanese"
+            ) != qualityServerKey(
+                "Soft sub", "AniDB", "English"
+            )
+        )
+        assertEquals(
+            "Japanese · 1080p",
+            qualityRowDisplayLabel(
+                rows[0].label, rows[0].resolution, 2,
+                language = rows[0].language,
+                server = rows[0].server
+            )
+        )
+        assertEquals(
+            "English · 1080p",
+            qualityRowDisplayLabel(
+                rows[2].label, rows[2].resolution, 2,
+                language = rows[2].language,
+                server = rows[2].server
+            )
+        )
+        // Wiring: PlayerScreen populates the field.
+        val player = src("ui/screens/PlayerScreen.kt")
+        assertTrue(
+            player.contains("language = qualityRowLanguage(")
+        )
+    }
+
+    // Phone boost discoverability + keep-screen-on:
+    // shared boost ladder (no +9 dB hand-written pill),
+    // phone pills before the audio tracks, TV position
+    // kept, active pill's TV ring in the on-accent ink
+    // (accent-filled rule); screen held awake only
+    // while playing, or buffering WITH play intent,
+    // outside PiP — paused mid-buffer clears it.
+    @Test
+    fun boostPillsAndKeepScreenOn() {
+        val panels = src("ui/screens/PlayerPanels.kt")
+        assertTrue(panels.contains("fun BoostPillRow("))
+        assertTrue(
+            panels.contains("PlayerPrefs.BOOST_CHOICES_MB")
+        )
+        assertTrue(
+            panels.contains("volumeBoostLabel(gainMb)")
+        )
+        assertFalse(panels.contains("900 to"))
+        val phoneBoost = panels.indexOf(
+            "if (!isTv) {\n" +
+                "                            item(key = \"aud:boost-head\")"
+        )
+        val audioHead = panels.indexOf(
+            "item(key = \"aud:head\")"
+        )
+        val tvBoost = panels.indexOf(
+            "if (isTv) {\n" +
+                "                            item(key = \"aud:boost-head\")"
+        )
+        assertTrue(phoneBoost in 0 until audioHead)
+        assertTrue(tvBoost > audioHead)
+        // Active boost pill is accent-filled, so its TV
+        // focus ring rides the on-accent ink; inactive
+        // pills keep the default ring (null).
+        val boostRow = panels
+            .substringAfter("fun BoostPillRow(")
+            .substringBefore("internal fun PlayerSettingsPanel(")
+        assertTrue(boostRow.contains("ringColor = if (active)"))
+        assertTrue(boostRow.contains("AccentStore.onColor"))
+        val player = src("ui/screens/PlayerScreen.kt")
+        assertTrue(
+            player.contains(
+                "DisposableEffect(isPlaying, buffering, playIntent, inPip)"
+            )
+        )
+        // Buffering holds the screen only with play
+        // intent, mirrored from the player listener.
+        assertTrue(
+            player.contains("(buffering && playIntent)")
+        )
+        assertTrue(
+            player.contains("onPlayWhenReadyChanged(")
+        )
+        assertTrue(
+            player.contains("playIntent = playWhenReady")
+        )
+        assertTrue(player.contains("FLAG_KEEP_SCREEN_ON"))
+        assertTrue(player.contains("addFlags("))
+        assertTrue(player.contains("clearFlags("))
     }
 
     // A5: clean loading/switching — no resolving/server/

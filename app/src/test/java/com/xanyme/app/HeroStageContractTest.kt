@@ -399,16 +399,18 @@ class HeroStageContractTest {
             home.contains("TvHomeSpec.heroHeightDp(safeFrame.heightDp)") ||
                 home.contains("TvHomeSpec.heroHeightDp(LocalTvSafeFrame.current.heightDp)")
         )
-        // The hero swaps through TvHeroStage, and row
-        // centring is the single horizontal driver
-        // (1.23.14: live-offset delta, end clamp mirrored
-        // in rowCentreDeltaPx resting places).
+        // The hero swaps through TvHeroStage, and rows
+        // keep the stable roads: platform spec
+        // re-provided, onFocused centring through
+        // motionScrollToItem with the end clamp.
         assertTrue(home.contains("TvHeroStage("))
-        assertTrue(home.contains("rowCentreDeltaPx("))
+        assertTrue(home.contains("platformBringIntoViewSpec"))
         assertTrue(
-            "both rows route focus scroll through single-driver centring",
-            Regex("centreFocusedRowItem\\(").findAll(home).count() >= 3
+            "both rows centre through motionScrollToItem",
+            Regex("rowState\\.motionScrollToItem\\(")
+                .findAll(home).count() >= 2
         )
+        assertFalse(home.contains("centreFocusedRowItem"))
         assertTrue(home.contains(".tvHeroDot(active = i == index)"))
         assertTrue(home.contains("Modifier.tvImageReveal(loaded)"))
         // Per-item replay key: a recycled slot for a new
