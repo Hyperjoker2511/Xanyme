@@ -2389,7 +2389,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.Tune,
                                         title = "Glass intensity",
-                                        subtitle = "Navigation bar/rail blur strength",
+                                        subtitle = "Navigation rail blur strength · Soft reduces GPU lag on older TV boxes",
                                         value = listOf("Soft", "Standard", "Strong").getOrElse(AppearanceStore.glassIntensity) { "Standard" }
                                     ) {
                                         openPicker(

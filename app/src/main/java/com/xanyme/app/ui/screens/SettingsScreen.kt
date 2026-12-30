@@ -1960,7 +1960,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("glass intensity blur nav") && sectionVisible("appearance")) item {
             SettingChoiceRow(
                 "Glass intensity",
-                "Navigation bar/rail blur strength",
+                "Navigation bar blur strength · Soft reduces GPU lag on older devices",
                 options = listOf(
                     "0" to "Soft", "1" to "Standard", "2" to "Strong"
                 ),

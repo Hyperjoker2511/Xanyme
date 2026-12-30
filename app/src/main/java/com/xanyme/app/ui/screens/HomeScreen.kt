@@ -3096,9 +3096,12 @@ private fun TvHomeScreen(
             // needs the row key, so the walk is index-based
             // over the same key order as the items block.
             val rowKeys: List<String> =
-                listOf("cw", HomeLoads.KEY_UPCOMING, HomeLoads.genreRowKey(HOME_GENRES[0]),
-                    "season", HomeLoads.KEY_RECOMMEND, "airing", "trending") +
-                    HOME_GENRES.drop(1).map { HomeLoads.genreRowKey(it) }
+                listOf("cw") + com.xanyme.app.ui.theme.AppearanceStore.orderHomeRows(
+                    listOf(
+                        HomeLoads.KEY_UPCOMING, HomeLoads.genreRowKey(HOME_GENRES[0]),
+                        "season", HomeLoads.KEY_RECOMMEND, "airing", "trending"
+                    ) + HOME_GENRES.drop(1).map { HomeLoads.genreRowKey(it) }
+                ) { it }
             for (i in rows.indices) {
                 val (items, cwOccupies) = rows[i]
                 // A toggled-off row (1.22.11) occupies no slot.
@@ -5004,7 +5007,8 @@ internal fun TvPosterRow(
                 )
             )
         ) {
-            itemsIndexed(items.distinctBy { it.id }, key = { _, it -> "home-${it.id}" }, contentType = { _, _ -> "poster" }) { index, media ->
+            val distinctItems = remember(items) { items.distinctBy { it.id } }
+            itemsIndexed(distinctItems, key = { _, it -> "home-${it.id}" }, contentType = { _, _ -> "poster" }) { index, media ->
                 val cardTarget = remember(media.id) { FocusGate() }
                 LaunchedEffect(cardTarget) { onPosterGate(media.id, cardTarget) }
                 // 1.22.15 (row 129): if this poster is the
@@ -5246,12 +5250,15 @@ private fun TvPosterCard(
     // du()-scaled like every other TV length here (fresh
     // review): raw dp made the radius grow relative to the
     // card on a sub-540dp-high window.
-    val artShape = RoundedCornerShape(
-        du(
-            com.xanyme.app.ui.theme.AppearanceStore
-                .cardRoundnessDp.toFloat()
-        )
-    )
+    val roundnessDp = com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp
+    val radius = du(roundnessDp.toFloat())
+    val artShape = remember(radius) { RoundedCornerShape(radius) }
+    val glowColorHex = media.coverImage?.color
+    val dynamicPosterOn = com.xanyme.app.ui.theme.AppearanceStore.dynamicPosterColor
+    val currentAccent = com.xanyme.app.ui.theme.AccentStore.current.color
+    val cardGlowColor = remember(glowColorHex, dynamicPosterOn, currentAccent) {
+        com.xanyme.app.ui.theme.heroAccentColor(glowColorHex)
+    }
     // Row entrance (1.16.0, Part B): the pack's stagger —
     // first 6 items, 40 ms steps, keyed on the row's title
     // so a re-entered Home replays it.
@@ -5270,8 +5277,7 @@ private fun TvPosterCard(
                 // never showed.
                 .tvFloatFocus(
                     1.05f, artShape,
-                    glowColor = com.xanyme.app.ui.theme
-                        .heroAccentColor(media.coverImage?.color),
+                    glowColor = cardGlowColor,
                     glowRing = true
                 )
                 .clip(artShape)
@@ -5296,20 +5302,14 @@ private fun TvPosterCard(
                     }
                 }
         ) {
-            // Cover -> banner -> title placeholder, never
-            // blank (1.22.15, row 123). Decode in the capped
-            // bucket for this slot (INEXACT — no upscale
-            // decode past the ~460x650 source; the old 2x-slot
-            // EXACT request asked for ~1200px on a 1080p box),
-            // size in the cache key so a small decode never
-            // serves a bigger slot as its final image, and
-            // the reveal still driven by the painter's actual
-            // loaded state (the 1.17.8 lesson).
             val density = androidx.compose.ui.platform.LocalDensity.current
             val artWpx = with(density) { du(w).roundToPx() }
-            val (decodeW, decodeH) = posterDecodeBucket(artWpx)
+            val (decodeW, decodeH) = remember(artWpx) { posterDecodeBucket(artWpx) }
+            val artUrls = remember(media.id, media.bannerImage) {
+                listOf(media.coverUrl(), media.bannerImage)
+            }
             ArtImageWithFallback(
-                urls = listOf(media.coverUrl(), media.bannerImage),
+                urls = artUrls,
                 title = media.titleText(),
                 decodeWidthPx = decodeW,
                 decodeHeightPx = decodeH,
@@ -6678,22 +6678,19 @@ fun HeroBanner(
                     val heroBottomReserve = 20.dp + 54.dp + 26.dp +
                         (if (pageCount > 1) 52.dp else 0.dp) +
                         (if (heroChipsShown) 44.dp else 0.dp)
-                    // Feathered title scrim (reviewer P1):
-                    // title top sits above gradient zone;
-                    // Pack.Bg band keeps light/dark title
-                    // readable over any art, feathered so
-                    // hero stays full-bleed premium.
+                    // Feathered title & action scrim: strong enough
+                    // to keep white title/chips/buttons crisp over
+                    // bright artwork while staying full-bleed.
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(bottom = (heroBottomReserve - 18.dp).coerceAtLeast(0.dp))
-                            .height(150.dp)
+                            .height(290.dp + (if (pageCount > 1) 40.dp else 0.dp) + (if (heroChipsShown) 36.dp else 0.dp))
                             .background(Brush.verticalGradient(colorStops = arrayOf(
                                 0f to Color.Transparent,
-                                0.28f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.22f),
-                                0.85f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.22f),
-                                1f to Color.Transparent
+                                0.30f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.45f),
+                                0.62f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.78f),
+                                1f to com.xanyme.app.ui.components.Pack.Bg.copy(alpha = 0.94f)
                             )))
                     )
                     Column(

@@ -294,4 +294,33 @@ class FixesAndConsistencyTest {
             }
         }
     }
+
+    @Test
+    fun phase1_subDelayAndStatsHudFormattersWork() {
+        assertEquals("On time", com.xanyme.app.ui.screens.formatSubDelayLabel(0))
+        assertEquals("+0.5s", com.xanyme.app.ui.screens.formatSubDelayLabel(500))
+        assertEquals("+5.0s", com.xanyme.app.ui.screens.formatSubDelayLabel(9_000))
+        assertEquals("On time", com.xanyme.app.ui.screens.formatSubDelayLabel(-500))
+
+        val hud = com.xanyme.app.ui.screens.formatStatsHudText(
+            streamInfo = "1080p · HEVC · 24 fps · AAC Stereo",
+            bufferedAheadMs = 12_400L,
+            droppedFrames = 3,
+            decoderSoftware = false,
+            decoderName = "c2.qti.hevc.decoder",
+            host = "cdn.mytestsite.org"
+        )
+        assertTrue(hud.contains("1080p · HEVC · 24 fps · AAC Stereo"))
+        assertTrue(hud.contains("Buffer: 12.4s · Dropped: 3 · c2.qti.hevc.decoder"))
+        assertTrue(hud.contains("Host: cdn.mytestsite.org"))
+
+        val fallbackHud = com.xanyme.app.ui.screens.formatStatsHudText(
+            streamInfo = "",
+            bufferedAheadMs = -500L,
+            droppedFrames = -2,
+            decoderSoftware = true
+        )
+        assertEquals("Buffer: 0.0s · Dropped: 0 · Software", fallbackHud)
+        assertEquals("player_stats_hud", com.xanyme.app.ui.screens.PlayerPrefs.KEY_STATS_HUD)
+    }
 }

@@ -677,6 +677,9 @@ internal fun PlayerSettingsPanel(
     // so they are never silently hidden.
     unsupportedAudioNote: String = "",
     unsupportedSubtitleNote: String = "",
+    // Toggleable live Stats for Nerds HUD overlay.
+    statsHud: Boolean = false,
+    onStatsHud: (Boolean) -> Unit = {},
     subtitleMode: String,
     onSubtitleMode: (String) -> Unit,
     onSubtitle: (TrackOption) -> Unit,
@@ -778,10 +781,90 @@ internal fun PlayerSettingsPanel(
     val qualityIndices = effectiveQualityRows.map { it.linkIndex }
     // Keep failed servers retryable under "DIDN'T ANSWER" without
     // showing the exact same server a second time under "NOT TRIED YET".
-    val untriedPendingServers = qualityPendingServers.filterNot { pending ->
-        qualityDroppedServers.any { dropped ->
-            dropped.equals(pending, ignoreCase = true)
+    val untriedPendingServers = remember(qualityPendingServers, qualityDroppedServers) {
+        qualityPendingServers.filterNot { pending ->
+            qualityDroppedServers.any { dropped ->
+                dropped.equals(pending, ignoreCase = true)
+            }
         }
+    }
+    fun qualityServerOf(pos: Int): String =
+        qualityServers.getOrNull(pos)
+            ?.takeIf { it.isNotBlank() }
+            ?: "Server"
+    val (qualityGroupCounts, qualityServerCounts, qualityEntries) = remember(
+        qualities,
+        qualityGroups,
+        qualityServers,
+        qualityResolutions,
+        qualityPreferredType,
+        qualityPreferredServer
+    ) {
+        fun rankOf(pos: Int): Int = subTypeRank(
+            when {
+                qualityGroups.getOrNull(pos)?.contains("Hard sub") == true -> "hard"
+                qualityGroups.getOrNull(pos)?.contains("Soft sub") == true -> "soft"
+                qualityGroups.getOrNull(pos)?.contains("Sub ·") == true -> "soft"
+                qualityGroups.getOrNull(pos)?.contains("Dub") == true -> "dub"
+                else -> ""
+            },
+            qualityPreferredType
+        )
+        val ordered = qualities.indices.sortedWith(
+            compareBy<Int> { rankOf(it) }
+                .thenBy { (qualityGroups.getOrNull(it) ?: "").lowercase() }
+                .thenBy {
+                    val preferred = qualityPreferredServer.trim()
+                    val server = qualityServerOf(it)
+                    val langPart = if (preferred.startsWith(server, ignoreCase = true)) {
+                        preferred.substring(server.length).trim()
+                    } else {
+                        ""
+                    }
+                    val preferredHere = preferred.isNotBlank() && (
+                        server.equals(preferred, ignoreCase = true) || (
+                            preferred.startsWith(server, ignoreCase = true) &&
+                                langPart.isNotBlank() &&
+                                (qualityGroups.getOrNull(it) ?: "").contains(langPart, ignoreCase = true)
+                            )
+                        )
+                    if (preferredHere) 0 else 1
+                }
+                .thenBy { qualityServerOf(it).lowercase() }
+                .thenByDescending { qualityResolutions.getOrNull(it) ?: 0 }
+                .thenBy { it }
+        )
+        val gCounts = qualityGroups.groupingBy { it }.eachCount()
+        val sCounts = ordered.groupingBy {
+            (qualityGroups.getOrNull(it) ?: "Type not stated") +
+                "|" + qualityServerOf(it).lowercase()
+        }.eachCount()
+        val entries: List<Any> = buildList {
+            var lastGroup: String? = null
+            var lastServer: String? = null
+            var headerSeq = 0
+            for (pos in ordered) {
+                val group = qualityGroups.getOrNull(pos) ?: "Type not stated"
+                if (group != lastGroup) {
+                    add("qg:$group\u0001" + headerSeq++)
+                    lastGroup = group
+                    lastServer = null
+                }
+                val serverKey = group + "|" + qualityServerOf(pos).lowercase()
+                if (serverKey != lastServer) {
+                    lastServer = serverKey
+                    if ((sCounts[serverKey] ?: 0) > 1) {
+                        add(
+                            "qs:" + serverKey + "\u0001" +
+                                headerSeq++ + "\u0002" +
+                                qualityServerOf(pos)
+                        )
+                    }
+                }
+                add(pos)
+            }
+        }
+        Triple(gCounts, sCounts, entries)
     }
     // Playing row inside the union list: the caller
     // indexes the fresh rows, the union may hold
@@ -1133,6 +1216,26 @@ internal fun PlayerSettingsPanel(
                                     )
                                 }
                             }
+                            item(key = "q:stats-hud") {
+                                PlayerSettingsRow(
+                                    label = "Stats for nerds overlay",
+                                    detail = if (statsHud) {
+                                        "On — showing bitrate, buffer, dropped frames & decoder"
+                                    } else {
+                                        "Off — tap to show live playback stats on video"
+                                    },
+                                    selected = statsHud,
+                                    isTv = isTv,
+                                    claimFocus = false,
+                                    onClick = {
+                                        focusRestore.onRowSelected("q:stats-hud")
+                                        onStatsHud(!statsHud)
+                                    },
+                                    focusKey = "q:stats-hud",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("q:stats-hud")
+                                )
+                            }
                             if (!isTv && (!tracksReady ||
                                 qualityPendingBusy != null)
                             ) {
@@ -1476,177 +1579,9 @@ internal fun PlayerSettingsPanel(
                             // focus in the quick door, and every
                             // choice stays reachable for
                             // switch-back on phone and TV.
-                            fun groupRank(pos: Int): Int =
-                                subTypeRank(
-                                    when {
-                                        qualityGroups.getOrNull(pos)
-                                            ?.contains("Hard sub") == true -> "hard"
-                                        qualityGroups.getOrNull(pos)
-                                            ?.contains("Soft sub") == true -> "soft"
-                                        // Generic Sub (type
-                                        // unproven) ranks with
-                                        // the sub side.
-                                        qualityGroups.getOrNull(pos)
-                                            ?.contains("Sub ·") == true -> "soft"
-                                        qualityGroups.getOrNull(pos)
-                                            ?.contains("Dub") == true -> "dub"
-                                        else -> ""
-                                    },
-                                    qualityPreferredType
-                                )
-                            fun serverOf(pos: Int): String =
-                                qualityServers.getOrNull(pos)
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: "Server"
-                            val orderedPositions = qualities.indices
-                                .sortedWith(
-                                    compareBy<Int> { groupRank(it) }
-                                        // Group-contiguous
-                                        // inside the type rank
-                                        // (P0): sorting only by
-                                        // rank then server
-                                        // interleaved groups
-                                        // (Japanese Soft /
-                                        // English Soft /
-                                        // Japanese Soft) and
-                                        // the header key
-                                        // repeated in the
-                                        // LazyColumn — a crash.
-                                        .thenBy {
-                                            (qualityGroups
-                                                .getOrNull(it)
-                                                ?: "")
-                                                .lowercase()
-                                        }
-                                        .thenBy {
-                                            // The stored intent
-                                            // name keeps its
-                                            // language (P2-1:
-                                            // "Abyss Hindi");
-                                            // the row's server
-                                            // name is the bare
-                                            // "Abyss" and its
-                                            // group header
-                                            // carries the
-                                            // language — both
-                                            // must agree, so
-                                            // the Hindi Abyss
-                                            // leads only in
-                                            // its own group,
-                                            // never the
-                                            // Japanese one.
-                                            val preferred =
-                                                qualityPreferredServer
-                                                    .trim()
-                                            val server = serverOf(it)
-                                            val langPart = if (
-                                                preferred.startsWith(
-                                                    server,
-                                                    ignoreCase = true
-                                                )
-                                            ) {
-                                                preferred
-                                                    .substring(
-                                                        server.length
-                                                    ).trim()
-                                            } else {
-                                                ""
-                                            }
-                                            val preferredHere =
-                                                preferred.isNotBlank() &&
-                                                    (
-                                                        server.equals(
-                                                            preferred,
-                                                            ignoreCase = true
-                                                        ) || (
-                                                            preferred
-                                                                .startsWith(
-                                                                    server,
-                                                                    ignoreCase = true
-                                                                ) &&
-                                                                langPart
-                                                                    .isNotBlank() &&
-                                                                (qualityGroups
-                                                                    .getOrNull(it)
-                                                                    ?: "")
-                                                                    .contains(
-                                                                        langPart,
-                                                                        ignoreCase = true
-                                                                    )
-                                                            )
-                                                        )
-                                            if (preferredHere) 0 else 1
-                                        }
-                                        .thenBy {
-                                            serverOf(it).lowercase()
-                                        }
-                                        .thenByDescending {
-                                            qualityResolutions
-                                                .getOrNull(it) ?: 0
-                                        }
-                                        .thenBy { it }
-                                )
-                            val groupCounts = qualityGroups
-                                .groupingBy { it }.eachCount()
-                            val serverCounts = orderedPositions
-                                .groupingBy {
-                                    (qualityGroups.getOrNull(it)
-                                        ?: "Type not stated") +
-                                        "|" + serverOf(it).lowercase()
-                                }.eachCount()
-                            val qualityEntries: List<Any> = buildList {
-                                var lastGroup: String? = null
-                                var lastServer: String? = null
-                                var headerSeq = 0
-                                for (pos in orderedPositions) {
-                                    val group = qualityGroups
-                                        .getOrNull(pos)
-                                        ?: "Type not stated"
-                                    if (group != lastGroup) {
-                                        // Unique key belt
-                                        // (P0): even if a
-                                        // group ever repeats,
-                                        // no LazyColumn key
-                                        // can collide.
-                                        add(
-                                            "qg:$group\u0001" +
-                                                headerSeq++
-                                        )
-                                        lastGroup = group
-                                        lastServer = null
-                                    }
-                                    val serverKey = group + "|" +
-                                        serverOf(pos).lowercase()
-                                    if (serverKey != lastServer) {
-                                        lastServer = serverKey
-                                        // Server named ONCE as
-                                        // a header (Patch A)
-                                        // when it offers more
-                                        // than one resolution;
-                                        // its rows below are
-                                        // resolution-only. A
-                                        // single-row server
-                                        // keeps its full row
-                                        // and gets no header.
-                                        // The header is plain
-                                        // text, never a focus
-                                        // stop — the TV D-pad
-                                        // walk is unchanged.
-                                        if ((serverCounts[serverKey]
-                                                ?: 0) > 1
-                                        ) {
-                                            add(
-                                                "qs:" + serverKey +
-                                                    "\u0001" +
-                                                    headerSeq++ +
-                                                    "\u0002" +
-                                                    serverOf(pos)
-                                            )
-                                        }
-                                    }
-                                    add(pos)
-                                }
-                            }
+                            fun serverOf(pos: Int): String = qualityServerOf(pos)
+                            val groupCounts = qualityGroupCounts
+                            val serverCounts = qualityServerCounts
                             items(
                                 qualityEntries.size,
                                 key = { ei ->
@@ -1848,6 +1783,53 @@ internal fun PlayerSettingsPanel(
                                 )
                             }
                         }
+                        item(key = "aud:boost-head") {
+                            PlayerSettingsGroupHeader(
+                                "AUDIO BOOST / NIGHT MODE",
+                                isTv
+                            )
+                        }
+                        item(key = "aud:boost-row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    0 to "Off",
+                                    300 to "+3 dB",
+                                    600 to "+6 dB",
+                                    900 to "+9 dB"
+                                ).forEach { (gainMb, gainLabel) ->
+                                    val active = boostMb == gainMb
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = gainLabel,
+                                        isTv = isTv,
+                                        containerColor = if (active) {
+                                            AccentStore.current.color
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+                                        },
+                                        contentColor = if (active) {
+                                            AccentStore.onColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.88f)
+                                        },
+                                        borderColor = if (active) {
+                                            null
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(if (isTv) 42.dp else 38.dp)
+                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
+                                            .clickable { onBoost(gainMb) }
+                                    )
+                                }
+                            }
+                        }
                         if (unsupportedAudioNote.isNotBlank()) {
                             item(key = "aud:unsupported") {
                                 PlayerSettingsNote(
@@ -1991,6 +1973,52 @@ internal fun PlayerSettingsPanel(
                         }
                     }
                     if (expanded == "subs") {
+                        item(key = "sub:quick-sync-head") {
+                            PlayerSettingsGroupHeader(
+                                "SUBTITLE SYNC · ${formatSubDelayLabel(subDelayMs).uppercase()}",
+                                isTv
+                            )
+                        }
+                        item(key = "sub:quick-sync-row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "-0.5s" to { onSubDelay((subDelayMs - 500).coerceAtLeast(0)) },
+                                    "+0.5s" to { onSubDelay((subDelayMs + 500).coerceAtMost(5_000)) },
+                                    "Reset" to { onSubDelay(0) }
+                                ).forEach { (syncLabel, action) ->
+                                    val isResetActive = syncLabel == "Reset" && subDelayMs == 0
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = syncLabel,
+                                        isTv = isTv,
+                                        containerColor = if (isResetActive) {
+                                            AccentStore.current.color
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+                                        },
+                                        contentColor = if (isResetActive) {
+                                            AccentStore.onColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.88f)
+                                        },
+                                        borderColor = if (isResetActive) {
+                                            null
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(if (isTv) 42.dp else 38.dp)
+                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
+                                            .clickable(onClick = action)
+                                    )
+                                }
+                            }
+                        }
                         if (unsupportedSubtitleNote.isNotBlank()) {
                             item(key = "sub:unsupported") {
                                 PlayerSettingsNote(

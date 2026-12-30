@@ -2528,6 +2528,11 @@ internal fun PlayerCore(
     var boostMb by remember {
         mutableStateOf(prefs.getInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, 0))
     }
+    var statsHud by remember {
+        mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_STATS_HUD, false))
+    }
+    var droppedFramesCount by remember { mutableStateOf(0) }
+    var activeVideoDecoder by remember { mutableStateOf<String?>(null) }
     var brightness by remember {
         mutableStateOf(prefs.getInt(PlayerPrefs.KEY_BRIGHTNESS, -1))
     }
@@ -3667,6 +3672,32 @@ internal fun PlayerCore(
         onDispose {
             runCatching { enhancer?.enabled = false }
             runCatching { enhancer?.release() }
+        }
+    }
+    DisposableEffect(exoPlayer, statsHud) {
+        if (!statsHud) {
+            onDispose {}
+        } else {
+            val listener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onDroppedVideoFrames(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    droppedFrames: Int,
+                    elapsedMs: Long
+                ) {
+                    droppedFramesCount += droppedFrames
+                }
+
+                override fun onVideoDecoderInitialized(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long
+                ) {
+                    activeVideoDecoder = decoderName
+                }
+            }
+            exoPlayer.addAnalyticsListener(listener)
+            onDispose { exoPlayer.removeAnalyticsListener(listener) }
         }
     }
     // Background play consumer (1.22.6): ON (default, shipped
@@ -10839,6 +10870,36 @@ internal fun PlayerCore(
                         )
                     }
                 }
+            if (statsHud && !inPip) {
+                val activeHost = currentLink?.url?.let {
+                    runCatching { java.net.URI(it).host }.getOrNull()
+                }
+                val hudText = formatStatsHudText(
+                    streamInfo = streamInfoSummary,
+                    bufferedAheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition)
+                        .coerceAtLeast(0L),
+                    droppedFrames = droppedFramesCount,
+                    decoderSoftware = decoderSoftware,
+                    decoderName = activeVideoDecoder,
+                    host = activeHost
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = sidePad + 8.dp, top = 58.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = hudText,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = if (isTv) 12.sp else 11.sp,
+                        lineHeight = if (isTv) 16.sp else 15.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            }
             // Top bar — on a top gradient scrim.
             Row(
                 modifier = Modifier
@@ -12046,6 +12107,14 @@ internal fun PlayerCore(
                     streamInfoSummary = streamInfoSummary,
                     unsupportedAudioNote = unsupportedAudioNote,
                     unsupportedSubtitleNote = unsupportedSubtitleNote,
+                    statsHud = statsHud,
+                    onStatsHud = { enabled ->
+                        statsHud = enabled
+                        if (enabled) {
+                            droppedFramesCount = 0
+                        }
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_STATS_HUD, enabled).apply()
+                    },
                     subtitleMode = subPref,
                     onSubtitleMode = { selectSubtitleMode(it) },
                     onSubtitle = { selectSubtitle(it) },

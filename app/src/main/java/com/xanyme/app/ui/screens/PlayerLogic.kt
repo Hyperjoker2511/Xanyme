@@ -3561,6 +3561,7 @@ internal object PlayerPrefs {
         return if (skip in TV_SEEK_CHOICES) skip else 10
     }
     const val KEY_VOLUME_BOOST_MB = "player_volume_boost_mb" // LoudnessEnhancer gain
+    const val KEY_STATS_HUD = "player_stats_hud" // Boolean, live Stats for Nerds overlay
     const val KEY_BRIGHTNESS = "player_brightness" // -1 system, else 25/50/75/100
     const val KEY_DECODER_SOFTWARE = "player_decoder_software" // Boolean
     const val KEY_BACKGROUND_PLAY = "player_background_play" // Boolean, absent = true (shipped behaviour)
@@ -4821,6 +4822,47 @@ internal fun unsupportedTrackSummary(
     val noun = if (count == 1) "track" else "tracks"
     return "$count unsupported $kind $noun (${labels.take(3).joinToString(", ")}) " +
         "can't decode in the built-in player."
+}
+
+/** Human-readable label for the positive-delay subtitle offset. */
+internal fun formatSubDelayLabel(delayMs: Int): String {
+    val clamped = delayMs.coerceIn(0, 5_000)
+    if (clamped == 0) return "On time"
+    return String.format(java.util.Locale.US, "+%.1fs", clamped / 1000.0)
+}
+
+/**
+ * Compact multi-line text for the toggleable Stats for Nerds HUD
+ * overlay on both phone and TV. Derived strictly from live player
+ * facts (no invented metrics).
+ */
+internal fun formatStatsHudText(
+    streamInfo: String,
+    bufferedAheadMs: Long,
+    droppedFrames: Int,
+    decoderSoftware: Boolean,
+    decoderName: String? = null,
+    host: String? = null
+): String {
+    val lines = mutableListOf<String>()
+    if (streamInfo.isNotBlank()) lines += streamInfo
+    val bufSec = (bufferedAheadMs.coerceAtLeast(0L)) / 1000.0
+    val dec = when {
+        !decoderName.isNullOrBlank() -> decoderName
+        decoderSoftware -> "Software"
+        else -> "Hardware"
+    }
+    lines += String.format(
+        java.util.Locale.US,
+        "Buffer: %.1fs · Dropped: %d · %s",
+        bufSec,
+        droppedFrames.coerceAtLeast(0),
+        dec
+    )
+    if (!host.isNullOrBlank()) {
+        lines += "Host: $host"
+    }
+    return lines.joinToString("\n")
 }
 
 /** One audio row per language + distinct variant (1.22.41,

@@ -1,40 +1,60 @@
-# Xanyme Roadmap (Future Updates)
+# Xanyme Roadmap — 1 Phase = 1 GitHub Release APK
 
-Items deferred from the current release (`1.23.10+`) so the shipped pass stays focused on playback reliability, unlock/domain fixes, core UI consistency, and the recommended customization bundle.
+## Shipped — Pre-Phase 1 (`64e9e1a` → `cc6be8a`)
+- Extension compatibility & bidirectional OkHttp ↔ WebView `CookieManager` sync
+- Unlock site fixes (`SESSION` clearance capture, localized/Turnstile/DDoS-Guard detection, HTTP/3 note)
+- Change domain fixes (`hostMappings` + mirror-only rewrites, expanded pref scoring, `Clear cookies` + live readout)
+- Player fixes (progressive audio MIME guard, `effectiveSubType` mislabeled hard-sub fix, distinct audio variants, deduplicated server rows, stream info pill, unsupported track External player handoff)
+- Unified TV + mobile dark palette (`#050507` / `#101014` / `#14141A` / `#1B1B22` / `#A7A3B8`) + `SemanticColors` + `PlayerOverlayColors`
+- Shared components (`XanymeStatusBanner`, `XanymeBadgePill`, `XanymeSectionHeader`)
+- Theme Presets (`High Contrast`, `Cozy Rounded`), Home row reordering, Grid density picker, color-coded OP/ED seekbar ticks
+- GitHub Actions release APK signing via repo keystore secrets
 
-## Already Shipped in Current Pass
-- Extension compatibility & bidirectional OkHttp ↔ WebView `CookieManager` sync (`OkHttp.kt`, `AniSource.kt`, `AndroidCookieJar.kt`, `NetworkHelper.kt`)
-- Unlock site fixes (SESSION clearance cookie capture, visited-URL clearance check, Turnstile/DDoS-Guard/localized Cloudflare titles, `/cdn-cgi/l/chk_`, HTTP/3 QUIC timeout note)
-- Change domain fixes (`hostMappings` + mirror-only rewrites, expanded domain pref scoring, `onPreferenceChangeListener`, cookie/UA clear on host switch, live cookie/clearance status)
-- Player fixes & info (progressive audio MIME guard, `effectiveSubType` mislabeled hard-sub fix, audio variant preservation, deduplicated `DIDN'T ANSWER` / `NOT TRIED YET`, stream info pill, unsupported track notice + 1-tap External player handoff)
-- Shared reusable UI components (`XanymeStatusBanner`, `XanymeBadgePill`, `XanymeSectionHeader`)
-- Unified TV + mobile dark palette (`#050507` / `#101014` / `#14141A` / `#1B1B22` / `#A7A3B8`) + `SemanticColors` + dark-locked `PlayerOverlayColors`
-- UI customization bundle (TV + mobile):
-  - Extra Theme Presets (`High Contrast`, `Cozy Rounded`)
-  - Home row reordering (`Move up` + `Reset Home row order`)
-  - Grid density picker (`Auto` / `Compact` / `Normal` / `Large`)
-  - Toggleable color-coded OP/ED seekbar markers (amber OP / blue ED)
+## Phase 1 — Smoother Player & Sharper UI *(Current — Ready for TV Testing)*
+- **Player Settings server/quality scroll lag fix** (`remember(...)` memoization of `untriedPendingServers`, `ordered`, `groupCounts`, `serverCounts`, `qualityEntries`)
+- **TV Home scroll smoothness** (memoized `distinctBy`, `artShape`, `glowColor`, decode bucket, `artUrls`)
+- **TV Details scroll smoothness** (O(1) `downloadsByEp` map lookup instead of O(N×M) scan, `contentType`, memoized `aniZipAirDateText`)
+- **TV `rowKeys` focus-restore sync** with custom `homeRowOrder`
+- **Home hero readability** (deepened feathered dark bottom scrim behind title, meta, genre chips, and buttons)
+- **Compact Details episode bar** (single-row `Ep #` / `Go` / `Search episodes` / `Find` layout)
+- **TV consistency polish** (`TvDetailsEmptyState` radius unified to `du(12f)`, 2dp watch-progress bar under compact TV episode rows)
+- **Glass performance tip** under Glass intensity on both mobile and TV
+- **Audio Boost / Night mode quick pills** (`Off`, `+3 dB`, `+6 dB`, `+9 dB`) right in the Audio sheet (reusing existing `LoudnessEnhancer` / `boostMb`)
+- **Quick Subtitle Sync pills** (`-0.5s`, `+0.5s`, `Reset`, live offset readout) right in the Subtitles sheet
+- **Live Stats for Nerds HUD** toggleable overlay (resolution, codecs, FPS, bitrate, buffer ahead, dropped frames, decoder, host)
 
-## Saved for Future Updates — Features
-1. **External subtitle search & local file picker** (OpenSubtitles + `.srt`/`.ass`/`.vtt` import)
-2. **Audio boost / Night mode** (`LoudnessEnhancer` / dynamic range compression for quiet anime streams on phone and TV)
-3. **WebView-assisted stream/HTTP fallback (Cronet / QUIC-safe)** for strict Cloudflare sites binding `cf_clearance` to HTTP/3 (QUIC)
-4. **Live Stats for Nerds HUD** (bitrate, buffer health, dropped frames, HW/SW decoder, active server host)
-5. **Quick subtitle sync offset pill** (`-0.5s` / `+0.5s` directly on the player overlay)
-6. **Smart download queue** (auto-download next episode, Wi-Fi-only toggle, storage cap)
-7. **Additional trackers** (SIMKL / Kitsu alongside AniList and MAL)
-8. **Cast to TV (DLNA / Chromecast)** from phone to Android TV / smart TV
-9. **Next-episode thumbnail preview card** on autoplay countdown (TV + mobile) & **frame screenshot** button (mobile)
-10. **Per-show server/audio/sub/codec pinning** across episodes
+## Phase 2 — Download Engine v2 *(Dedicated Separate Update)*
+- `DownloadState.PAUSED` + real HTTP `Range` / HLS segment checkpoint resume
+- `pause(id)`, `resume(id)`, `pauseAll()`, `resumeAll()`, `cancel(id)` / `cancelAll()`, `retry(id)` / `retryFailed()`
+- Queue reorder (`Move up` / `Move down` / `Download next`) + configurable concurrency (`1` / `2` / `3`)
+- Live speed (`MB/s`), ETA, bytes downloaded/total, HLS segment count
+- Foreground download service + notification with Pause / Resume / Cancel actions
+- Wi-Fi only toggle (auto-pause on metered, auto-resume on Wi-Fi)
+- Pre-download free-space check, storage cap warning, batch download by range (`Ep 1–12`), auto-download next episode, Delete watched / Delete all
+- Grouped Downloads UI redesign (TV + mobile)
 
-## Saved for Future Updates — UI Customization & Components
-1. **Custom font family + subtitle font picker** (app-wide + `Bold Sans` / `Anime Classic` / `Mono` captions)
-2. **Granular card badge toggles** (individual `SUB/DUB`, `Filler`, `Airing day`, `Progress bar`)
-3. **TV focus scale & animation speed slider** (`1.0×` / `1.04×` / `1.08×`)
-4. **Player seekbar style picker** (thin line / chunky bar / glowing pill)
-5. **Card title language preference** (`English` / `Romaji` / `Native`) consistently across all screens
-6. **Expanded live Settings preview card** (reflecting roundness, badges, title language, focus style, and subtitle font)
-7. **Additional shared components**: `XanymeCard`, `XanymeSheet` / `XanymeDialog`, `XanymeSkeleton`
-8. **Horizontal carousel scroll-edge fade indicators** & **episode progress bars** across Details and Player Episodes drawer
-9. **Consistent empty/error/loading retry cards** across every remaining screen
-10. **Sticky TV D-pad focus-return memory** across tab switches and dialogs
+## Phase 3 — Instant Playback & Offline Tracking
+- Next-episode stream prefetch (at ≥ 85% watched or ≤ 90 s remaining)
+- Zero-permission SAF local video (`.mp4`/`.mkv`/`.webm`) & subtitle (`.srt`/`.ass`/`.vtt`) picker
+- External subtitle search (e.g., OpenSubtitles)
+- Offline-queued AniList / MAL writes (auto-flush on next sync/launch)
+- Cache inspector & 1-tap clear (image, playback, metadata)
+- Next-episode thumbnail preview card on autoplay countdown (TV + mobile)
+- Mobile frame screenshot button + `XanymeSkeleton` shimmer placeholders
+
+## Phase 4 — Profiles, Customization & Deep Polish
+- Local watch profiles (up to 6, no cloud login; Kids profile locks `hideAdult`)
+- Season-aware sequel continuation prompt on final episode
+- Per-show server/audio/sub/codec pinning
+- Per-tracker write toggles (AniList vs MAL independently)
+- Optional `All-Time Popular` & `Top Rated` Home rows
+- Mobile launcher icon quick shortcuts (Search / Downloads / Library)
+- Custom font family & subtitle font picker, granular card badge toggles, card title language toggle (`English` / `Romaji` / `Native`), seekbar style picker, TV focus scale slider, expanded live Settings preview, carousel edge fade indicators
+
+## Deferred Future Updates *(Not Scheduled Yet)*
+- SIMKL / Trakt.tv / MDBList sync (OAuth PKCE & TV PIN)
+- Jellyfin server source
+- Opt-in ad/tracker domain blocker
+- WebView-assisted / Cronet HTTP/3 (QUIC)-safe Cloudflare fallback (`anikku#375`)
+- Cast to TV (DLNA / Chromecast)
+- Shared `XanymeCard` & `XanymeSheet` deep refactor + sticky TV D-pad focus-return memory across tabs

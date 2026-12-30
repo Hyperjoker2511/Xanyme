@@ -3543,12 +3543,20 @@ fun DetailsScreen(
                                 }
                             }
                             }
+                            val downloadsByEp = downloadItems.filter {
+                                it.mediaId == mediaId && it.sourceId == selSourceId
+                            }.associateBy { it.episodeNumber }
                             itemsIndexed(
                                 anchoredEps,
                                 key = { _, aep ->
                                     "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
-                                }
+                                },
+                                contentType = { _, _ -> "tv-episode" }
                             ) { rowIdx, aep ->
+                                val rawAirDate = zipEpisodes[aep.number]?.airDate
+                                val formattedAirDate = remember(rawAirDate) {
+                                    com.xanyme.app.data.aniZipAirDateText(rawAirDate)
+                                }
                                 TvDetailsEpRow(
                                     aep = aep,
                                     watchedEp = watchedEp,
@@ -3559,15 +3567,9 @@ fun DetailsScreen(
                                     isFiller = aep.number in fillerEpisodes,
                                     zipTitle = zipEpisodes[aep.number]?.title,
                                     zipSynopsis = zipEpisodes[aep.number]?.synopsis,
-                                    zipAirDate = com.xanyme.app.data.aniZipAirDateText(
-                                        zipEpisodes[aep.number]?.airDate
-                                    ),
+                                    zipAirDate = formattedAirDate,
                                     isResume = aep.number == nextEp,
-                                    downloadItem = downloadItems.firstOrNull {
-                                        it.mediaId == mediaId &&
-                                            it.episodeNumber == aep.number &&
-                                            it.sourceId == selSourceId
-                                    },
+                                    downloadItem = downloadsByEp[aep.number],
                                     selectMode = selectMode,
                                     checked = aep.number in pickedEps,
                                     isJumpTarget = pendingJumpEp == aep.number,
@@ -5314,13 +5316,15 @@ fun DetailsScreen(
                     ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
                             value = jumpText,
                             onValueChange = { jumpText = it.filter { c -> c.isDigit() }.take(5) },
-                            label = { Text("Go to episode") },
+                            placeholder = { Text("Ep #", maxLines = 1) },
                             singleLine = true,
+                            shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = SurfaceVariantDark,
                                 unfocusedContainerColor = SurfaceVariantDark,
@@ -5330,9 +5334,8 @@ fun DetailsScreen(
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
                             ),
-                            modifier = Modifier.width(200.dp)
+                            modifier = Modifier.width(86.dp)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
                         Button(
                             onClick = {
                                 val n = jumpText.toIntOrNull() ?: return@Button
@@ -5344,38 +5347,22 @@ fun DetailsScreen(
                                     pendingJumpEp = n
                                 }
                             },
-                            // Neutral fill (accent discipline,
-                            // 1.1.8): a utility button, not the
-                            // page's primary CTA — its focus ring
-                            // carries the accent, as focus does.
-                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SurfaceVariantDark,
+                                contentColor = com.xanyme.app.ui.theme.TextPrimary
+                            ),
+                            shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
                         ) {
-                            Text("Go", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Go", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
-                    }
-                    // Episode search (1.3.0 owner addition, for
-                    // 1000+-episode shows): the field opens the
-                    // platform TV keyboard, like the Sources-page
-                    // search. A numeric query matches the episode
-                    // number; anything else matches the anchored
-                    // titles. The FIRST match is jumped to through
-                    // the exact go-to-episode path (range switch +
-                    // pendingJumpEp → scroll + focus); the count
-                    // is said in plain words under the row. No
-                    // match says so in plain words. Search never
-                    // filters the list, so clearing it leaves the
-                    // full list untouched.
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         OutlinedTextField(
                             value = epSearchText,
                             onValueChange = { epSearchText = it.take(60) },
-                            label = { Text("Search episodes") },
+                            placeholder = { Text("Search episodes", maxLines = 1) },
                             singleLine = true,
+                            shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                                 focusedContainerColor = SurfaceVariantDark,
                                 unfocusedContainerColor = SurfaceVariantDark,
@@ -5384,7 +5371,6 @@ fun DetailsScreen(
                             ),
                             modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
                         Button(
                             onClick = {
                                 val q = epSearchText.trim()
@@ -5412,34 +5398,45 @@ fun DetailsScreen(
                                     }
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SurfaceVariantDark,
+                                contentColor = com.xanyme.app.ui.theme.TextPrimary
+                            ),
+                            shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
                         ) {
-                            Text("Search", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text("Find", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         }
-                        if (epSearchText.isNotEmpty() || epSearchNote != null) {
-                            Spacer(modifier = Modifier.width(12.dp))
+                    }
+                    if (epSearchText.isNotEmpty() || epSearchNote != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                epSearchNote ?: "",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
+                            )
                             Button(
                                 onClick = {
                                     epSearchText = ""
                                     epSearchNote = null
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = SurfaceVariantDark, contentColor = com.xanyme.app.ui.theme.TextPrimary),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(48.dp).tvFocus(isTv, RoundedCornerShape(12.dp))
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SurfaceVariantDark,
+                                    contentColor = com.xanyme.app.ui.theme.TextPrimary
+                                ),
+                                shape = RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier.height(38.dp).tvFocus(isTv, RoundedCornerShape(com.xanyme.app.ui.theme.DesignTokens.RadiusMedium))
                             ) {
-                                Text("Clear", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("Clear", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
-                    }
-                    if (epSearchNote != null) {
-                        Text(
-                            epSearchNote!!,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
                     }
                     }
                 }
@@ -8316,9 +8313,9 @@ private fun TvDetailsEmptyState(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(du(16f)))
+            .clip(RoundedCornerShape(du(12f)))
             .background(TvColors.Text.copy(alpha = 0.06f))
-            .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(16f)))
+            .border(1.dp, TvColors.Text.copy(alpha = 0.10f), RoundedCornerShape(du(12f)))
             .padding(du(16f))
     ) {
         Text(
@@ -8858,6 +8855,26 @@ internal fun TvDetailsEpRow(
                             zipAirDate,
                             color = com.xanyme.app.ui.theme.TextPrimary.copy(alpha = 0.50f),
                             fontSize = su(9f)
+                        )
+                    }
+                }
+                if (compactEp && prog != null && prog.positionMs > 0 && prog.durationMs > 0) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = du(3f))
+                            .fillMaxWidth()
+                            .height(du(2f))
+                            .clip(RoundedCornerShape(du(2f)))
+                            .background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(
+                                    (prog.positionMs.toFloat() / prog.durationMs.toFloat())
+                                        .coerceIn(0f, 1f)
+                                )
+                                .fillMaxHeight()
+                                .background(AccentStore.current.color)
                         )
                     }
                 }
