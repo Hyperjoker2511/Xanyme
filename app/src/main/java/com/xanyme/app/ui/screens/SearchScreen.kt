@@ -890,12 +890,18 @@ fun SearchScreen(
                             ) {
                                 val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
                                 if (thumb != null) {
-                                    AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(thumb).size(if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360, if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202)
+                                    val thumbCtx = LocalContext.current
+                                    val thumbW = if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360
+                                    val thumbH = if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202
+                                    val thumbRequest = remember(thumb, thumbW, thumbH) {
+                                        ImageRequest.Builder(thumbCtx)
+                                            .data(thumb).size(thumbW, thumbH)
                                             .precision(Precision.EXACT)
                                             .memoryCacheKey("$thumb@360x202")
-                                            .crossfade(false).build(),
+                                            .crossfade(false).build()
+                                    }
+                                    AsyncImage(
+                                        model = thumbRequest,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -1658,12 +1664,18 @@ private fun TvSearchContent(
                                         ) {
                                             val thumb = ep.thumbnail ?: m.bannerImage ?: m.coverImage?.extraLarge
                                             if (thumb != null) {
-                                                AsyncImage(
-                                                    model = ImageRequest.Builder(LocalContext.current)
-                                                        .data(thumb).size(if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360, if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202)
+                                                val thumbCtx = LocalContext.current
+                                                val thumbW = if (com.xanyme.app.ui.theme.DeviceTier.weak) 240 else 360
+                                                val thumbH = if (com.xanyme.app.ui.theme.DeviceTier.weak) 135 else 202
+                                                val thumbRequest = remember(thumb, thumbW, thumbH) {
+                                                    ImageRequest.Builder(thumbCtx)
+                                                        .data(thumb).size(thumbW, thumbH)
                                                         .precision(Precision.EXACT)
                                                         .memoryCacheKey("$thumb@360x202")
-                                                        .crossfade(false).build(),
+                                                        .crossfade(false).build()
+                                                }
+                                                AsyncImage(
+                                                    model = thumbRequest,
                                                     contentDescription = null,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()

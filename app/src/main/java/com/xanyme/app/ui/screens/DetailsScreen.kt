@@ -86,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -4555,6 +4556,7 @@ fun DetailsScreen(
                 )
             )
         }
+        val phoneCtx = androidx.compose.ui.platform.LocalContext.current
         if (phoneDetailsBg == com.xanyme.app.ui.theme
                 .AppearanceStore.DETAILS_BG_BLURRED
         ) {
@@ -4562,8 +4564,8 @@ fun DetailsScreen(
                 com.xanyme.app.ui.theme.AppearanceStore
                     .detailsBlur
             )
-            AsyncImage(
-                model = coil.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+            val washRequest = remember(washUrl, wash.first, wash.second) {
+                coil.request.ImageRequest.Builder(phoneCtx)
                     .data(washUrl)
                     .size(wash.first, wash.second)
                     .precision(coil.size.Precision.EXACT)
@@ -4571,10 +4573,32 @@ fun DetailsScreen(
                         "$washUrl@${wash.first}x${wash.second}"
                     )
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = washRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
+            )
+        }
+        val phoneHorizScrim = remember(BackgroundDark) {
+            Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0f to BackgroundDark.copy(alpha = 0.82f),
+                    0.55f to BackgroundDark.copy(alpha = 0.52f),
+                    1f to BackgroundDark.copy(alpha = 0.28f)
+                )
+            )
+        }
+        val phoneVertScrim = remember(BackgroundDark) {
+            Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0f to Color.Transparent,
+                    0.30f to BackgroundDark.copy(alpha = 0.35f),
+                    0.65f to BackgroundDark.copy(alpha = 0.78f),
+                    1f to BackgroundDark.copy(alpha = 1f)
+                )
             )
         }
         Box(
@@ -4582,26 +4606,11 @@ fun DetailsScreen(
                 // Stable glow road (owner 2026-12-18):
                 // stronger left, lighter right/top so the
                 // blurry art colours show; bottom solid.
-                Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0f to BackgroundDark.copy(alpha = 0.82f),
-                        0.55f to BackgroundDark.copy(alpha = 0.52f),
-                        1f to BackgroundDark.copy(alpha = 0.28f)
-                    )
-                )
+                phoneHorizScrim
             )
         )
         Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0f to Color.Transparent,
-                        0.30f to BackgroundDark.copy(alpha = 0.35f),
-                        0.65f to BackgroundDark.copy(alpha = 0.78f),
-                        1f to BackgroundDark.copy(alpha = 1f)
-                    )
-                )
-            )
+            modifier = Modifier.fillMaxSize().background(phoneVertScrim)
         )
     // Initial focus, LATCHED (1.5.0 rider — the SourceDetails
     // focus-escape fix's discipline applied here): Play's claim
@@ -4657,8 +4666,31 @@ fun DetailsScreen(
             0.18f
         ).copy(alpha = 1f)
     }
+    val phoneListPadding = remember {
+        androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)
+    }
+    val heroColumnGradient = remember(sheetColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Transparent,
+                0.55f to Color.Transparent,
+                1f to sheetColor
+            )
+        )
+    }
+    val heroScrimBg = com.xanyme.app.ui.components.Pack.Bg
+    val heroScrimGradient = remember(heroScrimBg) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Black.copy(alpha = 0.10f),
+                0.45f to Color.Transparent,
+                0.78f to heroScrimBg.copy(alpha = 0.45f),
+                1f to Color.Transparent
+            )
+        )
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().background(sheetColor),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 40.dp)) {
+            contentPadding = phoneListPadding) {
         // Pack Details hero (phone, 1.22.13 poster fit):
         // the WHOLE poster, ContentScale.Fit in a 2:3 frame
         // over a darkened art wash — the old 440dp full-bleed
@@ -4670,15 +4702,7 @@ fun DetailsScreen(
             // wash behind shows around the sharp poster
             // (owner 2026-12-18, quite black now).
             Column(
-                modifier = Modifier.fillMaxWidth().background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Transparent,
-                            0.55f to Color.Transparent,
-                            1f to sheetColor
-                        )
-                    )
-                )
+                modifier = Modifier.fillMaxWidth().background(heroColumnGradient)
             ) {
                 Box(
                     modifier = Modifier.fillMaxWidth().height(372.dp),
@@ -4688,7 +4712,9 @@ fun DetailsScreen(
                     // size-keyed so it can never serve the
                     // poster slot): the crop lives here, never
                     // on the poster itself.
-                    val heroWashUrl = m.bannerImage ?: m.coverUrl()
+                    val heroWashUrl = remember(m.id, m.bannerImage, m.coverImage) {
+                        m.bannerImage ?: m.coverUrl()
+                    }
                     // Hero wash follows the Details
                     // background pick (Patch F1): only
                     // Blurred draws it, decode by blur.
@@ -4700,16 +4726,18 @@ fun DetailsScreen(
                         com.xanyme.app.ui.theme.AppearanceStore
                             .detailsBlur
                     ).first
-                    AsyncImage(
-                        model = coil.request.ImageRequest.Builder(
-                            androidx.compose.ui.platform.LocalContext.current
-                        ).data(heroWashUrl)
+                    val heroWashReq = remember(heroWashUrl, heroWashPx) {
+                        coil.request.ImageRequest.Builder(phoneCtx)
+                            .data(heroWashUrl)
                             .size(heroWashPx, heroWashPx)
                             .precision(coil.size.Precision.EXACT)
                             .memoryCacheKey(
                                 "$heroWashUrl@${heroWashPx}x$heroWashPx"
                             )
-                            .crossfade(false).build(),
+                            .crossfade(false).build()
+                    }
+                    AsyncImage(
+                        model = heroWashReq,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -4725,19 +4753,22 @@ fun DetailsScreen(
                                 compositingStrategy =
                                     CompositingStrategy.Offscreen
                             }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.52f to Color.Black,
-                                            1f to Color.Transparent
-                                        ),
-                                        startY = 0f,
-                                        endY = size.height
+                            .drawWithCache {
+                                val fade = Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.52f to Color.Black,
+                                        1f to Color.Transparent
                                     ),
-                                    blendMode = BlendMode.DstIn
+                                    startY = 0f,
+                                    endY = size.height
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = fade,
+                                        blendMode = BlendMode.DstIn
+                                    )
+                                }
                             }
                     )
                     }
@@ -4747,15 +4778,7 @@ fun DetailsScreen(
                             // transparent at the bottom (was
                             // solid Pack.Bg = the hard line
                             // under the poster).
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Black.copy(alpha = 0.10f),
-                                    0.45f to Color.Transparent,
-                                    0.78f to com.xanyme.app.ui.components.Pack.Bg
-                                        .copy(alpha = 0.45f),
-                                    1f to Color.Transparent
-                                )
-                            )
+                            heroScrimGradient
                         )
                     )
                     Box(

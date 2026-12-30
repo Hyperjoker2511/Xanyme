@@ -587,7 +587,7 @@ fun Modifier.tvFocus(
             scaleY = scale.value
         }
         .then(
-            if (showRing) {
+            if (showRing && ringAlpha.value > 0.01f) {
                 Modifier.border(
                     3.dp, ring.copy(alpha = ringAlpha.value), shape
                 )

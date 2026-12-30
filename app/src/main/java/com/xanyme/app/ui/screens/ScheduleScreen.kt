@@ -359,17 +359,21 @@ private fun ScheduleRow(
         ) {
             // Sized, no-crossfade request, as on PosterCard: the
             // TV box's small GPU stays smooth while the week scrolls.
-            val thumbUrl = media.coverUrl().orEmpty()
+            val thumbUrl = remember(media.id, media.coverImage) { media.coverUrl().orEmpty() }
             val thumbWpx = with(density) { thumbW.roundToPx() }
             val thumbHpx = with(density) { thumbH.roundToPx() }
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val thumbCtx = LocalContext.current
+            val thumbRequest = remember(thumbUrl, thumbWpx, thumbHpx) {
+                ImageRequest.Builder(thumbCtx)
                     .data(thumbUrl)
                     .size(thumbWpx, thumbHpx)
                     .precision(Precision.EXACT)
                     .memoryCacheKey("$thumbUrl@${thumbWpx}x$thumbHpx")
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = thumbRequest,
                 contentDescription = media.titleText(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -740,17 +744,21 @@ private fun TvScheduleCard(
                 .clickable { onClick() }
         ) {
             val density = LocalDensity.current
-            val cellUrl = media.coverUrl().orEmpty()
+            val cellUrl = remember(media.id, media.coverImage) { media.coverUrl().orEmpty() }
             val cellWpx = with(density) { du(134f).roundToPx() }
             val cellHpx = with(density) { du(190f).roundToPx() }
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val cellCtx = LocalContext.current
+            val cellRequest = remember(cellUrl, cellWpx, cellHpx) {
+                ImageRequest.Builder(cellCtx)
                     .data(cellUrl)
                     .size(cellWpx, cellHpx)
                     .precision(Precision.EXACT)
                     .memoryCacheKey("$cellUrl@${cellWpx}x$cellHpx")
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = cellRequest,
                 contentDescription = media.titleText(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

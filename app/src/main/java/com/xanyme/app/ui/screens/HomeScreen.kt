@@ -6686,11 +6686,17 @@ fun HeroBanner(
                     // back cover -> banner -> title, never
                     // blank. Settle scale rides the art.
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val stageCoverUrl = remember(stageMedia.id, stageMedia.coverImage) {
+                            stageMedia.coverUrl()
+                        }
+                        val stageUrls = remember(stageCoverUrl, stageMedia.bannerImage) {
+                            listOf(stageCoverUrl, stageMedia.bannerImage)
+                        }
+                        val stagePlaceholderKey = remember(stageCoverUrl) {
+                            posterPlaceholderCacheKey(stageCoverUrl)
+                        }
                         ArtImageWithFallback(
-                            urls = listOf(
-                                stageMedia.coverUrl(),
-                                stageMedia.bannerImage
-                            ),
+                            urls = stageUrls,
                             // No title placeholder in hero
                             // art (1.23.0 fix-all double-
                             // title ghost); cards keep theirs.
@@ -6704,9 +6710,7 @@ fun HeroBanner(
                                 com.xanyme.app.ui.components.Pack.Card,
                             placeholderText =
                                 com.xanyme.app.ui.components.Pack.Muted,
-                            placeholderCacheKey = posterPlaceholderCacheKey(
-                                stageMedia.coverUrl()
-                            ),
+                            placeholderCacheKey = stagePlaceholderKey,
                             placeholderFontSize = 20.sp
                         )
                     }

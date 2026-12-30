@@ -1311,44 +1311,31 @@ private fun TvLibraryContent(
                             .padding(du(10f)),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val listUrl = com.xanyme.app.data
-                            .upgradeAniListCoverUrl(e.coverUrl).orEmpty()
-                        AsyncImage(
-                            model = ImageRequest.Builder(
-                                LocalContext.current
-                            ).data(listUrl).size(216, 304)
+                        val rowCtx = LocalContext.current
+                        val listUrl = remember(e.coverUrl) {
+                            com.xanyme.app.data.upgradeAniListCoverUrl(e.coverUrl).orEmpty()
+                        }
+                        val listRequest = remember(listUrl) {
+                            ImageRequest.Builder(rowCtx)
+                                .data(listUrl).size(216, 304)
                                 .precision(Precision.EXACT)
                                 .memoryCacheKey("$listUrl@216x304")
-                                .crossfade(false).build(),
+                                .crossfade(false).build()
+                        }
+                        val posterScale = remember(rowCtx) {
+                            PosterSizeSetting.scaleFactor(PosterSizeSetting.current(rowCtx))
+                        }
+                        val rowCorner = du(
+                            com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.toFloat()
+                        )
+                        val rowPosterShape = remember(rowCorner) { RoundedCornerShape(rowCorner) }
+                        AsyncImage(
+                            model = listRequest,
                             contentDescription = e.title,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.width(
-                                du(
-                                    54f * PosterSizeSetting.scaleFactor(
-                                        PosterSizeSetting.current(
-                                            LocalContext.current
-                                        )
-                                    )
-                                )
-                            )
-                                .height(
-                                    du(
-                                        76f * PosterSizeSetting.scaleFactor(
-                                            PosterSizeSetting.current(
-                                                LocalContext.current
-                                            )
-                                        )
-                                    )
-                                )
-                                .clip(
-                                    RoundedCornerShape(
-                                        du(
-                                            com.xanyme.app.ui.theme
-                                                .AppearanceStore
-                                                .cardRoundnessDp.toFloat()
-                                        )
-                                    )
-                                )
+                            modifier = Modifier.width(du(54f * posterScale))
+                                .height(du(76f * posterScale))
+                                .clip(rowPosterShape)
                                 .background(TvColors.Surface2)
                         )
                         Column(
@@ -1548,17 +1535,21 @@ internal fun TvMediaPosterCell(
         ) {
             val density = LocalDensity.current
             val posterW = du(cellWidthU)
-            val cellUrl = media.coverUrl().orEmpty()
+            val cellUrl = remember(media.id, media.coverImage) { media.coverUrl().orEmpty() }
             val cellWpx = with(density) { posterW.roundToPx() }
             val cellHpx = with(density) { (posterW * 1.5f).roundToPx() }
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val cellCtx = LocalContext.current
+            val cellRequest = remember(cellUrl, cellWpx, cellHpx) {
+                ImageRequest.Builder(cellCtx)
                     .data(cellUrl)
                     .size(cellWpx, cellHpx)
                     .precision(Precision.EXACT)
                     .memoryCacheKey("$cellUrl@${cellWpx}x$cellHpx")
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = cellRequest,
                 contentDescription = media.titleText(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
