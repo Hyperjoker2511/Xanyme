@@ -2719,30 +2719,40 @@ fun DetailsScreen(
                 // wrapper already runs on route change.
                 // Focus/D-pad live throughout; entry rests
                 // (animateFirst=false, page wrapper carried it).
+                val tvPadStart = maxOf(du(48f), safeFrame.insetHDp.dp)
+                val tvPadTop = maxOf(du(31f), safeFrame.insetVDp.dp)
+                val tvPadBottom = if (selectMode && tab == 1) {
+                    du(84f)
+                } else {
+                    maxOf(du(72f), safeFrame.insetVDp.dp)
+                }
+                val tvListPadding = remember(tvPadStart, tvPadTop, tvPadBottom) {
+                    androidx.compose.foundation.layout.PaddingValues(
+                        // README margin 96px = 48du; safe
+                        // inset wins where larger (overscan).
+                        start = tvPadStart,
+                        end = tvPadStart,
+                        top = tvPadTop,
+                        // Bottom room (72du + end spacer) lets
+                        // the bring-into-view bottom margin
+                        // scroll the last focusable row fully
+                        // clear of the bottom edge / overscan /
+                        // select bar — bottom always visible.
+                        bottom = tvPadBottom
+                    )
+                }
+                val tvGap14 = du(14f)
+                val tvListArrangement = remember(tvGap14) {
+                    Arrangement.spacedBy(tvGap14) // README breathing
+                }
                 LazyColumn(
                     state = tvListState,
                     modifier = Modifier.fillMaxSize()
                         .onFocusChanged { state ->
                             tvBodyFocused[0] = state.hasFocus
                         },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        // README margin 96px = 48du; safe
-                        // inset wins where larger (overscan).
-                        start = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        end = maxOf(du(48f), safeFrame.insetHDp.dp),
-                        top = maxOf(du(31f), safeFrame.insetVDp.dp),
-                        // Bottom room (72du + end spacer) lets
-                        // the bring-into-view bottom margin
-                        // scroll the last focusable row fully
-                        // clear of the bottom edge / overscan /
-                        // select bar — bottom always visible.
-                        bottom = if (selectMode && tab == 1) {
-                            du(84f)
-                        } else {
-                            maxOf(du(72f), safeFrame.insetVDp.dp)
-                        }
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(du(14f)) // README breathing
+                    contentPadding = tvListPadding,
+                    verticalArrangement = tvListArrangement
                 ) {
                 // Header, actions and tabs are SEPARATE
                 // lazy items (1.22.21): one giant item made
@@ -3851,6 +3861,34 @@ fun DetailsScreen(
                                 val formattedAirDate = remember(rawAirDate) {
                                     com.xanyme.app.data.aniZipAirDateText(rawAirDate)
                                 }
+                                val onJumpReady = remember { { pendingJumpEp = null } }
+                                val onRowActions = remember(aep.number) { { epActionFor = aep.number } }
+                                val hasSourceEp = aep.sourceEpisode != null
+                                val onRowMain = remember(aep.number, hasSourceEp, selectMode, downloadedEps, pickedEps, sel) {
+                                    {
+                                        if (selectMode) {
+                                            if (hasSourceEp && aep.number !in downloadedEps) {
+                                                pickedEps = if (aep.number in pickedEps) {
+                                                    pickedEps - aep.number
+                                                } else {
+                                                    pickedEps + aep.number
+                                                }
+                                            }
+                                        } else if (hasSourceEp) {
+                                            playEpisode(aep.number)
+                                        } else {
+                                            // 1.17.1 (Defect 6):
+                                            // an unavailable row's
+                                            // tap resolves honestly
+                                            // instead of playing
+                                            // nothing.
+                                            onUnavailableEpisode(aep.number)
+                                        }
+                                    }
+                                }
+                                val onRowToggleWatched = remember(aep.number, watchedEp) {
+                                    { markEpisode(aep.number, watched = !(aep.number <= watchedEp)) }
+                                }
                                 TvDetailsEpRow(
                                     aep = aep,
                                     watchedEp = watchedEp,
@@ -3867,37 +3905,14 @@ fun DetailsScreen(
                                     selectMode = selectMode,
                                     checked = aep.number in pickedEps,
                                     isJumpTarget = pendingJumpEp == aep.number,
-                                    onJumpTargetReady = { pendingJumpEp = null },
+                                    onJumpTargetReady = onJumpReady,
                                     rowFocusGate = if (rowIdx == 0) tvFirstRowGate else null,
-                                    onMain = {
-                                        if (selectMode) {
-                                            if (aep.sourceEpisode != null &&
-                                                aep.number !in downloadedEps
-                                            ) {
-                                                pickedEps = if (aep.number in pickedEps) {
-                                                    pickedEps - aep.number
-                                                } else {
-                                                    pickedEps + aep.number
-                                                }
-                                            }
-                                        } else if (aep.sourceEpisode != null) {
-                                            playEpisode(aep.number)
-                                        } else {
-                                            // 1.17.1 (Defect 6):
-                                            // an unavailable row's
-                                            // tap resolves honestly
-                                            // instead of playing
-                                            // nothing.
-                                            onUnavailableEpisode(aep.number)
-                                        }
-                                    },
-                                    onToggleWatched = {
-                                        markEpisode(aep.number, watched = !(aep.number <= watchedEp))
-                                    },
-                                    onActions = { epActionFor = aep.number }
+                                    onMain = onRowMain,
+                                    onToggleWatched = onRowToggleWatched,
+                                    onActions = onRowActions
                                 )
                             }
-                            item { Spacer(modifier = Modifier.height(du(20f))) }
+                            item(key = "tv-ep-end-spacer") { Spacer(modifier = Modifier.height(du(20f))) }
                         }
                     }
                 }
@@ -4479,6 +4494,17 @@ fun DetailsScreen(
     // Phone episode download doors (1.18.3): the engine's
     // live items, same flow the TV pane reads.
     val phoneDownloadItems by DownloadEngine.items.collectAsState()
+    val phoneDownloadsByEp = remember(phoneDownloadItems, mediaId) {
+        phoneDownloadItems.filter { it.mediaId == mediaId }
+            .associateBy { it.episodeNumber }
+    }
+    val phoneCoverUrl = remember(m.id, m.coverImage) { m.coverUrl() }
+    val phoneStillChecking = remember(fullLoaded, matches) {
+        com.xanyme.app.data.detailsSourcesStillChecking(
+            fullLoaded,
+            matches.any { it is SourceMatch.Checking }
+        )
+    }
     Box(modifier = Modifier.fillMaxSize().graphicsLayer().background(BackgroundDark)) {
         // Full Bleed backdrop (DESIGN-V1 Details): the show's art as a
         // blurred, faded wash behind the HEADER — the cover requested
@@ -5784,7 +5810,8 @@ fun DetailsScreen(
                 activeChunk,
                 key = { _, aep ->
                     "phone-ep-${m.id}-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
-                }
+                },
+                contentType = { _, _ -> "phone-episode" }
             ) { rowIdx, aep ->
                 Column(
                     modifier = Modifier
@@ -5805,19 +5832,12 @@ fun DetailsScreen(
                     DetailsEpisodeRow(
                         aep = aep,
                         isTv = isTv,
-                        coverUrl = m.coverUrl(),
+                        coverUrl = phoneCoverUrl,
                         watchedEp = watchedEp,
                         prog = epProgress[aep.number],
                         showDurationMins = m.duration,
                         sourceName = selected?.source?.name,
-                        stillChecking =
-                            com.xanyme.app.data
-                                .detailsSourcesStillChecking(
-                                    fullLoaded,
-                                    matches.any {
-                                        it is SourceMatch.Checking
-                                    }
-                                ),
+                        stillChecking = phoneStillChecking,
                         isFiller = aep.number in fillerEpisodes,
                         zipTitle = zipEpisodes[aep.number]?.title,
                         zipSynopsis = zipEpisodes[aep.number]?.synopsis,
@@ -5832,10 +5852,7 @@ fun DetailsScreen(
                         onToggleWatched = { n ->
                             markEpisode(n, watched = !(n <= watchedEp))
                         },
-                        downloadItem = phoneDownloadItems.firstOrNull {
-                            it.mediaId == mediaId &&
-                                it.episodeNumber == aep.number
-                        },
+                        downloadItem = phoneDownloadsByEp[aep.number],
                         onDownload = { n ->
                             val sel = selected
                             val sep = aep.sourceEpisode
@@ -7106,8 +7123,11 @@ internal fun DetailsEpisodeRow(
                 contentAlignment = Alignment.Center
             ) {
                 if (!aep.thumbnail.isNullOrBlank()) {
+                    val unavailThumbUrls = remember(aep.thumbnail, coverUrl) {
+                        listOf(aep.thumbnail, coverUrl)
+                    }
                     ArtImageWithFallback(
-                        urls = listOf(aep.thumbnail, coverUrl),
+                        urls = unavailThumbUrls,
                         title = "EP $epNum",
                         decodeWidthPx = if (isTv) 208 else 300,
                         decodeHeightPx = if (isTv) 118 else 168,
@@ -7128,11 +7148,13 @@ internal fun DetailsEpisodeRow(
                 // never shadows a real title (the TV row's
                 // precedence, mirrored).
                 val aniTitle = aep.anilistTitle?.trim()
-                val realTitle = aniTitle?.takeIf {
-                    it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
-                } ?: zipTitle?.trim()?.takeIf {
-                    it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
-                } ?: aniTitle?.takeIf { it.isNotBlank() }
+                val realTitle = remember(epNum, aniTitle, zipTitle) {
+                    aniTitle?.takeIf {
+                        it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                    } ?: zipTitle?.trim()?.takeIf {
+                        it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                    } ?: aniTitle?.takeIf { it.isNotBlank() }
+                }
                 Text(
                     if (realTitle != null) "E$epNum - $realTitle" else "Episode $epNum",
                     color = if (isTv) {
@@ -7165,7 +7187,9 @@ internal fun DetailsEpisodeRow(
                 // AniZip synopsis (1.17.8): the unavailable
                 // row carries it too — enrichment is a fact
                 // about the episode, not about any source.
-                val zipSyn = cleanSynopsisText(zipSynopsis)
+                val zipSyn = remember(zipSynopsis) {
+                    cleanSynopsisText(zipSynopsis)
+                }
                 if (!compactEp && zipSyn.isNotBlank()) {
                     EpisodeSynopsis(zipSyn, isTv, rowFocused)
                 }
@@ -7274,8 +7298,11 @@ internal fun DetailsEpisodeRow(
             contentAlignment = Alignment.Center
         ) {
             if (!thumb.isNullOrBlank()) {
+                val playThumbUrls = remember(thumb, coverUrl) {
+                    listOf(thumb, coverUrl)
+                }
                 ArtImageWithFallback(
-                    urls = listOf(thumb, coverUrl),
+                    urls = playThumbUrls,
                     title = "EP $epNum",
                     decodeWidthPx = 300,
                     decodeHeightPx = 168,
@@ -7367,14 +7394,16 @@ internal fun DetailsEpisodeRow(
             // it remains only as the last-resort fallback.
             val aniTitle = aep.anilistTitle?.trim()
             val srcName = sep.name.trim()
-            val epTitle = aniTitle?.takeIf {
-                it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
-            }
-                ?: zipTitle?.trim()?.takeIf {
+            val epTitle = remember(epNum, aniTitle, zipTitle, srcName) {
+                aniTitle?.takeIf {
                     it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
                 }
-                ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
-                ?: aniTitle?.takeIf { it.isNotBlank() }
+                    ?: zipTitle?.trim()?.takeIf {
+                        it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true)
+                    }
+                    ?: srcName.takeIf { it.isNotBlank() && !it.equals("Episode $epNum", ignoreCase = true) }
+                    ?: aniTitle?.takeIf { it.isNotBlank() }
+            }
             Text(
                 if (epTitle != null) "E$epNum - $epTitle" else "Episode $epNum",
                 color = com.xanyme.app.ui.theme.TextPrimary,
@@ -7392,8 +7421,11 @@ internal fun DetailsEpisodeRow(
             // SOURCE's own summary for this episode, as
             // before. Neither → no line; an invented one
             // would be a fabrication.
-            val epSummary = cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
-                ?: cleanSynopsisText(sep.summary).takeIf { it.isNotBlank() }
+            val srcSummary = sep.summary
+            val epSummary = remember(zipSynopsis, srcSummary) {
+                cleanSynopsisText(zipSynopsis).takeIf { it.isNotBlank() }
+                    ?: cleanSynopsisText(srcSummary).takeIf { it.isNotBlank() }
+            }
             if (!compactEp && !epSummary.isNullOrBlank()) {
                 EpisodeSynopsis(epSummary, isTv, rowFocused)
             }

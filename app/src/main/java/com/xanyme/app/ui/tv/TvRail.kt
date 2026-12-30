@@ -336,6 +336,7 @@ fun TvRail(
                         "current route and its host tried " +
                         "same-frame (no stale door)."
                 )
+                coordinator.armExplicitBypass(action.route)
                 val entered = if (key == TvRailKey.RIGHT) {
                     coordinator.enterActivePageFromRail(
                         action.route
@@ -344,16 +345,26 @@ fun TvRail(
                     coordinator.requestEnter(
                         action.route, action.intent
                     )
-                    coordinator.tryEnterActivePage(action.route)
+                    val ok = coordinator.tryEnterActivePage(action.route)
+                    if (!ok) {
+                        coordinator.clearLastFocused(action.route)
+                        coordinator.tryEnterActivePage(action.route)
+                    } else {
+                        true
+                    }
                 }
                 if (!entered) {
                     val hostGate = coordinator.activeHostGateFor(action.route)
                     if (hostGate != null) {
                         doorClaimJob[0] = doorClaimScope.launch {
-                            val landed = hostGate.claim(600L)
+                            val landed = hostGate.claim(450L)
                             if (!landed && coordinator.railFocused) {
-                                runCatching {
-                                    focusManager.moveFocus(FocusDirection.Right)
+                                coordinator.clearLastFocused(action.route)
+                                coordinator.armExplicitBypass(action.route)
+                                if (!hostGate.tryRequestFocus()) {
+                                    runCatching {
+                                        focusManager.moveFocus(FocusDirection.Right)
+                                    }
                                 }
                             }
                         }

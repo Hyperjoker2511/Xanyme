@@ -209,6 +209,30 @@ class TvShellFocusCoordinator {
         pendingFreshRoute = route
     }
 
+    // Explicit rail escape window: armed ONLY by user Right/OK on the rail.
+    // Lets TvPageFocusHost.enter bypass enterFallbackStay / restorePending /
+    // stale arrival-window cancellation so the viewer is never trapped on the rail.
+    private var explicitBypassRoute: String? = null
+    private var explicitBypassUntilMs: Long = 0L
+
+    /** Snapshot counter bumped whenever place memory is cleared for any route. */
+    var lastFocusedClearSeq: Int by mutableStateOf(0)
+        private set
+
+    fun armExplicitBypass(route: String, windowMs: Long = 900L) {
+        explicitBypassRoute = route
+        explicitBypassUntilMs = SystemClock.uptimeMillis() + windowMs
+    }
+
+    fun clearExplicitBypass() {
+        explicitBypassRoute = null
+        explicitBypassUntilMs = 0L
+    }
+
+    fun shouldBypassEnterStay(route: String): Boolean =
+        explicitBypassRoute == route &&
+            SystemClock.uptimeMillis() < explicitBypassUntilMs
+
     // Claim-in-flight witness (reviewer P1: OK-Home fresh
     // race / idempotent token). One claim loop runs per
     // token; a duplicate enter for the SAME route+intent
@@ -551,8 +575,14 @@ class TvShellFocusCoordinator {
         // registration from the previous page must never
         // mint/claim for its old door while another page
         // shows (History/Search, Downloads/Home mismatch).
+        armExplicitBypass(currentRoute)
         requestEnter(currentRoute, TvEnterIntent.RESTORE)
-        return activeHost(currentRoute)?.gate?.tryRequestFocus() == true
+        val gate = activeHost(currentRoute)?.gate ?: return false
+        if (gate.tryRequestFocus()) return true
+        // Attached but unlandable last-focused gate: drop it once and retry
+        // so enter advances to preferred/fallback/Default instead of trapping.
+        clearLastFocused(currentRoute)
+        return gate.tryRequestFocus()
     }
 
     /** The active host gate for [route], if one is registered. */
@@ -565,6 +595,7 @@ class TvShellFocusCoordinator {
 
     /** Any D-pad press on the rail cancels the current token's pending claim. */
     fun markUserRailInput() {
+        clearExplicitBypass()
         userRailToken = entryToken
     }
 
@@ -577,6 +608,7 @@ class TvShellFocusCoordinator {
     private var pendingSuppressRoute: String? = null
 
     fun suppressNextArrival(route: String) {
+        clearExplicitBypass()
         pendingSuppressRoute = route
     }
 
@@ -700,7 +732,9 @@ class TvShellFocusCoordinator {
     }
 
     fun clearLastFocused(route: String) {
-        lastFocusedByRoute.remove(route)
+        if (lastFocusedByRoute.remove(route) != null) {
+            lastFocusedClearSeq++
+        }
     }
 
     /** Clear [route]'s place memory only if it still
@@ -711,6 +745,7 @@ class TvShellFocusCoordinator {
     fun clearLastFocusedIf(route: String, gate: FocusGate) {
         if (lastFocusedByRoute[route] === gate) {
             lastFocusedByRoute.remove(route)
+            lastFocusedClearSeq++
         }
     }
 
@@ -1839,8 +1874,17 @@ fun TvPageFocusHost(
     // steals on a timer, and no guard flag can trap:
     // every input below is observed at the event.
     var pageHadFocus by remember(route) { mutableStateOf(false) }
+    val clearSeq = coordinator.lastFocusedClearSeq
+    LaunchedEffect(route, clearSeq) {
+        if (coordinator.lastFocusedFor(route) == null) {
+            lastFocusedGate.value = null
+        }
+    }
     LaunchedEffect(pageHasFocus) {
-        if (pageHasFocus) pageHadFocus = true
+        if (pageHasFocus) {
+            pageHadFocus = true
+            coordinator.clearExplicitBypass()
+        }
     }
     LaunchedEffect(
         route, pageHasFocus, pageHadFocus, claimEnabled,
@@ -1936,6 +1980,17 @@ fun TvPageFocusHost(
             .focusRequester(hostGate.requester)
             .focusProperties {
                 enter = {
+                    // Explicit Right/OK from the rail must always be able to leave
+                    // the rail unless an overlay or deliberate outside control owns
+                    // focus; never return Cancel for stay-enter, restorePending,
+                    // detached freshTop, or an expired arrival window.
+                    val explicitBypass =
+                        coordinator.shouldBypassEnterStay(route) &&
+                            !overlayOpenNow &&
+                            !externalFocusObserved()
+                    val effectiveLast =
+                        if (coordinator.lastFocusedFor(route) == null) null
+                        else lastFocusedGate.value
                     // Detached but LIVE-restorable last row:
                     // scroll it back (its restore claims focus
                     // once attached, guarded so it cannot steal
@@ -1957,7 +2012,8 @@ fun TvPageFocusHost(
                     // then, so a same-frame OK could land on
                     // the deep last row before the claim's
                     // scroll-to-top ran (reviewer P1).
-                    if (coordinator
+                    if (!explicitBypass &&
+                        coordinator
                             .wasCancelledByUserRailInput(
                                 coordinator.entryToken
                             )
@@ -1978,12 +2034,12 @@ fun TvPageFocusHost(
                         // the arrival window (P1-3): no
                         // Default jump seconds after
                         // settle while on the rail.
-                        tvArrivalWindowOpen(
+                        (explicitBypass || tvArrivalWindowOpen(
                             coordinator.entryOrigin,
                             coordinator.railFocused,
                             SystemClock.uptimeMillis(),
                             coordinator.tokenMintedAtMs
-                        )
+                        ))
                     ) {
                         // The claim's last resort, armed
                         // for this token after every named
@@ -1996,7 +2052,8 @@ fun TvPageFocusHost(
                         // stale token or another route
                         // (details/player have no host).
                         FocusRequester.Default
-                    } else if (!tvArrivalWindowOpen(
+                    } else if (!explicitBypass &&
+                        !tvArrivalWindowOpen(
                             coordinator.entryOrigin,
                             coordinator.railFocused,
                             SystemClock.uptimeMillis(),
@@ -2015,19 +2072,23 @@ fun TvPageFocusHost(
                         freshTopTargetGate
                             ?.takeIf { it.isAttached }
                             ?.requesterOrDefault()
-                            ?: if (freshTopTargetGate == null) {
+                            ?: if (freshTopTargetGate == null || explicitBypass) {
                                 fallbackAnchorGate
                                     ?.takeIf { it.isAttached }
                                     ?.requesterOrDefault()
                                     ?: preferredTargetGate
                                         ?.takeIf { it.isAttached }
                                         ?.requesterOrDefault()
-                                    ?: FocusRequester.Cancel
+                                    ?: if (explicitBypass) {
+                                        FocusRequester.Default
+                                    } else {
+                                        FocusRequester.Cancel
+                                    }
                             } else {
                                 FocusRequester.Cancel
                             }
                     } else {
-                    val last = lastFocusedGate.value
+                    val last = effectiveLast
                     val now = SystemClock.uptimeMillis()
                     // Origin-aware window (P1-3): an
                     // arrival restore holds enter for
@@ -2049,7 +2110,7 @@ fun TvPageFocusHost(
                             now,
                             coordinator.tokenMintedAtMs
                         )
-                    if (last != null && !last.isAttached &&
+                    if (!explicitBypass && last != null && !last.isAttached &&
                         last.hasLiveRestore &&
                         (restoreEnter.gate !== last || restorePending)
                     ) {
@@ -2060,17 +2121,23 @@ fun TvPageFocusHost(
                         }
                         FocusRequester.Cancel
                     } else {
-                    if (last == null || last.isAttached) {
+                    if (last != null && !last.isAttached &&
+                        last.hasLiveRestore && restoreEnter.gate !== last
+                    ) {
+                        restoreEnter.gate = last
+                        restoreEnter.invokedAtMs = now
+                        runCatching { last.restoreAction?.invoke() }
+                    } else if (last == null || last.isAttached) {
                         restoreEnter.gate = null
                         restoreEnter.invokedAtMs = 0L
                     }
                     // Same place first, then the page's entry,
                     // then its anchor — the stable rule on
                     // every screen (1.22.15).
-                    lastFocusedGate.value?.takeIf { it.isAttached }?.requesterOrDefault()
+                    effectiveLast?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: preferredTargetGate?.takeIf { it.isAttached }?.requesterOrDefault()
                         ?: fallbackAnchorGate?.takeIf { it.isAttached }?.requesterOrDefault()
-                        ?: if (enterFallbackStay) {
+                        ?: if (enterFallbackStay && !explicitBypass) {
                             // Stay-enter pages (Home): with no
                             // named gate attached, enter STAYS
                             // on the rail instead of geometric
