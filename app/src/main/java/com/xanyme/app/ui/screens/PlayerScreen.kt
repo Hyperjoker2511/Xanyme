@@ -8124,7 +8124,7 @@ internal fun PlayerCore(
                         }
                     }
                     // Universal stream sniff: when a link's format
-                    // wasn't recognised, probe its first 4 KB + Content-Type
+                    // is unrecognized, probe its first 4 KB + Content-Type
                     // so extension-less or lying-extension HLS/DASH/SS links
                     // retry with the exact right Media3 source before guessing.
                     containerUnsupported && failedLink != null &&
