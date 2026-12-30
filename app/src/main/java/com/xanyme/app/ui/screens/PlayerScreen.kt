@@ -8132,38 +8132,54 @@ internal fun PlayerCore(
                         (failedLink.url.startsWith("http://", true) ||
                             failedLink.url.startsWith("https://", true)) -> {
                         streamSniffRetriedIndex = currentIndex
+                        buffering = true
                         val targetIdx = currentIndex
                         val targetUrl = failedLink.url
                         val resumeAt = positionMs
+                        val origHeaders = streamHeadersFor(failedLink)
                         val autoMime = com.xanyme.app.data.StreamTyping.mimeFor(
                             targetUrl,
                             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
                         )
                         scope.launch {
-                            val sniffed = withContext(Dispatchers.IO) {
-                                fetchStreamHead(targetUrl, streamHeadersFor(failedLink))
-                                    ?.let { (bytes, ct) ->
-                                        com.xanyme.app.data.StreamTyping.sniffStreamMime(bytes, ct)
-                                    }
+                            val head = withContext(Dispatchers.IO) {
+                                fetchStreamHeadDetailed(targetUrl, origHeaders)
                             }
                             if (currentIndex != targetIdx ||
                                 videos.getOrNull(currentIndex)?.url != targetUrl
                             ) {
                                 return@launch
                             }
+                            val sniffed = head?.let {
+                                com.xanyme.app.data.StreamTyping.sniffStreamMime(it.bytes, it.contentType)
+                            }
+                            val isHtml = head != null &&
+                                com.xanyme.app.data.StreamTyping.looksLikeHtmlOrError(head.bytes, head.contentType)
+                            val useFb = head?.usedFallbackHeaders == true
+                            val canFallbackHeaders =
+                                headerRetriedIndex != targetIdx &&
+                                    fallbackStreamHeadersFor(origHeaders).size != origHeaders.size
                             val nextOverride = when {
                                 sniffed == MimeTypes.APPLICATION_MPD &&
-                                    autoMime != MimeTypes.APPLICATION_MPD ->
+                                    (autoMime != MimeTypes.APPLICATION_MPD || useFb) ->
                                     com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_DASH
                                 sniffed == MimeTypes.APPLICATION_SS &&
-                                    autoMime != MimeTypes.APPLICATION_SS ->
+                                    (autoMime != MimeTypes.APPLICATION_SS || useFb) ->
                                     com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_SS
                                 sniffed == MimeTypes.APPLICATION_M3U8 &&
-                                    autoMime != MimeTypes.APPLICATION_M3U8 -> {
+                                    hlsRetriedIndex != targetIdx -> {
                                     hlsRetriedIndex = targetIdx
                                     com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
                                 }
-                                hlsRetriedIndex != targetIdx &&
+                                useFb && headerRetriedIndex != targetIdx -> {
+                                    headerRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                                }
+                                isHtml && canFallbackHeaders -> {
+                                    headerRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                                }
+                                !isHtml && hlsRetriedIndex != targetIdx &&
                                     com.xanyme.app.data.StreamTyping
                                         .hiddenHlsRetryEligible(targetUrl) -> {
                                     hlsRetriedIndex = targetIdx
@@ -8182,9 +8198,44 @@ internal fun PlayerCore(
                                 else -> null
                             }
                             if (nextOverride != null) {
-                                prepare(failedLink, resumeAt, true, nextOverride)
+                                val retryWithFb = useFb || (isHtml && canFallbackHeaders)
+                                if (retryWithFb) headerRetriedIndex = targetIdx
+                                prepare(
+                                    failedLink,
+                                    resumeAt,
+                                    true,
+                                    nextOverride,
+                                    useFallbackHeaders = retryWithFb
+                                )
+                            } else if (nextFailoverIndex() != null) {
+                                val prevDubLang = failedLink.audioUrls
+                                    .map { it.first }
+                                    .elementAtOrNull(audioPick)
+                                val nextIdx = nextFailoverIndex()!!
+                                currentIndex = nextIdx
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                applyServerAudioIntent(videos[nextIdx], prevDubLang)
+                                playerNote = failoverNote(
+                                    failedLink, videos[nextIdx],
+                                    fromType = effectiveTypeForLink(failedLink),
+                                    toType = effectiveTypeForLink(videos[nextIdx])
+                                )
+                                prepare(videos[nextIdx], resumeAt, true)
                             } else {
-                                streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                                scope.launch {
+                                    com.xanyme.app.data.Diagnostics.record(
+                                        db, activeSourceName ?: "Unknown source", "",
+                                        "Playing the stream",
+                                        com.xanyme.app.data.plainStreamHeadline(chain), chain
+                                    )
+                                }
+                                if (nextSourceLoader != null) {
+                                    tryNextSource()
+                                } else {
+                                    buffering = false
+                                    streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                                    showSourceOffer = false
+                                }
                             }
                         }
                     }
@@ -12231,6 +12282,10 @@ internal fun PlayerCore(
                                             audioPick
                                         )
                                     currentIndex = target
+                                    hlsRetriedIndex = -1
+                                    untypedRetriedIndex = -1
+                                    streamSniffRetriedIndex = -1
+                                    headerRetriedIndex = -1
                                     applyServerAudioIntent(
                                         link, dubLang
                                     )

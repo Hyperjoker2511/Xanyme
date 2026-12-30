@@ -3582,10 +3582,17 @@ internal fun fallbackStreamHeadersFor(headers: Map<String, String>): Map<String,
  * so universal container/manifest recovery picks HLS, DASH, or
  * SmoothStreaming from real bytes instead of guessing from extensions.
  */
-internal fun fetchStreamHead(
+internal data class StreamHeadResult(
+    val bytes: ByteArray,
+    val contentType: String?,
+    val httpCode: Int,
+    val usedFallbackHeaders: Boolean = false
+)
+
+internal fun fetchStreamHeadDetailed(
     streamUrl: String,
     headers: Map<String, String>
-): Pair<ByteArray, String?>? {
+): StreamHeadResult? {
     if (!streamUrl.startsWith("http://", ignoreCase = true) &&
         !streamUrl.startsWith("https://", ignoreCase = true)
     ) {
@@ -3596,34 +3603,74 @@ internal fun fetchStreamHead(
         .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .build()
-    val builder = okhttp3.Request.Builder().url(streamUrl)
-    headers.forEach { (name, value) ->
-        if (!name.equals("Host", ignoreCase = true) &&
-            !name.equals("Content-Length", ignoreCase = true) &&
-            !name.equals("Connection", ignoreCase = true)
-        ) {
-            runCatching { builder.header(name, value) }
+
+    fun probeOnce(
+        hdrs: Map<String, String>,
+        withRange: Boolean,
+        fallbackFlag: Boolean
+    ): Pair<StreamHeadResult?, Int> {
+        val builder = okhttp3.Request.Builder().url(streamUrl)
+        hdrs.forEach { (name, value) ->
+            if (!name.equals("Host", ignoreCase = true) &&
+                !name.equals("Content-Length", ignoreCase = true) &&
+                !name.equals("Connection", ignoreCase = true) &&
+                !name.equals("Accept-Encoding", ignoreCase = true)
+            ) {
+                runCatching { builder.header(name, value) }
+            }
+        }
+        builder.header("X-Xanyme-App-Road", "1")
+        if (withRange) builder.header("Range", "bytes=0-4095")
+        return runCatching {
+            client.newCall(builder.build()).execute().use { response ->
+                val code = response.code
+                if (code !in 200..299 && code != 206) return@use (null to code)
+                val body = response.body ?: return@use (null to code)
+                val bytes = body.byteStream().use { input ->
+                    val buffer = ByteArray(4096)
+                    var read = 0
+                    while (read < buffer.size) {
+                        val n = input.read(buffer, read, buffer.size - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                    buffer.copyOf(read)
+                }
+                StreamHeadResult(
+                    bytes = bytes,
+                    contentType = response.header("Content-Type"),
+                    httpCode = code,
+                    usedFallbackHeaders = fallbackFlag
+                ) to code
+            }
+        }.getOrDefault(null to 0)
+    }
+
+    val (first, firstCode) = probeOnce(headers, withRange = true, fallbackFlag = false)
+    if (first != null) return first
+    if (firstCode == 400 || firstCode == 405 || firstCode == 416) {
+        val (noRange, _) = probeOnce(headers, withRange = false, fallbackFlag = false)
+        if (noRange != null) return noRange
+    }
+    if (firstCode == 401 || firstCode == 403) {
+        val fallbackHeaders = fallbackStreamHeadersFor(headers)
+        if (fallbackHeaders.size != headers.size) {
+            val (fb, fbCode) = probeOnce(fallbackHeaders, withRange = true, fallbackFlag = true)
+            if (fb != null) return fb
+            if (fbCode == 400 || fbCode == 405 || fbCode == 416) {
+                val (fbNoRange, _) = probeOnce(fallbackHeaders, withRange = false, fallbackFlag = true)
+                if (fbNoRange != null) return fbNoRange
+            }
         }
     }
-    builder.header("Range", "bytes=0-4095")
-    return runCatching {
-        client.newCall(builder.build()).execute().use { response ->
-            if (response.code !in 200..299 && response.code != 206) return@use null
-            val body = response.body ?: return@use null
-            val bytes = body.byteStream().use { input ->
-                val buffer = ByteArray(4096)
-                var read = 0
-                while (read < buffer.size) {
-                    val n = input.read(buffer, read, buffer.size - read)
-                    if (n <= 0) break
-                    read += n
-                }
-                buffer.copyOf(read)
-            }
-            bytes to response.header("Content-Type")
-        }
-    }.getOrNull()
+    return null
 }
+
+internal fun fetchStreamHead(
+    streamUrl: String,
+    headers: Map<String, String>
+): Pair<ByteArray, String?>? =
+    fetchStreamHeadDetailed(streamUrl, headers)?.let { it.bytes to it.contentType }
 
 internal fun sniffSubtitleMime(
     contentHead: String,

@@ -95,11 +95,16 @@ object StreamTyping {
     fun sniffStreamMime(headBytes: ByteArray, contentType: String? = null): String? {
         if (headBytes.isNotEmpty()) {
             val headText = runCatching {
-                String(headBytes, 0, minOf(headBytes.size, 1024), Charsets.UTF_8)
+                String(headBytes, 0, minOf(headBytes.size, 4096), Charsets.UTF_8)
             }.getOrDefault("").trimStart('\uFEFF', ' ', '\t', '\r', '\n')
             val lower = headText.lowercase()
             when {
-                lower.startsWith("#extm3u") -> return MimeTypes.APPLICATION_M3U8
+                lower.startsWith("#extm3u") ||
+                    lower.contains("#ext-x-version") ||
+                    lower.contains("#ext-x-stream-inf") ||
+                    lower.contains("#ext-x-targetduration") ||
+                    lower.contains("#ext-x-media-sequence") ->
+                    return MimeTypes.APPLICATION_M3U8
                 lower.contains("<mpd") || lower.contains("urn:mpeg:dash:schema:mpd") ->
                     return MimeTypes.APPLICATION_MPD
                 lower.contains("<smoothstreamingmedia") -> return MimeTypes.APPLICATION_SS
@@ -112,6 +117,22 @@ object StreamTyping {
             "vnd.ms-sstr+xml" in type -> MimeTypes.APPLICATION_SS
             else -> null
         }
+    }
+
+    /** True when the leading bytes or Content-Type indicate an HTML error/challenge page. */
+    fun looksLikeHtmlOrError(headBytes: ByteArray, contentType: String? = null): Boolean {
+        val type = contentType?.lowercase().orEmpty()
+        if ("text/html" in type || "application/xhtml" in type) return true
+        if (headBytes.isEmpty()) return false
+        val headText = runCatching {
+            String(headBytes, 0, minOf(headBytes.size, 512), Charsets.UTF_8)
+        }.getOrDefault("").trimStart('\uFEFF', ' ', '\t', '\r', '\n').lowercase()
+        return headText.startsWith("<!doctype html") ||
+            headText.startsWith("<html") ||
+            headText.startsWith("<head") ||
+            headText.startsWith("<body") ||
+            headText.contains("just a moment...") ||
+            headText.contains("cf-challenge")
     }
 
     /** How a prepare() call should type its MediaItem. */
