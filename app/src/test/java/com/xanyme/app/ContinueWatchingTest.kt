@@ -9,6 +9,8 @@ import com.xanyme.app.data.partialCompletedHeal
 import com.xanyme.app.ui.screens.phoneDetailsTabFontSp
 import com.xanyme.app.ui.screens.phoneDetailsTabWeight
 import com.xanyme.app.ui.screens.tvDetailsBringIntoViewDistance
+import com.xanyme.app.ui.screens.tvDetailsBringIntoViewScrollMs
+import com.xanyme.app.ui.screens.tvRangeRailScrollTarget
 import com.xanyme.app.data.parseMalUpdatedAt
 import com.xanyme.app.data.primaryTrackerWarning
 import com.xanyme.app.ui.screens.cwCardLabel
@@ -387,6 +389,87 @@ class ContinueWatchingTest {
             tvDetailsBringIntoViewDistance(
                 offset = 100f, size = 500f, containerSize = 540f,
                 bottomMarginPx = 72f, topMarginPx = 12f
+            )
+        )
+    }
+
+    @Test
+    fun detailsBringIntoView_scrollPacingKeepsAheadOfKeyRepeat() {
+        // 1.23.14: holding Down/Up through a long episode
+        // list restarted the platform's 300 ms tween on
+        // every key repeat, so the scroll lagged the focus
+        // ring until it stalled and jumped. On gets a short
+        // tween; Reduced/Off snap (null), matching
+        // motionScrollToItem's rule for programmatic scrolls.
+        assertEquals(120, tvDetailsBringIntoViewScrollMs(true))
+        assertEquals(null, tvDetailsBringIntoViewScrollMs(false))
+    }
+
+    @Test
+    fun rangeRailScroll_onlyWhenActiveChipOffScreen() {
+        // 1.23.14: a visible active chip (the viewer just
+        // focused/clicked it) must not be scrolled by the
+        // rail — that animation fought focus
+        // bring-into-view and the chips jumped.
+        assertEquals(
+            null,
+            tvRangeRailScrollTarget(
+                activeIndex = 2, total = 22,
+                firstVisibleIndex = 0, lastVisibleIndex = 5
+            )
+        )
+        assertEquals(
+            null,
+            tvRangeRailScrollTarget(
+                activeIndex = 5, total = 22,
+                firstVisibleIndex = 0, lastVisibleIndex = 5
+            )
+        )
+        // Off-screen active chip (a jump button switched
+        // the range): the rail travels to it.
+        assertEquals(
+            10,
+            tvRangeRailScrollTarget(
+                activeIndex = 10, total = 22,
+                firstVisibleIndex = 0, lastVisibleIndex = 5
+            )
+        )
+        assertEquals(
+            1,
+            tvRangeRailScrollTarget(
+                activeIndex = 1, total = 22,
+                firstVisibleIndex = 8, lastVisibleIndex = 13
+            )
+        )
+        // Nothing laid out yet (first composition): land
+        // on the active chip.
+        assertEquals(
+            10,
+            tvRangeRailScrollTarget(
+                activeIndex = 10, total = 22,
+                firstVisibleIndex = -1, lastVisibleIndex = -1
+            )
+        )
+        // Invalid active index / empty rail: never scroll.
+        assertEquals(
+            null,
+            tvRangeRailScrollTarget(
+                activeIndex = -1, total = 22,
+                firstVisibleIndex = 0, lastVisibleIndex = 5
+            )
+        )
+        assertEquals(
+            null,
+            tvRangeRailScrollTarget(
+                activeIndex = 22, total = 22,
+                firstVisibleIndex = 0, lastVisibleIndex = 5
+            )
+        )
+        assertEquals(
+            null,
+            tvRangeRailScrollTarget(
+                activeIndex = 0, total = 0,
+                firstVisibleIndex = -1, lastVisibleIndex = -1
             )
         )
     }

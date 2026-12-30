@@ -21,6 +21,8 @@ import com.xanyme.app.ui.theme.motionIncoming
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -811,12 +813,68 @@ internal fun tvSynopsisChunks(text: String): List<String> {
     return chunks.ifEmpty { listOf(clean) }
 }
 
+/**
+ * How long the TV Details body list may take to scroll a
+ * newly focused row into place (1.23.14, owner One Piece
+ * video: holding Down/Up through the episode rows read
+ * static, then jumped, instead of travelling steadily).
+ * The platform default animation (a 300 ms tween) is
+ * restarted by every key-repeat focus move, so the scroll
+ * lags further behind the focus ring on each repeat until
+ * the next row is not composed yet — focus stalls, the
+ * scroll catches up in one jump, and the cycle repeats.
+ * A short 120 ms tween keeps the scroll ahead of repeat
+ * travel; Reduced/Off snap, the same rule
+ * motionScrollToItem already applies to programmatic
+ * scrolls. Null = snap. Pure, for the contract tests.
+ */
+internal fun tvDetailsBringIntoViewScrollMs(
+    motionOn: Boolean
+): Int? = if (motionOn) 120 else null
+
+/**
+ * Where the TV episode range rail must scroll when the
+ * active range changes — or null for "do not scroll"
+ * (1.23.14). The rail used to animateScrollToItem the
+ * active chip to the leading edge on EVERY active-range
+ * change, including a chip the viewer had just focused
+ * and clicked: that animation fought the focus system's
+ * own bring-into-view scroll on the same list state, and
+ * the chips jumped. Now the rail scrolls only when the
+ * active chip is off-screen (a jump button switched the
+ * range); a visible active chip is left exactly where it
+ * is, with focus bring-into-view as the rail's one scroll
+ * driver. Pure, for the contract tests.
+ */
+internal fun tvRangeRailScrollTarget(
+    activeIndex: Int,
+    total: Int,
+    firstVisibleIndex: Int,
+    lastVisibleIndex: Int
+): Int? = when {
+    activeIndex !in 0 until total -> null
+    firstVisibleIndex >= 0 &&
+        activeIndex in firstVisibleIndex..lastVisibleIndex -> null
+    else -> activeIndex
+}
+
 /** [tvDetailsBringIntoViewDistance] as the body list's spec. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private class TvDetailsBringIntoViewSpec(
     private val bottomMarginPx: Float,
-    private val topMarginPx: Float
+    private val topMarginPx: Float,
+    private val motionOn: Boolean
 ) : BringIntoViewSpec {
+    // Deprecated upstream ("customization is no longer
+    // supported") but still honoured by the foundation
+    // this build ships; if a later foundation stops
+    // reading it, the distance rule above still stands
+    // and only the pacing falls back to the platform's.
+    @Suppress("DEPRECATION")
+    override val scrollAnimationSpec: AnimationSpec<Float>
+        get() = tvDetailsBringIntoViewScrollMs(motionOn)
+            ?.let { tween(it) } ?: snap()
+
     override fun calculateScrollDistance(
         offset: Float,
         size: Float,
@@ -2292,6 +2350,12 @@ fun DetailsScreen(
                 it.mediaId == mediaId && it.sourceId == tvSelSourceId
             }.associateBy { it.episodeNumber }
         }
+        // 1.23.14 scroll fix: the cover URL every episode
+        // row's thumbnail placeholder falls back to was
+        // re-derived (URL upgrade string work) inside each
+        // row item on every recomposition. Derived once
+        // here; same value, same rows.
+        val tvCoverUrl = remember(m.id, m.coverImage) { m.coverUrl() }
         // Saveable: survives the player/related push-pop so
         // return is recognised as a return (restore place),
         // not a fresh entry (claim Play at top).
@@ -2328,11 +2392,16 @@ fun DetailsScreen(
             }.toPx()
         }
         val tvBodyTopMarginPx = with(tvDensity) { du(12f).toPx() }
+        // Read in composition so an Animations mode flip
+        // rebuilds the spec with the new pacing (short
+        // tween in On, snap in Reduced/Off — see
+        // tvDetailsBringIntoViewScrollMs).
+        val tvMotionOn = com.xanyme.app.ui.theme.XMotion.isOn
         val tvBodyBringIntoViewSpec = remember(
-            tvBodyBottomMarginPx, tvBodyTopMarginPx
+            tvBodyBottomMarginPx, tvBodyTopMarginPx, tvMotionOn
         ) {
             TvDetailsBringIntoViewSpec(
-                tvBodyBottomMarginPx, tvBodyTopMarginPx
+                tvBodyBottomMarginPx, tvBodyTopMarginPx, tvMotionOn
             )
         }
         fun exitSelectMode() {
@@ -3686,13 +3755,62 @@ fun DetailsScreen(
                                 item(key = "tv-ep-ranges-$mediaId") {
                                     val tvRangeRowState =
                                         androidx.compose.foundation.lazy.rememberLazyListState()
-                                    LaunchedEffect(activeChunkIdx) {
-                                        if (activeChunkIdx in epRanges.indices) {
+                                    // 1.23.14 scroll fix: scroll
+                                    // the rail ONLY when the
+                                    // active chip is off-screen
+                                    // (tvRangeRailScrollTarget) —
+                                    // the old unconditional
+                                    // animateScrollToItem fought
+                                    // focus bring-into-view on
+                                    // the same list state whenever
+                                    // the viewer clicked a visible
+                                    // chip, and the chips jumped.
+                                    // First composition (rail just
+                                    // scrolled back into view)
+                                    // lands instantly; a later
+                                    // range switch travels by the
+                                    // motion rule (snap in
+                                    // Reduced/Off).
+                                    val tvRangeRailFirstRun =
+                                        remember { booleanArrayOf(true) }
+                                    LaunchedEffect(activeChunkIdx, epRanges.size) {
+                                        val visible = tvRangeRowState
+                                            .layoutInfo.visibleItemsInfo
+                                        val target = tvRangeRailScrollTarget(
+                                            activeIndex = activeChunkIdx,
+                                            total = epRanges.size,
+                                            firstVisibleIndex =
+                                                visible.firstOrNull()?.index ?: -1,
+                                            lastVisibleIndex =
+                                                visible.lastOrNull()?.index ?: -1
+                                        )
+                                        val firstRun = tvRangeRailFirstRun[0]
+                                        tvRangeRailFirstRun[0] = false
+                                        if (target != null) {
                                             runCatching {
-                                                tvRangeRowState.animateScrollToItem(activeChunkIdx)
+                                                if (firstRun) {
+                                                    tvRangeRowState
+                                                        .scrollToItem(target)
+                                                } else {
+                                                    tvRangeRowState
+                                                        .motionScrollToItem(target)
+                                                }
                                             }
                                         }
                                     }
+                                    // Horizontal row: platform
+                                    // bring-into-view spec, not
+                                    // the body margin spec (see
+                                    // above) — this rail was the
+                                    // one horizontal row missing
+                                    // the re-provide, so the
+                                    // vertical 72du bottom margin
+                                    // governed its right edge and
+                                    // chip focus scrolled early
+                                    // and far.
+                                    CompositionLocalProvider(
+                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    ) {
                                     LazyRow(
                                         state = tvRangeRowState,
                                         modifier = Modifier
@@ -3700,7 +3818,15 @@ fun DetailsScreen(
                                             .padding(bottom = du(6f)),
                                         horizontalArrangement = Arrangement.spacedBy(du(6f))
                                     ) {
-                                        items(epRanges.size) { ci ->
+                                        items(
+                                            epRanges.size,
+                                            key = { ci ->
+                                                "tv-ep-range-" +
+                                                    "${epRanges[ci].first}-" +
+                                                    "${epRanges[ci].second}"
+                                            },
+                                            contentType = { "tv-ep-range" }
+                                        ) { ci ->
                                             val (rStart, rEnd) = epRanges[ci]
                                             val selectedRange = ci == activeChunkIdx
                                             val chipShape = RoundedCornerShape(du(12f))
@@ -3745,6 +3871,7 @@ fun DetailsScreen(
                                             }
                                         }
                                     }
+                                    }
                                 }
                             }
                             val downloadsByEp = tvDownloadsByEp
@@ -3756,7 +3883,10 @@ fun DetailsScreen(
                                 },
                                 contentType = { _, _ -> "tv-episode" }
                             ) { rowIdx, aep ->
-                                val rawAirDate = zipEpisodes[aep.number]?.airDate
+                                // One AniZip lookup per row
+                                // composition, not three.
+                                val zipEp = zipEpisodes[aep.number]
+                                val rawAirDate = zipEp?.airDate
                                 val formattedAirDate = remember(rawAirDate) {
                                     com.xanyme.app.data.aniZipAirDateText(rawAirDate)
                                 }
@@ -3765,11 +3895,11 @@ fun DetailsScreen(
                                     watchedEp = watchedEp,
                                     prog = epProgress[aep.number],
                                     showDurationMins = m.duration,
-                                    coverUrl = m.coverUrl(),
+                                    coverUrl = tvCoverUrl,
                                     sourceName = sel?.source?.name,
                                     isFiller = aep.number in fillerEpisodes,
-                                    zipTitle = zipEpisodes[aep.number]?.title,
-                                    zipSynopsis = zipEpisodes[aep.number]?.synopsis,
+                                    zipTitle = zipEp?.title,
+                                    zipSynopsis = zipEp?.synopsis,
                                     zipAirDate = formattedAirDate,
                                     isResume = aep.number == nextEp,
                                     downloadItem = downloadsByEp[aep.number],
@@ -8751,6 +8881,13 @@ internal fun TvDetailsEpRow(
     }
     val chipMins = prog?.durationMs?.takeIf { it > 0 }?.let { maxOf(1L, it / 60000) }
         ?: showDurationMins?.takeIf { it > 0 }?.toLong()
+    // 1.23.14 scroll fix: a fresh urls list on every row
+    // recomposition (focus gain/loss recomposes the row)
+    // invalidated ArtImageWithFallback's remembered
+    // candidate chain each time. Same list, remembered.
+    val thumbUrls = remember(aep.thumbnail, coverUrl) {
+        listOf(aep.thumbnail, coverUrl)
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(du(6f)),
@@ -8856,7 +8993,7 @@ internal fun TvDetailsEpRow(
             ) {
                 if (!aep.thumbnail.isNullOrBlank()) {
                     ArtImageWithFallback(
-                        urls = listOf(aep.thumbnail, coverUrl),
+                        urls = thumbUrls,
                         title = "EP $epNum",
                         decodeWidthPx = 208,
                         decodeHeightPx = 118,

@@ -5,8 +5,10 @@ import com.xanyme.app.data.Media
 import com.xanyme.app.data.MediaTitle
 import com.xanyme.app.ui.screens.PosterSizeSetting
 import com.xanyme.app.ui.screens.TvHomeSpec
+import com.xanyme.app.ui.screens.HOME_FOCUS_SCROLL_MS
 import com.xanyme.app.ui.screens.heroListFor
 import com.xanyme.app.ui.screens.heroMetaLine
+import com.xanyme.app.ui.screens.rowCentreDeltaPx
 import com.xanyme.app.ui.screens.rowFocusScrollOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -204,6 +206,56 @@ class HomeLayoutTest {
         // The CW card's width centres by the same rule.
         assertEquals(-660, rowFocusScrollOffset(2, 5, 1920, 600))
         assertEquals(0, rowFocusScrollOffset(4, 5, 1920, 600))
+    }
+
+    @Test fun `row centre delta rests where centring always rested`() {
+        // 1.23.14 scroll fix: the delta form of the same
+        // resting places (viewport 1920, card 300, glow
+        // start pad 28). Middle card already centred at
+        // 28 + 810 = 838: no scroll.
+        assertEquals(
+            0, rowCentreDeltaPx(3, 8, 1920, 300, 28, 838)
+        )
+        // One step Right from centre: the next card sits
+        // one card+gap (332) past centre, so the row
+        // scrolls exactly that far to re-centre it.
+        assertEquals(
+            332, rowCentreDeltaPx(4, 8, 1920, 300, 28, 838 + 332)
+        )
+        // Interrupted mid-step (row only moved 100 of the
+        // 332): the next delta is recomputed from the
+        // live offset, so nothing is lost.
+        assertEquals(
+            232, rowCentreDeltaPx(4, 8, 1920, 300, 28, 838 + 232)
+        )
+        // First card rests at its start padding; a row
+        // scrolled 500 right scrolls back the 500.
+        assertEquals(
+            0, rowCentreDeltaPx(0, 8, 1920, 300, 28, 28)
+        )
+        assertEquals(
+            -500, rowCentreDeltaPx(0, 8, 1920, 300, 28, 28 - 500)
+        )
+        // Last card rests against the end padding
+        // (1920 - 28 - 300 = 1592), never centred past
+        // the row's end.
+        assertEquals(
+            0, rowCentreDeltaPx(7, 8, 1920, 300, 28, 1592)
+        )
+        assertEquals(
+            332, rowCentreDeltaPx(7, 8, 1920, 300, 28, 1592 + 332)
+        )
+        // No glow pad: centre is the plain half-slack.
+        assertEquals(
+            0, rowCentreDeltaPx(3, 8, 1920, 300, 0, 810)
+        )
+        // Unmeasured row: never scroll on a guess.
+        assertEquals(
+            0, rowCentreDeltaPx(3, 8, 0, 300, 28, 838)
+        )
+        // The focus-scroll tween lands inside one D-pad
+        // repeat interval, never a long spring tail.
+        assertTrue(HOME_FOCUS_SCROLL_MS in 100..180)
     }
 
     @Test fun `the one rotation rule's numbers - C-B9`() {

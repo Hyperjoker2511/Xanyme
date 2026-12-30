@@ -13,6 +13,8 @@ import com.xanyme.app.ui.theme.motionShimmer
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.LinearEasing
@@ -53,6 +55,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -169,6 +173,7 @@ import com.xanyme.app.ui.tv.HomeOpenProbe
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.LocalTvWindow
 import com.xanyme.app.ui.tv.TvColors
+import com.xanyme.app.ui.tv.TvEaseOutCubic
 import com.xanyme.app.ui.tv.TvHeroStage
 import com.xanyme.app.ui.tv.TvMotion
 import com.xanyme.app.ui.tv.du
@@ -377,14 +382,35 @@ private fun Modifier.tvHomeExitStops(): Modifier =
  *    shortfall when it does not — never the pivot's shove
  *    to 30%, which read as a late jump. Fractions of the
  *    container only — every TV size gets the same rule.
- * The nested LazyRows re-provide the platform spec (see
- * TvHomeScreen), so horizontal row behaviour is untouched.
+ * The nested LazyRows provide [HomeRowBringIntoViewSpec]
+ * instead (see TvHomeScreen): a row's own focus-centring
+ * is its ONE scroll driver.
+ *
+ * Scroll timing (1.23.14 scroll fix): the spec's default
+ * animation is a critically-damped spring. Holding Down
+ * re-targets it at every key repeat, and each restart
+ * begins from zero velocity — the column barely moved
+ * between repeats, then jumped when the repeat paused
+ * (owner: Home scroll static/jerky on TV). A short
+ * ease-out tween starts fast and lands inside one repeat
+ * interval, so held Down/Up reads as continuous motion
+ * to the same resting places. Reduced/Off snap, matching
+ * motionScrollToItem's jump-there rule.
  */
+internal const val HOME_FOCUS_SCROLL_MS: Int = 150
+
 @OptIn(ExperimentalFoundationApi::class)
 private class HomeBringIntoViewSpec(
     private val listState: LazyListState,
     private val heroFocusInside: () -> Boolean
 ) : BringIntoViewSpec {
+    override val scrollAnimationSpec: AnimationSpec<Float>
+        get() = if (TvMotion.reduced) {
+            snap()
+        } else {
+            tween(HOME_FOCUS_SCROLL_MS, easing = TvEaseOutCubic)
+        }
+
     override fun calculateScrollDistance(
         offset: Float,
         size: Float,
@@ -426,6 +452,32 @@ internal fun minimalScrollDistance(
         end > bottomAir -> end - bottomAir
         else -> 0f
     }
+}
+
+/**
+ * A Home row's bring-into-view spec (1.23.14 scroll fix):
+ * NO scroll of its own. Until now the rows re-provided
+ * the platform spec, so every poster focus started TWO
+ * scroll animations on the same LazyRow — the platform
+ * pivot (focused card to ~30%) and the row's designed
+ * focus-centring (card to centre, onFocused below). The
+ * two share the row's scroll mutex, so whichever started
+ * second cancelled the first mid-flight and restarted
+ * from zero velocity; holding Right repeated that fight
+ * at every key repeat and the row read static, then
+ * jumped. Centring is the designed resting place, so it
+ * stays as the row's single driver and this spec answers
+ * 0 — focus still lands exactly as before (the column's
+ * own spec above still scrolls vertically), only the
+ * duplicate horizontal animator is gone.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private object HomeRowBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float
+    ): Float = 0f
 }
 
 /**
@@ -2409,6 +2461,85 @@ internal fun rowFocusScrollOffset(
     }
 
 /**
+ * The scroll delta that centres a focused row card from
+ * where it sits RIGHT NOW (1.23.14 scroll fix): the same
+ * resting places [rowFocusScrollOffset] always produced
+ * through animateScrollToItem — middle cards centred
+ * (plus the row's start content padding, which the item
+ * offset already includes), first card at its padding,
+ * last card against the end padding — expressed as a
+ * delta from the card's current viewport offset. Pure,
+ * for tests. Because the delta is recomputed from the
+ * live offset at every focus gain, a held Right/Left
+ * that interrupts the previous step's animation loses
+ * nothing: the new delta still aims at the new card's
+ * exact centre.
+ */
+internal fun rowCentreDeltaPx(
+    index: Int,
+    itemCount: Int,
+    viewportPx: Int,
+    cardPx: Int,
+    startPadPx: Int,
+    itemOffsetPx: Int
+): Int {
+    if (viewportPx <= 0 || cardPx <= 0 || itemCount <= 0) {
+        return 0
+    }
+    val desiredOffsetPx = when {
+        index <= 0 -> startPadPx
+        index >= itemCount - 1 ->
+            viewportPx - startPadPx - cardPx
+        else -> startPadPx + (viewportPx - cardPx) / 2
+    }
+    return itemOffsetPx - desiredOffsetPx
+}
+
+/**
+ * Centre the focused card in its row on the short
+ * ease-out tween (see HOME_FOCUS_SCROLL_MS) instead of
+ * animateScrollToItem's spring: holding Right re-targets
+ * at every key repeat, and the spring's zero-velocity
+ * restart each time is what read as static/jerky. A card
+ * not currently composed (entry/restore landing) keeps
+ * the old absolute animateScrollToItem road, whose
+ * resting place [rowCentreDeltaPx] mirrors. Reduced/Off
+ * jump straight there, as motionScrollToItem did.
+ */
+private suspend fun LazyListState.centreFocusedRowItem(
+    index: Int,
+    itemCount: Int,
+    viewportPx: Int,
+    cardPx: Int,
+    startPadPx: Int
+) {
+    val itemOffsetPx = layoutInfo.visibleItemsInfo
+        .firstOrNull { it.index == index }?.offset
+    if (itemOffsetPx == null) {
+        motionScrollToItem(
+            index,
+            scrollOffset = rowFocusScrollOffset(
+                index, itemCount, viewportPx, cardPx
+            )
+        )
+        return
+    }
+    val deltaPx = rowCentreDeltaPx(
+        index, itemCount, viewportPx, cardPx,
+        startPadPx, itemOffsetPx
+    )
+    if (deltaPx == 0) return
+    if (com.xanyme.app.ui.theme.XMotion.isOn) {
+        animateScrollBy(
+            deltaPx.toFloat(),
+            tween(HOME_FOCUS_SCROLL_MS, easing = TvEaseOutCubic)
+        )
+    } else {
+        scrollBy(deltaPx.toFloat())
+    }
+}
+
+/**
  * The genre rows' order on TV Home (1.17.0, Home v2 spec
  * §1): Action leads (it sits between Upcoming and Popular);
  * the rest follow Trending in this order.
@@ -2619,8 +2750,9 @@ private fun TvHomeScreen(
     var heroMediaId by remember {
         mutableStateOf(HomeStateCache.tvHeroMediaId)
     }
+    val heroIds = remember(heroList) { heroList.map { it.id } }
     val heroSafeIndex = heroIndexFor(
-        heroList.map { it.id }, heroMediaId, heroIndex
+        heroIds, heroMediaId, heroIndex
     )
     fun setHero(index: Int) {
         if (heroList.isEmpty()) return
@@ -2744,7 +2876,14 @@ private fun TvHomeScreen(
     // not starve auto-advance. Only a manual Prev/Next
     // step (stepHero) restarts it, and focus ON the
     // hero buttons pauses it (heroFocusInside).
+    // 1.23.14 scroll fix: the gain only stamps a plain
+    // (non-snapshot) time, so it never recomposes Home;
+    // the rotation below reads it to avoid landing its
+    // whole-screen recomposition + art crossfade in the
+    // middle of a held D-pad scroll.
+    val lastFocusGainAtMs = remember { longArrayOf(0L) }
     fun onAnyFocusGain() {
+        lastFocusGainAtMs[0] = System.currentTimeMillis()
     }
 
     // Rotation (1.23.0, owner): the hero advances by
@@ -2761,7 +2900,9 @@ private fun TvHomeScreen(
     // in the rows/rail is never moved by a change; the
     // stage crossfades art only and cuts text opaque,
     // so no two titles blend.
-    val heroIdsKey = heroList.joinToString(",") { it.id.toString() }
+    val heroIdsKey = remember(heroIds) {
+        heroIds.joinToString(",") { it.toString() }
+    }
     val heroStageInteractive =
         com.xanyme.app.ui.theme.LocalTabStageInteractive.current
     // Pause behind the update sheet (P1-4): dialogOpen
@@ -2818,6 +2959,22 @@ private fun TvHomeScreen(
         ) {
             delay(50L)
             claimWaitMs += 50L
+        }
+        // Scroll isolation (1.23.14): a rotation landing
+        // mid-scroll recomposes the whole Home (heroIndex
+        // is read at this screen's top) and crossfades
+        // the hero art over the moving rows — one dropped
+        // hitch inside a held Down/Right. Wait for a
+        // short quiet gap after the last focus gain
+        // instead; bounded, so continuous browsing still
+        // rotates, and at rest nothing changes.
+        var navWaitMs = 0L
+        while (System.currentTimeMillis() -
+            lastFocusGainAtMs[0] < 700L &&
+            navWaitMs < 12_000L
+        ) {
+            delay(100L)
+            navWaitMs += 100L
         }
         if (heroList.size > 1) {
             setHero((heroSafeIndex + 1) % heroList.size)
@@ -3022,11 +3179,13 @@ private fun TvHomeScreen(
     // opt-in, and that round's compile failure was the
     // stable-package import. The spec IS provided now (see
     // HomeBringIntoViewSpec): hero focus scrolls nothing,
-    // everything below the hero keeps the platform pivot.
-    // The platform's own spec is captured here, BEFORE the
-    // override, so the nested LazyRows can re-provide
-    // exactly it and keep the platform's horizontal
-    // behaviour untouched.
+    // everything below the hero gets the minimal distance
+    // on the short ease-out tween. The nested LazyRows
+    // provide HomeRowBringIntoViewSpec (no scroll of
+    // their own) so each row's focus-centring is its one
+    // horizontal driver — re-providing the platform pivot
+    // there made two animators fight over every row
+    // (1.23.14 scroll fix, see HomeRowBringIntoViewSpec).
 
     // 1.17.9: the column starts where the cache says it was
     // left (a return restores its place from the first
@@ -3049,7 +3208,6 @@ private fun TvHomeScreen(
             HomeStateCache.scrollOffset = offset
         }
     }
-    val platformBringIntoViewSpec = LocalBringIntoViewSpec.current
     val homeBringIntoViewSpec = remember(listState) {
         HomeBringIntoViewSpec(listState) { heroFocusForSpec }
     }
@@ -3830,13 +3988,14 @@ private fun TvHomeScreen(
                         }
                         if (cwItems.isNotEmpty() && "cw" in visibleHomeRows) {
                             item(key = "row-cw") {
-                                // 1.17.7: the row's LazyRow
-                                // re-provides the PLATFORM
-                                // bring-into-view spec — the Home
-                                // override governs the column only.
+                                // 1.23.14: the row's LazyRow
+                                // gets the no-scroll spec — its
+                                // focus-centring is the one
+                                // horizontal driver; the Home
+                                // override governs the column.
                                 Box {
                                 CompositionLocalProvider(
-                                    LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                    LocalBringIntoViewSpec provides HomeRowBringIntoViewSpec
                                 ) {
                                 TvContinueWatchingRow(
                                     items = cwItems,
@@ -3897,7 +4056,7 @@ private fun TvHomeScreen(
                                 item(key = "row-$key") {
                                     Box {
                                     CompositionLocalProvider(
-                                        LocalBringIntoViewSpec provides platformBringIntoViewSpec
+                                        LocalBringIntoViewSpec provides HomeRowBringIntoViewSpec
                                     ) {
                                     TvPosterRow(
                                         title = title,
@@ -5044,6 +5203,7 @@ internal fun TvPosterRow(
     val glowRoom =
         com.xanyme.app.ui.theme.AppearanceStore.glowRoom
     val glowPadU = if (glowRoom) 14f else 0f
+    val glowPadPx = with(density) { du(glowPadU).roundToPx() }
     val distinctItems = remember(items) { items.distinctBy { it.id } }
     Column(modifier = Modifier.padding(top = du(topPad))) {
         TvSectionTitle(title)
@@ -5268,28 +5428,26 @@ internal fun TvPosterRow(
                     } else {
                         null
                     },
-                    rightCancel = index == items.lastIndex,
+                    rightCancel = index == distinctItems.lastIndex,
                     onFocused = {
                         onFocusGain()
                         // Identity memory (1.22.15): this row +
                         // poster is the place a return restores.
                         onFocusIdentity(rowKey, media.id)
                         if (isFirstRow) onFirstRowEntry(cardTarget)
-                        // Centre the focused poster (0.5):
-                        // animateScrollToItem's offset is
-                        // measured from the viewport start, so
-                        // centring is a negative offset of
-                        // half the slack — clamped at the
-                        // row's ends by rowFocusScrollOffset
-                        // (Part A2), so an end poster is never
-                        // pulled past its content padding.
+                        // Centre the focused poster (0.5) —
+                        // the row's ONE horizontal scroll
+                        // driver (HomeRowBringIntoViewSpec
+                        // answers 0), on the short ease-out
+                        // tween from the card's live offset,
+                        // clamped at the row's ends exactly
+                        // as rowFocusScrollOffset always
+                        // rested it (Part A2).
                         if (viewportW > 0) {
                             scope.launch {
-                                rowState.motionScrollToItem(
-                                    index,
-                                    scrollOffset = rowFocusScrollOffset(
-                                        index, items.size, viewportW, cardPx
-                                    )
+                                rowState.centreFocusedRowItem(
+                                    index, distinctItems.size,
+                                    viewportW, cardPx, glowPadPx
                                 )
                             }
                         }
@@ -5617,6 +5775,7 @@ private fun TvContinueWatchingRow(
     val glowRoom =
         com.xanyme.app.ui.theme.AppearanceStore.glowRoom
     val glowPadU = if (glowRoom) 14f else 0f
+    val glowPadPx = with(density) { du(glowPadU).roundToPx() }
     // 1.23.13 scroll fix: same distinct memo the
     // poster rows already have; the CW row rebuilt
     // the distinct list on every recomposition.
@@ -5832,7 +5991,7 @@ private fun TvContinueWatchingRow(
                     } else {
                         null
                     },
-                    rightCancel = index == items.lastIndex,
+                    rightCancel = index == distinctCwItems.lastIndex,
                     onFocused = {
                         onFocusGain()
                         // Identity memory (1.22.15): this row +
@@ -5840,15 +5999,14 @@ private fun TvContinueWatchingRow(
                         onFocusIdentity(rowKey, media.id)
                         if (isFirstRow) onFirstRowEntry(cardTarget)
                         // Centring with the same end clamp
-                        // as the poster rows (Part A2 — see
-                        // rowFocusScrollOffset).
+                        // as the poster rows (Part A2), as
+                        // the row's one horizontal driver on
+                        // the short ease-out tween.
                         if (viewportW > 0) {
                             scope.launch {
-                                rowState.motionScrollToItem(
-                                    index,
-                                    scrollOffset = rowFocusScrollOffset(
-                                        index, items.size, viewportW, cwCardPx
-                                    )
+                                rowState.centreFocusedRowItem(
+                                    index, distinctCwItems.size,
+                                    viewportW, cwCardPx, glowPadPx
                                 )
                             }
                         }
