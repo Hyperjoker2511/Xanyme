@@ -176,7 +176,7 @@ class Fix12317ContractTest {
         assertTrue(database.contains("unique = true"))
         assertTrue(database.contains("MIGRATION_7_8"))
         assertTrue(database.contains("backfillFromProgress"))
-        assertTrue(history.contains("backfillAndHeal()"))
+        assertTrue(history.contains("history_backfill_v8_done"))
         assertTrue(history.contains("dedupeHistoryEntries"))
         // Beautiful History doors, both faces.
         assertTrue(history.contains("▶ Resume"))

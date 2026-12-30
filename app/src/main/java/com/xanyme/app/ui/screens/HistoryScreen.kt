@@ -162,10 +162,23 @@ fun HistoryScreen(
     // Self-heal on open (1.23.17): episodes whose
     // progress saved but whose history row was skipped
     // (owner's Demon Slayer E19) come back; blank
-    // rows heal from the Library. Idempotent.
+    // rows heal from the Library. Backfill runs ONCE
+    // (flagged): running it every open would resurrect
+    // rows the viewer removed / cleared, because their
+    // progress rows still exist. Heal is safe to repeat.
     LaunchedEffect(db) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { db.history().backfillAndHeal() }
+            runCatching {
+                val prefs = android.preference.PreferenceManager
+                    .getDefaultSharedPreferences(context)
+                if (!prefs.getBoolean("history_backfill_v8_done", false)) {
+                    db.history().backfillFromProgress()
+                    prefs.edit()
+                        .putBoolean("history_backfill_v8_done", true)
+                        .apply()
+                }
+                db.history().healBlankFromLibrary()
+            }
         }
     }
     val history: List<HistoryEntry> = remember(rawHistory, libraryRows) {
