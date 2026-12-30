@@ -2497,13 +2497,14 @@ fun DetailsScreen(
         }
         // Jump-to-episode scroll in the ONE list: header
         // 0, actions 1, tabs 2, episodes header/banner 3,
-        // then — multi-range shows only — the jump/search
-        // item and the top range rail precede the first row.
+        // then — multi-range shows only — the jump bar (4)
+        // and the range chip strip (5) precede the first row.
         LaunchedEffect(pendingJumpEp, activeChunkIdx) {
             val n = pendingJumpEp ?: return@LaunchedEffect
-            val pos = anchoredEps.indexOfFirst { it.number == n }
+            val targetEps = if (epChunks.size > 1) activeChunk else anchoredEps
+            val pos = targetEps.indexOfFirst { it.number == n }
             if (pos >= 0) {
-                val firstRow = 4
+                val firstRow = if (epChunks.size > 1) 6 else 4
                 runCatching { tvListState.motionScrollToItem(firstRow + pos) }
             }
         }
@@ -2974,10 +2975,10 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(10f)))
+                                    .clip(RoundedCornerShape(du(12f)))
                                     .background(AccentStore.current.color)
                                     .tvBoxFocus(
-                                        RoundedCornerShape(du(10f)),
+                                        RoundedCornerShape(du(12f)),
                                         focusedBorder = AccentStore.onColor,
                                         focusedFill = Color.Transparent,
                                         focusedScale = 1.03f
@@ -3013,9 +3014,9 @@ fun DetailsScreen(
                                 Row(
                                     modifier = Modifier
                                         .height(du(32f))
-                                        .clip(RoundedCornerShape(du(10f)))
+                                        .clip(RoundedCornerShape(du(12f)))
                                         .background(TvColors.Text.copy(alpha = 0.12f))
-                                        .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
+                                        .tvBoxFocus(RoundedCornerShape(du(12f)), focusedScale = 1.03f)
                                         .clickable { trailerOpen = true }
                                         .padding(horizontal = du(18f)),
                                     horizontalArrangement = Arrangement.Center,
@@ -3046,12 +3047,12 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(10f)))
+                                    .clip(RoundedCornerShape(du(12f)))
                                     .background(
                                         if (selectMode) AccentStore.current.color else TvColors.Text.copy(alpha = 0.12f)
                                     )
                                     .tvBoxFocus(
-                                        RoundedCornerShape(du(10f)),
+                                        RoundedCornerShape(du(12f)),
                                         focusedBorder = if (selectMode) {
                                             AccentStore.onColor
                                         } else {
@@ -3103,9 +3104,9 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier
                                     .height(du(32f))
-                                    .clip(RoundedCornerShape(du(10f)))
+                                    .clip(RoundedCornerShape(du(12f)))
                                     .background(TvColors.Text.copy(alpha = 0.12f))
-                                    .tvBoxFocus(RoundedCornerShape(du(10f)), focusedScale = 1.03f)
+                                    .tvBoxFocus(RoundedCornerShape(du(12f)), focusedScale = 1.03f)
                                     .focusRequester(statusButtonFocusRequester)
                                     .then(statusSheetOpenKeyModifier())
                                     .clickable { openStatusSheet() }
@@ -3543,11 +3544,202 @@ fun DetailsScreen(
                                 }
                             }
                             }
+                            if (epChunks.size > 1) {
+                                val firstEpNum = anchoredEps.firstOrNull()?.number ?: 1
+                                val lastEpNum = anchoredEps.lastOrNull()?.number ?: firstEpNum
+                                val curRange = epRanges.getOrNull(activeChunkIdx)
+                                val curFirst = curRange?.first ?: firstEpNum
+                                val curLast = curRange?.second ?: lastEpNum
+                                val jumpToEp: (Int) -> Unit = { rawTarget ->
+                                    val exactCi = epChunks.indexOfFirst { ch ->
+                                        ch.any { it.number == rawTarget }
+                                    }
+                                    if (exactCi >= 0) {
+                                        epRangeIdx = exactCi
+                                        pendingJumpEp = rawTarget
+                                    } else {
+                                        val nearest = anchoredEps.minByOrNull {
+                                            kotlin.math.abs(it.number - rawTarget)
+                                        }
+                                        if (nearest != null) {
+                                            val nearCi = epChunks.indexOfFirst { ch ->
+                                                ch.any { it.number == nearest.number }
+                                            }
+                                            if (nearCi >= 0) {
+                                                epRangeIdx = nearCi
+                                                pendingJumpEp = nearest.number
+                                            }
+                                        }
+                                    }
+                                }
+                                item(key = "tv-ep-jump-$mediaId") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = du(6f), bottom = du(4f)),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(du(6f))
+                                    ) {
+                                        com.xanyme.app.ui.components.XanymeBadgePill(
+                                            label = "${anchoredEps.size} eps · $curFirst–$curLast",
+                                            isTv = true,
+                                            containerColor = TvColors.Text.copy(alpha = 0.10f),
+                                            contentColor = TvColors.Text.copy(alpha = 0.90f),
+                                            borderColor = TvColors.Text.copy(alpha = 0.16f)
+                                        )
+                                        TvSmallButton("Ep $firstEpNum") {
+                                            jumpToEp(firstEpNum)
+                                        }
+                                        TvSmallButton("-100") {
+                                            jumpToEp((curFirst - 100).coerceAtLeast(firstEpNum))
+                                        }
+                                        TvSmallButton("+100") {
+                                            jumpToEp((curFirst + 100).coerceAtMost(lastEpNum))
+                                        }
+                                        val nextInDifferentRange =
+                                            watchedEp > 0 &&
+                                                anchoredEps.any { it.number == nextEp } &&
+                                                activeChunk.none { it.number == nextEp }
+                                        if (nextInDifferentRange) {
+                                            TvSmallButton("Next $nextEp") {
+                                                jumpToEp(nextEp)
+                                            }
+                                        }
+                                        TvSmallButton("Latest") {
+                                            jumpToEp(lastEpNum)
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        var epInputFocused by remember { mutableStateOf(false) }
+                                        val inputShape = RoundedCornerShape(du(12f))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(du(70f))
+                                                .height(du(30f))
+                                                .clip(inputShape)
+                                                .background(TvColors.Surface2)
+                                                .border(
+                                                    width = if (epInputFocused) du(2f) else 1.dp,
+                                                    color = if (epInputFocused) {
+                                                        AccentStore.current.color
+                                                    } else {
+                                                        TvColors.Text.copy(alpha = 0.18f)
+                                                    },
+                                                    shape = inputShape
+                                                )
+                                                .padding(horizontal = du(10f)),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (jumpText.isEmpty()) {
+                                                Text(
+                                                    "Ep #",
+                                                    color = TvColors.Text.copy(alpha = 0.45f),
+                                                    fontSize = su(11.5f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            androidx.compose.foundation.text.BasicTextField(
+                                                value = jumpText,
+                                                onValueChange = { s ->
+                                                    jumpText = s.filter { c -> c.isDigit() }.take(5)
+                                                },
+                                                singleLine = true,
+                                                textStyle = androidx.compose.ui.text.TextStyle(
+                                                    color = TvColors.Text,
+                                                    fontSize = su(12f),
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                cursorBrush = androidx.compose.ui.graphics.SolidColor(
+                                                    AccentStore.current.color
+                                                ),
+                                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                                                    imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                                                ),
+                                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                                                    onDone = {
+                                                        jumpText.toIntOrNull()?.let(jumpToEp)
+                                                    }
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { epInputFocused = it.isFocused }
+                                            )
+                                        }
+                                        TvSmallButton("Go") {
+                                            jumpText.toIntOrNull()?.let(jumpToEp)
+                                        }
+                                    }
+                                }
+                                item(key = "tv-ep-ranges-$mediaId") {
+                                    val tvRangeRowState =
+                                        androidx.compose.foundation.lazy.rememberLazyListState()
+                                    LaunchedEffect(activeChunkIdx) {
+                                        if (activeChunkIdx in epRanges.indices) {
+                                            runCatching {
+                                                tvRangeRowState.animateScrollToItem(activeChunkIdx)
+                                            }
+                                        }
+                                    }
+                                    LazyRow(
+                                        state = tvRangeRowState,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = du(6f)),
+                                        horizontalArrangement = Arrangement.spacedBy(du(6f))
+                                    ) {
+                                        items(epRanges.size) { ci ->
+                                            val (rStart, rEnd) = epRanges[ci]
+                                            val selectedRange = ci == activeChunkIdx
+                                            val chipShape = RoundedCornerShape(du(12f))
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(du(28f))
+                                                    .clip(chipShape)
+                                                    .background(
+                                                        if (selectedRange) {
+                                                            AccentStore.current.color
+                                                        } else {
+                                                            TvColors.Text.copy(alpha = 0.08f)
+                                                        }
+                                                    )
+                                                    .tvBoxFocus(
+                                                        chipShape,
+                                                        focusedBorder = if (selectedRange) {
+                                                            AccentStore.onColor
+                                                        } else {
+                                                            AccentStore.current.color
+                                                        }
+                                                    )
+                                                    .clickable { epRangeIdx = ci }
+                                                    .padding(horizontal = du(10f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    "$rStart–$rEnd",
+                                                    color = if (selectedRange) {
+                                                        AccentStore.onColor
+                                                    } else {
+                                                        TvColors.Text.copy(alpha = 0.85f)
+                                                    },
+                                                    fontSize = su(11f),
+                                                    fontWeight = if (selectedRange) {
+                                                        FontWeight.Bold
+                                                    } else {
+                                                        FontWeight.Medium
+                                                    },
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             val downloadsByEp = downloadItems.filter {
                                 it.mediaId == mediaId && it.sourceId == selSourceId
                             }.associateBy { it.episodeNumber }
+                            val tvDisplayEps = if (epChunks.size > 1) activeChunk else anchoredEps
                             itemsIndexed(
-                                anchoredEps,
+                                tvDisplayEps,
                                 key = { _, aep ->
                                     "ep-${aep.number}-${aep.isExtra}-${aep.sourceEpisode?.url ?: aep.sourceEpisode?.episode_number}"
                                 },
@@ -7949,9 +8141,9 @@ private fun TvSmallButton(
     Box(
         modifier = modifier
             .height(du(30f))
-            .clip(RoundedCornerShape(du(10f)))
+            .clip(RoundedCornerShape(du(12f)))
             .background(TvColors.Surface2)
-            .tvBoxFocus(RoundedCornerShape(du(10f)))
+            .tvBoxFocus(RoundedCornerShape(du(12f)))
             .clickable { onClick() }
             .padding(horizontal = du(12f)),
         contentAlignment = Alignment.Center

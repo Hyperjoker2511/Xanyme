@@ -759,18 +759,24 @@ internal fun PlayerSettingsPanel(
     onActivity: () -> Unit = {}
 ) {
     // Locked Quality section: later discovery updates
-    // badges only, never row order/count under D-pad/finger.
+    // badges/details only, never drops rows under D-pad/finger.
+    // Composite key prevents a new server/group/resolution at
+    // a reused linkIndex from being shadowed by an older row.
+    fun qualityRowIdentity(
+        row: com.xanyme.app.data.StreamEngine.QualityPanelRow
+    ): String = "${row.linkIndex}|${row.group}|${row.server}|${row.label}"
     val lockedQuality = remember(episodeLabel, initialExpanded) {
         com.xanyme.app.data.StreamEngine.LockedQualitySection(
-            qualityRows
-        ) { it.linkIndex.toString() }
+            qualityRows,
+            ::qualityRowIdentity
+        )
     }
     if (lockedQuality.rowCount == 0 && qualityRows.isNotEmpty()) {
         lockedQuality.reopen(qualityRows)
     }
     val effectiveQualityRows = lockedQuality.onLaterDiscovery(
         qualityRows,
-        qualityRows.associate { it.linkIndex.toString() to it.badge }
+        qualityRows.associate { qualityRowIdentity(it) to it.badge }
     )
     // Typed rows unpacked once; rendering unchanged.
     val qualities = effectiveQualityRows.map { it.label }
@@ -787,6 +793,23 @@ internal fun PlayerSettingsPanel(
                 dropped.equals(pending, ignoreCase = true)
             }
         }
+    }
+    val workingServerCount = remember(effectiveQualityRows) {
+        effectiveQualityRows
+            .map { it.server.trim().ifBlank { "Server" }.lowercase() }
+            .distinct()
+            .size
+    }
+    val serverStatusSummary = remember(
+        workingServerCount,
+        untriedPendingServers.size,
+        qualityDroppedServers.size
+    ) {
+        buildList {
+            if (workingServerCount > 0) add("$workingServerCount working")
+            if (untriedPendingServers.size > 0) add("${untriedPendingServers.size} pending")
+            if (qualityDroppedServers.size > 0) add("${qualityDroppedServers.size} failed")
+        }.joinToString(" · ")
     }
     fun qualityServerOf(pos: Int): String =
         qualityServers.getOrNull(pos)
@@ -868,17 +891,38 @@ internal fun PlayerSettingsPanel(
     }
     // Playing row inside the union list: the caller
     // indexes the fresh rows, the union may hold
-    // earlier rows too — map by link identity so the
-    // marker/focus never lands on the wrong server.
+    // earlier rows too — map by composite identity
+    // (with linkIndex fallback) so marker/focus
+    // never lands on the wrong server.
     val effectiveCurrentQuality = run {
-        val link = qualityRows.getOrNull(currentQuality)
-            ?.linkIndex
-        val pos = if (link == null) -1 else {
+        val cur = qualityRows.getOrNull(currentQuality)
+        val curId = cur?.let(::qualityRowIdentity)
+        val byId = if (curId == null) -1 else {
             effectiveQualityRows.indexOfFirst {
-                it.linkIndex == link
+                qualityRowIdentity(it) == curId
             }
         }
-        if (pos >= 0) pos else currentQuality
+        val byLink = if (byId >= 0 || cur == null) byId else {
+            effectiveQualityRows.indexOfFirst {
+                it.linkIndex == cur.linkIndex
+            }
+        }
+        if (byLink >= 0) {
+            byLink
+        } else {
+            currentQuality.coerceIn(
+                0,
+                (effectiveQualityRows.size - 1).coerceAtLeast(0)
+            )
+        }
+    }
+    val hasVariants = variantOptions.size > 1
+    // Single guaranteed focus claimant inside Quality quick door so
+    // TV D-pad always lands on a real selectable row.
+    val qualityClaimantPos: Int? = when {
+        hasVariants -> null
+        effectiveCurrentQuality in qualities.indices -> effectiveCurrentQuality
+        else -> qualityEntries.firstOrNull { it is Int } as? Int
     }
     val focusRestore = remember { PanelFocusRestore() }
     val rowGates = remember { mutableMapOf<String, FocusGate>() }
@@ -1081,11 +1125,37 @@ internal fun PlayerSettingsPanel(
                 )
                 Spacer(Modifier.height(if (isTv) du(10f) else 10.dp))
             }
+            val panelListState = remember(door) {
+                androidx.compose.foundation.lazy.LazyListState()
+            }
+            var qualityScrollSettled by remember(door, expanded) {
+                mutableStateOf(false)
+            }
+            LaunchedEffect(door, expanded, isTv, hasVariants, qualityClaimantPos, qualityEntries.size) {
+                if (isTv && quick && door == "quality" && expanded == "quality" && !qualityScrollSettled) {
+                    val topPills =
+                        (if (streamInfoSummary.isNotBlank()) 1 else 0) +
+                            (if (serverStatusSummary.isNotBlank()) 1 else 0)
+                    val targetIdx = when {
+                        hasVariants -> {
+                            val selectedIdx = variantOptions.indexOfFirst { it.selected }
+                            topPills + 1 + if (selectedIdx >= 0) selectedIdx + 1 else 0
+                        }
+                        qualityClaimantPos != null -> {
+                            val beforeEntries = topPills + 1 +
+                                (if (qualities.size <= 1) 1 else 0) +
+                                (if (qualities.isEmpty()) 2 else 0)
+                            val entryPos = qualityEntries.indexOf(qualityClaimantPos)
+                            if (entryPos >= 0) beforeEntries + entryPos else topPills
+                        }
+                        else -> topPills
+                    }
+                    runCatching { panelListState.scrollToItem(targetIdx.coerceAtLeast(0)) }
+                    qualityScrollSettled = true
+                }
+            }
             androidx.compose.foundation.lazy.LazyColumn(
-                state = remember(door) {
-                    androidx.compose.foundation.lazy
-                        .LazyListState()
-                },
+                state = panelListState,
                 modifier = Modifier
                     .clip(androidx.compose.ui.graphics.RectangleShape)
                     .focusRestorer()
@@ -1216,25 +1286,25 @@ internal fun PlayerSettingsPanel(
                                     )
                                 }
                             }
-                            item(key = "q:stats-hud") {
-                                PlayerSettingsRow(
-                                    label = "Stats for nerds overlay",
-                                    detail = if (statsHud) {
-                                        "On — showing bitrate, buffer, dropped frames & decoder"
-                                    } else {
-                                        "Off — tap to show live playback stats on video"
-                                    },
-                                    selected = statsHud,
-                                    isTv = isTv,
-                                    claimFocus = false,
-                                    onClick = {
-                                        focusRestore.onRowSelected("q:stats-hud")
-                                        onStatsHud(!statsHud)
-                                    },
-                                    focusKey = "q:stats-hud",
-                                    focusRestore = focusRestore,
-                                    focusGate = gateFor("q:stats-hud")
-                                )
+                            if (serverStatusSummary.isNotBlank()) {
+                                item(key = "q:server-status") {
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = serverStatusSummary,
+                                        isTv = isTv,
+                                        containerColor = if (qualityDroppedServers.isNotEmpty() && workingServerCount == 0) {
+                                            com.xanyme.app.ui.theme.SemanticColors.ErrorBg
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+                                        },
+                                        contentColor = if (qualityDroppedServers.isNotEmpty() && workingServerCount == 0) {
+                                            com.xanyme.app.ui.theme.SemanticColors.Error
+                                        } else {
+                                            Color.White.copy(alpha = 0.82f)
+                                        },
+                                        borderColor = com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder,
+                                        modifier = Modifier.padding(bottom = 8.dp)
+                                    )
+                                }
                             }
                             if (!isTv && (!tracksReady ||
                                 qualityPendingBusy != null)
@@ -1254,166 +1324,12 @@ internal fun PlayerSettingsPanel(
                                     )
                                 }
                             }
-                            // Servers that didn't answer stay
-                            // VISIBLE as Error rows (1.22.37):
-                            // every server the source named is
-                            // accounted for in Quality, never
-                            // silently missing.
-                            if (qualityDroppedServers.isNotEmpty()) {
-                                item(key = "q:dropped-head") {
-                                    PlayerSettingsGroupHeader(
-                                        "DIDN'T ANSWER — " +
-                                            qualityDroppedServers.size,
-                                        isTv
-                                    )
-                                }
-                                items(
-                                    qualityDroppedServers.size,
-                                    key = { "q:dropped:$it" }
-                                ) { di ->
-                                    PlayerSettingsRow(
-                                        label = qualityDroppedServers[di],
-                                        selected = false,
-                                        detail = when {
-                                            qualityPendingBusy ==
-                                                qualityDroppedServers[di] ->
-                                                "Loading this server…"
-                                            qualityPendingServers.any {
-                                                it.equals(
-                                                    qualityDroppedServers[di],
-                                                    ignoreCase = true
-                                                )
-                                            } ->
-                                                "Error — didn't answer. " +
-                                                    "Tap to try this " +
-                                                    "server again."
-                                            droppedTapName ==
-                                                qualityDroppedServers[di] ->
-                                                "This server can't " +
-                                                    "play. Pick one " +
-                                                    "of the servers " +
-                                                    "below instead."
-                                            else ->
-                                                "Error — this server " +
-                                                    "didn't answer. " +
-                                                    "The servers " +
-                                                    "below still play."
-                                        },
-                                        isTv = isTv,
-                                        claimFocus = false,
-                                        onClick = {
-                                            // Failed servers
-                                            // stay tappable:
-                                            // a hand retry of
-                                            // exactly this
-                                            // server, never a
-                                            // dead row.
-                                            val name =
-                                                qualityDroppedServers[di]
-                                            if (qualityPendingBusy ==
-                                                null &&
-                                                qualityPendingServers
-                                                    .any {
-                                                        it.equals(
-                                                            name,
-                                                            ignoreCase = true
-                                                        )
-                                                    }
-                                            ) {
-                                                focusRestore
-                                                    .onRowSelected(
-                                                        "q:dropped:$di"
-                                                    )
-                                                onPendingServer(name)
-                                            } else {
-                                                droppedTapName = name
-                                            }
-                                        },
-                                        focusKey = "q:dropped:$di",
-                                        focusRestore = focusRestore,
-                                        focusGate = gateFor("q:dropped:$di")
-                                    )
-                                }
-                            } else {
-                                qualityDroppedNote?.let { note ->
-                                    item(key = "q:dropped") {
-                                        PlayerSettingsNote(note, isTv)
-                                    }
-                                }
-                            }
-                            // Pending/skipped servers are
-                            // tappable rows, never dead
-                            // names: tapping one extracts
-                            // exactly that server (walk
-                            // gates bypassed) and plays it.
-                            if (untriedPendingServers
-                                    .isNotEmpty()
-                            ) {
-                                item(key = "q:pending-head") {
-                                    PlayerSettingsGroupHeader(
-                                        "NOT TRIED YET — " +
-                                            untriedPendingServers
-                                                .size,
-                                        isTv
-                                    )
-                                }
-                                items(
-                                    untriedPendingServers.size,
-                                    key = { "q:pending:$it" }
-                                ) { pi ->
-                                    val pendingName =
-                                        untriedPendingServers[pi]
-                                    val busy =
-                                        qualityPendingBusy ==
-                                            pendingName
-                                    PlayerSettingsRow(
-                                        label = pendingName,
-                                        selected = busy,
-                                        detail = when {
-                                            busy ->
-                                                "Loading this " +
-                                                    "server…"
-                                            qualityPendingBusy !=
-                                                null ->
-                                                "Wait for the " +
-                                                    "loading server"
-                                            else ->
-                                                "Tap to load and " +
-                                                    "play this server"
-                                        },
-                                        isTv = isTv,
-                                        claimFocus = false,
-                                        onClick = {
-                                            if (qualityPendingBusy ==
-                                                null
-                                            ) {
-                                                focusRestore
-                                                    .onRowSelected(
-                                                        "q:pending:$pi"
-                                                    )
-                                                onPendingServer(
-                                                    pendingName
-                                                )
-                                            }
-                                        },
-                                        focusKey = "q:pending:$pi",
-                                        focusRestore = focusRestore,
-                                        focusGate = gateFor(
-                                            "q:pending:$pi"
-                                        )
-                                    )
-                                }
-                            }
                             // Resolution variants of the playing
-                            // stream FIRST (owner, 2026-12-18):
-                            // a master playlist's 1080/720/480
-                            // inside one server link, Auto =
-                            // adaptive best by default. A truly
-                            // single-variant stream says so
-                            // plainly; server rows follow below,
-                            // unchanged (WAW's per-resolution
-                            // servers keep working as before).
-                            if (variantOptions.size > 1) {
+                            // stream FIRST so TV focus lands
+                            // straight on playable options rather
+                            // than burying them under failed or
+                            // pending servers.
+                            if (hasVariants) {
                                 item(key = "qv:header") {
                                     PlayerSettingsGroupHeader(
                                         if (isTv) {
@@ -1449,7 +1365,8 @@ internal fun PlayerSettingsPanel(
                                                     } ?: ""),
                                         isTv = isTv,
                                         claimFocus = quick &&
-                                            variantManualHeight <= 0,
+                                            hasVariants &&
+                                            variantOptions.none { it.selected },
                                         onClick = {
                                             focusRestore
                                                 .onRowSelected(
@@ -1489,6 +1406,7 @@ internal fun PlayerSettingsPanel(
                                         },
                                         isTv = isTv,
                                         claimFocus = quick &&
+                                            hasVariants &&
                                             variant.selected,
                                         onClick = {
                                             focusRestore
@@ -1529,7 +1447,7 @@ internal fun PlayerSettingsPanel(
                             if (qualities.size <= 1) {
                                 item {
                                     PlayerSettingsNote(
-                                        if (variantOptions.size > 1) {
+                                        if (hasVariants) {
                                             "Only one server in " +
                                                 "this source."
                                         } else {
@@ -1556,7 +1474,10 @@ internal fun PlayerSettingsPanel(
                                         label = "Close",
                                         selected = false,
                                         isTv = isTv,
-                                        claimFocus = quick,
+                                        claimFocus = quick &&
+                                            !hasVariants &&
+                                            qualityDroppedServers.isEmpty() &&
+                                            untriedPendingServers.isEmpty(),
                                         onClick = onDismiss,
                                         focusKey = "q:close",
                                         focusRestore = focusRestore,
@@ -1573,12 +1494,6 @@ internal fun PlayerSettingsPanel(
                             // groups inside each section, server
                             // named once as a header over its
                             // resolution-only rows (Patch A).
-                            // No Show-all
-                            // cap hiding a whole type: the list
-                            // scrolls, the current row claims
-                            // focus in the quick door, and every
-                            // choice stays reachable for
-                            // switch-back on phone and TV.
                             fun serverOf(pos: Int): String = qualityServerOf(pos)
                             val groupCounts = qualityGroupCounts
                             val serverCounts = qualityServerCounts
@@ -1709,14 +1624,9 @@ internal fun PlayerSettingsPanel(
                                                 }
                                             },
                                             isTv = isTv,
-                                            // With Resolution rows
-                                            // above, the selected
-                                            // variant/Auto row
-                                            // claims quick-door
-                                            // focus instead.
                                             claimFocus = quick &&
-                                                variantOptions.size <= 1 &&
-                                                e == effectiveCurrentQuality,
+                                                !hasVariants &&
+                                                e == qualityClaimantPos,
                                             onClick = {
                                                 focusRestore
                                                     .onRowSelected(
@@ -1733,6 +1643,174 @@ internal fun PlayerSettingsPanel(
                                     }
                                     else -> Unit
                                 }
+                            }
+                            // Servers that didn't answer stay
+                            // VISIBLE as Error rows below working
+                            // servers (1.22.37): every server the
+                            // source named is accounted for, never
+                            // silently missing.
+                            if (qualityDroppedServers.isNotEmpty()) {
+                                item(key = "q:dropped-head") {
+                                    PlayerSettingsGroupHeader(
+                                        "DIDN'T ANSWER — " +
+                                            qualityDroppedServers.size,
+                                        isTv
+                                    )
+                                }
+                                items(
+                                    qualityDroppedServers.size,
+                                    key = { "q:dropped:$it" }
+                                ) { di ->
+                                    PlayerSettingsRow(
+                                        label = qualityDroppedServers[di],
+                                        selected = false,
+                                        detail = when {
+                                            qualityPendingBusy ==
+                                                qualityDroppedServers[di] ->
+                                                "Loading this server…"
+                                            qualityPendingServers.any {
+                                                it.equals(
+                                                    qualityDroppedServers[di],
+                                                    ignoreCase = true
+                                                )
+                                            } ->
+                                                "Error — didn't answer. " +
+                                                    "Tap to try this " +
+                                                    "server again."
+                                            droppedTapName ==
+                                                qualityDroppedServers[di] ->
+                                                "This server can't " +
+                                                    "play. Pick one " +
+                                                    "of the working " +
+                                                    "servers above."
+                                            else ->
+                                                "Error — this server " +
+                                                    "didn't answer. " +
+                                                    "The servers " +
+                                                    "above still play."
+                                        },
+                                        isTv = isTv,
+                                        claimFocus = quick &&
+                                            !hasVariants &&
+                                            qualityClaimantPos == null &&
+                                            di == 0,
+                                        onClick = {
+                                            val name =
+                                                qualityDroppedServers[di]
+                                            if (qualityPendingBusy ==
+                                                null &&
+                                                qualityPendingServers
+                                                    .any {
+                                                        it.equals(
+                                                            name,
+                                                            ignoreCase = true
+                                                        )
+                                                    }
+                                            ) {
+                                                focusRestore
+                                                    .onRowSelected(
+                                                        "q:dropped:$di"
+                                                    )
+                                                onPendingServer(name)
+                                            } else {
+                                                droppedTapName = name
+                                            }
+                                        },
+                                        focusKey = "q:dropped:$di",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor("q:dropped:$di")
+                                    )
+                                }
+                            } else {
+                                qualityDroppedNote?.let { note ->
+                                    item(key = "q:dropped") {
+                                        PlayerSettingsNote(note, isTv)
+                                    }
+                                }
+                            }
+                            // Pending/skipped servers stay tappable
+                            // below working/failed rows.
+                            if (untriedPendingServers
+                                    .isNotEmpty()
+                            ) {
+                                item(key = "q:pending-head") {
+                                    PlayerSettingsGroupHeader(
+                                        "NOT TRIED YET — " +
+                                            untriedPendingServers
+                                                .size,
+                                        isTv
+                                    )
+                                }
+                                items(
+                                    untriedPendingServers.size,
+                                    key = { "q:pending:$it" }
+                                ) { pi ->
+                                    val pendingName =
+                                        untriedPendingServers[pi]
+                                    val busy =
+                                        qualityPendingBusy ==
+                                            pendingName
+                                    PlayerSettingsRow(
+                                        label = pendingName,
+                                        selected = busy,
+                                        detail = when {
+                                            busy ->
+                                                "Loading this " +
+                                                    "server…"
+                                            qualityPendingBusy !=
+                                                null ->
+                                                "Wait for the " +
+                                                    "loading server"
+                                            else ->
+                                                "Tap to load and " +
+                                                    "play this server"
+                                        },
+                                        isTv = isTv,
+                                        claimFocus = quick &&
+                                            !hasVariants &&
+                                            qualityClaimantPos == null &&
+                                            qualityDroppedServers.isEmpty() &&
+                                            pi == 0,
+                                        onClick = {
+                                            if (qualityPendingBusy ==
+                                                null
+                                            ) {
+                                                focusRestore
+                                                    .onRowSelected(
+                                                        "q:pending:$pi"
+                                                    )
+                                                onPendingServer(
+                                                    pendingName
+                                                )
+                                            }
+                                        },
+                                        focusKey = "q:pending:$pi",
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor(
+                                            "q:pending:$pi"
+                                        )
+                                    )
+                                }
+                            }
+                            item(key = "q:stats-hud") {
+                                PlayerSettingsRow(
+                                    label = "Stats for nerds overlay",
+                                    detail = if (statsHud) {
+                                        "On — showing bitrate, buffer, dropped frames & decoder"
+                                    } else {
+                                        "Off — tap to show live playback stats on video"
+                                    },
+                                    selected = statsHud,
+                                    isTv = isTv,
+                                    claimFocus = false,
+                                    onClick = {
+                                        focusRestore.onRowSelected("q:stats-hud")
+                                        onStatsHud(!statsHud)
+                                    },
+                                    focusKey = "q:stats-hud",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("q:stats-hud")
+                                )
                             }
                         }
                     }
@@ -1781,53 +1859,6 @@ internal fun PlayerSettingsPanel(
                                     "Stream: $streamInfoSummary",
                                     isTv
                                 )
-                            }
-                        }
-                        item(key = "aud:boost-head") {
-                            PlayerSettingsGroupHeader(
-                                "AUDIO BOOST / NIGHT MODE",
-                                isTv
-                            )
-                        }
-                        item(key = "aud:boost-row") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf(
-                                    0 to "Off",
-                                    300 to "+3 dB",
-                                    600 to "+6 dB",
-                                    900 to "+9 dB"
-                                ).forEach { (gainMb, gainLabel) ->
-                                    val active = boostMb == gainMb
-                                    com.xanyme.app.ui.components.XanymeBadgePill(
-                                        label = gainLabel,
-                                        isTv = isTv,
-                                        containerColor = if (active) {
-                                            AccentStore.current.color
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
-                                        },
-                                        contentColor = if (active) {
-                                            AccentStore.onColor
-                                        } else {
-                                            Color.White.copy(alpha = 0.88f)
-                                        },
-                                        borderColor = if (active) {
-                                            null
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(if (isTv) 42.dp else 38.dp)
-                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
-                                            .clickable { onBoost(gainMb) }
-                                    )
-                                }
                             }
                         }
                         if (unsupportedAudioNote.isNotBlank()) {
@@ -1950,6 +1981,53 @@ internal fun PlayerSettingsPanel(
                                 focusGate = gateFor(option.key)
                             )
                         }
+                        item(key = "aud:boost-head") {
+                            PlayerSettingsGroupHeader(
+                                "AUDIO BOOST / NIGHT MODE",
+                                isTv
+                            )
+                        }
+                        item(key = "aud:boost-row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    0 to "Off",
+                                    300 to "+3 dB",
+                                    600 to "+6 dB",
+                                    900 to "+9 dB"
+                                ).forEach { (gainMb, gainLabel) ->
+                                    val active = boostMb == gainMb
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = gainLabel,
+                                        isTv = isTv,
+                                        containerColor = if (active) {
+                                            AccentStore.current.color
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+                                        },
+                                        contentColor = if (active) {
+                                            AccentStore.onColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.88f)
+                                        },
+                                        borderColor = if (active) {
+                                            null
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(if (isTv) 42.dp else 38.dp)
+                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
+                                            .clickable { onBoost(gainMb) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 if ("episode" in sections || "subs" in sections) {
@@ -1973,52 +2051,6 @@ internal fun PlayerSettingsPanel(
                         }
                     }
                     if (expanded == "subs") {
-                        item(key = "sub:quick-sync-head") {
-                            PlayerSettingsGroupHeader(
-                                "SUBTITLE SYNC · ${formatSubDelayLabel(subDelayMs).uppercase()}",
-                                isTv
-                            )
-                        }
-                        item(key = "sub:quick-sync-row") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
-                            ) {
-                                listOf(
-                                    "-0.5s" to { onSubDelay((subDelayMs - 500).coerceAtLeast(0)) },
-                                    "+0.5s" to { onSubDelay((subDelayMs + 500).coerceAtMost(5_000)) },
-                                    "Reset" to { onSubDelay(0) }
-                                ).forEach { (syncLabel, action) ->
-                                    val isResetActive = syncLabel == "Reset" && subDelayMs == 0
-                                    com.xanyme.app.ui.components.XanymeBadgePill(
-                                        label = syncLabel,
-                                        isTv = isTv,
-                                        containerColor = if (isResetActive) {
-                                            AccentStore.current.color
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
-                                        },
-                                        contentColor = if (isResetActive) {
-                                            AccentStore.onColor
-                                        } else {
-                                            Color.White.copy(alpha = 0.88f)
-                                        },
-                                        borderColor = if (isResetActive) {
-                                            null
-                                        } else {
-                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(if (isTv) 42.dp else 38.dp)
-                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
-                                            .clickable(onClick = action)
-                                    )
-                                }
-                            }
-                        }
                         if (unsupportedSubtitleNote.isNotBlank()) {
                             item(key = "sub:unsupported") {
                                 PlayerSettingsNote(
@@ -2244,6 +2276,52 @@ internal fun PlayerSettingsPanel(
                                 focusRestore = focusRestore,
                                 focusGate = gateFor(option.key)
                             )
+                        }
+                        item(key = "sub:quick-sync-head") {
+                            PlayerSettingsGroupHeader(
+                                "SUBTITLE SYNC · ${formatSubDelayLabel(subDelayMs).uppercase()}",
+                                isTv
+                            )
+                        }
+                        item(key = "sub:quick-sync-row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    "-0.5s" to { onSubDelay((subDelayMs - 500).coerceAtLeast(0)) },
+                                    "+0.5s" to { onSubDelay((subDelayMs + 500).coerceAtMost(5_000)) },
+                                    "Reset" to { onSubDelay(0) }
+                                ).forEach { (syncLabel, action) ->
+                                    val isResetActive = syncLabel == "Reset" && subDelayMs == 0
+                                    com.xanyme.app.ui.components.XanymeBadgePill(
+                                        label = syncLabel,
+                                        isTv = isTv,
+                                        containerColor = if (isResetActive) {
+                                            AccentStore.current.color
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
+                                        },
+                                        contentColor = if (isResetActive) {
+                                            AccentStore.onColor
+                                        } else {
+                                            Color.White.copy(alpha = 0.88f)
+                                        },
+                                        borderColor = if (isResetActive) {
+                                            null
+                                        } else {
+                                            com.xanyme.app.ui.theme.PlayerOverlayColors.PillBorder
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(if (isTv) 42.dp else 38.dp)
+                                            .tvFocus(isTv, RoundedCornerShape(percent = 50))
+                                            .clickable(onClick = action)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

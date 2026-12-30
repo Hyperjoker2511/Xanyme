@@ -1775,6 +1775,13 @@ internal fun qualityRowIndices(
             ?.substringAfterLast('@')
             ?.substringBefore(':')
             ?.lowercase() ?: ""
+    // Path without query/fragment: only added for unnamed links so
+    // distinct streams sharing a CDN host stay selectable while
+    // named token-mirror URLs still collapse cleanly.
+    fun pathOf(url: String): String =
+        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+(/[^?#]*)""")
+            .find(url.trim())?.groupValues?.get(1)
+            ?.lowercase() ?: ""
     val groups = linkedMapOf<String, MutableList<Int>>()
     links.forEachIndexed { idx, link ->
         val type = types.getOrNull(idx)
@@ -1791,7 +1798,8 @@ internal fun qualityRowIndices(
             titleLanguageOf(link)?.lowercase() ?: "",
             langSet(link.subtitleUrls),
             langSet(link.audioUrls),
-            hostOf(link.url)
+            hostOf(link.url),
+            if (server.isBlank()) pathOf(link.url) else ""
         ).joinToString("|")
         groups.getOrPut(key) { mutableListOf() } += idx
     }
