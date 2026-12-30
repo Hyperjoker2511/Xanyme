@@ -417,11 +417,21 @@ fun TvRail(
                 }
                 val pillShape =
                     RoundedCornerShape(du(TvRailSpec.TILE_RADIUS))
+                val isSettingsDoor = item.route == "settings"
+                if (isSettingsDoor) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = du(TvRailSpec.TILE - 8f), height = 1.dp)
+                            .background(TvColors.Text.copy(alpha = 0.22f))
+                    )
+                }
                 val pillFill by animateColorAsState(
                     targetValue = when {
                         selected -> AccentStore.current.color
                         focused ->
                             TvColors.Text.copy(alpha = 0.28f)
+                        isSettingsDoor ->
+                            TvColors.Text.copy(alpha = 0.12f)
                         else -> Color.Transparent
                     },
                     animationSpec = if (
@@ -444,6 +454,7 @@ fun TvRail(
                 val iconTint = when {
                     selected -> AccentStore.onColor
                     focused -> TvColors.Text
+                    isSettingsDoor -> TvColors.Text.copy(alpha = 0.90f)
                     else -> TvColors.Secondary
                 }
                 Row(

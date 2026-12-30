@@ -771,20 +771,22 @@ internal fun PlayerSettingsPanel(
             ::qualityRowIdentity
         )
     }
-    if (lockedQuality.rowCount == 0 && qualityRows.isNotEmpty()) {
-        lockedQuality.reopen(qualityRows)
+    val effectiveQualityRows = remember(lockedQuality, qualityRows) {
+        if (lockedQuality.rowCount == 0 && qualityRows.isNotEmpty()) {
+            lockedQuality.reopen(qualityRows)
+        }
+        lockedQuality.onLaterDiscovery(
+            qualityRows,
+            qualityRows.associate { qualityRowIdentity(it) to it.badge }
+        )
     }
-    val effectiveQualityRows = lockedQuality.onLaterDiscovery(
-        qualityRows,
-        qualityRows.associate { qualityRowIdentity(it) to it.badge }
-    )
-    // Typed rows unpacked once; rendering unchanged.
-    val qualities = effectiveQualityRows.map { it.label }
-    val qualityGroups = effectiveQualityRows.map { it.group }
-    val qualityDetails = effectiveQualityRows.map { it.detail }
-    val qualityServers = effectiveQualityRows.map { it.server }
-    val qualityResolutions = effectiveQualityRows.map { it.resolution }
-    val qualityIndices = effectiveQualityRows.map { it.linkIndex }
+    // Typed rows unpacked once per list change; rendering unchanged.
+    val qualities = remember(effectiveQualityRows) { effectiveQualityRows.map { it.label } }
+    val qualityGroups = remember(effectiveQualityRows) { effectiveQualityRows.map { it.group } }
+    val qualityDetails = remember(effectiveQualityRows) { effectiveQualityRows.map { it.detail } }
+    val qualityServers = remember(effectiveQualityRows) { effectiveQualityRows.map { it.server } }
+    val qualityResolutions = remember(effectiveQualityRows) { effectiveQualityRows.map { it.resolution } }
+    val qualityIndices = remember(effectiveQualityRows) { effectiveQualityRows.map { it.linkIndex } }
     // Keep failed servers retryable under "DIDN'T ANSWER" without
     // showing the exact same server a second time under "NOT TRIED YET".
     val untriedPendingServers = remember(qualityPendingServers, qualityDroppedServers) {
@@ -1128,6 +1130,7 @@ internal fun PlayerSettingsPanel(
             val panelListState = remember(door) {
                 androidx.compose.foundation.lazy.LazyListState()
             }
+            val panelScope = rememberCoroutineScope()
             var qualityScrollSettled by remember(door, expanded) {
                 mutableStateOf(false)
             }
@@ -1150,7 +1153,10 @@ internal fun PlayerSettingsPanel(
                         }
                         else -> topPills
                     }
-                    runCatching { panelListState.scrollToItem(targetIdx.coerceAtLeast(0)) }
+                    // If the claimant is already near the top, scroll to 0 so
+                    // the top info pills and headers stay visible on open.
+                    val scrollTarget = if (targetIdx <= 4) 0 else targetIdx
+                    runCatching { panelListState.scrollToItem(scrollTarget.coerceAtLeast(0)) }
                     qualityScrollSettled = true
                 }
             }
@@ -1376,7 +1382,16 @@ internal fun PlayerSettingsPanel(
                                         },
                                         focusKey = "qv:auto",
                                         focusRestore = focusRestore,
-                                        focusGate = gateFor("qv:auto")
+                                        focusGate = gateFor("qv:auto"),
+                                        onUpKey = if (isTv && quick) {
+                                            {
+                                                panelScope.launch {
+                                                    runCatching {
+                                                        panelListState.animateScrollToItem(0)
+                                                    }
+                                                }
+                                            }
+                                        } else null
                                     )
                                 }
                                 items(
@@ -1638,7 +1653,18 @@ internal fun PlayerSettingsPanel(
                                             focusRestore = focusRestore,
                                             focusGate = gateFor(
                                                 "q:$originalIdx"
-                                            )
+                                            ),
+                                            onUpKey = if (isTv && quick && !hasVariants &&
+                                                e == (qualityEntries.firstOrNull { it is Int } as? Int)
+                                            ) {
+                                                {
+                                                    panelScope.launch {
+                                                        runCatching {
+                                                            panelListState.animateScrollToItem(0)
+                                                        }
+                                                    }
+                                                }
+                                            } else null
                                         )
                                     }
                                     else -> Unit
@@ -3865,7 +3891,8 @@ internal fun PlayerSettingsRow(
     onClick: () -> Unit,
     focusKey: String? = null,
     focusRestore: PanelFocusRestore? = null,
-    focusGate: FocusGate? = null
+    focusGate: FocusGate? = null,
+    onUpKey: (() -> Unit)? = null
 ) {
     if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
@@ -3896,6 +3923,20 @@ internal fun PlayerSettingsRow(
             .then(
                 if (focusGate != null) Modifier.focusGate(focusGate)
                 else Modifier
+            )
+            .then(
+                if (onUpKey != null) {
+                    Modifier.onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionUp
+                        ) {
+                            onUpKey()
+                        }
+                        false
+                    }
+                } else {
+                    Modifier
+                }
             )
             .onFocusChanged { state ->
                 focused = state.isFocused
@@ -4191,6 +4232,7 @@ internal fun TvChromeBottomBar(
     onQuality: () -> Unit,
     onExternal: () -> Unit = {},
     externalPreparing: Boolean = false,
+    onSettings: (() -> Unit)? = null,
     onNextEpisode: (() -> Unit)?,
     // 1.17.9: the bar finally carries transport — a
     // Pause/Play pill leads the pill row (the bar's KDoc
@@ -4334,6 +4376,9 @@ internal fun TvChromeBottomBar(
                 TvControlPill(label = "Audio", icon = Icons.Filled.Audiotrack, onClick = onAudio, seekGate = seekGate)
                 TvControlPill(label = "Subs", icon = Icons.Filled.Subtitles, onClick = onSubtitles, seekGate = seekGate)
                 TvControlPill(label = "Quality", icon = Icons.Filled.HighQuality, onClick = onQuality, seekGate = seekGate)
+                if (onSettings != null) {
+                    TvControlPill(label = "Settings", icon = Icons.Filled.Settings, onClick = onSettings, seekGate = seekGate)
+                }
                 TvControlPill(label = if (externalPreparing) "Opening…" else "External", icon = Icons.Filled.OpenInNew, onClick = onExternal, seekGate = seekGate, isLast = onNextEpisode == null)
                 if (onNextEpisode != null) {
                     TvControlPill(label = "Next", icon = Icons.Filled.SkipNext, onClick = onNextEpisode, seekGate = seekGate, isLast = true)
@@ -5624,7 +5669,9 @@ internal fun PlayerRootBox(
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     if (event.key == Key.Back && onBackKey != null) {
-                        onBackKey.invoke()
+                        if (event.nativeKeyEvent.repeatCount == 0) {
+                            onBackKey.invoke()
+                        }
                         return@onPreviewKeyEvent true
                     }
                     if ((event.key == Key.DirectionLeft ||

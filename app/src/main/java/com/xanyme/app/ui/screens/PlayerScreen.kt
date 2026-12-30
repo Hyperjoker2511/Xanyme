@@ -1770,6 +1770,17 @@ internal fun PlayerCore(
     // auto-close — browsing a panel must not close it
     // mid-choice on either face.
     var panelActivityTick by remember { mutableStateOf(0) }
+    val lastPanelActivityMs = remember { longArrayOf(0L) }
+    val lastPanelCloseMs = remember { longArrayOf(0L) }
+    // Throttle root-level activity ticks so D-pad scrolling never
+    // recomposes the whole PlayerScreen on every keypress.
+    fun reportPanelActivity() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastPanelActivityMs[0] >= 2_000L) {
+            lastPanelActivityMs[0] = now
+            panelActivityTick++
+        }
+    }
     // Per-show playback speed (Round 1): a speed chosen while
     // watching a show is remembered FOR THAT SHOW (the
     // player_sub_pref_$mediaId precedent) and restored when it
@@ -3405,6 +3416,7 @@ internal fun PlayerCore(
     // while a panel is open — a press meant to close must
     // not extend the 15 s auto-close it is escaping.
     fun closePanelToControls() {
+        lastPanelCloseMs[0] = android.os.SystemClock.uptimeMillis()
         settingsOpen = false
         sourcesOpen = false
         episodesOpen = false
@@ -3425,6 +3437,9 @@ internal fun PlayerCore(
         }
         if (sourcesOpen || episodesOpen || settingsOpen) {
             closePanelToControls()
+            return
+        }
+        if (android.os.SystemClock.uptimeMillis() - lastPanelCloseMs[0] < 220L) {
             return
         }
         if (resumePrompt != null) {
@@ -9451,9 +9466,11 @@ internal fun PlayerCore(
     // The settings panel gets the same treatment: mounted for
     // its exit, sliding in from the end edge as it fades.
     var panelMounted by remember { mutableStateOf(false) }
-    LaunchedEffect(settingsOpen) {
+    LaunchedEffect(settingsOpen, isTv) {
         if (settingsOpen) {
             panelMounted = true
+        } else if (isTv) {
+            panelMounted = false
         } else {
             delay(
                 com.xanyme.app.ui.theme.MotionPolicy
@@ -9674,11 +9691,14 @@ internal fun PlayerCore(
             // Up Next card owns D-pad selection; keys do not
             // stop its countdown or wake the chrome under it.
             if (nextCardVisible) return@PlayerRootBox
-            if (settingsOpen || sourcesOpen || episodesOpen) {
-                panelActivityTick++
+            val anyPanelOpen = settingsOpen || sourcesOpen || episodesOpen
+            if (anyPanelOpen) {
+                reportPanelActivity()
             }
             if (isTv) {
-                controlsTick++
+                if (!anyPanelOpen) {
+                    controlsTick++
+                }
                 // 1.22.2 CRITICAL focus fix: an arrow press
                 // while the chrome is hidden wakes it. Focus
                 // was parked on the full-screen root anchor,
@@ -9687,9 +9707,7 @@ internal fun PlayerCore(
                 // any direction, so arrows did nothing and
                 // only OK (pause) worked. Waking + the seek
                 // claim below puts focus on a real control.
-                if (!controlsVisible && !settingsOpen &&
-                    !sourcesOpen && !episodesOpen
-                ) {
+                if (!controlsVisible && !anyPanelOpen) {
                     controlsVisible = true
                 }
             }
@@ -10673,6 +10691,11 @@ internal fun PlayerCore(
                         onAudio = { settingsSection = "audio"; settingsOpen = true },
                         onSubtitles = { settingsSection = "subs"; settingsOpen = true },
                         onQuality = { settingsSection = "quality"; settingsOpen = true },
+                        onSettings = if (com.xanyme.app.ui.theme.AppearanceStore.showSettingsButton) {
+                            { settingsSection = null; settingsOpen = true }
+                        } else {
+                            null
+                        },
                         onExternal = { openExternalPlayer() },
                         externalPreparing = externalPreparing,
                         // Skip reach (1.22.11, row 99): seek
@@ -11830,11 +11853,135 @@ internal fun PlayerCore(
                     }
                 }
             ) {
-                val qualityRowIdx = qualityRowIndices(
-                    videos, qualityTypes, currentIndex
-                )
+                val qualityRowIdx = remember(videos, qualityTypes, currentIndex) {
+                    qualityRowIndices(
+                        videos, qualityTypes, currentIndex
+                    )
+                }
+                val memoQualityRows = remember(
+                    qualityRowIdx,
+                    videos,
+                    qualityTypes,
+                    currentIndex,
+                    subtitleProofMemory,
+                    activeSourceName,
+                    playbackIntent,
+                    prefSubLang,
+                    tracksReady,
+                    tracks
+                ) {
+                    qualityRowIdx.map { idx ->
+                        val rowTypeForRow =
+                            qualityTypes.getOrNull(idx)
+                                ?: effectiveSubType(videos[idx])
+                        com.xanyme.app.data.StreamEngine
+                            .QualityPanelRow(
+                                label = videoLinkRowLabel(
+                                    videos[idx], rowTypeForRow
+                                ),
+                                group = qualityGroupLabel(
+                                    videos[idx], rowTypeForRow
+                                ),
+                                server = videoLinkServerName(
+                                    videos[idx], rowTypeForRow
+                                ).ifBlank { "Server" },
+                                resolution =
+                                    videoLinkResolution(videos[idx]),
+                                linkIndex = idx,
+                                detail = run {
+                                    // Current row only: the languages its
+                                    // own embedded tracks reported (row
+                                    // 128 evidence); other rows state only
+                                    // what the source stated for them, plus
+                                    // proved/dead proof memory — stated is
+                                    // never dressed up as working.
+                                    val isCurrent = idx == currentIndex
+                                    val rowType = qualityTypes.getOrNull(idx)
+                                        ?: effectiveSubType(videos[idx])
+                                    val proofState = subtitleProofStateForLink(
+                                        subtitleProofMemory,
+                                        activeSourceName,
+                                        videos[idx], rowType,
+                                        playbackIntent?.subtitleLang
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: prefSubLang.ifBlank { "English" }
+                                    )
+                                    val detail = videoLinkDetail(
+                                        videos[idx],
+                                        rowType,
+                                        embeddedSubtitleLangs = if (isCurrent) {
+                                            playerTextTracks(tracks).mapNotNull {
+                                                it.languageName
+                                            }
+                                        } else {
+                                            emptyList()
+                                        },
+                                        embeddedAudioLangs = if (isCurrent) {
+                                            tracks?.groups
+                                                ?.filter {
+                                                    it.type == C.TRACK_TYPE_AUDIO
+                                                }
+                                                ?.flatMap { g ->
+                                                    (0 until g.length).map { i ->
+                                                        val fmt =
+                                                            g.getTrackFormat(i)
+                                                        fmt.language ?: fmt.label
+                                                            ?: ""
+                                                    }
+                                                } ?: emptyList()
+                                        } else {
+                                            emptyList()
+                                        },
+                                        subtitleProofState = proofState,
+                                        knownNoSubtitles =
+                                            rowType == "dub" &&
+                                            videos.any {
+                                                effectiveSubType(it) ==
+                                                    "hard"
+                                            } &&
+                                            videos.none {
+                                                it.subtitleUrls
+                                                    .isNotEmpty() &&
+                                                    it.borrowedSubtitlesFrom
+                                                        .isBlank() &&
+                                                    effectiveSubType(it) !=
+                                                    "dub" &&
+                                                    effectiveSubType(it) !=
+                                                    "hard"
+                                            }
+                                    )
+                                    // Mark the show's saved manual choice
+                                    // on its exact row.
+                                    val intent = playbackIntent
+                                    val isIntentRow = intent != null &&
+                                        intent.type == rowType &&
+                                        (intent.audioLang.isBlank() ||
+                                            intent.audioLang == "orig" ||
+                                            rowType != "dub" ||
+                                            linkStatesLanguage(
+                                                videos[idx], rowType,
+                                                intent.audioLang,
+                                                forAudio = true
+                                            )) &&
+                                        intent.server.equals(
+                                            intentServerName(
+                                                videos[idx], rowType
+                                            ),
+                                            ignoreCase = true
+                                        ) &&
+                                        intent.resolution ==
+                                            videoLinkResolution(videos[idx])
+                                    if (isIntentRow) {
+                                        "$detail · Your choice for this show"
+                                    } else {
+                                        detail
+                                    }
+                                }
+                            )
+                    }
+                }
                 PlayerSettingsPanel(
-                    onActivity = { panelActivityTick++ },
+                    onActivity = { reportPanelActivity() },
                     initialExpanded = settingsSection,
                     isTv = isTv,
                     episodeLabel = episodeLabel,
@@ -11862,115 +12009,7 @@ internal fun PlayerCore(
                     // maps each row back to its link, so
                     // picking/switching back keeps position
                     // through the same onQuality path.
-                    qualityRows = qualityRowIdx.map { idx ->
-                        val rowTypeForRow =
-                            qualityTypes.getOrNull(idx)
-                                ?: effectiveSubType(videos[idx])
-                        com.xanyme.app.data.StreamEngine
-                            .QualityPanelRow(
-                                label = videoLinkRowLabel(
-                                    videos[idx], rowTypeForRow
-                                ),
-                                group = qualityGroupLabel(
-                                    videos[idx], rowTypeForRow
-                                ),
-                                server = videoLinkServerName(
-                                    videos[idx], rowTypeForRow
-                                ).ifBlank { "Server" },
-                                resolution =
-                                    videoLinkResolution(videos[idx]),
-                                linkIndex = idx,
-                                detail = run {
-                        // Current row only: the languages its
-                        // own embedded tracks reported (row
-                        // 128 evidence); other rows state only
-                        // what the source stated for them, plus
-                        // proved/dead proof memory — stated is
-                        // never dressed up as working.
-                        val isCurrent = idx == currentIndex
-                        val rowType = qualityTypes.getOrNull(idx)
-                            ?: effectiveSubType(videos[idx])
-                        val proofState = subtitleProofStateForLink(
-                            subtitleProofMemory,
-                            activeSourceName,
-                            videos[idx], rowType,
-                            playbackIntent?.subtitleLang
-                                ?.takeIf { it.isNotBlank() }
-                                ?: prefSubLang.ifBlank { "English" }
-                        )
-                        val detail = videoLinkDetail(
-                            videos[idx],
-                            rowType,
-                            embeddedSubtitleLangs = if (isCurrent) {
-                                playerTextTracks(tracks).mapNotNull {
-                                    it.languageName
-                                }
-                            } else {
-                                emptyList()
-                            },
-                            embeddedAudioLangs = if (isCurrent) {
-                                tracks?.groups
-                                    ?.filter {
-                                        it.type == C.TRACK_TYPE_AUDIO
-                                    }
-                                    ?.flatMap { g ->
-                                        (0 until g.length).map { i ->
-                                            val fmt =
-                                                g.getTrackFormat(i)
-                                            fmt.language ?: fmt.label
-                                                ?: ""
-                                        }
-                                    } ?: emptyList()
-                            } else {
-                                emptyList()
-                            },
-                            subtitleProofState = proofState,
-                            knownNoSubtitles =
-                                rowType == "dub" &&
-                                videos.any {
-                                    effectiveSubType(it) ==
-                                        "hard"
-                                } &&
-                                videos.none {
-                                    it.subtitleUrls
-                                        .isNotEmpty() &&
-                                        it.borrowedSubtitlesFrom
-                                            .isBlank() &&
-                                        effectiveSubType(it) !=
-                                        "dub" &&
-                                        effectiveSubType(it) !=
-                                        "hard"
-                                }
-                        )
-                        // Mark the show's saved manual choice
-                        // on its exact row.
-                        val intent = playbackIntent
-                        val isIntentRow = intent != null &&
-                            intent.type == rowType &&
-                            (intent.audioLang.isBlank() ||
-                                intent.audioLang == "orig" ||
-                                rowType != "dub" ||
-                                linkStatesLanguage(
-                                    videos[idx], rowType,
-                                    intent.audioLang,
-                                    forAudio = true
-                                )) &&
-                            intent.server.equals(
-                                intentServerName(
-                                    videos[idx], rowType
-                                ),
-                                ignoreCase = true
-                            ) &&
-                            intent.resolution ==
-                                videoLinkResolution(videos[idx])
-                        if (isIntentRow) {
-                            "$detail · Your choice for this show"
-                        } else {
-                            detail
-                        }
-                                }
-                            )
-                    },
+                    qualityRows = memoQualityRows,
                     // Intent type/server lead the Quality
                     // sections for this show; a show with no
                     // intent rides the global preference.
