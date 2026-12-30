@@ -186,28 +186,29 @@ fun TvShell(
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().background(TvColors.Bg)
             .onPreviewKeyEvent { event ->
-                // Event-driven focus recovery (1.22.21
-                // root-cause round): a D-pad/Centre press
-                // on a tab route while focus is NOWHERE —
-                // neither page nor rail holds it — mints
-                // a RESTORE entry immediately. No settled/
-                // token-age/overlay gates: those sticky
-                // witnesses were the trap (one stuck flag
-                // blocked every recovery road). A LIVE
-                // claim already in flight IS the recovery,
-                // so the pure decision stands down then; a
-                // SPENT claim (running past its threshold
-                // with focus still nowhere) is preempted
-                // by this press instead of spending it; a
-                // dialog-window overlay never delivers
-                // its keys here, and a same-window
-                // overlay's claim stands down inside the
-                // host until it closes. Observed only,
-                // never consumed: the press that finds
-                // focus restored acts from the next press,
-                // and the focus ring appearing is the
-                // feedback. Idle focus death is caught
-                // here on the next press — no watchdog.
+                // Press roads (1.23.13 Home freeze): every
+                // D-pad/Centre press has an owner and a
+                // bounded outcome.
+                //  - Rail focused + Up/Down/Left: cancel
+                //    the running claim at once (the door
+                //    handler then moves/stays explicitly).
+                //  - Focus NOWHERE + Up/Down/Left: cancel
+                //    the claim and land the rail door —
+                //    never a recovery grace, never
+                //    ownerless, consumed so no geometric
+                //    search jumps anywhere.
+                //  - Focus NOWHERE + Right/Centre: force
+                //    the running claim's fallback now
+                //    (same token/deadline), or mint one
+                //    bounded recovery entry if none is
+                //    running; consumed so the press
+                //    cannot leak into a page activation.
+                //  - Mid-transition presses arm/clear the
+                //    arrival suppress for the selected
+                //    door, exactly as the rail doors do.
+                // Overlay / deliberate outside control /
+                // page focus: untouched, never consumed.
+                var consumed = false
                 if (event.type == KeyEventType.KeyDown) {
                     // Fresh-press identity for the rail
                     // leak guard (P2): preview runs parent
@@ -223,51 +224,103 @@ fun TvShell(
                     ) {
                         TvRailPressGuard.noteCentreDown()
                     }
-                    when (event.key) {
-                        Key.DirectionUp, Key.DirectionDown,
-                        Key.DirectionLeft, Key.DirectionRight,
-                        Key.DirectionCenter, Key.Enter -> {
-                            if (tvShouldRecoverFocus(
-                                    isTabRoute = isTabRoute,
-                                    railFocused =
-                                        coordinator.railFocused,
-                                    pageFocused =
-                                        coordinator.activePageHasFocus,
-                                    hostRegisteredForRoute =
-                                        coordinator
-                                            .hostRegisteredFor(
-                                                currentRoute
-                                            ),
-                                    claimInFlight =
-                                        coordinator.claimInFlight(
-                                            currentRoute
-                                        ),
-                                    claimSpent =
-                                        coordinator.claimSpent(
+                    val railDrivingKey =
+                        event.key == Key.DirectionUp ||
+                            event.key == Key.DirectionDown ||
+                            event.key == Key.DirectionLeft
+                    val enterKey =
+                        event.key == Key.DirectionRight ||
+                            event.key == Key.DirectionCenter ||
+                            event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter
+                    if (isTabRoute &&
+                        !coordinator.overlayOpen &&
+                        !coordinator.externalFocusHeld &&
+                        (railDrivingKey || enterKey)
+                    ) {
+                        when {
+                            coordinator.railFocused &&
+                                railDrivingKey -> {
+                                coordinator.markUserRailInput()
+                                if (transitioning) {
+                                    coordinator
+                                        .suppressNextArrival(
+                                            selectedRoute
+                                        )
+                                }
+                            }
+                            !coordinator.railFocused &&
+                                !coordinator
+                                    .activePageHasFocus &&
+                                railDrivingKey -> {
+                                if (transitioning) {
+                                    coordinator
+                                        .suppressNextArrival(
+                                            selectedRoute
+                                        )
+                                }
+                                coordinator
+                                    .cancelClaimAndLandRail(
+                                        currentRoute,
+                                        selectedRoute
+                                    )
+                                consumed = true
+                            }
+                            !coordinator.railFocused &&
+                                !coordinator
+                                    .activePageHasFocus &&
+                                enterKey -> {
+                                if (transitioning) {
+                                    // Enter the destination
+                                    // at settle via its
+                                    // arrival claim.
+                                    coordinator
+                                        .clearSuppressArrival(
+                                            selectedRoute
+                                        )
+                                } else if (coordinator
+                                        .hostRegisteredFor(
                                             currentRoute
                                         )
-                                )
-                            ) {
-                                coordinator.probeDeduped(
-                                    "claim:$currentRoute:key-recovery",
-                                    "Focus claim",
-                                    "Focus claim on $currentRoute: " +
-                                        "key-press recovery — " +
-                                        "focus was nowhere",
-                                    "A remote press found focus " +
-                                        "held by neither page nor " +
-                                        "rail; minting a RESTORE " +
-                                        "entry token."
-                                )
-                                coordinator.requestRecoveryEnter(
-                                    currentRoute
-                                )
+                                ) {
+                                    coordinator.probeDeduped(
+                                        "claim:$currentRoute:" +
+                                            "key-recovery",
+                                        "Focus claim",
+                                        "Focus claim on " +
+                                            "$currentRoute: " +
+                                            "key-press recovery " +
+                                            "— focus was nowhere",
+                                        "A remote press found " +
+                                            "focus held by " +
+                                            "neither page nor " +
+                                            "rail; forcing the " +
+                                            "running claim's " +
+                                            "fallback or minting " +
+                                            "one bounded RESTORE " +
+                                            "entry."
+                                    )
+                                    coordinator
+                                        .requestRecoveryEnter(
+                                            currentRoute
+                                        )
+                                    coordinator
+                                        .tryEnterActivePage(
+                                            currentRoute
+                                        )
+                                } else {
+                                    coordinator
+                                        .cancelClaimAndLandRail(
+                                            currentRoute,
+                                            selectedRoute
+                                        )
+                                }
+                                consumed = true
                             }
                         }
-                        else -> Unit
                     }
                 }
-                false
+                consumed
             }
     ) {
         // 1.22.2: scale by BOTH axes — height-only scaling

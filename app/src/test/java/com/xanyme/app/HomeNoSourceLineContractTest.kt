@@ -127,6 +127,7 @@ class HomeNoSourceLineContractTest {
                 .build()
         )
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -152,6 +153,7 @@ class HomeNoSourceLineContractTest {
         LoadedExtensions.clear()
         SourceHealth.remove(fakeSource.id)
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         if (::db.isInitialized) db.close()
     }
 

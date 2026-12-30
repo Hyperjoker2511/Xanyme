@@ -129,6 +129,7 @@ class HeroBackdropProofTest {
                 .build()
         )
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -138,6 +139,7 @@ class HeroBackdropProofTest {
     @After
     fun tearDown() {
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         if (::db.isInitialized) db.close()
     }
 

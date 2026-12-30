@@ -105,6 +105,7 @@ abstract class HeroTwoDensityProofBase {
                 .build()
         )
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -114,6 +115,7 @@ abstract class HeroTwoDensityProofBase {
     @After
     fun tearDown() {
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         if (::db.isInitialized) db.close()
     }
 

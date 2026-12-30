@@ -634,6 +634,18 @@ internal fun PlayerSettingsPanel(
     qualityPreferredType: String = "hard",
     // The show's saved manual server leads its section.
     qualityPreferredServer: String = "",
+    // Preferred/remembered audio (or sub) language:
+    // its servers lead inside their Sub/Dub section,
+    // plain Japanese/English/etc first-class.
+    qualityPreferredLanguage: String = "",
+    // Plain reason per failed server, keyed by its
+    // row label/name: DIDN'T ANSWER rows say why.
+    qualityDroppedReasons: Map<String, String> = emptyMap(),
+    // Union identity (serving source + episode): a
+    // source switch starts a fresh Quality union, the
+    // old source's servers never ride into the new
+    // source's panel.
+    qualityUnionKey: String = "",
     // Dropped hosters of the current set, named at the
     // Quality header — aggregate, never just the first.
     qualityDroppedNote: String? = null,
@@ -765,7 +777,9 @@ internal fun PlayerSettingsPanel(
     fun qualityRowIdentity(
         row: com.xanyme.app.data.StreamEngine.QualityPanelRow
     ): String = "${row.linkIndex}|${row.group}|${row.server}|${row.label}"
-    val lockedQuality = remember(episodeLabel, initialExpanded) {
+    val lockedQuality = remember(
+        episodeLabel, initialExpanded, qualityUnionKey
+    ) {
         com.xanyme.app.data.StreamEngine.LockedQualitySection(
             qualityRows,
             ::qualityRowIdentity
@@ -787,18 +801,78 @@ internal fun PlayerSettingsPanel(
     val qualityServers = remember(effectiveQualityRows) { effectiveQualityRows.map { it.server } }
     val qualityResolutions = remember(effectiveQualityRows) { effectiveQualityRows.map { it.resolution } }
     val qualityIndices = remember(effectiveQualityRows) { effectiveQualityRows.map { it.linkIndex } }
+    // Same server across the pending/failed lists:
+    // exact label, or one side carrying the plain
+    // language the other side's raw name lacks
+    // ("AniDB · Japanese" vs "AniDB"), or the same
+    // whole-name key (language included, so Japanese
+    // and English rows never merge).
+    fun sameServerRow(a: String, b: String): Boolean {
+        if (a.equals(b, ignoreCase = true)) return true
+        if (a.startsWith("$b ·", ignoreCase = true) ||
+            b.startsWith("$a ·", ignoreCase = true)
+        ) {
+            return true
+        }
+        val keyA = com.xanyme.app.data.StreamWalkPolicy
+            .serverNameKey(a)
+        return keyA.isNotBlank() && keyA ==
+            com.xanyme.app.data.StreamWalkPolicy
+                .serverNameKey(b)
+    }
+    fun droppedReasonFor(name: String): String? =
+        qualityDroppedReasons.entries.firstOrNull {
+            sameServerRow(it.key, name)
+        }?.value?.takeIf { it.isNotBlank() }
     // Keep failed servers retryable under "DIDN'T ANSWER" without
     // showing the exact same server a second time under "NOT TRIED YET".
-    val untriedPendingServers = remember(qualityPendingServers, qualityDroppedServers) {
+    val untriedPendingServers = remember(
+        qualityPendingServers, qualityDroppedServers,
+        effectiveQualityRows
+    ) {
+        // A pending server that answered is a working
+        // row now — it leaves NOT TRIED YET (the union
+        // list itself never shrinks, but showing it in
+        // both places is a duplicate, not retention).
+        // Language-aware: Japanese pending never hides
+        // behind the same server's English working row.
+        fun alreadyWorking(pending: String): Boolean =
+            effectiveQualityRows.any { row ->
+                val server = row.server.trim()
+                    .ifBlank { "Server" }
+                val groupLangs = com.xanyme.app.data
+                    .StreamWalkPolicy
+                    .statedLanguages(
+                        row.group + " " + row.detail
+                    )
+                val pendingLangs = com.xanyme.app.data
+                    .StreamWalkPolicy
+                    .statedLanguages(pending)
+                val languageAgrees =
+                    pendingLangs.isEmpty() ||
+                        groupLangs.containsAll(pendingLangs) ||
+                        com.xanyme.app.data.StreamWalkPolicy
+                            .statedLanguages(server)
+                            .containsAll(pendingLangs)
+                languageAgrees &&
+                    sameServerRow(pending, server)
+            }
         qualityPendingServers.filterNot { pending ->
             qualityDroppedServers.any { dropped ->
-                dropped.equals(pending, ignoreCase = true)
-            }
+                sameServerRow(dropped, pending)
+            } || alreadyWorking(pending)
         }
     }
+    // Working servers counted per language group: the
+    // same server in Japanese and English is two
+    // choices, counted as two.
     val workingServerCount = remember(effectiveQualityRows) {
         effectiveQualityRows
-            .map { it.server.trim().ifBlank { "Server" }.lowercase() }
+            .map {
+                it.group.lowercase() + "|" +
+                    it.server.trim().ifBlank { "Server" }
+                        .lowercase()
+            }
             .distinct()
             .size
     }
@@ -807,11 +881,11 @@ internal fun PlayerSettingsPanel(
         untriedPendingServers.size,
         qualityDroppedServers.size
     ) {
-        buildList {
-            if (workingServerCount > 0) add("$workingServerCount working")
-            if (untriedPendingServers.size > 0) add("${untriedPendingServers.size} pending")
-            if (qualityDroppedServers.size > 0) add("${qualityDroppedServers.size} failed")
-        }.joinToString(" · ")
+        com.xanyme.app.data.Diagnostics.serverStatusSummary(
+            workingServerCount,
+            untriedPendingServers.size,
+            qualityDroppedServers.size
+        )
     }
     fun qualityServerOf(pos: Int): String =
         qualityServers.getOrNull(pos)
@@ -823,7 +897,9 @@ internal fun PlayerSettingsPanel(
         qualityServers,
         qualityResolutions,
         qualityPreferredType,
-        qualityPreferredServer
+        qualityPreferredServer,
+        qualityPreferredLanguage,
+        qualityDetails
     ) {
         fun rankOf(pos: Int): Int = subTypeRank(
             when {
@@ -837,7 +913,6 @@ internal fun PlayerSettingsPanel(
         )
         val ordered = qualities.indices.sortedWith(
             compareBy<Int> { rankOf(it) }
-                .thenBy { (qualityGroups.getOrNull(it) ?: "").lowercase() }
                 .thenBy {
                     val preferred = qualityPreferredServer.trim()
                     val server = qualityServerOf(it)
@@ -855,6 +930,23 @@ internal fun PlayerSettingsPanel(
                         )
                     if (preferredHere) 0 else 1
                 }
+                .thenBy {
+                    // Preferred/remembered language
+                    // leads inside the section: plain
+                    // Japanese/English/etc first-class,
+                    // never alphabetical accident.
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .languageRank(
+                            (qualityGroups.getOrNull(it)
+                                ?: "") + " " +
+                                qualityServerOf(it),
+                            listOfNotNull(
+                                qualityDetails.getOrNull(it)
+                            ),
+                            qualityPreferredLanguage
+                        )
+                }
+                .thenBy { (qualityGroups.getOrNull(it) ?: "").lowercase() }
                 .thenBy { qualityServerOf(it).lowercase() }
                 .thenByDescending { qualityResolutions.getOrNull(it) ?: 0 }
                 .thenBy { it }
@@ -919,6 +1011,15 @@ internal fun PlayerSettingsPanel(
         }
     }
     val hasVariants = variantOptions.size > 1
+    // Honest variants: a remembered height this stream
+    // does not carry selects nothing — Auto is what is
+    // actually playing, and the rows say so.
+    val effectiveVariantManualHeight =
+        if (variantOptions.any { it.selected }) {
+            variantManualHeight
+        } else {
+            0
+        }
     // Single guaranteed focus claimant inside Quality quick door so
     // TV D-pad always lands on a real selectable row.
     val qualityClaimantPos: Int? = when {
@@ -1131,11 +1232,32 @@ internal fun PlayerSettingsPanel(
                 androidx.compose.foundation.lazy.LazyListState()
             }
             val panelScope = rememberCoroutineScope()
-            var qualityScrollSettled by remember(door, expanded) {
-                mutableStateOf(false)
+            // Scroll settles per focus claimant identity,
+            // not once per open: rows arriving later (a
+            // pending server answering, variants landing)
+            // move the claimant, and the list must follow
+            // it; the same claimant never re-scrolls
+            // under the viewer's D-pad.
+            var qualityScrolledFor by remember(door, expanded) {
+                mutableStateOf<String?>(null)
             }
-            LaunchedEffect(door, expanded, isTv, hasVariants, qualityClaimantPos, qualityEntries.size) {
-                if (isTv && quick && door == "quality" && expanded == "quality" && !qualityScrollSettled) {
+            val qualityClaimantKey = when {
+                hasVariants -> "variant:" + (
+                    variantOptions.firstOrNull { it.selected }
+                        ?.key ?: "auto"
+                    )
+                qualityClaimantPos != null ->
+                    "row:" + qualityRowIdentity(
+                        effectiveQualityRows[qualityClaimantPos]
+                    )
+                qualityDroppedServers.isNotEmpty() ->
+                    "dropped:" + qualityDroppedServers.first()
+                untriedPendingServers.isNotEmpty() ->
+                    "pending:" + untriedPendingServers.first()
+                else -> "none"
+            }
+            LaunchedEffect(door, expanded, isTv, hasVariants, qualityClaimantPos, qualityEntries.size, qualityClaimantKey) {
+                if (isTv && quick && door == "quality" && expanded == "quality" && qualityScrolledFor != qualityClaimantKey) {
                     val topPills =
                         (if (streamInfoSummary.isNotBlank()) 1 else 0) +
                             (if (serverStatusSummary.isNotBlank()) 1 else 0)
@@ -1157,7 +1279,7 @@ internal fun PlayerSettingsPanel(
                     // the top info pills and headers stay visible on open.
                     val scrollTarget = if (targetIdx <= 4) 0 else targetIdx
                     runCatching { panelListState.scrollToItem(scrollTarget.coerceAtLeast(0)) }
-                    qualityScrollSettled = true
+                    qualityScrolledFor = qualityClaimantKey
                 }
             }
             androidx.compose.foundation.lazy.LazyColumn(
@@ -1249,13 +1371,13 @@ internal fun PlayerSettingsPanel(
                                         // the stream carries
                                         // variants to choose.
                                         if (variantOptions.size > 1) {
-                                            if (variantManualHeight > 0) {
+                                            if (effectiveVariantManualHeight > 0) {
                                                 variantOptions
                                                     .firstOrNull {
                                                         it.selected
                                                     }?.label
                                                     ?: variantLabel(
-                                                        variantManualHeight,
+                                                        effectiveVariantManualHeight,
                                                         0
                                                     )
                                             } else {
@@ -1355,7 +1477,7 @@ internal fun PlayerSettingsPanel(
                                     PlayerSettingsRow(
                                         label = "Auto",
                                         selected =
-                                            variantManualHeight <= 0,
+                                            effectiveVariantManualHeight <= 0,
                                         detail =
                                             "Best for your " +
                                                 "connection" +
@@ -1411,13 +1533,29 @@ internal fun PlayerSettingsPanel(
                                             )
                                         },
                                         selected = variant.selected,
-                                        detail = if (isTv) {
-                                            variant.detail
-                                                .ifBlank { null }
-                                        } else {
-                                            plainPhoneVariantDetail(
+                                        detail = run {
+                                            // Height not stated:
+                                            // picking it is Auto,
+                                            // said plainly instead
+                                            // of a fake pin.
+                                            val base = if (isTv) {
                                                 variant.detail
-                                            )
+                                                    .ifBlank { null }
+                                            } else {
+                                                plainPhoneVariantDetail(
+                                                    variant.detail
+                                                )
+                                            }
+                                            if (variant.height <= 0) {
+                                                listOfNotNull(
+                                                    base,
+                                                    "Height not " +
+                                                        "stated — " +
+                                                        "Auto chooses"
+                                                ).joinToString(" · ")
+                                            } else {
+                                                base
+                                            }
                                         },
                                         isTv = isTv,
                                         claimFocus = quick &&
@@ -1518,9 +1656,9 @@ internal fun PlayerSettingsPanel(
                                     when (val e = qualityEntries[ei]) {
                                         is String -> e
                                         is Int -> "q:" +
-                                            (qualityIndices
-                                                .getOrNull(e) ?: e) +
-                                            ":" + e
+                                            qualityRowIdentity(
+                                                effectiveQualityRows[e]
+                                            )
                                         else -> "q:$ei"
                                     }
                                 }
@@ -1564,12 +1702,18 @@ internal fun PlayerSettingsPanel(
                                         val count =
                                             serverCounts[serverKey]
                                                 ?: 0
+                                        val plainServer =
+                                            com.xanyme.app.data
+                                                .StreamWalkPolicy
+                                                .hosterDisplayLabel(
+                                                    server
+                                                )
                                         PlayerSettingsNote(
                                             if (isTv) {
-                                                "$server — $count resolutions"
+                                                "$plainServer — $count resolutions"
                                             } else {
                                                 cleanPhoneServerName(
-                                                    server
+                                                    plainServer
                                                 )
                                             },
                                             isTv
@@ -1578,6 +1722,10 @@ internal fun PlayerSettingsPanel(
                                     is Int -> {
                                         val originalIdx = qualityIndices
                                             .getOrNull(e) ?: e
+                                        val rowFocusKey = "q:" +
+                                            qualityRowIdentity(
+                                                effectiveQualityRows[e]
+                                            )
                                         PlayerSettingsRow(
                                             label = if (isTv) {
                                                 qualityRowDisplayLabel(
@@ -1613,11 +1761,11 @@ internal fun PlayerSettingsPanel(
                                                     res != null ->
                                                         "${res}p · " +
                                                             cleanPhoneServerName(
-                                                                serverOf(e)
+                                                                com.xanyme.app.data.StreamWalkPolicy.hosterDisplayLabel(serverOf(e))
                                                             )
                                                     else ->
                                                         cleanPhoneServerName(
-                                                            serverOf(e)
+                                                            com.xanyme.app.data.StreamWalkPolicy.hosterDisplayLabel(serverOf(e))
                                                         )
                                                 }
                                             },
@@ -1645,14 +1793,14 @@ internal fun PlayerSettingsPanel(
                                             onClick = {
                                                 focusRestore
                                                     .onRowSelected(
-                                                        "q:$originalIdx"
+                                                        rowFocusKey
                                                     )
                                                 onQuality(originalIdx)
                                             },
-                                            focusKey = "q:$originalIdx",
+                                            focusKey = rowFocusKey,
                                             focusRestore = focusRestore,
                                             focusGate = gateFor(
-                                                "q:$originalIdx"
+                                                rowFocusKey
                                             ),
                                             onUpKey = if (isTv && quick && !hasVariants &&
                                                 e == (qualityEntries.firstOrNull { it is Int } as? Int)
@@ -1685,33 +1833,53 @@ internal fun PlayerSettingsPanel(
                                 }
                                 items(
                                     qualityDroppedServers.size,
-                                    key = { "q:dropped:$it" }
+                                    key = {
+                                        "q:dropped:" +
+                                            qualityDroppedServers[it]
+                                    }
                                 ) { di ->
+                                    val droppedName =
+                                        qualityDroppedServers[di]
+                                    val droppedLabel =
+                                        com.xanyme.app.data
+                                            .StreamWalkPolicy
+                                            .hosterDisplayLabel(
+                                                droppedName
+                                            )
+                                    val pickLabel =
+                                        qualityPendingServers
+                                            .firstOrNull {
+                                                sameServerRow(
+                                                    it, droppedName
+                                                )
+                                            }
+                                    val plainReason =
+                                        droppedReasonFor(
+                                            droppedName
+                                        ) ?: "Didn't answer"
                                     PlayerSettingsRow(
-                                        label = qualityDroppedServers[di],
+                                        label = droppedLabel,
                                         selected = false,
                                         detail = when {
-                                            qualityPendingBusy ==
-                                                qualityDroppedServers[di] ->
+                                            qualityPendingBusy !=
+                                                null &&
+                                                sameServerRow(
+                                                    qualityPendingBusy,
+                                                    droppedName
+                                                ) ->
                                                 "Loading this server…"
-                                            qualityPendingServers.any {
-                                                it.equals(
-                                                    qualityDroppedServers[di],
-                                                    ignoreCase = true
-                                                )
-                                            } ->
-                                                "Error — didn't answer. " +
+                                            pickLabel != null ->
+                                                "$plainReason. " +
                                                     "Tap to try this " +
                                                     "server again."
                                             droppedTapName ==
-                                                qualityDroppedServers[di] ->
-                                                "This server can't " +
-                                                    "play. Pick one " +
-                                                    "of the working " +
+                                                droppedName ->
+                                                "$plainReason. " +
+                                                    "Pick one of " +
+                                                    "the working " +
                                                     "servers above."
                                             else ->
-                                                "Error — this server " +
-                                                    "didn't answer. " +
+                                                "$plainReason. " +
                                                     "The servers " +
                                                     "above still play."
                                         },
@@ -1721,30 +1889,35 @@ internal fun PlayerSettingsPanel(
                                             qualityClaimantPos == null &&
                                             di == 0,
                                         onClick = {
-                                            val name =
-                                                qualityDroppedServers[di]
                                             if (qualityPendingBusy ==
                                                 null &&
-                                                qualityPendingServers
-                                                    .any {
-                                                        it.equals(
-                                                            name,
-                                                            ignoreCase = true
-                                                        )
-                                                    }
+                                                pickLabel != null
                                             ) {
                                                 focusRestore
                                                     .onRowSelected(
-                                                        "q:dropped:$di"
+                                                        "q:dropped:" +
+                                                            droppedName
                                                     )
-                                                onPendingServer(name)
+                                                // Exact row label:
+                                                // same-named
+                                                // language rows
+                                                // extract exactly
+                                                // this server.
+                                                onPendingServer(
+                                                    pickLabel
+                                                )
                                             } else {
-                                                droppedTapName = name
+                                                droppedTapName =
+                                                    droppedName
                                             }
                                         },
-                                        focusKey = "q:dropped:$di",
+                                        focusKey = "q:dropped:" +
+                                            droppedName,
                                         focusRestore = focusRestore,
-                                        focusGate = gateFor("q:dropped:$di")
+                                        focusGate = gateFor(
+                                            "q:dropped:" +
+                                                droppedName
+                                        )
                                     )
                                 }
                             } else {
@@ -1769,7 +1942,10 @@ internal fun PlayerSettingsPanel(
                                 }
                                 items(
                                     untriedPendingServers.size,
-                                    key = { "q:pending:$it" }
+                                    key = {
+                                        "q:pending:" +
+                                            untriedPendingServers[it]
+                                    }
                                 ) { pi ->
                                     val pendingName =
                                         untriedPendingServers[pi]
@@ -1803,17 +1979,20 @@ internal fun PlayerSettingsPanel(
                                             ) {
                                                 focusRestore
                                                     .onRowSelected(
-                                                        "q:pending:$pi"
+                                                        "q:pending:" +
+                                                            pendingName
                                                     )
                                                 onPendingServer(
                                                     pendingName
                                                 )
                                             }
                                         },
-                                        focusKey = "q:pending:$pi",
+                                        focusKey = "q:pending:" +
+                                            pendingName,
                                         focusRestore = focusRestore,
                                         focusGate = gateFor(
-                                            "q:pending:$pi"
+                                            "q:pending:" +
+                                                pendingName
                                         )
                                     )
                                 }
@@ -2845,17 +3024,47 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    // Each server named once; picking it
-                    // plays its first (best-ranked) link,
-                    // same consumer as Quality rows.
-                    val serverFirst = effectiveQualityRows
-                        .withIndex()
-                        .groupBy {
-                            it.value.group + "|" +
-                                it.value.server.lowercase()
+                    // Each server named once, in the same
+                    // order Quality shows (preferred type/
+                    // server/language first); its languages
+                    // and qualities ride inside the row.
+                    // Picking it plays its best-ranked
+                    // link, same consumer as Quality rows.
+                    if (serverStatusSummary.isNotBlank()) {
+                        item(key = "server:status") {
+                            PlayerSettingsNote(
+                                serverStatusSummary, isTv
+                            )
                         }
-                        .entries.toList()
-                    if (serverFirst.isEmpty()) {
+                    }
+                    val orderedPositions =
+                        qualityEntries.filterIsInstance<Int>()
+                    val serverGroups = LinkedHashMap<
+                        String,
+                        MutableList<IndexedValue<
+                            com.xanyme.app.data.StreamEngine
+                                .QualityPanelRow>>
+                        >()
+                    fun addServerRow(pos: Int) {
+                        val row = effectiveQualityRows[pos]
+                        val key = row.group.lowercase() +
+                            "|" + row.server.trim()
+                                .ifBlank { "Server" }
+                                .lowercase()
+                        serverGroups.getOrPut(key) {
+                            mutableListOf()
+                        } += IndexedValue(pos, row)
+                    }
+                    orderedPositions.forEach(::addServerRow)
+                    effectiveQualityRows.indices
+                        .filter { it !in orderedPositions }
+                        .forEach(::addServerRow)
+                    val serverFirst =
+                        serverGroups.entries.toList()
+                    if (serverFirst.isEmpty() &&
+                        untriedPendingServers.isEmpty() &&
+                        qualityDroppedServers.isEmpty()
+                    ) {
                         item(key = "server:none") {
                             PlayerSettingsNote(
                                 "No servers loaded yet. " +
@@ -2867,10 +3076,13 @@ internal fun PlayerSettingsPanel(
                     }
                     items(
                         serverFirst.size,
-                        key = { "server:row:$it" }
+                        key = { "server:row:" + serverFirst[it].key }
                     ) { si ->
                         val rows = serverFirst[si].value
                         val serverName = rows.first().value.server
+                        val plainServer =
+                            com.xanyme.app.data.StreamWalkPolicy
+                                .hosterDisplayLabel(serverName)
                         val first = rows.maxWithOrNull(
                             compareBy(
                                 { it.value.resolution },
@@ -2880,57 +3092,48 @@ internal fun PlayerSettingsPanel(
                         val isCurrent = rows.any {
                             it.index == effectiveCurrentQuality
                         }
+                        val resolutions = rows
+                            .mapNotNull { it.value.resolution }
+                            .distinct().sortedDescending()
+                        val rowKey = "server:row:" +
+                            serverFirst[si].key
                         PlayerSettingsRow(
                             label = if (isTv) {
-                                serverName.ifBlank { "Server" }
+                                plainServer
                             } else {
-                                cleanPhoneServerName(serverName)
+                                cleanPhoneServerName(plainServer)
                             },
-                            detail = if (isTv) {
-                                listOfNotNull(
-                                    first.group.ifBlank { null },
-                                    first.label.ifBlank { null },
-                                    if (rows.size > 1) {
-                                        "${rows.size} qualities " +
-                                            "in Quality"
-                                    } else {
-                                        null
-                                    }
-                                ).joinToString(" · ")
-                            } else {
-                                // Server named once (the
-                                // label); detail is only
-                                // language + Sub/Dub and
-                                // the best resolution.
-                                listOfNotNull(
+                            detail = listOfNotNull(
+                                if (isTv) {
+                                    first.group.ifBlank { null }
+                                } else {
                                     plainPhoneQualityGroup(
                                         first.group
-                                    ).takeIf {
-                                        it.isNotBlank()
-                                    },
-                                    first.resolution
-                                        ?.let { "up to ${it}p" },
-                                    if (isCurrent) {
-                                        "Playing now"
-                                    } else {
-                                        null
-                                    }
-                                ).joinToString(" · ")
-                                    .ifBlank { null }
-                            },
+                                    ).takeIf { it.isNotBlank() }
+                                },
+                                resolutions.takeIf {
+                                    it.isNotEmpty()
+                                }?.joinToString(" · ") {
+                                    "${it}p"
+                                },
+                                if (isCurrent) {
+                                    "Playing now"
+                                } else {
+                                    null
+                                }
+                            ).joinToString(" · ")
+                                .ifBlank { null },
                             selected = isCurrent,
                             isTv = isTv,
                             claimFocus = isCurrent &&
                                 !canSwitchSource,
                             onClick = {
-                                focusRestore.onRowSelected(
-                                    "server:row:$si"
-                                )
+                                focusRestore.onRowSelected(rowKey)
                                 onQuality(first.linkIndex)
                             },
-                            focusKey = "server:row:$si",
+                            focusKey = rowKey,
                             focusRestore = focusRestore,
-                            focusGate = gateFor("server:row:$si")
+                            focusGate = gateFor(rowKey)
                         )
                     }
                     if (untriedPendingServers.isNotEmpty()) {
@@ -2943,26 +3146,30 @@ internal fun PlayerSettingsPanel(
                         }
                         items(
                             untriedPendingServers.size,
-                            key = { "server:pending:$it" }
+                            key = {
+                                "server:pending:" +
+                                    untriedPendingServers[it]
+                            }
                         ) { pi ->
                             val pendingName =
                                 untriedPendingServers[pi]
                             val busy =
                                 qualityPendingBusy == pendingName
                             PlayerSettingsRow(
-                                label = if (isTv) {
-                                    pendingName
-                                } else {
-                                    cleanPhoneServerName(
-                                        pendingName
-                                    )
-                                },
+                                // Plain unique label as-is:
+                                // cleaning it would strip
+                                // the stated language.
+                                label = pendingName,
                                 selected = busy,
-                                detail = if (busy) {
-                                    "Loading this server…"
-                                } else {
-                                    "Tap to load and play " +
-                                        "this server"
+                                detail = when {
+                                    busy ->
+                                        "Loading this server…"
+                                    qualityPendingBusy != null ->
+                                        "Wait for the " +
+                                            "loading server"
+                                    else ->
+                                        "Tap to load and play " +
+                                            "this server"
                                 },
                                 isTv = isTv,
                                 claimFocus = false,
@@ -2972,27 +3179,103 @@ internal fun PlayerSettingsPanel(
                                     ) {
                                         focusRestore
                                             .onRowSelected(
-                                                "server:pending:$pi"
+                                                "server:pending:" +
+                                                    pendingName
                                             )
                                         onPendingServer(
                                             pendingName
                                         )
                                     }
                                 },
-                                focusKey = "server:pending:$pi",
+                                focusKey = "server:pending:" +
+                                    pendingName,
                                 focusRestore = focusRestore,
-                                focusGate =
-                                    gateFor("server:pending:$pi")
+                                focusGate = gateFor(
+                                    "server:pending:" +
+                                        pendingName
+                                )
                             )
                         }
                     }
+                    // Failed servers listed with their
+                    // plain reason, tappable to retry —
+                    // same rows as Quality, never a joined
+                    // note the viewer cannot act on.
                     if (qualityDroppedServers.isNotEmpty()) {
-                        item(key = "server:dropped") {
-                            PlayerSettingsNote(
-                                "Didn't answer: " +
-                                    qualityDroppedServers
-                                        .joinToString(", "),
+                        item(key = "server:dropped-head") {
+                            PlayerSettingsGroupHeader(
+                                "DIDN'T ANSWER — " +
+                                    qualityDroppedServers.size,
                                 isTv
+                            )
+                        }
+                        items(
+                            qualityDroppedServers.size,
+                            key = {
+                                "server:dropped:" +
+                                    qualityDroppedServers[it]
+                            }
+                        ) { di ->
+                            val droppedName =
+                                qualityDroppedServers[di]
+                            val pickLabel =
+                                qualityPendingServers
+                                    .firstOrNull {
+                                        sameServerRow(
+                                            it, droppedName
+                                        )
+                                    }
+                            val plainReason =
+                                droppedReasonFor(droppedName)
+                                    ?: "Didn't answer"
+                            PlayerSettingsRow(
+                                label = com.xanyme.app.data
+                                    .StreamWalkPolicy
+                                    .hosterDisplayLabel(
+                                        droppedName
+                                    ),
+                                selected = false,
+                                detail = when {
+                                    qualityPendingBusy != null &&
+                                        sameServerRow(
+                                            qualityPendingBusy,
+                                            droppedName
+                                        ) ->
+                                        "Loading this server…"
+                                    pickLabel != null ->
+                                        "$plainReason. Tap " +
+                                            "to try this " +
+                                            "server again."
+                                    else ->
+                                        "$plainReason. The " +
+                                            "servers above " +
+                                            "still play."
+                                },
+                                isTv = isTv,
+                                claimFocus = false,
+                                onClick = {
+                                    if (qualityPendingBusy ==
+                                        null &&
+                                        pickLabel != null
+                                    ) {
+                                        focusRestore
+                                            .onRowSelected(
+                                                "server:dropped:" +
+                                                    droppedName
+                                            )
+                                        onPendingServer(pickLabel)
+                                    } else {
+                                        droppedTapName =
+                                            droppedName
+                                    }
+                                },
+                                focusKey = "server:dropped:" +
+                                    droppedName,
+                                focusRestore = focusRestore,
+                                focusGate = gateFor(
+                                    "server:dropped:" +
+                                        droppedName
+                                )
                             )
                         }
                     }

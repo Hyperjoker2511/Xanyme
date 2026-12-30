@@ -109,17 +109,23 @@ import androidx.navigation.NavBackStackEntry
  *    auto-rotation. On adds the curtain, the full
  *    uniform rise and the tiny first-visible stagger;
  *    inner elements never offset against neighbours.
- *  - Off: truly static. Every spec snaps, loops rest,
- *    spinners draw a still arc, ripples are disabled in
- *    the theme, sheets/dialogs appear without travel.
+ *  - Off: truly static. Every spec snaps, decorative
+ *    loops rest, ripples are disabled in the theme,
+ *    sheets/dialogs appear without travel. The ONE
+ *    exception is the loading spinner: it is functional
+ *    feedback, not decoration, and a still arc reads as
+ *    a frozen app (owner proof) — it always turns, in
+ *    every mode and on weak devices, just slower and
+ *    calmer outside On (see [MotionPolicy.spinnerStyle]).
  *  - Only alpha / translation / colour animate in hot
  *    paths. No blur, no size animation (the phone nav
  *    pill's weight morph is the one bounded exception,
  *    spring on every glass tier).
  *
  * TvMotion (ui/tv) delegates here; nothing else invents
- * durations. Functional loops (shimmer, spinner) are the
- * only unbounded animations and they exist only in On.
+ * durations. Decorative loops (shimmer, pulse) exist
+ * only in On on a strong device; the loading spinner is
+ * the functional exception and always animates.
  */
 enum class MotionMode { On, Reduced, Off }
 
@@ -670,8 +676,46 @@ object MotionPolicy {
             mode, SKELETON_MS, staggerDelayMs(mode, index, isTv)
         )
 
-    /** Shimmer / pulse / spinner loops: On only. */
+    /** Decorative shimmer / pulse loops: On, strong only.
+     *  The loading spinner is NOT gated by this — see
+     *  [spinnerStyle]. */
     fun loopAllowed(mode: MotionMode): Boolean = mode == MotionMode.On && !DeviceTier.weak
+
+    /** How the loading spinner turns. [Full] is the
+     *  Material spinner; [Calm] is one slowly turning arc
+     *  with a gentle alpha pulse — unmistakably moving,
+     *  transform/alpha only, cheap on a weak TV box. */
+    enum class SpinnerStyle { Full, Calm }
+
+    const val SPINNER_CALM_PERIOD_MS = 1600
+
+    /**
+     * Loading feedback always animates: Auto (which
+     * resolves On on strong, Reduced on weak), On,
+     * Reduced and Off, weak TV and phone alike. A still
+     * arc was read as a frozen app on the owner's proof,
+     * so no mode and no tier may rest the spinner; the
+     * modes still feel different — only On on a strong
+     * device gets the full Material spinner, everything
+     * else turns slower and calmer. Pure.
+     */
+    fun spinnerStyle(
+        mode: MotionMode,
+        weakDevice: Boolean
+    ): SpinnerStyle =
+        if (mode == MotionMode.On && !weakDevice) {
+            SpinnerStyle.Full
+        } else {
+            SpinnerStyle.Calm
+        }
+
+    /** True for every mode/tier: the spinner never rests
+     *  while it is composed; callers clear it at ready. */
+    @Suppress("UNUSED_PARAMETER")
+    fun spinnerAlwaysAnimates(
+        mode: MotionMode,
+        weakDevice: Boolean
+    ): Boolean = true
 
     /** Home hero auto-advance interval (1.23.0, owner:
      *  hero changes by itself without nav/hero focus).
@@ -1247,9 +1291,16 @@ fun MotionSkeletonGrid(
 }
 
 /**
- * Loading spinner with an honest Off: On spins (functional
- * loop), Reduced/Off draw a still arc — loading is still
- * communicated, nothing moves.
+ * Loading spinner: functional feedback, exempt from the
+ * decorative-loop gate. It turns in Auto/On/Reduced/Off
+ * and on weak TV/phone alike — a still arc read as a
+ * frozen app (owner proof). On+strong keeps the Material
+ * spinner; every other mode/tier draws ONE arc turning
+ * slowly with a gentle alpha pulse, driven through the
+ * graphics layer (transform/alpha only, no redraw, no
+ * recomposition per frame) so a 2 GB box pays almost
+ * nothing. It exists only while composed: callers clear
+ * it the moment playback is ready.
  */
 @Composable
 fun MotionProgressIndicator(
@@ -1257,26 +1308,71 @@ fun MotionProgressIndicator(
     color: Color = MaterialTheme.colorScheme.primary,
     strokeWidth: Dp = 4.dp
 ) {
-    if (MotionPolicy.loopAllowed(XMotion.mode)) {
-        CircularProgressIndicator(
-            modifier = modifier,
-            color = color,
-            strokeWidth = strokeWidth
-        )
-    } else {
-        Canvas(
-            modifier = modifier
-                .size(40.dp)
-                .semantics { contentDescription = "Loading" }
-        ) {
-            val stroke = strokeWidth.toPx()
-            drawArc(
+    when (
+        MotionPolicy.spinnerStyle(XMotion.mode, DeviceTier.weak)
+    ) {
+        MotionPolicy.SpinnerStyle.Full -> {
+            CircularProgressIndicator(
+                modifier = modifier,
                 color = color,
-                startAngle = -90f,
-                sweepAngle = 270f,
-                useCenter = false,
-                style = Stroke(width = stroke, cap = StrokeCap.Round)
+                strokeWidth = strokeWidth
             )
+        }
+        MotionPolicy.SpinnerStyle.Calm -> {
+            val transition = rememberInfiniteTransition(
+                label = "motionSpinner"
+            )
+            val angle by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        MotionPolicy.SPINNER_CALM_PERIOD_MS,
+                        easing = LinearEasing
+                    )
+                ),
+                label = "motionSpinnerAngle"
+            )
+            val pulse by transition.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        MotionPolicy.SPINNER_CALM_PERIOD_MS / 2,
+                        easing = LinearEasing
+                    ),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "motionSpinnerPulse"
+            )
+            Canvas(
+                modifier = modifier
+                    .size(40.dp)
+                    .graphicsLayer {
+                        rotationZ = angle
+                        alpha = pulse
+                    }
+                    .semantics {
+                        contentDescription = "Loading"
+                    }
+            ) {
+                val stroke = strokeWidth.toPx()
+                val inset = stroke / 2f
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = androidx.compose.ui.geometry.Size(
+                        size.width - stroke,
+                        size.height - stroke
+                    ),
+                    style = Stroke(
+                        width = stroke, cap = StrokeCap.Round
+                    )
+                )
+            }
         }
     }
 }

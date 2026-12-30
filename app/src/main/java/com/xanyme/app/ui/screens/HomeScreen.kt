@@ -2666,6 +2666,8 @@ private fun TvHomeScreen(
     // row hooks keep writing false on their own real focus
     // gains, untouched.
     var heroFocusClaimed by remember { mutableStateOf(false) }
+    // Coordinator witness for rotation isolation below.
+    val shellFocusForHero = LocalTvShellFocus.current
     // 1.17.10: the pending Details return is a STATE
     // sampled once at entry (the 1.17.8 lesson stands —
     // never a race). Everything the old arbitration did
@@ -2682,8 +2684,11 @@ private fun TvHomeScreen(
     // other return (tab switch, sudden focus loss) falls
     // back to the identity memory — same row, same poster
     // (1.22.15). Cold start: both null, Play is the entry.
+    // Home reads ONLY its own pending return: a
+    // Library/Search/Browse open arms lastDetailsId
+    // for that door, never a Home return.
     val returnIdAtEntry = remember {
-        TvFocusMemory.lastDetailsId ?: HomeStateCache.lastFocusMediaId
+        TvFocusMemory.homeReturnId ?: HomeStateCache.lastFocusMediaId
     }
     // The identity's ROW (1.22.15 review): lastFocusRowKey
     // was written on every poster focus but never read, so
@@ -2697,8 +2702,8 @@ private fun TvHomeScreen(
     val returnRowKeyAtEntry = remember {
         val cachedId = HomeStateCache.lastFocusMediaId
         if (cachedId != null &&
-            (TvFocusMemory.lastDetailsId == null ||
-                TvFocusMemory.lastDetailsId == cachedId)
+            (TvFocusMemory.homeReturnId == null ||
+                TvFocusMemory.homeReturnId == cachedId)
         ) {
             HomeStateCache.lastFocusRowKey
         } else {
@@ -2797,6 +2802,23 @@ private fun TvHomeScreen(
             heroList.size <= 1
         ) return@LaunchedEffect
         delay(intervalMs)
+        // Rotation isolation: never rotate while an
+        // entry claim is running — the recomposition
+        // churn (gate identity, row republishes) must
+        // not land mid-claim on the page that froze.
+        // Bounded wait inside the claim cap; rotation
+        // then proceeds exactly as before, no visual
+        // or layout change.
+        var claimWaitMs = 0L
+        while (shellFocusForHero
+                ?.claimInFlight("home") == true &&
+            claimWaitMs <
+            com.xanyme.app.ui.tv.TV_HOME_CLAIM_CAP_MS +
+            com.xanyme.app.ui.tv.TV_CLAIM_RUNG_BUDGET_MS
+        ) {
+            delay(50L)
+            claimWaitMs += 50L
+        }
         if (heroList.size > 1) {
             setHero((heroSafeIndex + 1) % heroList.size)
         }
@@ -3172,7 +3194,8 @@ private fun TvHomeScreen(
                     coordinator.entryToken
                 ),
                 android.os.SystemClock.uptimeMillis(),
-                coordinator.tokenMintedAtMs
+                coordinator.tokenMintedAtMs,
+                com.xanyme.app.ui.tv.TV_HOME_CLAIM_CAP_MS
             )
         if (!returnResolved && target != null &&
             scrollAllowed
@@ -3199,9 +3222,35 @@ private fun TvHomeScreen(
             playClaimDelivered = true
         }
         if (returnIdAtEntry != null && !returnResolved) {
-            returnResolved = true
-            TvFocusMemory.lastDetailsId = null
             val posterGate = returnPosterGate
+            // Resolve only on a landing, or when the
+            // poster composed and the claim resolved
+            // away from it (place proved gone). A
+            // timeout/cancel with the poster never
+            // composed — data still landing, viewer
+            // driving the rail — keeps the return
+            // pending: the next explicit Right retries
+            // same-place inside the cap instead of the
+            // place being silently dropped. Each retry
+            // is bounded; nothing waits unbounded.
+            val resolveReturn =
+                outcome.kind ==
+                    TvClaimOutcomeKind.DELIVERED ||
+                    posterGate != null
+            if (resolveReturn) {
+                returnResolved = true
+                // Spend Home's return alone; the
+                // all-doors id is cleared only when it
+                // names this same open (already consumed
+                // here), never another door's pending
+                // same-place return.
+                if (TvFocusMemory.lastDetailsId ==
+                    TvFocusMemory.homeReturnId
+                ) {
+                    TvFocusMemory.lastDetailsId = null
+                }
+                TvFocusMemory.homeReturnId = null
+            }
             // Identity memory honesty (1.22.15): if the
             // claim did not land on the remembered poster,
             // that place no longer exists (row gone, data
@@ -3950,6 +3999,64 @@ private fun TvHomeScreen(
         }
         }
         if (shellFocus != null) {
+            // Preferred/fallback named once here so the
+            // grace cap below reads the same gates the
+            // host ladder will try.
+            val homePreferredGate = when {
+                error && !hasLocalContent -> errorRetryGate
+                // Arrival law: an automatic arrival
+                // never names a detached return poster
+                // (that held the rail expanded for the
+                // whole grace, then jumped). Only an
+                // attached poster is the arrival target;
+                // a detached one is place memory for the
+                // viewer's own Right, whose explicit
+                // claim names it and restores same place
+                // inside the cap.
+                !returnResolved &&
+                    shellFocus.entryOrigin ==
+                    com.xanyme.app.ui.tv.TvClaimOrigin
+                        .ARRIVAL ->
+                    returnPosterGate
+                        ?.takeIf { it.isAttached }
+                        ?: animeContentGate
+                !returnResolved -> returnPosterGate
+                    ?: animeContentGate
+                else -> animeContentGate
+            }
+            val homeFallbackGate = when {
+                error && !hasLocalContent -> errorRetryGate
+                !returnResolved &&
+                    returnPosterGate != null &&
+                    (shellFocus.entryOrigin !=
+                        com.xanyme.app.ui.tv
+                            .TvClaimOrigin.ARRIVAL ||
+                        returnPosterGate
+                            ?.isAttached == true) ->
+                    animeContentGate
+                // Hero attached: My List, a distinct node
+                // if Play alone will not land. Hero
+                // DETACHED (scrolled deep): the attached
+                // first row is the fallback, so the hero
+                // never blocks the rows the viewer can
+                // already see.
+                heroShown && heroTargets[0].isAttached ->
+                    heroTargets[1]
+                heroShown &&
+                    firstRowEntryTarget?.isAttached == true ->
+                    firstRowEntryTarget
+                heroShown -> heroTargets[1]
+                else -> animeContentGate
+            }
+            val homeReturnPending =
+                returnIdAtEntry != null && !returnResolved
+            // A detached last-focused poster with a live
+            // restore is a same-place return too: it
+            // keeps the full cap budget, never cap 0.
+            val homeRestorePlacePending =
+                shellFocus.lastFocusedFor("home")?.let {
+                    !it.isAttached && it.hasLiveRestore
+                } == true
             TvPageFocusHost(
                 route = "home",
                 coordinator = shellFocus,
@@ -3966,56 +4073,8 @@ private fun TvHomeScreen(
                 // preferred grace then blocked the hero
                 // fallback — Home alone could not be entered
                 // from nav, worse after idle/data republish.
-                preferredTargetGate = when {
-                    error && !hasLocalContent -> errorRetryGate
-                    // Arrival law: an automatic arrival
-                    // never names a detached return
-                    // poster (that held the rail expanded
-                    // for the whole grace, then jumped).
-                    // Only an attached poster is the
-                    // arrival target; a detached one is
-                    // place memory for the viewer's own
-                    // Right, whose explicit claim names
-                    // it below and restores same place.
-                    !returnResolved &&
-                        shellFocus.entryOrigin ==
-                        com.xanyme.app.ui.tv.TvClaimOrigin
-                            .ARRIVAL ->
-                        returnPosterGate
-                            ?.takeIf { it.isAttached }
-                            ?: animeContentGate
-                    !returnResolved -> returnPosterGate
-                        ?: animeContentGate
-                    else -> animeContentGate
-                },
-                // DISTINCT fallback (the Home stuck-nav
-                // shape): preferred, fallback and
-                // fresh-top all naming hero Play meant
-                // one poisoned/scrolled-out gate was the
-                // whole ladder — fallthrough had nowhere
-                // distinct to go, and only leaving Home
-                // (disposing its gates) fixed it. With
-                // the hero shown, My List is the fallback:
-                // attached exactly when Play is, a
-                // different node if Play alone will not
-                // land. A pending return poster's
-                // fallback stays the content gate (Play);
-                // hero off/absent keeps the content gate
-                // and the host's last-resort rung covers
-                // a stale first-row entry.
-                fallbackAnchorGate = when {
-                    error && !hasLocalContent -> errorRetryGate
-                    !returnResolved &&
-                        returnPosterGate != null &&
-                        (shellFocus.entryOrigin !=
-                            com.xanyme.app.ui.tv
-                                .TvClaimOrigin.ARRIVAL ||
-                            returnPosterGate
-                                ?.isAttached == true) ->
-                        animeContentGate
-                    heroShown -> heroTargets[1]
-                    else -> animeContentGate
-                },
+                preferredTargetGate = homePreferredGate,
+                fallbackAnchorGate = homeFallbackGate,
                 // OK Home = hero/top fresh; Right = restore
                 // same row/item (host intent ladder).
                 freshTopTargetGate = if (error && !hasLocalContent) {
@@ -4023,32 +4082,40 @@ private fun TvHomeScreen(
                 } else {
                     animeContentGate
                 },
-                // 1.23.13 (owner 1.23.12 TV proof:
-                // Home-only nav entry stuck 3-5 s, then
-                // landed by itself): cap the preferred
-                // grace at the arrival beat ONLY when no
-                // remembered-poster return is pending
-                // and a content gate is named. A pending
-                // return keeps the long grace so the
-                // return scroll can compose the poster
-                // and land same-place; hero-off rows
-                // still loading (no gate named) keep it
-                // too. Detached hero Play with nothing
-                // to restore no longer strands the
-                // viewer behind the 2.5 s grace.
+                // Hard cap, EVERY origin (1.23.13 Home
+                // freeze): arrival, explicit Right,
+                // recovery and focus-nowhere all wait at
+                // most the cap for the preferred rung,
+                // pending return included — the return
+                // scroll starts at mint, so the poster
+                // composes inside the cap or the
+                // fallback/rail lands. Detached preferred
+                // + attached fallback + nothing to
+                // restore (and not fresh-top, whose
+                // scroll-to-top must compose the hero):
+                // cap 0, the rows land at once.
                 preferredGraceCapMs = if (
-                    (returnIdAtEntry == null ||
-                        returnResolved) &&
-                    animeContentGate != null
+                    !homeReturnPending &&
+                    !homeRestorePlacePending &&
+                    shellFocus.intentFor("home") !=
+                    com.xanyme.app.ui.tv.TvEnterIntent
+                        .FRESH_TOP &&
+                    homePreferredGate?.isAttached == false &&
+                    homeFallbackGate?.isAttached == true
                 ) {
-                    com.xanyme.app.ui.tv
-                        .TV_ARRIVAL_NO_FALLBACK_GRACE_MS
+                    0L
                 } else {
-                    null
+                    com.xanyme.app.ui.tv
+                        .TV_HOME_CLAIM_CAP_MS
                 },
                 onFreshTopEnter = {
                     returnResolved = true
-                    TvFocusMemory.lastDetailsId = null
+                    if (TvFocusMemory.lastDetailsId ==
+                        TvFocusMemory.homeReturnId
+                    ) {
+                        TvFocusMemory.lastDetailsId = null
+                    }
+                    TvFocusMemory.homeReturnId = null
                     HomeStateCache.lastFocusMediaId = null
                     HomeStateCache.lastFocusRowKey = null
                     scope.launch {
@@ -4069,7 +4136,9 @@ private fun TvHomeScreen(
                                         ),
                                     android.os.SystemClock
                                         .uptimeMillis(),
-                                    coordinator.tokenMintedAtMs
+                                    coordinator.tokenMintedAtMs,
+                                    com.xanyme.app.ui.tv
+                                        .TV_HOME_CLAIM_CAP_MS
                                 )
                         if (scrollAllowed) {
                             runCatching {
@@ -4911,7 +4980,8 @@ internal fun TvPosterRow(
                     coordinator.entryToken
                 ),
                 android.os.SystemClock.uptimeMillis(),
-                coordinator.tokenMintedAtMs
+                coordinator.tokenMintedAtMs,
+                com.xanyme.app.ui.tv.TV_HOME_CLAIM_CAP_MS
             )
         if (restoreFocusIndex > 0 && scrollAllowed) {
             runCatching { rowState.scrollToItem(restoreFocusIndex) }
@@ -5079,7 +5149,10 @@ internal fun TvPosterRow(
                                                 android.os
                                                     .SystemClock
                                                     .uptimeMillis(),
-                                                mintedAtMs
+                                                mintedAtMs,
+                                                com.xanyme.app
+                                                    .ui.tv
+                                                    .TV_HOME_CLAIM_CAP_MS
                                             ) &&
                                         (!coordinator
                                             .railFocused ||
@@ -5116,23 +5189,32 @@ internal fun TvPosterRow(
                                                 android.os
                                                     .SystemClock
                                                     .uptimeMillis(),
-                                                mintedAtMs
+                                                mintedAtMs,
+                                                com.xanyme.app
+                                                    .ui.tv
+                                                    .TV_HOME_CLAIM_CAP_MS
                                             )))
                         fun attachBudgetMs(): Long {
-                            if (coordinator == null ||
-                                origin != com.xanyme.app
-                                    .ui.tv.TvClaimOrigin
-                                    .ARRIVAL ||
-                                !coordinator.railFocused
-                            ) {
+                            if (coordinator == null) {
                                 return 1_200L
                             }
-                            val remaining = mintedAtMs +
+                            // Inside the claim cap, every
+                            // origin and focus state: the
+                            // restore scroll starts at
+                            // mint, so attach lands inside
+                            // the hard deadline or the
+                            // fallback/rail already owns
+                            // focus — never a late steal.
+                            val remaining =
                                 com.xanyme.app.ui.tv
-                                    .TV_ARRIVAL_DEADLINE_MS -
-                                android.os.SystemClock
-                                    .uptimeMillis()
-                            return minOf(1_200L, remaining)
+                                    .tvClaimHardDeadlineMs(
+                                        mintedAtMs,
+                                        com.xanyme.app.ui.tv
+                                            .TV_HOME_CLAIM_CAP_MS
+                                    ) -
+                                    android.os.SystemClock
+                                        .uptimeMillis()
+                            return remaining
                                 .coerceAtLeast(0L)
                         }
                         restoreJob[0] =
@@ -5509,7 +5591,8 @@ private fun TvContinueWatchingRow(
                     coordinator.entryToken
                 ),
                 android.os.SystemClock.uptimeMillis(),
-                coordinator.tokenMintedAtMs
+                coordinator.tokenMintedAtMs,
+                com.xanyme.app.ui.tv.TV_HOME_CLAIM_CAP_MS
             )
         if (restoreFocusIndex > 0 && scrollAllowed) {
             runCatching { rowState.scrollToItem(restoreFocusIndex) }
@@ -5629,7 +5712,10 @@ private fun TvContinueWatchingRow(
                                                 android.os
                                                     .SystemClock
                                                     .uptimeMillis(),
-                                                mintedAtMs
+                                                mintedAtMs,
+                                                com.xanyme.app
+                                                    .ui.tv
+                                                    .TV_HOME_CLAIM_CAP_MS
                                             ) &&
                                         (!coordinator
                                             .railFocused ||
@@ -5666,23 +5752,32 @@ private fun TvContinueWatchingRow(
                                                 android.os
                                                     .SystemClock
                                                     .uptimeMillis(),
-                                                mintedAtMs
+                                                mintedAtMs,
+                                                com.xanyme.app
+                                                    .ui.tv
+                                                    .TV_HOME_CLAIM_CAP_MS
                                             )))
                         fun attachBudgetMs(): Long {
-                            if (coordinator == null ||
-                                origin != com.xanyme.app
-                                    .ui.tv.TvClaimOrigin
-                                    .ARRIVAL ||
-                                !coordinator.railFocused
-                            ) {
+                            if (coordinator == null) {
                                 return 1_200L
                             }
-                            val remaining = mintedAtMs +
+                            // Inside the claim cap, every
+                            // origin and focus state: the
+                            // restore scroll starts at
+                            // mint, so attach lands inside
+                            // the hard deadline or the
+                            // fallback/rail already owns
+                            // focus — never a late steal.
+                            val remaining =
                                 com.xanyme.app.ui.tv
-                                    .TV_ARRIVAL_DEADLINE_MS -
-                                android.os.SystemClock
-                                    .uptimeMillis()
-                            return minOf(1_200L, remaining)
+                                    .tvClaimHardDeadlineMs(
+                                        mintedAtMs,
+                                        com.xanyme.app.ui.tv
+                                            .TV_HOME_CLAIM_CAP_MS
+                                    ) -
+                                    android.os.SystemClock
+                                        .uptimeMillis()
+                            return remaining
                                 .coerceAtLeast(0L)
                         }
                         restoreJob[0] =

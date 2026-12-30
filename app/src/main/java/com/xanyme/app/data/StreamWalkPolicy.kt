@@ -330,11 +330,38 @@ object StreamWalkPolicy {
         "japanese" to "japanese", "jpn" to "japanese",
         "korean" to "korean", "kor" to "korean",
         "chinese" to "chinese", "chi" to "chinese",
+        "zho" to "chinese",
         "spanish" to "spanish", "spa" to "spanish",
         "portuguese" to "portuguese", "por" to "portuguese",
         "french" to "french", "fra" to "french",
         "german" to "german", "deu" to "german",
-        "arabic" to "arabic", "ara" to "arabic"
+        "arabic" to "arabic", "ara" to "arabic",
+        "italian" to "italian", "ita" to "italian",
+        "russian" to "russian", "rus" to "russian",
+        "indonesian" to "indonesian", "ind" to "indonesian",
+        "thai" to "thai", "tha" to "thai",
+        "vietnamese" to "vietnamese", "vie" to "vietnamese",
+        "filipino" to "filipino", "fil" to "filipino",
+        "tagalog" to "filipino",
+        "turkish" to "turkish", "tur" to "turkish",
+        "odia" to "odia", "ori" to "odia",
+        "assamese" to "assamese", "asm" to "assamese"
+    )
+
+    /** Two-letter codes that ARE a plain language when a
+     *  server states one as its own token (AniDB's ja/en
+     *  hosters): Japanese/English/Korean/Chinese audio is
+     *  first-class, never an unread code the walk, the
+     *  pending rows and Quality grouping cannot see. The
+     *  wider code table stays preference-only — tokens
+     *  like "de"/"es"/"ta" are ordinary words inside
+     *  other languages' server names and must not invent
+     *  a language there. "hi" is handled in
+     *  [statedLanguages]: Hindi only when no other
+     *  language is named, else hearing-impaired. */
+    private val NAME_CODE_TOKENS = mapOf(
+        "ja" to "japanese", "en" to "english",
+        "ko" to "korean", "zh" to "chinese"
     )
 
     private val LANGUAGE_CODES = mapOf(
@@ -347,15 +374,294 @@ object StreamWalkPolicy {
         "ko" to "korean", "zh" to "chinese",
         "es" to "spanish", "pt" to "portuguese",
         "fr" to "french", "de" to "german",
-        "ar" to "arabic"
+        "ar" to "arabic", "it" to "italian",
+        "ru" to "russian", "id" to "indonesian",
+        "th" to "thai", "vi" to "vietnamese",
+        "tl" to "filipino", "tr" to "turkish",
+        "or" to "odia", "as" to "assamese"
     )
 
     /** Every language a text states, canonical, sorted
-     *  (a multi-audio row states several). */
-    fun statedLanguages(text: String): List<String> =
-        text.lowercase().split(Regex("[^a-z]+"))
-            .mapNotNull { LANGUAGE_TOKENS[it] }
-            .distinct().sorted()
+     *  (a multi-audio row states several). Bare ja/en/
+     *  ko/zh server tokens state their language plainly;
+     *  "hi" states Hindi only beside no other language
+     *  ("English HI" is hearing-impaired, not Hindi). */
+    fun statedLanguages(text: String): List<String> {
+        val tokens = text.lowercase()
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotBlank() }
+        val named = tokens.mapNotNull {
+            LANGUAGE_TOKENS[it] ?: NAME_CODE_TOKENS[it]
+        }.distinct()
+        val all = if (named.isEmpty() && "hi" in tokens) {
+            named + "hindi"
+        } else {
+            named
+        }
+        return all.sorted()
+    }
+
+    /** First language a text states, by position
+     *  ("English Hindi Dub" states English first),
+     *  canonical, or "" when it states none. */
+    fun firstStatedLanguage(text: String): String {
+        val tokens = text.lowercase()
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotBlank() }
+        val first = tokens.firstNotNullOfOrNull {
+            LANGUAGE_TOKENS[it] ?: NAME_CODE_TOKENS[it]
+        }
+        if (first != null) return first
+        return if ("hi" in tokens) "hindi" else ""
+    }
+
+    /** Plain display name of a canonical language
+     *  ("japanese" -> "Japanese"); "" stays "". */
+    fun plainLanguageName(canonical: String): String =
+        canonical.trim().lowercase()
+            .replaceFirstChar { it.uppercase() }
+
+    /** Languages an opaque internal-data string states
+     *  EXPLICITLY: the whole value is a language/code,
+     *  or a lang/language/audio/dub/sub key names one.
+     *  Arbitrary ids/URLs are never mined for a language
+     *  the source did not state. */
+    fun internalDataLanguages(internalData: String): List<String> {
+        val raw = internalData.trim().lowercase()
+        if (raw.isBlank()) return emptyList()
+        val whole = canonicalLanguage(raw)
+        if (whole.isNotBlank() &&
+            raw.split(Regex("[^a-z]+"))
+                .filter { it.isNotBlank() }.size == 1
+        ) {
+            return listOf(whole)
+        }
+        val keyed = Regex(
+            """(?:lang|language|audio|dub|sub(?:title)?s?)\s*["']?\s*[:=]\s*["']?([a-z]{2,12})"""
+        ).findAll(raw)
+            .mapNotNull {
+                val token = it.groupValues[1]
+                LANGUAGE_TOKENS[token]
+                    ?: NAME_CODE_TOKENS[token]
+                    ?: LANGUAGE_CODES[token]
+            }
+            .distinct().sorted().toList()
+        return keyed
+    }
+
+    /**
+     * The plain row label for one server (pending /
+     * failed / Quality): the source's own name, with its
+     * stated language in plain words — "Japanese" for a
+     * bare ja/jpn hoster, "AniDB · Japanese" when the
+     * name states no language but its carried titles or
+     * explicit internal data do, "Server" only when
+     * nothing at all is stated. A language is never
+     * invented and a code is never left for the viewer
+     * to decode.
+     */
+    fun hosterDisplayLabel(
+        hosterName: String,
+        videoTitles: List<String> = emptyList(),
+        internalData: String = ""
+    ): String {
+        val raw = hosterName.trim()
+        val nameLangs = statedLanguages(raw)
+        val langs = nameLangs.ifEmpty {
+            videoTitles.flatMap { statedLanguages(it) }
+                .distinct().sorted()
+        }.ifEmpty {
+            internalDataLanguages(internalData)
+        }
+        val plain = langs.joinToString(" + ") {
+            plainLanguageName(it)
+        }
+        if (raw.isBlank() || raw == "no_hoster_list") {
+            return plain.ifBlank { "Server" }
+        }
+        // Name is only language/code/type/quality words
+        // ("ja", "Japanese Dub", "eng 1080p"): the plain
+        // language IS the label, said once.
+        val dropWords = setOf(
+            "hard", "soft", "sub", "subs", "subbed",
+            "hsub", "dub", "dubbed", "multi", "auto",
+            "audio", "subtitle", "subtitles", "server",
+            "hi"
+        )
+        val rest = raw.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.isNotBlank() }
+            .filter {
+                it !in dropWords &&
+                    LANGUAGE_TOKENS[it] == null &&
+                    NAME_CODE_TOKENS[it] == null &&
+                    !Regex("""\d{3,4}p?""").matches(it)
+            }
+        if (rest.isEmpty()) {
+            return plain.ifBlank { raw }
+        }
+        val hasBareCode = raw.lowercase()
+            .split(Regex("[^a-z]+"))
+            .any { it in NAME_CODE_TOKENS }
+        return when {
+            plain.isBlank() -> raw
+            nameLangs.isEmpty() -> "$raw · $plain"
+            hasBareCode &&
+                !raw.contains(plain, ignoreCase = true) -> {
+                val cleaned = raw.replace(
+                    Regex(
+                        """\b(ja|en|ko|zh)\b""",
+                        RegexOption.IGNORE_CASE
+                    ), " "
+                ).replace(Regex("""[\s·|_-]+"""), " ")
+                    .trim()
+                if (cleaned.isBlank()) plain
+                else "$cleaned · $plain"
+            }
+            else -> raw
+        }
+    }
+
+    /**
+     * One visible, selectable label per server identity:
+     * same-named servers (two "AniDB" rows, Japanese and
+     * English; two unnamed rows) never collapse into one
+     * row and never share a label a hand pick cannot tell
+     * apart. A duplicate label gains its host when hosts
+     * differ, else a stable short mark from its own
+     * identity — stable across refreshes, so a shown row
+     * never renames under the viewer. Aligned with the
+     * input; a repeated identity keeps its first label.
+     */
+    fun uniqueHosterLabels(
+        identities: List<String>,
+        labels: List<String>,
+        hosts: List<String> = emptyList()
+    ): List<String> {
+        val base = identities.indices.map {
+            labels.getOrNull(it)?.trim()
+                ?.ifBlank { "Server" } ?: "Server"
+        }
+        val counts = base.groupingBy { it.lowercase() }
+            .eachCount()
+        val used = mutableSetOf<String>()
+        val byIdentity = mutableMapOf<String, String>()
+        return identities.indices.map { i ->
+            byIdentity.getOrPut(identities[i]) {
+                var label = base[i]
+                if ((counts[label.lowercase()] ?: 0) > 1) {
+                    val host = hosts.getOrNull(i)
+                        ?.trim().orEmpty()
+                    val hostCount = identities.indices.count {
+                        base[it].equals(label, true) &&
+                            hosts.getOrNull(it)?.trim()
+                                .equals(host, true)
+                    }
+                    label = if (host.isNotBlank() &&
+                        hostCount == 1
+                    ) {
+                        "$label · $host"
+                    } else {
+                        val mark = (identities[i].hashCode()
+                            .toLong() and 0x7fffffffL) % 900 + 100
+                        "$label #$mark"
+                    }
+                }
+                var candidate = label
+                var n = 2
+                while (!used.add(candidate.lowercase())) {
+                    candidate = "$label (${n++})"
+                }
+                candidate
+            }
+        }
+    }
+
+    /**
+     * Plain reason a failed server didn't answer, from
+     * its failure text (Diagnostics keeps the full text;
+     * the Quality/Server row says this). Never a raw
+     * class name, never a bare "Error".
+     */
+    fun failedPlainReason(detail: String): String {
+        val text = detail.lowercase()
+        val http = Regex(
+            """\b(?:http(?:\s+error)?|response\s+code)\s*[:=]?\s*(\d{3})(?!\d)"""
+        ).find(text)?.groupValues?.get(1)
+        return when {
+            "abandoncaprefusal" in text ||
+                "earlier calls inside this source" in text ->
+                "Wasn't tried — earlier calls are still running"
+            http == "429" || "too many requests" in text ||
+                "rate limit" in text || "rate-limit" in text ->
+                "Rate-limited — wait before trying this server again"
+            "cf-mitigated" in text ||
+                "cloudflare check" in text ||
+                "security check" in text ||
+                "verify you are human" in text ->
+                "Needs Unlock — this server put up a browser check"
+            "timeout" in text || "timed out" in text ||
+                "took too long" in text ->
+                "Took too long to answer"
+            http == "401" || http == "403" ->
+                "Refused the request (HTTP $http)"
+            http == "404" || http == "410" ->
+                "Said this is gone (HTTP $http)"
+            http != null && http.toInt() in 500..599 ->
+                "The server itself had a problem (HTTP $http)"
+            "unknownhost" in text ||
+                "couldn't reach" in text ||
+                "could not reach" in text ->
+                "Couldn't reach this server"
+            "ssl" in text || "certificate" in text ->
+                "The secure connection to this server failed"
+            "connectexception" in text ||
+                "socketexception" in text ||
+                "eofexception" in text ||
+                "connection" in text && "broke" in text ->
+                "The connection to this server broke"
+            "gave no videos" in text ||
+                "no playable" in text ||
+                "no videos" in text ||
+                "returned nothing" in text ||
+                "blank address" in text ||
+                "could not resolve" in text ->
+                "Gave no playable link"
+            "unsupportedoperation" in text ||
+                "notimplemented" in text ||
+                "not supported" in text ->
+                "This server isn't supported yet"
+            else -> "Didn't answer"
+        }
+    }
+
+    /**
+     * Language signature for video dedupe: every language
+     * the video itself states — title, subtitle/audio
+     * track languages, explicit internal data — canonical
+     * and sorted. Two links differing only by stated
+     * language (Japanese vs English audio on one URL) are
+     * different choices and must both survive dedupe.
+     */
+    fun videoLanguageSignature(
+        title: String,
+        subtitleLanguages: List<String>,
+        audioLanguages: List<String>,
+        internalData: String = ""
+    ): String {
+        val langs = mutableSetOf<String>()
+        langs += statedLanguages(title)
+        (subtitleLanguages + audioLanguages).forEach {
+            val canonical = canonicalLanguage(it)
+            if (canonical.isNotBlank()) {
+                langs += canonical
+            } else {
+                langs += statedLanguages(it)
+            }
+        }
+        langs += internalDataLanguages(internalData)
+        return langs.sorted().joinToString("+")
+    }
 
     /** Canonical form of a viewer language preference,
      *  or "" for none/unknown. */
@@ -486,11 +792,24 @@ object StreamWalkPolicy {
             "hard", "soft", "sub", "subs", "subbed",
             "hsub", "dub", "dubbed", "multi", "auto"
         )
+        val stated = statedLanguages(name)
         return name.lowercase()
             .split(Regex("[^a-z0-9]+"))
             .filter { it.isNotBlank() }
             .filter { it !in drop }
-            .map { LANGUAGE_TOKENS[it] ?: it }
+            // Bare ja/en codes key as their plain
+            // language; "hi" keys as Hindi only when it
+            // states Hindi, else it is the SDH marker
+            // and drops ("English HI" is not Hindi).
+            .mapNotNull {
+                when {
+                    it == "hi" ->
+                        if ("hindi" in stated) "hindi"
+                        else null
+                    else -> LANGUAGE_TOKENS[it]
+                        ?: NAME_CODE_TOKENS[it] ?: it
+                }
+            }
             .filter { !Regex("""\d{3,4}p?""").matches(it) }
             .joinToString(" ")
     }
@@ -572,6 +891,9 @@ object StreamWalkPolicy {
         "marathi", "punjabi", "urdu", "gujarati",
         "japanese", "korean", "chinese", "spanish",
         "portuguese", "french", "german", "arabic",
+        "italian", "russian", "indonesian", "thai",
+        "vietnamese", "filipino", "tagalog", "turkish",
+        "odia", "assamese", "ja", "en", "ko", "zh", "hi",
         // 1.22.45: quality / mirror / generic words are
         // not a server family — FHD/HD/SD, Server 1/2 and
         // mirror names split one road into many groups.
@@ -580,9 +902,11 @@ object StreamWalkPolicy {
         "primary", "secondary", "cdn", "embed", "multi",
         "all", "best", "fast", "vip", "premium", "free",
         "link", "links", "host", "hoster", "online",
-        "eng", "hin", "jpn", "kor", "chi", "spa", "por",
-        "fra", "deu", "ara", "tel", "tam", "mal", "kan",
-        "ben", "mar", "pan", "urd", "guj"
+        "eng", "hin", "jpn", "kor", "chi", "zho", "spa",
+        "por", "fra", "deu", "ara", "tel", "tam", "mal",
+        "kan", "ben", "mar", "pan", "urd", "guj", "ita",
+        "rus", "ind", "tha", "vie", "fil", "tur", "ori",
+        "asm"
     )
 
     /** Server-family tokens of a hoster name: what is

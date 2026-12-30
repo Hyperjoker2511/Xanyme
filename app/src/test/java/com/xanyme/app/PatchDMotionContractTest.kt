@@ -25,8 +25,10 @@ import java.io.File
  * for), player controls/HUD fade with no play/seek
  * delay, hero indicator transition. Reduced = 80 ms
  * fade, no stagger/shimmer/travel. Off = truly static
- * (specs snap, loops rest, still spinner arc, no
- * ripple, no dialog window animation). Pure policy
+ * (specs snap, decorative loops rest, no ripple, no
+ * dialog window animation) — the loading spinner alone
+ * always turns, calmer outside On (owner proof: a still
+ * arc read as frozen). Pure policy
  * driven directly; Compose wiring source-traced.
  * Phone+TV device proof still owed.
  */

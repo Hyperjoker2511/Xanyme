@@ -140,6 +140,7 @@ class HeroStageContractTest {
                 .build()
         )
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -158,6 +159,7 @@ class HeroStageContractTest {
     fun tearDown() {
         HomeStateCache.clear()
         TvFocusMemory.lastDetailsId = null
+        TvFocusMemory.homeReturnId = null
         // In-memory db left to the sandbox: closing
         // it races Home's flow collectors still active
         // at teardown (connection-pool-closed flake).

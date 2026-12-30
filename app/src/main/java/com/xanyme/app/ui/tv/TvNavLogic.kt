@@ -67,6 +67,26 @@ const val TV_ARRIVAL_RESTORE_PENDING_MS = 800L
 const val TV_EXPLICIT_RESTORE_PENDING_MS = 1_600L
 const val TV_LONG_PREFERRED_GRACE_MS = 2_500L
 
+/** Home's hard preferred-grace cap, every origin
+ *  (1.23.13 Home freeze): a pending Details return,
+ *  an explicit Right and focus-nowhere recovery all
+ *  wait at most this long for the preferred rung —
+ *  the long grace survives only on pages that do
+ *  not supply a cap. The claim's hard deadline is
+ *  the cap plus one rung budget (below), so the
+ *  fallback/host rung unlocked at grace expiry
+ *  still gets its landing window inside the cap. */
+const val TV_HOME_CLAIM_CAP_MS = 700L
+const val TV_CLAIM_RUNG_BUDGET_MS = 300L
+
+/** Hard claim deadline offset from token mint for a
+ *  capped claim: grace cap + one rung budget. Pure. */
+fun tvClaimHardDeadlineMs(
+    tokenMintedAtMs: Long,
+    capMs: Long
+): Long = tokenMintedAtMs + capMs +
+    TV_CLAIM_RUNG_BUDGET_MS
+
 /** Preferred grace for one claim, from observed facts.
  *  Rail-focused arrival with an attached fallback waits
  *  only ~400 ms for the preferred rung, then the
@@ -80,25 +100,50 @@ const val TV_LONG_PREFERRED_GRACE_MS = 2_500L
 fun tvPreferredGraceMs(
     origin: TvClaimOrigin,
     railFocused: Boolean,
-    fallbackAttached: Boolean
-): Long = when {
-    origin == TvClaimOrigin.ARRIVAL && railFocused &&
-        fallbackAttached -> TV_ARRIVAL_PREFERRED_GRACE_MS
-    origin == TvClaimOrigin.ARRIVAL && railFocused ->
-        TV_ARRIVAL_NO_FALLBACK_GRACE_MS
-    else -> TV_LONG_PREFERRED_GRACE_MS
+    fallbackAttached: Boolean,
+    capMs: Long? = null
+): Long {
+    val base = when {
+        origin == TvClaimOrigin.ARRIVAL && railFocused &&
+            fallbackAttached ->
+            TV_ARRIVAL_PREFERRED_GRACE_MS
+        origin == TvClaimOrigin.ARRIVAL && railFocused ->
+            TV_ARRIVAL_NO_FALLBACK_GRACE_MS
+        else -> TV_LONG_PREFERRED_GRACE_MS
+    }
+    if (capMs == null) return base
+    // Capped page (Home): the cap binds EVERY origin
+    // and every focus state — arrival, explicit
+    // Right, recovery, focus nowhere, pending
+    // return. Arrival on the rail keeps its shorter
+    // beat; explicit/recovery get the full cap so a
+    // same-place poster composing inside it wins
+    // over the attached fallback. A cap of 0
+    // (detached hero, attached rows, nothing to
+    // restore) yields at once so the hero never
+    // blocks the rows.
+    return minOf(base, capMs).coerceAtLeast(0L)
 }
 
 /** How long a detached last-focused gate's live
  *  restore may block the preferred rung. Arrival is
  *  capped at ~800 ms; an explicit Right keeps the
  *  full same-place window. Pure. */
-fun tvRestorePendingMs(origin: TvClaimOrigin): Long =
-    if (origin == TvClaimOrigin.ARRIVAL) {
+fun tvRestorePendingMs(
+    origin: TvClaimOrigin,
+    capMs: Long? = null
+): Long {
+    val base = if (origin == TvClaimOrigin.ARRIVAL) {
         TV_ARRIVAL_RESTORE_PENDING_MS
     } else {
         TV_EXPLICIT_RESTORE_PENDING_MS
     }
+    // A capped page's same-place restore lives inside
+    // the same budget as its grace: the scroll starts
+    // at mint, so the poster composes inside the cap
+    // or the fallback lands — never a 1.6 s hold.
+    return if (capMs == null) base else minOf(base, capMs)
+}
 
 /** Whether an ARRIVAL claim/restore may still land:
  *  while the viewer sits on the rail, nothing from an
@@ -113,10 +158,22 @@ fun tvArrivalWindowOpen(
     origin: TvClaimOrigin,
     railFocused: Boolean,
     nowMs: Long,
-    tokenMintedAtMs: Long
-): Boolean =
-    !(origin == TvClaimOrigin.ARRIVAL && railFocused &&
+    tokenMintedAtMs: Long,
+    capMs: Long? = null
+): Boolean {
+    // Capped page: the window closes at the hard
+    // deadline for every origin and focus state —
+    // no restore, scroll or host jump may land past
+    // it, whoever minted the token.
+    if (capMs != null) {
+        return nowMs <= tvClaimHardDeadlineMs(
+            tokenMintedAtMs, capMs
+        )
+    }
+    return !(origin == TvClaimOrigin.ARRIVAL &&
+        railFocused &&
         nowMs > tokenMintedAtMs + TV_ARRIVAL_DEADLINE_MS)
+}
 
 /** Whether an entry scroll (return row, fresh top)
  *  may move the page: never while the viewer is
@@ -129,12 +186,28 @@ fun tvEntryScrollAllowed(
     railFocused: Boolean,
     cancelledByUser: Boolean,
     nowMs: Long,
-    tokenMintedAtMs: Long
-): Boolean =
-    !railFocused ||
-        (!cancelledByUser && tvArrivalWindowOpen(
-            origin, railFocused, nowMs, tokenMintedAtMs
-        ))
+    tokenMintedAtMs: Long,
+    capMs: Long? = null
+): Boolean {
+    // A viewer-cancelled token never scrolls the page,
+    // focus on the rail or nowhere: the press that
+    // cancelled it owns the screen now.
+    if (cancelledByUser) return false
+    // Capped page: entry scrolls (return row, fresh
+    // top, restore column/row) run only inside the
+    // claim window, every origin — a late data
+    // publish cannot yank the column seconds after
+    // the claim stood down on the rail.
+    if (capMs != null) {
+        return tvArrivalWindowOpen(
+            origin, railFocused, nowMs,
+            tokenMintedAtMs, capMs
+        )
+    }
+    return !railFocused || tvArrivalWindowOpen(
+        origin, railFocused, nowMs, tokenMintedAtMs
+    )
+}
 
 /** A remote key pressed while a rail door holds focus. */
 enum class TvRailKey { UP, DOWN, LEFT, RIGHT, CENTRE }
@@ -357,12 +430,19 @@ fun tvShouldClaimHostLastResort(
     graceExpired: Boolean,
     origin: TvClaimOrigin = TvClaimOrigin.EXPLICIT,
     railFocused: Boolean = false,
-    arrivalWindowOpen: Boolean = true
+    arrivalWindowOpen: Boolean = true,
+    claimWindowOpen: Boolean = true
 ): Boolean =
     !overlayOpen && !externalFocusHeld &&
         !cancelledByUser && !restorePending &&
         !namedRungAvailable &&
         (allNamedRungsSpentOrAbsent || graceExpired) &&
+        // Capped page: no host jump past the hard
+        // deadline, any origin, focus anywhere. A
+        // viewer's forcing press is the one road past
+        // it, and it lands the fallback/host at once
+        // through the enter lambda, not this rung.
+        claimWindowOpen &&
         // Arrival law: no host last-resort jump seconds
         // after settle while the viewer sits on the
         // rail. Inside the short arrival window it may
@@ -386,6 +466,99 @@ fun tvIsDuplicateEnter(
         entryIntent == intent && !delivered &&
         !cancelledByUser &&
         (claimInFlight || tokenAgeMs < 350L)
+
+/**
+ * Whether a viewer's press FORCES the running claim
+ * to its fallback/host rung now instead of minting a
+ * fresh token. A re-press of Right/Centre (or a
+ * recovery press) behind a live claim used to either
+ * duplicate-suppress (press spent, viewer frozen on
+ * the rail) or preempt-mint (a fresh long grace —
+ * press after press, each restarting the wait).
+ * Forcing keeps the SAME token and deadline: the
+ * grace and restore-pending waits end at once, an
+ * attached preferred/last-focused rung still wins,
+ * otherwise the fallback (or host Default onto the
+ * attached rows) lands this frame. Focus already in
+ * the page never forces — the entry landed.
+ */
+fun tvForceFallbackOnPress(
+    duplicateEnter: Boolean,
+    claimInFlight: Boolean,
+    pageFocusObserved: Boolean
+): Boolean =
+    (duplicateEnter || claimInFlight) &&
+        !pageFocusObserved
+
+/**
+ * Whether a viewer's FIRST explicit enter press
+ * behind a running ARRIVAL claim UPGRADES that claim
+ * to explicit instead of forcing its fallback. The
+ * arrival claim is automatic — the viewer never asked
+ * for its short grace — so their Right/Centre is not
+ * a re-press: it honours the claim already running
+ * (same token, same mint/deadline, same restore /
+ * same-place target) under explicit rules, rather
+ * than skipping the remembered place to the fallback
+ * rung. A press behind an already-explicit (or
+ * recovery) claim, a SPENT claim the viewer has
+ * already waited out, or a claim already forced to
+ * its fallback is a true re-press and still forces
+ * (tvForceFallbackOnPress). Pure.
+ */
+fun tvUpgradeArrivalOnExplicitPress(
+    origin: TvClaimOrigin,
+    duplicateEnter: Boolean,
+    claimSpent: Boolean,
+    forceFallbackAlready: Boolean
+): Boolean =
+    duplicateEnter &&
+        origin == TvClaimOrigin.ARRIVAL &&
+        !claimSpent && !forceFallbackAlready
+
+/** Where a claim that ends without landing leaves
+ *  focus. TIMEOUT/CANCELLED with focus nowhere is
+ *  never ownerless: the rail door for the showing
+ *  route takes focus, so the next press always has
+ *  an owner. Focus on the rail/page, a deliberate
+ *  outside control, or an open overlay already has
+ *  an owner and is never stolen from. Pure. */
+enum class TvTimeoutLanding { RAIL, KEEP_OWNER }
+
+fun tvTimeoutLanding(
+    railFocused: Boolean,
+    pageFocused: Boolean,
+    externalFocusHeld: Boolean,
+    overlayOpen: Boolean
+): TvTimeoutLanding =
+    if (!railFocused && !pageFocused &&
+        !externalFocusHeld && !overlayOpen
+    ) {
+        TvTimeoutLanding.RAIL
+    } else {
+        TvTimeoutLanding.KEEP_OWNER
+    }
+
+/**
+ * The HOME pending-return id a navigation may leave
+ * behind, scoped to its origin. Only a Home-origin
+ * open may arm Home's pending return; an open from
+ * any other door/drill clears it, so a Library/
+ * Search/Browse/Details-related id can never surface
+ * later as a stale Home return holding entry in a
+ * grace wait for a poster the viewer never left
+ * Home from. This scopes ONLY Home's own return
+ * (TvFocusMemory.homeReturnId): the all-doors
+ * lastDetailsId is written for every open, so the
+ * other doors keep their same-place return. Phone
+ * is untouched (the memory is a TV focus road; the
+ * phone keeps its shipped write). Pure.
+ */
+fun tvHomeReturnIdForOrigin(
+    originRoute: String?,
+    id: Int,
+    isTv: Boolean
+): Int? = if (!isTv || originRoute == "home") id else null
 
 /** Last rail Centre/Navigate press time. A page
  * activation from the SAME press (the navigating Centre

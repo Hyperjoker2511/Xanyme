@@ -120,7 +120,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -614,10 +613,19 @@ fun SessionPlayerScreen(
         sessionIntentNow()?.type?.takeIf { it.isNotBlank() }
             ?: sessionLastPlayed?.type?.takeIf { it.isNotBlank() }
             ?: PlaybackSettings.preferredSubType(context)
-    fun sessionChosenServerFor(sourceName: String): String? =
+    fun sessionChosenServerFor(
+        sourceName: String,
+        // Exclusive switch pick: a blank-source legacy
+        // intent server must not lead a same-named
+        // server on the newly picked source. Type and
+        // language still carry (sessionIntentTypeNow /
+        // preferredHosterLanguage at the call sites).
+        exclusivePick: Boolean = false
+    ): String? =
         sessionIntentNow()?.takeIf {
             it.server.isNotBlank() &&
-                (it.sourceName.isBlank() ||
+                ((it.sourceName.isBlank() &&
+                    !exclusivePick) ||
                     it.sourceName.equals(
                         sourceName, ignoreCase = true
                     ))
@@ -678,7 +686,8 @@ fun SessionPlayerScreen(
         probe: Boolean = false,
         // Unlock retry: the door's own side, carried
         // through the switch loader (reviewer P1).
-        preferredTypeOverride: String? = null
+        preferredTypeOverride: String? = null,
+        exclusivePick: Boolean = false
     ): SessionResolve? {
         fun legMs(capMs: Long): Long =
             (deadlineAtMs - System.currentTimeMillis())
@@ -777,8 +786,9 @@ fun SessionPlayerScreen(
                     preferredLanguage = preferredHosterLanguage(
                         context, preferredType
                     ).ifBlank { null },
-                    preferredServer =
-                        sessionChosenServerFor(source.name),
+                    preferredServer = sessionChosenServerFor(
+                        source.name, exclusivePick
+                    ),
                     autoTypeGate = autoTypeGate,
                     probeBudgetMs = if (probe) {
                         com.xanyme.app.data
@@ -988,7 +998,8 @@ fun SessionPlayerScreen(
                 candidate, deadlineAtMs,
                 autoTypeGate = !exclusivePick,
                 probe = alternative,
-                preferredTypeOverride = preferredTypeOverride
+                preferredTypeOverride = preferredTypeOverride,
+                exclusivePick = exclusivePick
             )
             if (resolved != null &&
                 resolved.videos.isNotEmpty()
@@ -1834,6 +1845,12 @@ internal fun PlayerCore(
     var serverAudioIntent by remember { mutableStateOf<String?>(null) }
     var manualAudioThisSession by remember { mutableStateOf(false) }
     var manualAudioLang by remember { mutableStateOf<String?>(null) }
+    // Same session truth for subtitles: a deliberate pick
+    // this session outranks the protected remembered
+    // subtitle choice when a Quality pick records intent.
+    var manualSubtitleThisSession by remember {
+        mutableStateOf(false)
+    }
     var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
     // Read in composition (1.22.7): a subtitle colour/preset
     // or player-background pick recomposes the core so the
@@ -1849,12 +1866,20 @@ internal fun PlayerCore(
     var resizePref by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0)) }
     // Per-show track memory (1.2.0, hygiene R5): a subtitle or
     // audio choice made while watching a show is remembered FOR
-    // THAT SHOW (keyed by its AniList id) and re-applied when the
-    // show plays again; the global PlayerPrefs value remains the
-    // default for shows without a memory. Source-only plays
-    // (mediaId null) ride the global value.
-    val showSubKey = mediaId?.let { "player_sub_pref_$it" }
-    val showAudioKey = mediaId?.let { "player_audio_pref_$it" }
+    // THAT SHOW and re-applied when the show plays again; the
+    // global PlayerPrefs value remains the default for shows
+    // without a memory. AniList plays keep the shipped id key;
+    // source-only plays now key by the same stable identity as
+    // the Quality intent, so an audio-only or subtitle-only
+    // pick (before any Quality pick) is remembered per-show
+    // instead of forgotten next episode. No safe identity
+    // (blank title, no id) = no key, never a shared bucket.
+    val showSubKey = perShowTrackPrefsKey(
+        "sub", mediaId, intentIdentityOverride, title
+    )
+    val showAudioKey = perShowTrackPrefsKey(
+        "audio", mediaId, intentIdentityOverride, title
+    )
     var subPref by remember {
         mutableStateOf(
             (showSubKey?.let { prefs.getString(it, null) }
@@ -2076,6 +2101,18 @@ internal fun PlayerCore(
     // moves on. Indices reset whenever the link set changes.
     var hlsRetriedIndex by remember { mutableStateOf(-1) }
     var untypedRetriedIndex by remember { mutableStateOf(-1) }
+    // What the CURRENT prepare typed its link as, so ready
+    // can learn a proved hidden-HLS shape and a format
+    // failure can evict a wrong lesson. Set by prepare()
+    // itself — every road (failover, switch, retry) is
+    // covered, and none of them writes the viewer's
+    // remembered audio/quality/subtitle intent.
+    var preparedMimeOverride by remember {
+        mutableStateOf(
+            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+        )
+    }
+    var preparedLinkUrl by remember { mutableStateOf("") }
     // Cross-source failover state (1.1.9): the source name to
     // credit in notes/diagnostics (seeded from the caller, then
     // tracked locally as failovers land), and whether the error
@@ -2746,6 +2783,10 @@ internal fun PlayerCore(
                 servingSourceId, servingEpisodeUrl,
                 preferredType =
                     PlaybackSettings.preferredSubType(context),
+                preferredLanguage = preferredHosterLanguage(
+                    context,
+                    PlaybackSettings.preferredSubType(context)
+                ),
                 mediaId = mediaId,
                 // Quality-open is the viewer's hand:
                 // a background-origin breaker does not
@@ -3042,6 +3083,11 @@ internal fun PlayerCore(
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
             ?.takeIf { it.isNotBlank() && it != "orig" }
+            // The intent's recorded audio is the same
+            // memory when the per-show key has none
+            // (a Quality intent from a source-only play).
+            ?: playbackIntent?.audioLang
+                ?.takeIf { it.isNotBlank() && it != "orig" }
         // Languages actually being watched (embedded tracks)
         // outrank assumptions when Auto chose them.
         val selectedAudioLang = tracks?.groups
@@ -3106,19 +3152,31 @@ internal fun PlayerCore(
         if (localMode) return
         val (audioLang, subMode, subLang) =
             currentAudioSubtitleChoice(link, type)
+        // Merge over the existing intent: a Quality pick
+        // whose row could only derive "original audio" /
+        // default subtitles must not erase the remembered
+        // audio/subtitle choice (mergeManualQualityIntent).
         persistPlaybackIntent(
-            PlaybackIntent(
-                sourceName = activeSourceName ?: sourceName ?: "",
-                type = type,
-                // Language preserved (P2-1): "Abyss
-                // Hindi" is the stored identity, so the
-                // next episode leads that Abyss, not
-                // the Japanese one.
-                server = intentServerName(link, type),
-                resolution = videoLinkResolution(link),
-                audioLang = audioLang,
-                subtitleMode = subMode,
-                subtitleLang = subLang
+            mergeManualQualityIntent(
+                existing = playbackIntent,
+                fresh = PlaybackIntent(
+                    sourceName =
+                        activeSourceName ?: sourceName ?: "",
+                    type = type,
+                    // Language preserved (P2-1): "Abyss
+                    // Hindi" is the stored identity, so
+                    // the next episode leads that Abyss,
+                    // not the Japanese one.
+                    server = intentServerName(link, type),
+                    resolution = videoLinkResolution(link),
+                    audioLang = audioLang,
+                    subtitleMode = subMode,
+                    subtitleLang = subLang
+                ),
+                manualAudioThisSession =
+                    manualAudioThisSession,
+                manualSubtitleThisSession =
+                    manualSubtitleThisSession
             )
         )
     }
@@ -3175,14 +3233,19 @@ internal fun PlayerCore(
     }
 
     /** Manual audio pick updates an existing intent's audio
-     *  field only; it never creates an intent by itself. */
+     *  field only. With no intent yet, the pick upserts the
+     *  per-show audio memory instead (selectAudio writes
+     *  showAudioKey, now keyed for source-only shows too) —
+     *  no fabricated Quality intent, no ranking distortion.
+     *  A blank/unnamed track never erases the recorded
+     *  language (upsertIntentAudio). */
     fun updateIntentAudio(lang: String?) {
-        val intent = playbackIntent ?: return
         if (localMode) return
-        // An unnamed embedded track proves no language:
-        // it must not erase the intent's recorded one.
-        if (lang.isNullOrBlank()) return
-        persistPlaybackIntent(intent.copy(audioLang = lang))
+        val updated = upsertIntentAudio(playbackIntent, lang)
+            ?: return
+        if (updated != playbackIntent) {
+            persistPlaybackIntent(updated)
+        }
     }
 
     /** Manual subtitle pick updates an existing intent's
@@ -3898,7 +3961,16 @@ internal fun PlayerCore(
         ) {
             serverAudioIntent = "original"
         }
+        // A remembered "original audio" for THIS show
+        // outranks the global Dub default: failover and
+        // server switches must not resurrect a dub the
+        // viewer already turned away from on this show.
+        val intentAudioOrig = manualAudioLang == null &&
+            (showAudioKey?.let { prefs.getString(it, null) } ==
+                "orig" ||
+                playbackIntent?.audioLang == "orig")
         if (userDefault == "dub" && manualAudioLang == null &&
+            !intentAudioOrig &&
             link.audioUrls.isNotEmpty()
         ) {
             serverAudioIntent = "dub"
@@ -3907,10 +3979,15 @@ internal fun PlayerCore(
             ?.let { prefs.getString(it, null) }
             ?.removePrefix("ext:")?.removePrefix("lang:")
             ?.takeIf { it.isNotBlank() && it != "orig" }
+            ?: playbackIntent?.audioLang
+                ?.takeIf { it.isNotBlank() && it != "orig" }
         audioPick = separateAudioPickIndex(
             link.audioUrls.map { it.first },
-            if ((userDefault == "hard" || userDefault == "soft") &&
-                manualAudioLang == null
+            if (intentAudioOrig ||
+                ((userDefault == "hard" ||
+                    userDefault == "soft") &&
+                    manualAudioLang == null &&
+                    memoryLang == null)
             ) {
                 listOf("orig")
             } else {
@@ -3933,6 +4010,16 @@ internal fun PlayerCore(
         mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
     ) {
+        // Record how this prepare typed its link (ready
+        // learns a proved hidden-HLS shape; a format
+        // failure evicts a wrong lesson) and put the
+        // loading spinner up NOW: the gap before
+        // STATE_BUFFERING — a silent FORCE_HLS retry, a
+        // failover, a server switch — must never read as
+        // a frozen frame. STATE_READY clears it.
+        preparedMimeOverride = mimeOverride
+        preparedLinkUrl = link.url
+        buffering = true
         // Carried place truth (1.22.42): every prepare
         // records where this stream is meant to start.
         // First load hands 0 with the resume place in
@@ -7264,11 +7351,26 @@ internal fun PlayerCore(
                     // so preferring a dub at start is safe.
                     var prefApplied = false
                     var prefSelectedLang: String? = null
+                    // The intent's recorded audio is per-show
+                    // memory too: it leads when the per-show
+                    // key has none, and a remembered "orig"
+                    // blocks the Settings preference outright
+                    // (failover/FORCE_HLS re-prepares land
+                    // here and must re-apply, never erase).
+                    val wantedAudioLang = when (
+                        val intentAudio =
+                            playbackIntent?.audioLang
+                    ) {
+                        null, "" -> prefAudioLang
+                        "orig" -> ""
+                        else -> intentAudio
+                    }
                     if (!memoryApplied && audioMemory == null &&
-                        prefAudioLang.isNotBlank() && link != null
+                        wantedAudioLang.isNotBlank() &&
+                        link != null
                     ) {
                         val extIdx = link.audioUrls
-                            .indexOfFirst { languageMatches(prefAudioLang, it.first) }
+                            .indexOfFirst { languageMatches(wantedAudioLang, it.first) }
                         if (extIdx >= 0) {
                             if (audioPick != extIdx) {
                                 audioPick = extIdx
@@ -7283,8 +7385,8 @@ internal fun PlayerCore(
                                 var hit = -1
                                 for (t in 0 until g.length) {
                                     val fmt = g.getTrackFormat(t)
-                                    if (languageMatches(prefAudioLang, fmt.language) ||
-                                        languageMatches(prefAudioLang, fmt.label)
+                                    if (languageMatches(wantedAudioLang, fmt.language) ||
+                                        languageMatches(wantedAudioLang, fmt.label)
                                     ) {
                                         hit = t
                                         break
@@ -7602,6 +7704,24 @@ internal fun PlayerCore(
                 }
                 buffering = bufferingNow
                 if (state == Player.STATE_READY) {
+                    // Ready clears the spinner outright,
+                    // whatever road prepared this link.
+                    buffering = false
+                    // A FORCE_HLS retry that reached ready
+                    // PROVED the hidden playlist: learn
+                    // its host+shape so the next episode
+                    // types HLS up front — no failed first
+                    // attempt, no probe. Local files teach
+                    // nothing.
+                    if (!localMode &&
+                        preparedMimeOverride ==
+                        com.xanyme.app.data.StreamTyping
+                            .MimeOverride.FORCE_HLS &&
+                        preparedLinkUrl.isNotBlank()
+                    ) {
+                        com.xanyme.app.data.StreamTyping
+                            .learnHls(preparedLinkUrl)
+                    }
                     // Clear ALWAYS at ready (reviewer
                     // fix): a <=5 s pending place used
                     // to survive and later win over the
@@ -7699,6 +7819,11 @@ internal fun PlayerCore(
                 // reporting path now, without raw text on screen.)
                 val chain = "${error.errorCodeName}\n${error.fullReason()}"
                 android.util.Log.e("XanymePlayer", "Playback error: $chain")
+                // The spinner belongs to a live prepare:
+                // clear it here; any retry/failover branch
+                // below re-prepares and raises it again,
+                // and the final error view never spins.
+                buffering = false
                 if (sourceSwitching) {
                     // The OLD stream died while the viewer's
                     // pick resolves: hold the error; the
@@ -7711,6 +7836,38 @@ internal fun PlayerCore(
                 val containerUnsupported =
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                         chain.contains("UnrecognizedInputFormat")
+                // Was this attempt typed as HLS by a learned
+                // shape (AUTO) or the silent retry itself?
+                // A FORMAT failure then disproves the lesson:
+                // evict it before any branch reads it, so a
+                // wrong shape costs one silent untyped retry
+                // (below), never a stuck retype. Network /
+                // decoder failures prove nothing about the
+                // typing and keep the lesson.
+                val failedWasLearnedHls = failedLink != null &&
+                    preparedLinkUrl == failedLink.url &&
+                    preparedMimeOverride ==
+                    com.xanyme.app.data.StreamTyping
+                        .MimeOverride.AUTO &&
+                    com.xanyme.app.data.StreamTyping
+                        .isLearnedHls(failedLink.url)
+                val formatFailure = containerUnsupported ||
+                    error.errorCode ==
+                    PlaybackException
+                        .ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode ==
+                    PlaybackException
+                        .ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+                if (formatFailure && failedLink != null &&
+                    preparedLinkUrl == failedLink.url &&
+                    (failedWasLearnedHls ||
+                        preparedMimeOverride ==
+                        com.xanyme.app.data.StreamTyping
+                            .MimeOverride.FORCE_HLS)
+                ) {
+                    com.xanyme.app.data.StreamTyping
+                        .forgetHls(failedLink.url)
+                }
                 when {
                     // Local mode (1.16.0): a downloaded file that
                     // fails has no ladder to climb — no other
@@ -7780,15 +7937,35 @@ internal fun PlayerCore(
                     // streams whose URLs don't declare it).
                     containerUnsupported && failedLink != null &&
                         hlsRetriedIndex != currentIndex &&
-                        com.xanyme.app.data.StreamTyping.mimeFor(
-                            failedLink.url,
-                            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
-                        ) != MimeTypes.APPLICATION_M3U8 -> {
+                        com.xanyme.app.data.StreamTyping
+                            .hiddenHlsRetryEligible(
+                                failedLink.url
+                            ) -> {
+                        // Silent: a hidden playlist is our
+                        // typing miss, not a viewer fault —
+                        // no scary banner, just the spinner
+                        // prepare() raises, then ready
+                        // learns the shape. The remembered
+                        // audio/quality/subtitle intent is
+                        // untouched; prepare re-applies it.
                         hlsRetriedIndex = currentIndex
-                        playerNote = "That link's format wasn't recognised — retrying it as a stream."
                         prepare(
                             failedLink, positionMs, true,
                             com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                        )
+                    }
+                    // The reverse for a LEARNED shape: it was
+                    // typed HLS up front and the bytes say
+                    // otherwise — the lesson was just evicted
+                    // above; retry the same link untyped
+                    // once, silently, before walking away.
+                    formatFailure && failedLink != null &&
+                        failedWasLearnedHls &&
+                        untypedRetriedIndex != currentIndex -> {
+                        untypedRetriedIndex = currentIndex
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
                         )
                     }
                     // The reverse: the link DECLARED a format (its
@@ -7799,7 +7976,9 @@ internal fun PlayerCore(
                         untypedRetriedIndex != currentIndex &&
                         com.xanyme.app.data.StreamTyping.explicitMime(failedLink.url) != null -> {
                         untypedRetriedIndex = currentIndex
-                        playerNote = "That link's format wasn't recognised — retrying it another way."
+                        // Silent, same as the hidden-HLS
+                        // retry: typing recovery is ours to
+                        // absorb, not a banner to read.
                         prepare(
                             failedLink, positionMs, true,
                             com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
@@ -8977,7 +9156,9 @@ internal fun PlayerCore(
             else -> option.format?.language ?: option.format?.label
         }
         // Existing manual Quality intent follows the audio
-        // pick; an audio pick alone creates no intent.
+        // pick; an audio-only pick upserts the per-show
+        // audio memory below (rememberAudio), keyed for
+        // source-only shows as well as AniList ones.
         updateIntentAudio(manualAudioLang)
         // Per-show memory (1.2.0, R5) is written BEFORE any
         // re-prepare, so the once-per-item application that the
@@ -9079,8 +9260,10 @@ internal fun PlayerCore(
         // subtitle note about the old choice.
         pendingSubtitleNote = null
         subPref = mode
+        manualSubtitleThisSession = true
         // Existing manual Quality intent follows the
-        // subtitle pick (Off included).
+        // subtitle pick (Off included); with no intent,
+        // the per-show subtitle memory below carries it.
         updateIntentSubtitle(mode)
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
         // The same choice is this show's memory (1.2.0, R5).
@@ -11824,6 +12007,12 @@ internal fun PlayerCore(
                             sid, epUrl,
                             preferredType = PlaybackSettings
                                 .preferredSubType(context),
+                            preferredLanguage =
+                                preferredHosterLanguage(
+                                    context,
+                                    PlaybackSettings
+                                        .preferredSubType(context)
+                                ),
                             mediaId = mediaId,
                             manualOpen = settingsOpen &&
                                 settingsSection == "quality"
@@ -11980,6 +12169,32 @@ internal fun PlayerCore(
                             )
                     }
                 }
+                // Dropped servers, one row each: two
+                // servers can share one plain label, and
+                // distinct()/associate-by-label collapsed
+                // them into one row with one reason. A
+                // repeated label gains a stable suffix
+                // here, so every dropped server keeps
+                // its own row and its own reason.
+                val qualityDroppedPairs = run {
+                    val seen = mutableMapOf<String, Int>()
+                    val used = mutableSetOf<String>()
+                    currentDroppedHosters.map { dropped ->
+                        var n = (seen[dropped.label] ?: 0) + 1
+                        var label = if (n == 1) {
+                            dropped.label
+                        } else {
+                            dropped.label + " (" + n + ")"
+                        }
+                        while (!used.add(label)) {
+                            n++
+                            label = dropped.label +
+                                " (" + n + ")"
+                        }
+                        seen[dropped.label] = n
+                        label to dropped.reason
+                    }
+                }
                 PlayerSettingsPanel(
                     onActivity = { reportPanelActivity() },
                     initialExpanded = settingsSection,
@@ -12018,21 +12233,54 @@ internal fun PlayerCore(
                         ?: PlaybackSettings.preferredSubType(context),
                     qualityPreferredServer =
                         playbackIntent?.server ?: "",
+                    // Remembered audio language leads its
+                    // section ("orig" states no language);
+                    // otherwise the viewer's preferred
+                    // hoster language for the intent type,
+                    // else the global preferred type.
+                    qualityPreferredLanguage =
+                        playbackIntent?.audioLang
+                            ?.takeIf {
+                                it.isNotBlank() &&
+                                    !it.equals(
+                                        "orig",
+                                        ignoreCase = true
+                                    )
+                            }
+                            ?: preferredHosterLanguage(
+                                context,
+                                playbackIntent?.type
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: PlaybackSettings
+                                        .preferredSubType(context)
+                            ),
+                    // Plain label + reason per dropped
+                    // server (label/reason fall back to
+                    // "Server" / "Didn't answer" inside
+                    // DroppedHoster, so no blank filter
+                    // may silently drop a server here).
                     qualityDroppedNote =
-                        currentDroppedHosters
-                            .map { it.hosterName.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
+                        qualityDroppedPairs
+                            .map { (label, reason) ->
+                                com.xanyme.app.data.Diagnostics
+                                    .droppedServerLine(
+                                        label, reason
+                                    )
+                            }
                             .takeIf { it.isNotEmpty() }
-                            ?.let { names ->
+                            ?.let { lines ->
                                 "Servers that didn't answer: " +
-                                    names.joinToString(", ")
+                                    lines.joinToString(", ")
                             },
                     qualityDroppedServers =
-                        currentDroppedHosters
-                            .map { it.hosterName.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct(),
+                        qualityDroppedPairs.map { it.first },
+                    qualityDroppedReasons =
+                        qualityDroppedPairs.toMap(),
+                    // Fresh Quality union per serving
+                    // source + episode: a source switch
+                    // never carries the old source's rows.
+                    qualityUnionKey =
+                        "$servingSourceId|$servingEpisodeUrl",
                     qualityPendingServers = pendingServerNames,
                     qualityPendingBusy = pendingPickBusy,
                     onPendingServer = { pickPendingServer(it) },

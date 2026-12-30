@@ -1743,7 +1743,23 @@ fun LoadingRow(cardWidth: Dp, cardHeight: Dp, count: Int = 6) {
  * right before navigating to Details.
  */
 object TvFocusMemory {
+    /**
+     * The last Details id opened from ANY door: the
+     * same-place return for Library / Search / Browse
+     * (their poster reclaims focus on return). Home
+     * never reads this — its pending return is the
+     * separate [homeReturnId], so a non-Home open can
+     * neither arm nor clear Home's return, and a Home
+     * resolution can never spend another door's.
+     */
     @Volatile var lastDetailsId: Int? = null
+
+    /**
+     * Home's own pending Details return, armed only by
+     * a Home-origin open (see tvHomeReturnIdForOrigin).
+     * Read and cleared by Home alone.
+     */
+    @Volatile var homeReturnId: Int? = null
 
     /**
      * Generic focus memory for lists whose items are not AniList ids

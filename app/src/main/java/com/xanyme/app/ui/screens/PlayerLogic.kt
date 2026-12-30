@@ -877,6 +877,125 @@ internal fun playbackIntentPrefsKey(identity: String): String {
         digest.joinToString("") { "%02x".format(it) }.take(40)
 }
 
+/**
+ * Per-show track-memory key (audio / subtitle choice).
+ * AniList plays keep the shipped "player_<kind>_pref_<id>"
+ * key byte-exact. Source-only plays used to get NO key —
+ * an audio-only or subtitle-only pick before any Quality
+ * pick was remembered nowhere per-show and the next
+ * episode forgot it. They now key by the same stable
+ * identity the Quality intent uses (explicit source+show
+ * identity, else title), hashed like the intent key.
+ * Null when no identity is safe to key on (no id, no
+ * explicit identity, blank title): a shared bucket would
+ * leak one show's choice into every unnamed show, so
+ * the pick then rides the session/global roads only.
+ */
+internal fun perShowTrackPrefsKey(
+    kind: String,
+    mediaId: Int?,
+    explicitIdentity: String?,
+    title: String
+): String? {
+    // The AniList road passes "anilist:<id>" as the
+    // explicit identity: that IS the shipped media key,
+    // never a new hashed bucket that orphans the memory
+    // already stored under it.
+    val explicit = explicitIdentity?.trim().orEmpty()
+    val explicitAniListId = explicit
+        .takeIf { it.startsWith("anilist:") }
+        ?.removePrefix("anilist:")?.toIntOrNull()
+    if (explicitAniListId != null) {
+        return "player_${kind}_pref_$explicitAniListId"
+    }
+    if (!explicitIdentity.isNullOrBlank()) {
+        return "player_${kind}_pref_id_" +
+            playbackIntentPrefsKey(explicitIdentity.trim())
+                .removePrefix("player_playback_intent_")
+    }
+    if (mediaId != null) return "player_${kind}_pref_$mediaId"
+    if (title.isBlank()) return null
+    return "player_${kind}_pref_id_" +
+        playbackIntentPrefsKey(
+            playbackIntentIdentity(null, null, title)
+        ).removePrefix("player_playback_intent_")
+}
+
+/**
+ * Audio field upsert for an EXISTING intent: a manual
+ * audio pick replaces only the audio language; type,
+ * server, resolution and subtitle fields are untouched.
+ * A blank/unnamed track proves no language and returns
+ * the intent unchanged — it must never erase the
+ * recorded one. Null stays null: an audio-only pick
+ * upserts the per-show audio memory (perShowTrackPrefsKey)
+ * instead of fabricating a Quality intent, whose blank
+ * type/server would distort ranking and the Quality
+ * panel's "your choice" row.
+ */
+internal fun upsertIntentAudio(
+    intent: PlaybackIntent?,
+    lang: String?
+): PlaybackIntent? = when {
+    intent == null -> null
+    lang.isNullOrBlank() -> intent
+    else -> intent.copy(audioLang = lang)
+}
+
+/**
+ * A manual Quality pick's fresh intent merged over the
+ * show's existing one, protecting the remembered audio
+ * and subtitle choices: when the fresh derivation could
+ * only say "original audio" / default subtitles (the
+ * picked row's own tracks had not landed, or a Soft/Hard
+ * row derives "orig") and the viewer made no manual
+ * audio/subtitle pick this session, the existing explicit
+ * audio language and subtitle mode/language survive the
+ * Quality pick. A deliberate session pick always wins —
+ * the caller passes it through [fresh] and flags it.
+ * Subtitles Off survives a Hard row too: "hard" there is
+ * only derived from the picked row's type, never a
+ * deliberate subtitle pick, so it must not resurrect
+ * burned-in subtitles over a remembered Off.
+ */
+internal fun mergeManualQualityIntent(
+    existing: PlaybackIntent?,
+    fresh: PlaybackIntent,
+    manualAudioThisSession: Boolean,
+    manualSubtitleThisSession: Boolean
+): PlaybackIntent {
+    if (existing == null) return fresh
+    val audioLang = if (
+        !manualAudioThisSession &&
+        (fresh.audioLang.isBlank() ||
+            fresh.audioLang == "orig") &&
+        existing.audioLang.isNotBlank() &&
+        existing.audioLang != "orig"
+    ) {
+        existing.audioLang
+    } else {
+        fresh.audioLang
+    }
+    val keepSubtitle = !manualSubtitleThisSession &&
+        ((existing.subtitleMode in setOf("off", "track") &&
+            fresh.subtitleMode == "auto") ||
+            (existing.subtitleMode == "off" &&
+                fresh.subtitleMode == "hard"))
+    return fresh.copy(
+        audioLang = audioLang,
+        subtitleMode = if (keepSubtitle) {
+            existing.subtitleMode
+        } else {
+            fresh.subtitleMode
+        },
+        subtitleLang = if (keepSubtitle) {
+            existing.subtitleLang
+        } else {
+            fresh.subtitleLang
+        }
+    )
+}
+
 /** The stored per-show intent for [identity], read
  *  outside PlayerCore (Patch B): the loaders resolve
  *  BEFORE the core exists, and the viewer's chosen
@@ -1227,6 +1346,14 @@ internal fun playbackIntentDivergenceNote(
     chosenType: String = effectiveSubType(chosen)
 ): String? {
     intent ?: return null
+    // No Quality choice recorded (audio/subtitle memory
+    // only): there is no server choice to diverge from,
+    // and the label would read "your choice" twice.
+    if (intent.type.isBlank() && intent.server.isBlank() &&
+        intent.resolution == null
+    ) {
+        return null
+    }
     val server = intentServerName(chosen, chosenType)
     val typeDiff = intent.type.isNotEmpty() &&
         intent.type != chosenType
@@ -1696,7 +1823,8 @@ internal fun qualityGroupLabel(
             .split(Regex("[^a-z]+"))
             .any {
                 it in setOf(
-                    "jpn", "eng", "chi", "zho", "kor",
+                    "jpn", "ja", "eng", "en", "chi",
+                    "zho", "zh", "kor", "ko",
                     "hin", "tam", "tel", "spa", "por",
                     "fra", "deu", "ita", "rus", "ara",
                     "ind", "tha", "vie"
@@ -2436,7 +2564,13 @@ object VideoResolver {
         preferredServer: String,
         preferredServerSourceName: String,
         recordDoor: Boolean,
-        db: AppDatabase?
+        db: AppDatabase?,
+        // Exclusive pick of THIS source: a blank-source
+        // legacy intent server must not lead here — only
+        // a server recorded on this source (or the
+        // last-played server below) may. Type/language
+        // still carry through the caller.
+        exclusive: Boolean = false
     ): ResolveOutcome.Success? {
         val source = LoadedExtensions.byId(identity.sourceId)
             ?: return null
@@ -2492,7 +2626,8 @@ object VideoResolver {
             } ?: return null
             val leadServer = preferredServer.takeIf {
                 it.isNotBlank() &&
-                    (preferredServerSourceName.isBlank() ||
+                    ((preferredServerSourceName.isBlank() &&
+                        !exclusive) ||
                         preferredServerSourceName.equals(
                             source.name, ignoreCase = true
                         ))
@@ -2536,7 +2671,8 @@ object VideoResolver {
                     db, source.name, source.id.toString(),
                     "Resolve timing",
                     "Played from ${source.name}",
-                    ExtensionBridge.drainAttemptTimingNotes()
+                    ExtensionBridge
+                        .drainAttemptTimingNotesFor(source.name)
                         .joinToString("\n")
                 )
             }
@@ -2599,7 +2735,9 @@ object VideoResolver {
         // Patch B: the viewer's chosen server for this
         // show (per-show intent) leads the extraction
         // walk — only on the source it was chosen on
-        // ([preferredServerSourceName] blank = any), on
+        // ([preferredServerSourceName] blank = legacy,
+        // leads only on a non-exclusive road, never on
+        // a newly picked exclusive source), on
         // an exact whole-name match, and never across
         // the Sub/Dub type gate (ExtensionBridge /
         // StreamWalkPolicy.chosenServerRank judge).
@@ -2650,7 +2788,7 @@ object VideoResolver {
                     mediaId, episode, lastPlayed, manual,
                     preferredSubType, preferredLanguage,
                     preferredServer, preferredServerSourceName,
-                    recordDoor, db
+                    recordDoor, db, exclusive
                 )
             }?.let { return@withContext it }
             // Direct road failed (show moved, episode not
@@ -2869,9 +3007,14 @@ object VideoResolver {
                     "Loading…",
                     manual
                 )
-                val ep = match.episodes.firstOrNull { it.episode_number.toInt() == episode }
-                    ?: match.episodes.getOrNull(episode - 1)
-                    ?: throw StageException(stage, "Episode $episode is not in this source's list")
+                // Exact whole-number episode only: a
+                // fractional special (5.5) or the list
+                // position must never stand in for the
+                // asked episode — plain failure instead.
+                val ep = match.episodes.firstOrNull {
+                    it.episode_number % 1f == 0f &&
+                        it.episode_number.toInt() == episode
+                } ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
                 ExtensionBridge.setResolveStage(
                     com.xanyme.app.data.StreamWalkPolicy
@@ -2919,8 +3062,9 @@ object VideoResolver {
                         preferredServer = preferredServer
                             .takeIf {
                                 it.isNotBlank() &&
-                                    (preferredServerSourceName
-                                        .isBlank() ||
+                                    ((preferredServerSourceName
+                                        .isBlank() &&
+                                        !exclusive) ||
                                         preferredServerSourceName
                                             .equals(
                                                 source.name,
@@ -3029,7 +3173,9 @@ object VideoResolver {
                         (attemptTimings +
                             com.xanyme.app.data
                                 .ExtensionBridge
-                                .drainAttemptTimingNotes())
+                                .drainAttemptTimingNotesFor(
+                                    source.name
+                                ))
                             .joinToString("\n")
                     )
                 }

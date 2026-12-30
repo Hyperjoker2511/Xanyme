@@ -187,6 +187,23 @@ object ExtensionBridge {
             out
         }
 
+    /** Drain only ONE source's timing notes (strip
+     *  old-server bias): after an in-player switch the
+     *  new source's Diagnostics record must carry its
+     *  own attempts, never the old source/server lines
+     *  a global drain would fold into it. Other
+     *  sources' notes stay for their own record. */
+    fun drainAttemptTimingNotesFor(
+        sourceName: String
+    ): List<String> = synchronized(attemptTimingNotes) {
+        val prefix = "${sourceName.take(60)} | "
+        val out = attemptTimingNotes.filter {
+            it.startsWith(prefix)
+        }
+        attemptTimingNotes.removeAll(out.toSet())
+        out
+    }
+
     // Resolve epochs (1.22.46 P1-E): keyed by
     // source+episode; a newer resolve or an
     // abandonment supersedes the old epoch and its
@@ -470,7 +487,45 @@ object ExtensionBridge {
      */
     data class DroppedHoster(
         val hosterName: String,
-        val detail: String
+        val detail: String,
+        // Plain row label (language in plain words:
+        // "AniDB · Japanese", never a bare ja code) and
+        // the plain reason it didn't answer. The full
+        // failure text stays in [detail] for
+        // Diagnostics; Quality/Server rows show
+        // [label] + [reason], never a bare "Error".
+        val displayName: String = "",
+        val plainReason: String = ""
+    ) {
+        val label: String
+            get() = displayName.ifBlank {
+                StreamWalkPolicy.hosterDisplayLabel(
+                    hosterName
+                )
+            }
+        val reason: String
+            get() = plainReason.ifBlank {
+                StreamWalkPolicy.failedPlainReason(detail)
+            }
+    }
+
+    /** One dropped hoster with its plain label/reason
+     *  filled from the hoster itself (carried titles /
+     *  explicit internal data state its language). */
+    private fun droppedHoster(
+        hoster: Hoster,
+        detail: String,
+        error: Throwable? = null
+    ): DroppedHoster = DroppedHoster(
+        hosterName = hoster.hosterName,
+        detail = detail,
+        displayName = StreamWalkPolicy.hosterDisplayLabel(
+            hoster.hosterName,
+            hoster.videoList.orEmpty().map { it.videoTitle },
+            hoster.internalData
+        ),
+        plainReason = error?.let { plainReason(it) }
+            ?: StreamWalkPolicy.failedPlainReason(detail)
     )
 
     // Dropped hosters from the most recent videos() call per
@@ -572,7 +627,21 @@ object ExtensionBridge {
         fun tracks(list: List<eu.kanade.tachiyomi.animesource.model.Track>) =
             list.map { "${it.lang.lowercase()}=${it.url}" }
                 .sorted().joinToString(",")
+        // Stated language rides in the key too: the
+        // same URL/title carrying Japanese audio and
+        // the same carrying English (embedded tracks,
+        // no separate files to differ) are different
+        // choices — dedupe must never collapse one
+        // language away.
+        val languages = StreamWalkPolicy
+            .videoLanguageSignature(
+                video.videoTitle,
+                video.subtitleTracks.map { it.lang },
+                video.audioTracks.map { it.lang },
+                video.internalData
+            )
         return video.videoUrl + "|" + video.videoTitle +
+            "|lang:" + languages +
             "|sub:" + tracks(video.subtitleTracks) +
             "|aud:" + tracks(video.audioTracks)
     }
@@ -678,6 +747,13 @@ object ExtensionBridge {
         // re-tries it on its own (no hammering).
         private val failedQueue =
             StreamWalkPolicy.PendingQueue<Hoster>(emptyList())
+        // Viewer's preferred/remembered audio (or sub)
+        // language for this episode: pending rows and
+        // the Quality drain lead with it, so the
+        // language the viewer actually watches is
+        // extracted/shown first, never buried behind
+        // another language's servers.
+        @Volatile var preferredLanguage: String = ""
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
         // Quality opened while the behind-playback auto
@@ -690,21 +766,60 @@ object ExtensionBridge {
         fun remove(hoster: Hoster): Boolean =
             queue.remove(hoster)
 
+        /** Every pickable server with its plain,
+         *  unique row label: language in plain words,
+         *  same-named servers told apart (host/stable
+         *  mark), unnamed servers still named. Dedup
+         *  is by server identity, never by name — two
+         *  "AniDB" rows (Japanese, English) are two
+         *  rows. Untried pending first, then failed. */
+        fun labelledPickable(): List<Pair<Hoster, String>> {
+            val pending = queue.snapshot()
+            val failed = failedQueue.snapshot()
+            val all = (pending + failed)
+                .distinctBy { hosterKey(it) }
+            val labels = StreamWalkPolicy.uniqueHosterLabels(
+                identities = all.map { hosterKey(it) },
+                labels = all.map {
+                    StreamWalkPolicy.hosterDisplayLabel(
+                        it.hosterName,
+                        it.videoList.orEmpty()
+                            .map { v -> v.videoTitle },
+                        it.internalData
+                    )
+                },
+                hosts = all.map {
+                    StreamWalkPolicy.urlHost(it.hosterUrl)
+                }
+            )
+            return all.zip(labels)
+        }
+
         /** Take one named pending server for a hand
-         *  pick (first match; duplicate names stay
-         *  pending one by one). */
+         *  pick: the exact row label the viewer tapped
+         *  wins (same-named language rows extract
+         *  exactly that server); a raw source name is
+         *  the back-compat fallback, untried first,
+         *  then failed — a failed server stays
+         *  hand-pickable. */
         fun removeByName(name: String): Hoster? {
-            val hoster = queue.snapshot().firstOrNull {
-                it.hosterName.equals(name, ignoreCase = true)
+            val byLabel = labelledPickable()
+                .firstOrNull {
+                    it.second.equals(name, ignoreCase = true)
+                }?.first
+            val hoster = byLabel
+                ?: queue.snapshot().firstOrNull {
+                    it.hosterName.equals(name, ignoreCase = true)
+                }
+                ?: failedQueue.snapshot().firstOrNull {
+                    it.hosterName.equals(name, ignoreCase = true)
+                }
+                ?: return null
+            return when {
+                queue.remove(hoster) -> hoster
+                failedQueue.remove(hoster) -> hoster
+                else -> null
             }
-            if (hoster != null) {
-                return if (queue.remove(hoster)) hoster else null
-            }
-            // A failed server stays hand-pickable.
-            val failed = failedQueue.snapshot().firstOrNull {
-                it.hosterName.equals(name, ignoreCase = true)
-            } ?: return null
-            return if (failedQueue.remove(failed)) failed else null
         }
 
         /** Tried and gave nothing: retain as a named,
@@ -778,7 +893,8 @@ object ExtensionBridge {
         episode: SEpisode,
         remaining: List<Hoster>,
         primaryType: String = "",
-        failed: List<Hoster> = emptyList()
+        failed: List<Hoster> = emptyList(),
+        preferredLanguage: String? = null
     ) {
         val key = droppedKey(source, episode)
         // Union only (vanish fix): a later resolve /
@@ -818,6 +934,10 @@ object ExtensionBridge {
                 .forEach { pendingByKey.remove(it.key, it.value) }
         }
         if (existing != null) {
+            if (!preferredLanguage.isNullOrBlank()) {
+                existing.preferredLanguage =
+                    preferredLanguage
+            }
             // Merge into the live object: a running
             // drain keeps popping the same queue and
             // no server is lost to an object swap.
@@ -833,6 +953,8 @@ object ExtensionBridge {
             System.currentTimeMillis(),
             primaryType
         )
+        stored.preferredLanguage =
+            preferredLanguage.orEmpty()
         mergedFailed.values.forEach { stored.markFailed(it) }
         pendingByKey[key] = stored
     }
@@ -870,7 +992,7 @@ object ExtensionBridge {
         HosterOutcome(
             hoster.hosterName, emptyList(),
             listOf(
-                DroppedHoster(hoster.hosterName, t.stackTraceToString())
+                droppedHoster(hoster, t.stackTraceToString(), t)
             ),
             listOf(t)
         )
@@ -887,6 +1009,9 @@ object ExtensionBridge {
     fun fetchRemaining(
         sourceId: Long, episodeUrl: String,
         preferredType: String? = null,
+        // Preferred/remembered language leads the
+        // drain inside its side (see PendingHosters).
+        preferredLanguage: String? = null,
         // Show identity for a door this drain records
         // (reviewer P1): the player adopts only its
         // own show's door.
@@ -901,6 +1026,9 @@ object ExtensionBridge {
     ) {
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return
+        if (!preferredLanguage.isNullOrBlank()) {
+            pending.preferredLanguage = preferredLanguage
+        }
         if (manualOpen) {
             pending.drainExpedite = true
             pending.drainManualOpen = true
@@ -983,6 +1111,22 @@ object ExtensionBridge {
                                     side.isBlank() ||
                                     side == wantSide
                                 ) 0 else 1
+                            }.thenBy {
+                                // Preferred/remembered
+                                // language first inside
+                                // the side: its servers
+                                // answer into Quality
+                                // before another
+                                // language's drain burn.
+                                StreamWalkPolicy.languageRank(
+                                    it.value.hosterName,
+                                    it.value.videoList
+                                        .orEmpty()
+                                        .map { v ->
+                                            v.videoTitle
+                                        },
+                                    pending.preferredLanguage
+                                )
                             }.thenBy { it.index }
                         ).map { it.value }
                     val next = ordered.firstOrNull { hoster ->
@@ -1176,22 +1320,43 @@ object ExtensionBridge {
         }
     }
 
-    /** Names of the servers still pending for this
-     *  episode (skipped/untried by the walk, retained
-     *  behind the Quality drain) — the Quality panel
-     *  shows them as tappable rows. Order is pending
-     *  order; duplicates collapse to one row (picking
-     *  it takes the first, the next same-named row
-     *  reappears on refresh). */
+    /** Plain labels of the servers still pickable for
+     *  this episode (skipped/untried by the walk,
+     *  retained behind the Quality drain, failed but
+     *  tappable) — the Quality/Server panels show them
+     *  as tappable rows and a tap extracts exactly that
+     *  server ([fetchPendingManual] matches the label).
+     *  Every server is listed once: dedup is by server
+     *  identity, never by name, so same-named Japanese
+     *  and English rows both stay visible; unnamed
+     *  servers are named by their stated language.
+     *  Untried first, then failed; the preferred/
+     *  remembered language leads inside each group. */
     fun pendingServerNames(
         sourceId: Long, episodeUrl: String
-    ): List<String> =
-        livePending("$sourceId|$episodeUrl")
-            ?.pickableSnapshot()
-            ?.map { it.hosterName.trim() }
-            ?.filter { it.isNotBlank() }
-            ?.distinctBy { it.lowercase() }
-            .orEmpty()
+    ): List<String> {
+        val pending = livePending("$sourceId|$episodeUrl")
+            ?: return emptyList()
+        val failedKeys = pending.failedSnapshot()
+            .map { hosterKey(it) }.toSet()
+        return pending.labelledPickable()
+            .withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<Pair<Hoster, String>>> {
+                    if (hosterKey(it.value.first) in
+                        failedKeys
+                    ) 1 else 0
+                }.thenBy {
+                    StreamWalkPolicy.languageRank(
+                        it.value.first.hosterName,
+                        it.value.first.videoList.orEmpty()
+                            .map { v -> v.videoTitle },
+                        pending.preferredLanguage
+                    )
+                }.thenBy { it.index }
+            )
+            .map { it.value.second }
+    }
 
     /**
      * The viewer's hand pick of ONE pending/skipped
@@ -1805,6 +1970,7 @@ object ExtensionBridge {
                     fetchRemaining(
                     source.id, episode.url,
                     preferredType = preferredType,
+                    preferredLanguage = preferredLanguage,
                     mediaId = doorMediaId,
                         autoDelayMs = StreamWalkPolicy
                             .DRAIN_AUTO_DELAY_MS
@@ -1965,17 +2131,12 @@ object ExtensionBridge {
     ): Boolean =
         StreamWalkPolicy.drainRetains(errorTriples(errors))
 
-    private val KNOWN_LANGUAGES = listOf(
-        "hindi", "english", "telugu", "tamil", "malayalam",
-        "kannada", "bengali", "marathi", "punjabi", "urdu",
-        "gujarati", "japanese", "korean", "chinese", "spanish",
-        "portuguese", "french", "german", "arabic"
-    )
-
-    private fun languageOfText(text: String): String? {
-        val tokens = text.lowercase().split(Regex("[^a-z]+")).toSet()
-        return KNOWN_LANGUAGES.firstOrNull { it in tokens }
-    }
+    /** First stated language by position (policy):
+     *  bare ja/en codes count, list order never
+     *  outranks what the server actually stated. */
+    private fun languageOfText(text: String): String? =
+        StreamWalkPolicy.firstStatedLanguage(text)
+            .ifBlank { null }
 
     /**
      * Serial order: preferred/first first. A server
@@ -2246,7 +2407,8 @@ object ExtensionBridge {
                         ordered.firstOrNull()
                             ?.let { statedTypeOf(it) }
                             .orEmpty()
-                    )
+                    ),
+                    preferredLanguage = preferredLanguage
                 )
             }
             val side = if (
@@ -2528,7 +2690,8 @@ object ExtensionBridge {
                 .map { it.first }
             storePending(
                 source, episode, untried, gate.primaryType,
-                failed = failedTried
+                failed = failedTried,
+                preferredLanguage = preferredLanguage
             )
         }
 
@@ -2680,7 +2843,7 @@ object ExtensionBridge {
             return HosterOutcome(
                 hoster.hosterName, emptyList(),
                 listOf(
-                    DroppedHoster(hoster.hosterName, t.stackTraceToString())
+                    droppedHoster(hoster, t.stackTraceToString(), t)
                 ),
                 listOf(t)
             )
@@ -2692,7 +2855,7 @@ object ExtensionBridge {
             return HosterOutcome(
                 hoster.hosterName, emptyList(),
                 listOf(
-                    DroppedHoster(hoster.hosterName, err.stackTraceToString())
+                    droppedHoster(hoster, err.stackTraceToString(), err)
                 ),
                 listOf(err)
             )
@@ -2799,9 +2962,10 @@ object ExtensionBridge {
             emptyList()
         } else {
             listOf(
-                DroppedHoster(
-                    hoster.hosterName,
-                    resolveFailures.joinToString("\n\n")
+                droppedHoster(
+                    hoster,
+                    resolveFailures.joinToString("\n\n"),
+                    errors.firstOrNull()
                 )
             )
         }

@@ -34,8 +34,15 @@ object Diagnostics {
     fun categoryOf(stage: String): String {
         val s = stage.lowercase()
         return when {
+            // Server/Quality/switch work is playback,
+            // even when the stage words say "source":
+            // a switch record filed under Sources hid
+            // it from the Playback filter the viewer
+            // opens for "it didn't play".
             "play" in s || "stream" in s || "video" in s ||
-                "episode" in s || "resolve" in s -> "Playback"
+                "episode" in s || "resolve" in s ||
+                "server" in s || "quality" in s ||
+                "switch" in s -> "Playback"
             "source" in s || "search" in s || "catalog" in s ||
                 "install" in s || "repo" in s -> "Sources"
             else -> "System"
@@ -56,6 +63,30 @@ object Diagnostics {
             }
         return "${stages.size} reports" +
             if (parts.isEmpty()) "" else " · " + parts.joinToString(" · ")
+    }
+
+    /** Server accounting line shared by Quality, the
+     *  Server sheet and Diagnostics: every server the
+     *  source named is counted in exactly one bucket —
+     *  working, pending (not tried yet) or failed — so
+     *  none silently vanishes from the count. Pure. */
+    fun serverStatusSummary(
+        working: Int, pending: Int, failed: Int
+    ): String = buildList {
+        if (working > 0) add("$working working")
+        if (pending > 0) add("$pending pending")
+        if (failed > 0) add("$failed failed")
+    }.joinToString(" · ")
+
+    /** One failed server's plain line: its label once,
+     *  then why it didn't answer in plain words. Pure. */
+    fun droppedServerLine(
+        label: String, plainReason: String
+    ): String {
+        val name = label.trim().ifBlank { "Server" }
+        val why = plainReason.trim()
+            .ifBlank { "Didn't answer" }
+        return "$name — $why"
     }
 
     suspend fun record(
@@ -120,8 +151,18 @@ object Diagnostics {
         return when {
             isRateLimitedText(summary + " " + detail) ->
                 "Rate limited — wait, not Unlock"
+            // A failed in-player switch kept the old
+            // stream playing: say exactly that, never
+            // blame the playing stream or dress the
+            // old server's record as the new source's.
+            "still playing the old source" in text ||
+                "switch" in stage.lowercase() &&
+                ("didn't play" in text ||
+                    "no playable" in text) ->
+                "Source switch didn't play — " +
+                    "the old stream kept playing"
             "cf-mitigated" in text ||
-                "cloudflare" in text ||
+                "cloudflare check" in text ||
                 "browser check" in text ||
                 "watch session" in text ||
                 "session" in text && "unlock" in text ->
@@ -133,12 +174,24 @@ object Diagnostics {
             "domain" in text && "moved" in text ->
                 "Domain may have moved — try Source " +
                     "settings domain Check"
+            // The specific cause outranks the generic
+            // stream words: a timeout recorded at a
+            // stream stage is a timeout, not a vague
+            // "stream failing".
+            "timeout" in text || "timed out" in text ||
+                "took too long" in text ->
+                "Site too slow / timed out"
+            isHttpAuthFailureText(summary + " " + detail) ->
+                "Site refused the request — " +
+                    "Unlock may be needed"
+            "gave no videos" in text ||
+                "no playable" in text ||
+                "no servers" in text ->
+                "No playable server answered"
             "stream failing" in text ||
                 stage.contains("stream", true) ||
                 stage.contains("playing", true) ->
                 "Stream failing at the source"
-            "timeout" in text || "timed out" in text ->
-                "Site too slow / timed out"
             else -> "Source problem — details below"
         }
     }

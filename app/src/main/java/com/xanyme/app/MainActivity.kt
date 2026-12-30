@@ -343,6 +343,7 @@ class MainActivity : ComponentActivity() {
         // a configuration recreation carries saved state.
         if (savedInstanceState == null) {
             com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = null
+            com.xanyme.app.ui.components.TvFocusMemory.homeReturnId = null
             com.xanyme.app.ui.components.TvFocusMemory.lastFocusKey = null
             com.xanyme.app.ui.screens.HomeStateCache.scrollIndex = 0
             com.xanyme.app.ui.screens.HomeStateCache.scrollOffset = 0
@@ -1142,7 +1143,23 @@ fun XanymeApp(db: AppDatabase) {
         ) {
             return
         }
+        // Per-origin return scoping (TV): every open
+        // arms the all-doors same-place return
+        // (Library/Search/Browse reclaim their poster),
+        // while only a Home-open may arm Home's own
+        // pending return — an open from any other
+        // door/drill clears that one alone, so a stale
+        // id can never surface as a Home return holding
+        // entry in a grace wait, and clearing it can
+        // never break the other doors' return. Phone
+        // untouched (both writes keep its shipped id).
         com.xanyme.app.ui.components.TvFocusMemory.lastDetailsId = id
+        com.xanyme.app.ui.components.TvFocusMemory.homeReturnId =
+            com.xanyme.app.ui.tv.tvHomeReturnIdForOrigin(
+                originRoute = effectiveRoute,
+                id = id,
+                isTv = isTv
+            )
         navController.navigate("details/$id") {
             launchSingleTop =
                 top?.destination?.route == "details/{id}" &&

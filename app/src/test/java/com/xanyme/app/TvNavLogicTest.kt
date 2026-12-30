@@ -1,6 +1,18 @@
 package com.xanyme.app
 
+import com.xanyme.app.ui.tv.TV_HOME_CLAIM_CAP_MS
+import com.xanyme.app.ui.tv.TvClaimOrigin
 import com.xanyme.app.ui.tv.TvEnterIntent
+import com.xanyme.app.ui.tv.TvTimeoutLanding
+import com.xanyme.app.ui.tv.tvArrivalWindowOpen
+import com.xanyme.app.ui.tv.tvClaimHardDeadlineMs
+import com.xanyme.app.ui.tv.tvEntryScrollAllowed
+import com.xanyme.app.ui.tv.tvForceFallbackOnPress
+import com.xanyme.app.ui.tv.tvHomeReturnIdForOrigin
+import com.xanyme.app.ui.tv.tvUpgradeArrivalOnExplicitPress
+import com.xanyme.app.ui.tv.tvPreferredGraceMs
+import com.xanyme.app.ui.tv.tvRestorePendingMs
+import com.xanyme.app.ui.tv.tvTimeoutLanding
 import com.xanyme.app.ui.tv.TvRailAction
 import com.xanyme.app.ui.tv.TvRailKey
 import com.xanyme.app.ui.tv.tvIsDuplicateEnter
@@ -347,5 +359,255 @@ class TvNavLogicTest {
         assertFalse(decide(externalFocusHeld = true))
         assertFalse(decide(cancelledByUser = true))
         assertFalse(decide(restorePending = true))
+    }
+
+    @Test
+    fun homeCapBindsEveryOriginAndFocusState() {
+        // Pending return / explicit / recovery / focus
+        // nowhere: grace never exceeds the cap, an
+        // attached fallback shortens it to the arrival
+        // beat, cap 0 yields at once (detached hero,
+        // attached rows).
+        for (origin in TvClaimOrigin.entries) {
+            for (rail in listOf(true, false)) {
+                assertEquals(
+                    TV_HOME_CLAIM_CAP_MS,
+                    tvPreferredGraceMs(
+                        origin, rail,
+                        fallbackAttached = false,
+                        capMs = TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                assertEquals(
+                    if (origin == TvClaimOrigin.ARRIVAL &&
+                        rail
+                    ) {
+                        400L
+                    } else {
+                        TV_HOME_CLAIM_CAP_MS
+                    },
+                    tvPreferredGraceMs(
+                        origin, rail,
+                        fallbackAttached = true,
+                        capMs = TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                assertEquals(
+                    0L,
+                    tvPreferredGraceMs(
+                        origin, rail,
+                        fallbackAttached = true,
+                        capMs = 0L
+                    )
+                )
+                assertEquals(
+                    TV_HOME_CLAIM_CAP_MS,
+                    tvRestorePendingMs(
+                        origin, TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+            }
+        }
+        // Uncapped pages keep the shipped windows.
+        assertEquals(
+            2_500L,
+            tvPreferredGraceMs(
+                TvClaimOrigin.EXPLICIT, true, true
+            )
+        )
+        assertEquals(
+            1_600L,
+            tvRestorePendingMs(TvClaimOrigin.EXPLICIT)
+        )
+    }
+
+    @Test
+    fun cappedWindowAndScrollCloseAtHardDeadline() {
+        val minted = 10_000L
+        val hard = tvClaimHardDeadlineMs(
+            minted, TV_HOME_CLAIM_CAP_MS
+        )
+        assertEquals(minted + 1_000L, hard)
+        for (origin in TvClaimOrigin.entries) {
+            for (rail in listOf(true, false)) {
+                assertTrue(
+                    tvArrivalWindowOpen(
+                        origin, rail, hard, minted,
+                        TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                assertFalse(
+                    tvArrivalWindowOpen(
+                        origin, rail, hard + 1, minted,
+                        TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                // Entry scrolls live inside the window
+                // only; a cancelled token never scrolls.
+                assertTrue(
+                    tvEntryScrollAllowed(
+                        origin, rail,
+                        cancelledByUser = false,
+                        nowMs = hard,
+                        tokenMintedAtMs = minted,
+                        capMs = TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                assertFalse(
+                    tvEntryScrollAllowed(
+                        origin, rail,
+                        cancelledByUser = false,
+                        nowMs = hard + 1,
+                        tokenMintedAtMs = minted,
+                        capMs = TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+                assertFalse(
+                    tvEntryScrollAllowed(
+                        origin, rail,
+                        cancelledByUser = true,
+                        nowMs = minted,
+                        tokenMintedAtMs = minted,
+                        capMs = TV_HOME_CLAIM_CAP_MS
+                    )
+                )
+            }
+        }
+    }
+
+    @Test
+    fun pressForcesFallbackNeverRemints() {
+        // Duplicate enter / claim in flight, focus not
+        // in page: force the fallback on the same
+        // token. Landed in page: never force.
+        assertTrue(tvForceFallbackOnPress(true, true, false))
+        assertTrue(tvForceFallbackOnPress(true, false, false))
+        assertTrue(tvForceFallbackOnPress(false, true, false))
+        assertFalse(tvForceFallbackOnPress(false, false, false))
+        assertFalse(tvForceFallbackOnPress(true, true, true))
+    }
+
+    @Test
+    fun timeoutLandsRailNeverOwnerless() {
+        assertEquals(
+            TvTimeoutLanding.RAIL,
+            tvTimeoutLanding(
+                railFocused = false, pageFocused = false,
+                externalFocusHeld = false,
+                overlayOpen = false
+            )
+        )
+        // Any existing owner is kept.
+        assertEquals(
+            TvTimeoutLanding.KEEP_OWNER,
+            tvTimeoutLanding(true, false, false, false)
+        )
+        assertEquals(
+            TvTimeoutLanding.KEEP_OWNER,
+            tvTimeoutLanding(false, true, false, false)
+        )
+        assertEquals(
+            TvTimeoutLanding.KEEP_OWNER,
+            tvTimeoutLanding(false, false, true, false)
+        )
+        assertEquals(
+            TvTimeoutLanding.KEEP_OWNER,
+            tvTimeoutLanding(false, false, false, true)
+        )
+    }
+
+    @Test
+    fun homeReturnIdScopedToHomeOriginOnTv() {
+        // Only Home's own pending return is scoped:
+        // a Home open arms it, any other door clears
+        // it alone. The all-doors lastDetailsId is
+        // written unconditionally in openDetails, so
+        // Library/Search/Browse keep same-place.
+        assertEquals(
+            42, tvHomeReturnIdForOrigin("home", 42, true)
+        )
+        for (origin in listOf(
+            "library", "history", "search", "browse",
+            "schedule", "details/{id}", "sdetails/{token}",
+            null
+        )) {
+            assertEquals(
+                null,
+                tvHomeReturnIdForOrigin(origin, 42, true)
+            )
+        }
+        // Phone keeps its shipped write.
+        assertEquals(
+            42, tvHomeReturnIdForOrigin("library", 42, false)
+        )
+    }
+
+    @Test
+    fun firstExplicitPressUpgradesArrivalClaim() {
+        // First Right/Centre behind a live arrival
+        // claim: honour/upgrade it (same token and
+        // deadline), never force the fallback past
+        // the same-place target.
+        assertTrue(
+            tvUpgradeArrivalOnExplicitPress(
+                origin = TvClaimOrigin.ARRIVAL,
+                duplicateEnter = true,
+                claimSpent = false,
+                forceFallbackAlready = false
+            )
+        )
+        // Re-press behind the now-explicit claim, a
+        // recovery claim, a spent claim, or an
+        // already-forced claim: no upgrade — the
+        // press forces the fallback as before.
+        for (origin in listOf(
+            TvClaimOrigin.EXPLICIT,
+            TvClaimOrigin.RECOVERY
+        )) {
+            assertFalse(
+                tvUpgradeArrivalOnExplicitPress(
+                    origin, true, false, false
+                )
+            )
+        }
+        assertFalse(
+            tvUpgradeArrivalOnExplicitPress(
+                TvClaimOrigin.ARRIVAL, true,
+                claimSpent = true,
+                forceFallbackAlready = false
+            )
+        )
+        assertFalse(
+            tvUpgradeArrivalOnExplicitPress(
+                TvClaimOrigin.ARRIVAL, true,
+                claimSpent = false,
+                forceFallbackAlready = true
+            )
+        )
+        // Not a duplicate enter: ordinary mint path.
+        assertFalse(
+            tvUpgradeArrivalOnExplicitPress(
+                TvClaimOrigin.ARRIVAL, false, false, false
+            )
+        )
+    }
+
+    @Test
+    fun hostLastResortClosedPastCapWindow() {
+        assertFalse(
+            tvShouldClaimHostLastResort(
+                overlayOpen = false,
+                externalFocusHeld = false,
+                cancelledByUser = false,
+                restorePending = false,
+                namedRungAvailable = false,
+                allNamedRungsSpentOrAbsent = true,
+                graceExpired = true,
+                origin = TvClaimOrigin.RECOVERY,
+                railFocused = false,
+                arrivalWindowOpen = true,
+                claimWindowOpen = false
+            )
+        )
     }
 }

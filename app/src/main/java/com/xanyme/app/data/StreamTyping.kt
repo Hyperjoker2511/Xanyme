@@ -23,6 +23,20 @@ import androidx.media3.common.MimeTypes
  * so the HLS/DASH source is built directly and no sniffing is
  * involved. Anything else returns null and keeps Media3's normal
  * inference (real media files sniff fine).
+ *
+ * Hidden HLS (owner proof: AnimeX and others serve a playlist
+ * from an extension-less URL that declares nothing): the first
+ * play fails container-unsupported, the player retries the SAME
+ * link once typed as HLS — silently, it is our typing miss, not
+ * a viewer-facing fault — and when that retry reaches ready the
+ * host + path SHAPE is learned here, so the next episode from
+ * the same shape is typed HLS up front with no failed first
+ * attempt and no extra probe request. The cache is in-memory
+ * only, bounded, stores no query/signed token, never overrides
+ * an explicit format (a stated .mp4/.mpd/.m3u8 always wins),
+ * and an entry is evicted when an HLS-typed attempt fails as a
+ * format error, so a wrong lesson costs at most one silent
+ * untyped retry before the link walk moves on.
  */
 object StreamTyping {
 
@@ -67,13 +81,132 @@ object StreamTyping {
     enum class MimeOverride { AUTO, FORCE_HLS, FORCE_UNTYPED }
 
     /** The MIME type a MediaItem for [url] should carry under
-     *  [override]: AUTO applies [explicitMime]; FORCE_HLS is the
-     *  recovery retry for a stream whose bytes defeated the
-     *  extractors; FORCE_UNTYPED is the reverse safety for a URL
-     *  that declared a format it doesn't actually serve. */
+     *  [override]: AUTO applies [explicitMime], then the
+     *  learned hidden-HLS shapes; FORCE_HLS is the recovery
+     *  retry for a stream whose bytes defeated the extractors;
+     *  FORCE_UNTYPED is the reverse safety for a URL that
+     *  declared a format it doesn't actually serve. */
     fun mimeFor(url: String, override: MimeOverride): String? = when (override) {
         MimeOverride.AUTO -> explicitMime(url)
+            ?: if (isLearnedHls(url)) {
+                MimeTypes.APPLICATION_M3U8
+            } else {
+                null
+            }
         MimeOverride.FORCE_HLS -> MimeTypes.APPLICATION_M3U8
         MimeOverride.FORCE_UNTYPED -> null
     }
+
+    /**
+     * May a container-unsupported failure on [url] retry
+     * silently as HLS? Only when the URL declared NO format
+     * at all: an explicit progressive file (.mp4/.mkv/…)
+     * and an explicit .mpd/.m3u8 are protected — their own
+     * recovery (untyped retry / link walk) owns them, and a
+     * learned shape never retypes them either.
+     */
+    fun hiddenHlsRetryEligible(url: String): Boolean =
+        explicitMime(url) == null &&
+            !hasProgressiveExtension(url) &&
+            !isLearnedHls(url)
+
+    // ---- Learned hidden-HLS shapes ---------------------------
+
+    /** Hard cap: a handful of hosts/shapes is the real
+     *  population; the eldest lesson ages out first. */
+    internal const val LEARNED_HLS_MAX = 64
+
+    private val learnedHls =
+        object : LinkedHashMap<String, Boolean>(
+            LEARNED_HLS_MAX, 0.75f, true
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Boolean>?
+            ): Boolean = size > LEARNED_HLS_MAX
+        }
+
+    /**
+     * Host + path-shape key for [url], or null when the URL
+     * has no usable host. Token-looking segments (digits,
+     * long hex, long mixed ids) collapse to "*", short
+     * word segments stay, and the query/fragment — signed
+     * tokens included — are never part of the key, so the
+     * lesson matches the next episode's fresh signed URL
+     * and stores nothing secret.
+     */
+    internal fun learnedHlsKey(url: String): String? {
+        val noScheme = url.substringAfter("://", "")
+        if (noScheme.isEmpty()) return null
+        val host = noScheme.substringBefore('/')
+            .substringBefore('?').substringBefore('#')
+            .substringAfterLast('@').substringBefore(':')
+            .trim().lowercase()
+        if (host.isEmpty() || !host.contains('.')) return null
+        // A loopback/LAN host is our own proxy or the
+        // viewer's network, never a source shape: a lesson
+        // keyed there would leak across unrelated sources.
+        if (host == "localhost" ||
+            host.startsWith("127.") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.")
+        ) {
+            return null
+        }
+        val path = noScheme.substringAfter('/', "")
+            .substringBefore('?').substringBefore('#')
+        val shape = path.split('/').filter { it.isNotEmpty() }
+            .joinToString("/") { segment ->
+                val seg = segment.lowercase()
+                    .substringBefore('.')
+                when {
+                    seg.isEmpty() -> "*"
+                    seg.all { it.isDigit() } -> "*"
+                    seg.length >= 5 &&
+                        seg.any { it.isDigit() } -> "*"
+                    seg.length >= 24 -> "*"
+                    else -> seg.take(32)
+                }
+            }
+        return host + "/" + shape
+    }
+
+    private fun learnable(url: String): String? {
+        // Only an undeclared, non-progressive URL can teach:
+        // an explicit format needs no lesson and a stated
+        // progressive file must never be retyped by one.
+        if (explicitMime(url) != null) return null
+        if (hasProgressiveExtension(url)) return null
+        return learnedHlsKey(url)
+    }
+
+    /** Record that [url] proved to be HLS (its FORCE_HLS
+     *  retry reached ready). Returns true when stored. */
+    fun learnHls(url: String): Boolean {
+        val key = learnable(url) ?: return false
+        synchronized(learnedHls) { learnedHls[key] = true }
+        return true
+    }
+
+    /** True when [url]'s host+shape was learned as HLS.
+     *  Explicit formats always win over the lesson. */
+    fun isLearnedHls(url: String): Boolean {
+        val key = learnable(url) ?: return false
+        return synchronized(learnedHls) {
+            learnedHls[key] == true
+        }
+    }
+
+    /** Forget [url]'s lesson (an HLS-typed attempt failed
+     *  as a format error — the shape is not HLS, or no
+     *  longer is). */
+    fun forgetHls(url: String) {
+        val key = learnedHlsKey(url) ?: return
+        synchronized(learnedHls) { learnedHls.remove(key) }
+    }
+
+    internal fun learnedHlsSizeForTest(): Int =
+        synchronized(learnedHls) { learnedHls.size }
+
+    internal fun clearLearnedHlsForTest() =
+        synchronized(learnedHls) { learnedHls.clear() }
 }
