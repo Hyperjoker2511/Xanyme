@@ -2,9 +2,13 @@ package com.xanyme.app
 
 import android.content.pm.ActivityInfo
 import com.xanyme.app.ui.screens.playerOrientation
+import com.xanyme.app.ui.screens.shouldHidePlayerSystemBars
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Portrait return: after the landscape player (or an
@@ -89,6 +93,81 @@ class PortraitReturnContractTest {
             phoneReturnOrientation(
                 isTv = false, playerOwnsOrientation = true
             )
+        )
+    }
+
+    // Immersive return (owner photo): after another app /
+    // the background, the status bar stayed over the
+    // fullscreen phone player with no way to rid it —
+    // bars were hidden only when fullScreen changed or an
+    // external player returned. The gate every re-apply
+    // road asks: fullscreen phone outside PiP hides; TV,
+    // PiP and non-fullscreen never do (no trapping the
+    // viewer without bars).
+    @Test fun immersiveGateIsFullscreenPhoneOnly() {
+        assertTrue(
+            shouldHidePlayerSystemBars(
+                isTv = false, fullScreen = true, inPip = false
+            )
+        )
+        assertFalse(
+            shouldHidePlayerSystemBars(
+                isTv = false, fullScreen = false, inPip = false
+            )
+        )
+        assertFalse(
+            shouldHidePlayerSystemBars(
+                isTv = false, fullScreen = true, inPip = true
+            )
+        )
+        assertFalse(
+            shouldHidePlayerSystemBars(
+                isTv = true, fullScreen = true, inPip = false
+            )
+        )
+        assertFalse(
+            shouldHidePlayerSystemBars(
+                isTv = true, fullScreen = false, inPip = false
+            )
+        )
+    }
+
+    @Test fun immersiveReappliesOnReturnAndAutoHide() {
+        // Source pin: the wiring itself (resume, window
+        // focus, controls auto-hide) is device proof; this
+        // keeps the roads from silently disappearing.
+        val roots = listOf(
+            File("app/src/main/java/com/xanyme/app"),
+            File("src/main/java/com/xanyme/app")
+        )
+        val root = roots.firstOrNull { it.exists() } ?: roots[0]
+        val player = File(
+            root, "ui/screens/PlayerScreen.kt"
+        ).readText()
+        // One apply road, transient-by-swipe immersive.
+        assertTrue(
+            player.contains(
+                "BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE"
+            )
+        )
+        // Both return signals re-apply it.
+        assertTrue(
+            player.contains(
+                "androidx.lifecycle.Lifecycle.Event.ON_RESUME"
+            )
+        )
+        assertTrue(
+            player.contains("OnWindowFocusChangeListener")
+        )
+        // Definition + fullscreen toggle + resume + focus
+        // + controls auto-hide + external return.
+        assertTrue(
+            player.split("applyPlayerSystemBars(").size - 1 >= 6
+        )
+        // Every road asks the one gate.
+        assertTrue(
+            player.split("shouldHidePlayerSystemBars(")
+                .size - 1 >= 5
         )
     }
 }

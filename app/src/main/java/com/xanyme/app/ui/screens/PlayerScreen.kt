@@ -1567,6 +1567,46 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
+ * The ONE gate for hiding the phone player's system bars,
+ * pure so the contract test can pin it: only a fullscreen
+ * phone player outside PiP is immersive. TV is never
+ * touched, a non-fullscreen phone player keeps its bars
+ * (never trapped without them), and PiP owns its window.
+ * Every re-apply road — fullscreen toggle, lifecycle
+ * resume, window-focus gain, controls auto-hide, external
+ * return — asks this same question.
+ */
+internal fun shouldHidePlayerSystemBars(
+    isTv: Boolean,
+    fullScreen: Boolean,
+    inPip: Boolean
+): Boolean = !isTv && fullScreen && !inPip
+
+/**
+ * The ONE road that shows/hides the player's system bars.
+ * Hiding is immersive with transient-by-swipe, so a swipe
+ * still brings the bars back briefly and the system puts
+ * them away again; showing is the plain restore the
+ * non-fullscreen player and the dispose path rely on.
+ */
+private fun applyPlayerSystemBars(
+    activity: Activity,
+    view: android.view.View,
+    hideBars: Boolean
+) {
+    val controller =
+        WindowInsetsControllerCompat(activity.window, view)
+    if (hideBars) {
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat
+                .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+}
+
+/**
  * The one shared player core. [loader] resolves the playable videos
  * (best-first) or throws a [StageException]. Handles resume,
  * progress/history/library persistence, watched-state, next/prev,
@@ -3320,13 +3360,73 @@ internal fun PlayerCore(
         playerOrientation(isTv, fullScreen)?.let {
             activity.requestedOrientation = it
         }
-        val controller = WindowInsetsControllerCompat(activity.window, view)
-        if (fullScreen) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+        applyPlayerSystemBars(
+            activity, view,
+            hideBars = shouldHidePlayerSystemBars(
+                isTv, fullScreen, inPip
+            )
+        )
+    }
+    // Immersive return (owner photo): pausing, leaving to
+    // another app / the background and coming back left
+    // the Android status bar sitting over the fullscreen
+    // video with no way to rid it — the system restores
+    // the bars while another window owns the screen, and
+    // the effect above never re-runs because fullScreen
+    // never changed. So coming back re-applies immersive
+    // on BOTH return signals: lifecycle ON_RESUME and
+    // window-focus gain (either alone can land before the
+    // window is really the viewer's again). Phone-only
+    // and fullscreen-only through the one gate: TV, PiP
+    // and the non-fullscreen player are never touched,
+    // so nobody is trapped without bars. Keyed on
+    // fullScreen/inPip so the listeners always read the
+    // current gate; registering while already resumed
+    // also re-applies once (back from PiP included),
+    // which is the same idempotent hide.
+    DisposableEffect(fullScreen, inPip) {
+        val activity = if (
+            shouldHidePlayerSystemBars(isTv, fullScreen, inPip)
+        ) {
+            context.findActivity()
         } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            null
+        }
+        val lifecycleOwner =
+            activity as? androidx.activity.ComponentActivity
+        val observer =
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event ==
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                    activity != null
+                ) {
+                    applyPlayerSystemBars(
+                        activity, view, hideBars = true
+                    )
+                }
+            }
+        val focusListener =
+            android.view.ViewTreeObserver
+                .OnWindowFocusChangeListener { hasFocus ->
+                    if (hasFocus && activity != null) {
+                        applyPlayerSystemBars(
+                            activity, view, hideBars = true
+                        )
+                    }
+                }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        if (activity != null) {
+            view.viewTreeObserver
+                .addOnWindowFocusChangeListener(focusListener)
+        }
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver
+                    .removeOnWindowFocusChangeListener(
+                        focusListener
+                    )
+            }
         }
     }
     // Leaving the player must never strand the phone sideways
@@ -6365,21 +6465,12 @@ internal fun PlayerCore(
                 playerOrientation(isTv, fullScreen)?.let {
                     activity.requestedOrientation = it
                 }
-                val controller = WindowInsetsControllerCompat(
-                    activity.window, view
+                applyPlayerSystemBars(
+                    activity, view,
+                    hideBars = shouldHidePlayerSystemBars(
+                        isTv, fullScreen, inPip
+                    )
                 )
-                if (fullScreen) {
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat
-                            .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    controller.hide(
-                        WindowInsetsCompat.Type.systemBars()
-                    )
-                } else {
-                    controller.show(
-                        WindowInsetsCompat.Type.systemBars()
-                    )
-                }
             }
         }
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
@@ -8640,6 +8731,23 @@ internal fun PlayerCore(
                     .controlsAutoHideSec * 1000L
             )
             controlsVisible = false
+            // The chrome going away takes the system bars
+            // with it (immersive return): bars the system
+            // restored over a background return — or a
+            // swipe brought in — must not outlive the
+            // controls on a fullscreen phone player. The
+            // one gate keeps TV / PiP / non-fullscreen
+            // exactly as they are.
+            if (shouldHidePlayerSystemBars(
+                    isTv, fullScreen, inPip
+                )
+            ) {
+                context.findActivity()?.let { activity ->
+                    applyPlayerSystemBars(
+                        activity, view, hideBars = true
+                    )
+                }
+            }
         }
     }
     LaunchedEffect(seekNoteTick) {
