@@ -11,6 +11,8 @@ import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.ThreadContextElement
 
 /** DNS modes for the DNS-over-HTTPS setting (Settings → Connection). */
 const val DNS_MODE_CLOUDFLARE = "cloudflare"
@@ -267,7 +269,12 @@ object RequestDeadline {
         val token: Long,
         val sourceId: Long,
         val deadlineAtMs: Long,
-        val manual: Boolean
+        val manual: Boolean,
+        // Nesting depth in the candidate tree (stage >
+        // walk > hoster leg). Parallel siblings share a
+        // depth; that is how an unattributed request
+        // knows it cannot be told apart from a sibling.
+        val depth: Int = 0
     ) {
         // Abandoned candidate: its HTTP is cancelled
         // and it must NEVER govern a later request.
@@ -290,6 +297,46 @@ object RequestDeadline {
         java.util.concurrent.ConcurrentHashMap<
             Long, MutableSet<okhttp3.Call>>()
 
+    // Per-candidate attribution (second-review P1):
+    // parallel candidates of ONE source each carry
+    // their own entry in the coroutine context, the
+    // way SourceUrlContext carries the source base.
+    // The interceptor runs on the thread executing
+    // the extension's call, so the ThreadLocal half
+    // names exactly whose HTTP this is — abandoning
+    // one candidate cancels ONLY its own calls,
+    // never a sibling's. Before this, the shared
+    // client attributed every parallel sibling to
+    // the earliest deadline and one abandon killed
+    // them all.
+    @PublishedApi internal val local =
+        ThreadLocal<Entry?>()
+
+    /** The candidate this thread is working for. */
+    fun currentEntry(): Entry? = local.get()
+
+    /** Coroutine element carrying [entry]; install
+     *  it on the candidate's own child job. */
+    fun element(entry: Entry): CoroutineContext =
+        DeadlineContextElement(entry)
+
+    /** Plain-thread road (Seanime's executor): run
+     *  [block] attributed to [entry], restoring
+     *  whatever attribution the thread had. */
+    inline fun <T> withEntry(
+        entry: Entry?, block: () -> T
+    ): T {
+        val previous = local.get()
+        if (entry != null) local.set(entry)
+        else local.remove()
+        try {
+            return block()
+        } finally {
+            if (previous != null) local.set(previous)
+            else local.remove()
+        }
+    }
+
     fun begin(
         sourceId: Long, budgetMs: Long, manual: Boolean
     ): Entry {
@@ -297,7 +344,8 @@ object RequestDeadline {
             seq.incrementAndGet(), sourceId,
             System.currentTimeMillis() +
                 budgetMs.coerceAtLeast(1L),
-            manual
+            manual,
+            depth = (local.get()?.depth ?: -1) + 1
         )
         entries[entry.token] = entry
         return entry
@@ -318,54 +366,91 @@ object RequestDeadline {
         }
     }
 
-    /** The governing entry for a source: the earliest
-     *  deadline among its live candidates (nested
-     *  bridge > walk > hoster, innermost wins). */
-    fun governing(sourceId: Long): Entry? =
-        liveEntries()
-            .filter { it.sourceId == sourceId }
-            .minByOrNull { it.deadlineAtMs }
+    /** Unattributed fallback: the unique deepest
+     *  live candidate, or null when parallel
+     *  siblings at that depth make attribution a
+     *  guess. A guess here cancels a sibling's HTTP
+     *  on abandon — no attribution (the call keeps
+     *  the client's own timeouts, the walk still
+     *  moves on at its deadline) is the honest
+     *  answer. The serial nested shape (stage >
+     *  hoster leg, AnimeX's road) has exactly one
+     *  deepest candidate and keeps governing. */
+    private fun uniqueDeepest(
+        live: List<Entry>
+    ): Entry? {
+        if (live.isEmpty()) return null
+        val deepest = live.maxOf { it.depth }
+        val atDeepest = live.filter {
+            it.depth == deepest
+        }
+        return atDeepest.singleOrNull()
+    }
+
+    /** The governing entry for a source: this
+     *  candidate's own entry when the context names
+     *  one for the source (even cancelled/expired —
+     *  its late HTTP dies with it, never rides a
+     *  sibling's budget), else the unique-deepest
+     *  fallback above. */
+    fun governing(sourceId: Long): Entry? {
+        local.get()?.takeIf {
+            it.sourceId == sourceId
+        }?.let { return it }
+        return uniqueDeepest(
+            liveEntries().filter {
+                it.sourceId == sourceId
+            }
+        )
+    }
 
     /** Governing entry when the client shape does not
      *  know its source (network.client /
-     *  cloudflareClient): only when exactly one
-     *  source's candidates are live — the serial walk
-     *  shape. Playback/download app-road calls carry
-     *  a marker and are never attributed. */
-    fun governingUnknownSource(): Entry? {
-        val live = liveEntries()
-        val sources = live.map { it.sourceId }.distinct()
-        return if (sources.size == 1) {
-            live.minByOrNull { it.deadlineAtMs }
-        } else {
-            null
-        }
-    }
+     *  cloudflareClient): this candidate's own entry
+     *  from the context, else the unique-deepest
+     *  live candidate. Parallel siblings are never
+     *  attributed to each other. Playback/download
+     *  app-road calls carry a marker and are never
+     *  attributed. */
+    fun governingUnknownSource(): Entry? =
+        local.get() ?: uniqueDeepest(liveEntries())
 
-    /** Remaining budget of the earliest non-cancelled
-     *  candidate, negative when it already expired —
-     *  callers sizing a provider timeout must see the
-     *  expiry, not fall back to a long default. */
-    fun remainingMs(sourceId: Long): Long? =
-        entries.values
+    /** Remaining budget of THIS candidate (context
+     *  first), else the earliest non-cancelled
+     *  candidate for the source — sizing only, never
+     *  cancellation. Negative when already expired:
+     *  callers sizing a provider timeout must see
+     *  the expiry, not fall back to a long default. */
+    fun remainingMs(sourceId: Long): Long? {
+        val own = local.get()?.takeIf {
+            it.sourceId == sourceId &&
+                !it.cancelled.get()
+        }
+        val entry = own ?: entries.values
             .filter {
                 it.sourceId == sourceId &&
                     !it.cancelled.get()
             }
             .minByOrNull { it.deadlineAtMs }
-            ?.let {
-                it.deadlineAtMs -
-                    System.currentTimeMillis()
-            }
+        return entry?.let {
+            it.deadlineAtMs -
+                System.currentTimeMillis()
+        }
+    }
 
-    fun isManual(sourceId: Long): Boolean =
-        entries.values
+    fun isManual(sourceId: Long): Boolean {
+        local.get()?.takeIf {
+            it.sourceId == sourceId &&
+                !it.cancelled.get()
+        }?.let { return it.manual }
+        return entries.values
             .filter {
                 it.sourceId == sourceId &&
                     !it.cancelled.get()
             }
             .minByOrNull { it.deadlineAtMs }
             ?.manual ?: false
+    }
 
     fun registerCall(entry: Entry?, call: okhttp3.Call) {
         if (entry == null) return
@@ -432,6 +517,40 @@ object RequestDeadline {
             )
         }
         return out
+    }
+}
+
+/** Coroutine-context half of deadline attribution:
+ *  re-installs the candidate entry on every resume,
+ *  restores the previous one on suspend — parallel
+ *  siblings resuming on shared IO threads each read
+ *  their OWN entry. */
+internal class DeadlineContextElement(
+    private val entry: RequestDeadline.Entry
+) : ThreadContextElement<RequestDeadline.Entry?>,
+    CoroutineContext.Element {
+    companion object Key :
+        CoroutineContext.Key<DeadlineContextElement>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+
+    override fun updateThreadContext(
+        context: CoroutineContext
+    ): RequestDeadline.Entry? {
+        val previous = RequestDeadline.local.get()
+        RequestDeadline.local.set(entry)
+        return previous
+    }
+
+    override fun restoreThreadContext(
+        context: CoroutineContext,
+        oldState: RequestDeadline.Entry?
+    ) {
+        if (oldState != null) {
+            RequestDeadline.local.set(oldState)
+        } else {
+            RequestDeadline.local.remove()
+        }
     }
 }
 

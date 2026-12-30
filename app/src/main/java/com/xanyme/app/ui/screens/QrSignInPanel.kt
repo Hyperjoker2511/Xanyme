@@ -345,7 +345,7 @@ fun QrSignInPanel(
                             "Syncing automatically now — and on open and after watching."
                         CoroutineScope(Dispatchers.IO).launch {
                             val summary = runCatching {
-                                AniListSync.syncNow(context, full = true)
+                                AniListSync.syncNow(context, full = true, manual = true)
                             }.getOrNull()
                             if (!summary.isNullOrBlank()) {
                                 status = "AniList as ${pending.username}: $summary"

@@ -15,6 +15,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** 1.23.4 phone player sheets + Details instant episodes.
  *  Fixtures are the owner's proof-video strings. */
@@ -98,10 +99,36 @@ class PhonePlayerSheets1234Test {
                 "22.22 Mbps \u00b7 Playing now"
             )
         )
-        assertNull(
+        // Languages are the choice: subtitle list
+        // stays (two-line detail wraps it), the single
+        // audio language the label already names drops.
+        assertEquals(
+            "Subtitles: English, Thai, Indonesian",
             plainPhoneQualityDetail(
                 "Audio: Japanese \u00b7 Subtitles: English, " +
                     "Thai, Indonesian"
+            )
+        )
+        // Multi-audio is a real choice: it stays too.
+        assertEquals(
+            "Audio: Japanese, English \u00b7 " +
+                "Subtitles: English",
+            plainPhoneQualityDetail(
+                "Audio: Japanese, English \u00b7 " +
+                    "Subtitles: English"
+            )
+        )
+        assertEquals(
+            "Subtitles: built into video (English)",
+            plainPhoneQualityDetail(
+                "1080p AVC \u00b7 Audio: Japanese \u00b7 " +
+                    "Subtitles: built into video (English)"
+            )
+        )
+        assertEquals(
+            "Subtitles: none from source",
+            plainPhoneQualityDetail(
+                "English dub \u00b7 no subtitles from source"
             )
         )
         assertEquals(
@@ -109,6 +136,9 @@ class PhonePlayerSheets1234Test {
             plainPhoneQualityDetail(
                 "Audio: Japanese \u00b7 Your choice for this show"
             )
+        )
+        assertNull(
+            plainPhoneQualityDetail("1080p AVC 10bit")
         )
     }
 
@@ -158,6 +188,85 @@ class PhonePlayerSheets1234Test {
         assertEquals(
             "Not on any installed source",
             phoneEpisodeUnavailableLabel(null, false)
+        )
+    }
+
+    /** Phone sheet clean-up (owner: all features, no
+     *  clutter; TV protected): big rows, two-line
+     *  Quality detail, technical pills/rows out of the
+     *  phone quick sheets, 48dp touch pills — every
+     *  change phone-gated, TV geometry/text exact. */
+    @Test
+    fun phoneSheetsBigRowsTvUntouched() {
+        val roots = listOf(
+            File("app/src/main/java"),
+            File("src/main/java")
+        )
+        val root = roots.firstOrNull { it.exists() }
+            ?: roots[0]
+        val panels = File(
+            root,
+            "com/xanyme/app/ui/screens/PlayerPanels.kt"
+        ).readText()
+        // Phone geometry.
+        assertTrue(panels.contains("else 96.dp"))
+        assertTrue(
+            panels.contains("reserveDetailHeight -> 2")
+        )
+        assertTrue(
+            panels.contains("Modifier.heightIn(min = 66.dp)")
+        )
+        assertTrue(
+            panels.contains("Modifier.heightIn(min = 64.dp)")
+        )
+        assertTrue(panels.contains(".fillMaxHeight(0.85f)"))
+        assertTrue(
+            panels.contains("vertical = 14.dp")
+        )
+        // 48dp phone boost + subtitle-sync pills.
+        assertEquals(
+            2,
+            panels.split(
+                "if (isTv) 42.dp else 48.dp"
+            ).size - 1
+        )
+        // Selected switcher pill scrolls into view.
+        assertTrue(
+            panels.contains("animateScrollTo(")
+        )
+        assertTrue(
+            panels.contains("selectedPillX")
+        )
+        // Technical clutter out of phone quick sheets;
+        // stats feature kept in gear More, plain words.
+        assertTrue(
+            panels.contains("val showStreamInfoSlot = isTv &&")
+        )
+        assertTrue(
+            panels.contains(
+                "if (isTv) item(key = \"q:stats-hud\")"
+            )
+        )
+        assertTrue(
+            panels.contains("label = \"Playback numbers\"")
+        )
+        // TV exact: heights, one-line detail/header,
+        // stats row text, drawer width.
+        assertTrue(panels.contains("du(420f)"))
+        assertTrue(panels.contains("du(66f)"))
+        assertTrue(
+            panels.contains("reserveDetailHeight && isTv -> 1")
+        )
+        assertTrue(
+            panels.contains("truncate && isTv -> 1")
+        )
+        assertTrue(
+            panels.contains(
+                "label = \"Stats for nerds overlay\""
+            )
+        )
+        assertTrue(
+            panels.contains("Modifier.height(du(56f))")
         )
     }
 }

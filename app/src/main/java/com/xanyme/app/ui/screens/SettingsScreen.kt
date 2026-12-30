@@ -621,6 +621,9 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var preferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
     }
+    var preferredQuality by remember {
+        mutableStateOf(PlaybackSettings.preferredQuality(context))
+    }
     var priorityOrder by remember {
         mutableStateOf(
             com.xanyme.app.data.StreamEngine.storedPriority(context)
@@ -1323,6 +1326,21 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
             ) {
                 preferredSubType = it
                 PlaybackSettings.setPreferredSubType(context, it)
+            }
+        }
+        if (settingsMatches("preferred quality 1080 resolution") && sectionVisible("playback")) item {
+            SettingChoiceRow(
+                "Preferred quality",
+                "Quality new episodes try first inside each server",
+                options = PlaybackSettings.QUALITY_CHOICES.map {
+                    it.toString() to "${it}p"
+                },
+                selected = preferredQuality.toString()
+            ) {
+                preferredQuality = it.toInt()
+                PlaybackSettings.setPreferredQuality(
+                    context, preferredQuality
+                )
             }
         }
         // Step 2 priority order: 1st/2nd/3rd server type,

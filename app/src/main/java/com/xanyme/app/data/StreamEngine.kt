@@ -394,8 +394,289 @@ object StreamEngine {
         val language: String = "",
         val resolution: Int? = null,
         val linkIndex: Int = -1,
-        val badge: String = ""
+        val badge: String = "",
+        // Stable content identity (1.23.16, row 632):
+        // type+server+resolution+language sets+host of
+        // the link itself — never linkIndex (shifts as
+        // the union grows), label, detail or badge
+        // (mutable as evidence lands).
+        val stableKey: String = "",
+        // Server name with its language word removed:
+        // the grouping base that keeps one server's
+        // Japanese/English rows in ONE contiguous block.
+        val serverBase: String = ""
     )
+
+    /** Stable identity of one Quality row. */
+    fun qualityContentId(row: QualityPanelRow): String =
+        row.stableKey.trim().lowercase().ifBlank {
+            listOf(
+                row.group, row.serverBase.ifBlank { row.server },
+                row.language,
+                row.resolution?.toString() ?: row.label
+            ).joinToString("|") {
+                it.trim().lowercase()
+            }
+        }
+
+    /** Type section of a Quality group label: language
+     *  words in the group must not split one server's
+     *  rows across sections. */
+    fun qualitySectionOf(group: String): String {
+        val g = group.lowercase()
+        return when {
+            "hard" in g -> "hard"
+            "soft" in g -> "soft"
+            "dub" in g -> "dub"
+            else -> "unknown"
+        }
+    }
+
+    fun qualitySectionLabel(section: String): String =
+        when (section) {
+            "hard" -> "Hard sub"
+            "soft" -> "Soft sub"
+            "dub" -> "Dub"
+            else -> "Type not stated"
+        }
+
+    /** Canonical Quality sections, pre-created in this
+     *  order (fresh-review P1): a late Dub arrival lands
+     *  in the Dub section even when the panel opened with
+     *  only Hard rows — arrivals never fragment into a
+     *  second Sub/Dub section at the bottom. The viewer's
+     *  preferred type may lead (panel passes its order);
+     *  the rest keep canonical order, Unknown last. */
+    val QUALITY_SECTION_ORDER =
+        listOf("hard", "soft", "dub", "unknown")
+
+    fun qualitySectionOrder(preferredType: String): List<String> {
+        val pref = preferredType.lowercase()
+            .takeIf { it in QUALITY_SECTION_ORDER }
+            ?: return QUALITY_SECTION_ORDER
+        return listOf(pref) +
+            QUALITY_SECTION_ORDER.filter { it != pref }
+    }
+
+    /**
+     * Frozen visible Quality order (1.23.16 row 632,
+     * section-clean fresh-review P1): sections are
+     * pre-created in [sectionOrder]; rows already on
+     * screen NEVER move or re-sort within their section
+     * when a drain arrival lands. An arrival whose
+     * server block already stands in the section joins
+     * THAT block (second-review P1: a late AniDB
+     * English row appended past other servers split
+     * the AniDB block and duplicated its Lazy header
+     * key); any other arrival appends to the END of
+     * its own section, sorted among arrivals. Visible
+     * rows keep their relative order either way, so
+     * nothing jumps under finger/D-pad, and grouping
+     * stays clean (one Hard / Soft / Dub / Unknown
+     * section, one contiguous block per server).
+     */
+    class FrozenQualityOrder(
+        sectionOrder: List<String> = QUALITY_SECTION_ORDER
+    ) {
+        private val order: List<String> =
+            (sectionOrder + QUALITY_SECTION_ORDER).distinct()
+        private val frozenBySection =
+            LinkedHashMap<String, MutableList<String>>().apply {
+                order.forEach { put(it, mutableListOf()) }
+            }
+        private val knownIds = mutableSetOf<String>()
+
+        /** Indices into [rows] in frozen section order. */
+        fun update(
+            rows: List<QualityPanelRow>,
+            comparator: Comparator<QualityPanelRow>
+        ): List<Int> {
+            val ids = rows.map { qualityContentId(it) }
+            val arrivalsBySection =
+                rows.indices
+                    .filter { ids[it] !in knownIds }
+                    .groupBy {
+                        qualitySectionOf(rows[it].group)
+                    }
+            // Server block identity per row id, so a
+            // late arrival can find its own block.
+            val serverById = HashMap<String, String>()
+            rows.forEachIndexed { index, row ->
+                serverById.putIfAbsent(
+                    ids[index],
+                    row.serverBase.ifBlank { row.server }
+                        .ifBlank { "Server" }.lowercase()
+                )
+            }
+            for ((section, arrivals) in arrivalsBySection) {
+                val sorted = arrivals.sortedWith { a, b ->
+                    comparator.compare(rows[a], rows[b])
+                }
+                val slot = frozenBySection.getOrPut(section) {
+                    mutableListOf()
+                }
+                for (index in sorted) {
+                    if (!knownIds.add(ids[index])) continue
+                    val server = serverById[ids[index]]
+                    // Join the existing block of this
+                    // server inside the section: insert
+                    // right after its last row. Rows
+                    // already visible keep their relative
+                    // order; only the arrival is new.
+                    val blockEnd = if (server == null) {
+                        -1
+                    } else {
+                        slot.indexOfLast {
+                            serverById[it] == server
+                        }
+                    }
+                    if (blockEnd >= 0) {
+                        slot.add(blockEnd + 1, ids[index])
+                    } else {
+                        slot += ids[index]
+                    }
+                }
+            }
+            val indexById = HashMap<String, Int>()
+            ids.forEachIndexed { index, id ->
+                indexById.putIfAbsent(id, index)
+            }
+            return order.flatMap { section ->
+                frozenBySection[section].orEmpty()
+                    .mapNotNull { indexById[it] }
+            }
+        }
+    }
+
+    /** One rendered Quality entry: group header, server
+     *  header, or row — stable content key + content
+     *  type, never a positional sequence number. */
+    data class QualityEntry(
+        val key: String,
+        val contentType: String,
+        val rowIndex: Int = -1,
+        val headerText: String = "",
+        val group: String = "",
+        val blockRowCount: Int = 1
+    )
+
+    /**
+     * Entries for rows already in frozen section order:
+     * ONE header per section (count = section TOTAL,
+     * however the rows arrived), contiguous server
+     * blocks inside it (language rides inside the row
+     * label: "Japanese · 1080p"), server named once per
+     * block (count = block total). Header keys are the
+     * section / server identity itself — an arrival can
+     * never renumber or duplicate a header.
+     */
+    fun buildQualityEntries(
+        orderedRows: List<QualityPanelRow>,
+        orderedIndices: List<Int>
+    ): List<QualityEntry> {
+        val entries = mutableListOf<QualityEntry>()
+        // Section totals first: counts say the whole
+        // section, not one arrival run.
+        val sectionTotals = orderedRows.groupingBy {
+            qualitySectionOf(it.group)
+        }.eachCount()
+        val serverTotals = orderedRows.groupingBy { row ->
+            qualitySectionOf(row.group) + "|" +
+                row.serverBase.ifBlank { row.server }
+                    .ifBlank { "Server" }.lowercase()
+        }.eachCount()
+        var i = 0
+        while (i < orderedRows.size) {
+            val section = qualitySectionOf(orderedRows[i].group)
+            var sectionEnd = i
+            while (sectionEnd < orderedRows.size &&
+                qualitySectionOf(
+                    orderedRows[sectionEnd].group
+                ) == section
+            ) {
+                sectionEnd++
+            }
+            val sectionRows = orderedRows.subList(i, sectionEnd)
+            val sharedGroup = sectionRows
+                .map { it.group }.distinct()
+                .singleOrNull()
+            entries += QualityEntry(
+                key = "qg:" + section,
+                contentType = "q-group",
+                headerText = sharedGroup
+                    ?: qualitySectionLabel(section),
+                group = sharedGroup
+                    ?: qualitySectionLabel(section),
+                blockRowCount = sectionTotals[section]
+                    ?: sectionRows.size
+            )
+            var j = i
+            while (j < sectionEnd) {
+                val serverBase = orderedRows[j].serverBase
+                    .ifBlank { orderedRows[j].server }
+                    .ifBlank { "Server" }
+                var blockEnd = j
+                while (blockEnd < sectionEnd &&
+                    orderedRows[blockEnd].serverBase
+                        .ifBlank { orderedRows[blockEnd].server }
+                        .ifBlank { "Server" }
+                        .equals(serverBase, ignoreCase = true)
+                ) {
+                    blockEnd++
+                }
+                val block = orderedRows.subList(j, blockEnd)
+                val blockTotal = serverTotals[
+                    section + "|" + serverBase.lowercase()
+                ] ?: block.size
+                if (blockTotal > 1) {
+                    // Languages across the WHOLE server
+                    // block in this section, not one run.
+                    val languages = orderedRows.filter { row ->
+                        qualitySectionOf(row.group) == section &&
+                            row.serverBase
+                                .ifBlank { row.server }
+                                .ifBlank { "Server" }
+                                .equals(
+                                    serverBase,
+                                    ignoreCase = true
+                                )
+                    }.map {
+                        it.language.trim()
+                    }.filter { it.isNotBlank() }.distinct()
+                    val header = if (languages.size == 1 &&
+                        !serverBase.contains(
+                            languages[0], ignoreCase = true
+                        )
+                    ) {
+                        serverBase + " · " + languages[0]
+                    } else {
+                        serverBase
+                    }
+                    entries += QualityEntry(
+                        key = "qs:" + section + "|" +
+                            serverBase.lowercase(),
+                        contentType = "q-server",
+                        headerText = header,
+                        group = orderedRows[j].group,
+                        blockRowCount = blockTotal
+                    )
+                }
+                for (k in j until blockEnd) {
+                    entries += QualityEntry(
+                        key = "q:" +
+                            qualityContentId(orderedRows[k]),
+                        contentType = "q-row",
+                        rowIndex = orderedIndices[k],
+                        group = orderedRows[k].group,
+                        blockRowCount = blockTotal
+                    )
+                }
+                j = blockEnd
+            }
+            i = sectionEnd
+        }
+        return entries
+    }
     data class TrackPanelRow(
         val label: String,
         val language: String?,

@@ -80,6 +80,49 @@ object PlaybackSettings {
             .edit().putString(KEY_PREFERRED_SUB_TYPE, subType).apply()
     }
 
+    // Preferred quality (AniZen behaviour target, own
+    // implementation): 1080p default, ranking variants
+    // INSIDE their server group only — never a global
+    // re-sort across servers/types. A per-show manual
+    // Quality pick (PlaybackIntent.resolution) wins.
+    const val KEY_PREFERRED_QUALITY = "preferred_quality"
+    const val DEFAULT_QUALITY = 1080
+    val QUALITY_CHOICES = listOf(360, 480, 720, 1080, 1440, 2160)
+
+    /** Last-read preferred quality for context-free
+     *  roads (the bridge's representative pick):
+     *  warmed at app start and on every read/write,
+     *  so the auto-pick honours the setting there
+     *  too instead of a hardcoded 1080. */
+    @Volatile var cachedPreferredQuality: Int =
+        DEFAULT_QUALITY
+        private set
+
+    fun preferredQuality(context: Context): Int {
+        @Suppress("DEPRECATION")
+        val prefs =
+            PreferenceManager.getDefaultSharedPreferences(context)
+        val value = prefs.getInt(
+            KEY_PREFERRED_QUALITY, DEFAULT_QUALITY
+        )
+        val resolved = if (value in QUALITY_CHOICES) {
+            value
+        } else {
+            DEFAULT_QUALITY
+        }
+        cachedPreferredQuality = resolved
+        return resolved
+    }
+
+    fun setPreferredQuality(context: Context, quality: Int) {
+        if (quality !in QUALITY_CHOICES) return
+        cachedPreferredQuality = quality
+        @Suppress("DEPRECATION")
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit().putInt(KEY_PREFERRED_QUALITY, quality)
+            .apply()
+    }
+
     /** The [DefaultLoadControl] for the persisted preset. */
     fun loadControl(context: Context): DefaultLoadControl =
         loadControl(preset(context))

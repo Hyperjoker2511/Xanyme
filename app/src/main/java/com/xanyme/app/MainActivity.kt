@@ -223,6 +223,17 @@ internal fun phoneReturnOrientation(
 
 class MainActivity : ComponentActivity() {
 
+    /** Frame-time downgrade feed (second-review P2):
+     *  DeviceTier.noteFrameTime existed unwired, so a
+     *  phone that proved slow in real frames kept its
+     *  optimistic tier all session. Phone only — TV
+     *  untouched. FrameMetrics, not a Choreographer
+     *  loop: no self-perpetuating wakeups on the weak
+     *  phone this exists to protect. */
+    private var frameMetricsListener:
+        android.view.Window.OnFrameMetricsAvailableListener? =
+        null
+
     /**
      * Splash key skip (1.7.0): while the cold-launch branded
      * moment is on screen, ANY remote key dismisses it at once.
@@ -316,11 +327,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        frameMetricsListener?.let {
+            window.removeOnFrameMetricsAvailableListener(it)
+        }
+        frameMetricsListener = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (!isTv()) {
+            val listener =
+                android.view.Window
+                    .OnFrameMetricsAvailableListener {
+                            _, metrics, _ ->
+                        val frameMs =
+                            metrics.getMetric(
+                                android.view.FrameMetrics
+                                    .TOTAL_DURATION
+                            ) / 1_000_000L
+                        // Background/absurd spans are not
+                        // sustained slowness.
+                        if (frameMs in 1..1_000L) {
+                            com.xanyme.app.ui.theme
+                                .DeviceTier
+                                .noteFrameTime(frameMs)
+                        }
+                    }
+            frameMetricsListener = listener
+            window.addOnFrameMetricsAvailableListener(
+                listener,
+                android.os.Handler(
+                    android.os.Looper.getMainLooper()
+                )
+            )
+        }
         // Persisted 429 breakers + stream-failing marks
         // restore before any source call (1.22.45).
         com.xanyme.app.data.SourceRateGate.init(this)
+        // Warm the preferred-quality cache for the
+        // bridge's context-free representative pick.
+        com.xanyme.app.data.PlaybackSettings
+            .preferredQuality(this)
         com.xanyme.app.data.SourceDomain.reload(this)
         com.xanyme.app.data.SourceHealth.init(this)
         // Patch 3: the viewer's active-twin choices

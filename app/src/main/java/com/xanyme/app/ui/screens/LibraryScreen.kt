@@ -627,7 +627,7 @@ fun LibraryScreen(
                                 scope.launch {
                                     syncNote = runCatching {
                                         com.xanyme.app.data.AniListSync
-                                            .syncNow(libContext, full = true)
+                                            .syncNow(libContext, full = true, manual = true)
                                     }.getOrNull()
                                         ?: "Sync didn't finish — check " +
                                             "your connection and try again"

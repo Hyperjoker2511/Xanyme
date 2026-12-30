@@ -577,6 +577,234 @@ object StreamWalkPolicy {
         }
     }
 
+
+    // ---- Server health memory (1.23.16, row 634) ----
+    /** What this device remembers about one server of one
+     *  source: last playable answer, last failure, and the
+     *  current failure streak. Ordering only — a dead
+     *  server goes last but stays visible and tappable,
+     *  and a hand pick never consults this rank. */
+    data class ServerHealthMemory(
+        val lastSuccessMs: Long = 0L,
+        val lastFailMs: Long = 0L,
+        val failStreak: Int = 0
+    ) {
+        fun onSuccess(nowMs: Long): ServerHealthMemory =
+            copy(lastSuccessMs = nowMs, failStreak = 0)
+        fun onFailure(nowMs: Long): ServerHealthMemory =
+            copy(
+                lastFailMs = nowMs,
+                failStreak = failStreak + 1
+            )
+    }
+
+    /** 0 remembered-working, 1 unknown/stale, 2 known-dead.
+     *  Working proof holds a week; dead proof decays in
+     *  6 hours (a fixed server earns its place back), and
+     *  one fresh failure after a success is not yet dead. */
+    fun serverHealthRank(
+        memory: ServerHealthMemory?,
+        nowMs: Long
+    ): Int {
+        if (memory == null) return 1
+        val successFresh = memory.lastSuccessMs > 0L &&
+            nowMs - memory.lastSuccessMs in
+            0L..(7L * 24L * 60L * 60L * 1000L)
+        val failFresh = memory.lastFailMs > 0L &&
+            nowMs - memory.lastFailMs in
+            0L..(6L * 60L * 60L * 1000L)
+        return when {
+            memory.lastFailMs > memory.lastSuccessMs &&
+                failFresh &&
+                (memory.failStreak >= 2 ||
+                    !successFresh) -> 2
+            successFresh &&
+                memory.lastSuccessMs >= memory.lastFailMs -> 0
+            else -> 1
+        }
+    }
+
+    /** Timeout-shaped failure: slow, not dead. Health
+     *  memory never strikes for these (fresh-review P2). */
+    fun isTimeoutFailure(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val name = cur.javaClass.simpleName
+            if (name.contains("Timeout", ignoreCase = true) ||
+                name == "SocketTimeoutException" ||
+                name == "InterruptedIOException"
+            ) {
+                return true
+            }
+            val msg = (cur.message ?: "").lowercase()
+            if ("timed out" in msg || "timeout" in msg ||
+                "took too long" in msg
+            ) {
+                return true
+            }
+            cur = cur.cause?.takeIf { it !== cur }
+        }
+        return false
+    }
+
+    // ---- Parallel hoster extraction (AniZen behaviour
+    // target, own implementation): bounded concurrency,
+    // fixed index slots, stable extension order, same
+    // host serial, 429 stops launching. ----
+    /** Manual play road concurrency: enough to load all
+     *  servers fast, small enough for a weak box and a
+     *  source's rate gate. Background/probe stays serial. */
+    const val PARALLEL_HOSTERS_MANUAL = 3
+    const val PARALLEL_HOSTERS_DRAIN = 2
+    /** Brief wait for an in-flight preferred/remembered
+     *  server before selecting a faster non-preferred
+     *  success (early select ONCE, never re-sort live). */
+    const val PREFERRED_GRACE_MS = 1_200L
+    /** Brief collect of already-in-flight successes after
+     *  the selecting success, so Quality is complete
+     *  without holding first playback hostage. */
+    const val INFLIGHT_COLLECT_MS = 800L
+
+    fun parallelHosterCap(manual: Boolean, drain: Boolean): Int =
+        when {
+            drain -> PARALLEL_HOSTERS_DRAIN
+            manual -> PARALLEL_HOSTERS_MANUAL
+            else -> 1
+        }
+
+    /** Adaptive tier cap: weak safe default, powerful
+     *  unlocks heavier parallel; background stays 1. */
+    fun parallelHosterCap(
+        manual: Boolean,
+        drain: Boolean,
+        weak: Boolean,
+        powerful: Boolean
+    ): Int = when {
+        !manual && !drain -> 1
+        drain && weak -> 1
+        drain && powerful -> 3
+        drain -> PARALLEL_HOSTERS_DRAIN
+        weak -> 2
+        powerful -> 4
+        else -> PARALLEL_HOSTERS_MANUAL
+    }
+
+    /** Parallel-launch serial key (second-review
+     *  P2): HOST level. The failure-gate domain key
+     *  carries family|language|side (a Japanese
+     *  failure must not skip the English sibling),
+     *  but launching both at once still hammers one
+     *  host — AniDB Japanese + English, or two
+     *  families behind one embed host, extract
+     *  SERIALLY. Only a KNOWN host serialises: an
+     *  opaque hoster id (AnimeX's slug|ep|type|
+     *  provider shape, no host stated) keeps its
+     *  domain key, so its working parallel road is
+     *  untouched. Pure. */
+    fun hostSerialKey(
+        domainKey: String,
+        hosterUrl: String,
+        carriedVideoUrls: List<String> = emptyList()
+    ): String {
+        val host = urlHost(hosterUrl).ifBlank {
+            carriedVideoUrls.firstNotNullOfOrNull {
+                urlHost(it).takeIf { h -> h.isNotBlank() }
+            }.orEmpty()
+        }
+        val root = hostRoot(host)
+        return if (root.isNotBlank()) {
+            "host:$root"
+        } else {
+            domainKey
+        }
+    }
+
+    /** Next batch indices: earliest stable-order indices
+     *  not yet launched, at most [cap] in flight, never
+     *  two of the same domain in one batch (same host
+     *  serial — the rate gate's caution). Callers pass
+     *  [hostSerialKey] as the domain. Pure. */
+    fun parallelBatch(
+        candidateIndices: List<Int>,
+        domainOf: (Int) -> String,
+        inFlightDomains: Set<String>,
+        cap: Int
+    ): List<Int> {
+        if (cap <= 0) return emptyList()
+        val domains = inFlightDomains.toMutableSet()
+        val out = mutableListOf<Int>()
+        for (index in candidateIndices) {
+            if (out.size >= cap) break
+            val domain = domainOf(index)
+            if (domain.isNotBlank() && domain in domains) {
+                continue
+            }
+            if (domain.isNotBlank()) domains += domain
+            out += index
+        }
+        return out
+    }
+
+    /** Soft-subtitle donor rank for the Quality drain
+     *  (1.23.16, row 633): a server that can lend soft
+     *  subtitle files to the playing link drains before a
+     *  no-subtitle server, inside the same bounded drain
+     *  (no extra rounds, no extra hosters). Hard-sub and
+     *  Dub servers never count as donors. */
+    fun softDonorRank(
+        hosterName: String,
+        videoTitles: List<String>,
+        carriesSubtitleTracks: Boolean
+    ): Int {
+        val type = statedTypeOf(hosterName, videoTitles)
+        return when {
+            type == "hard" || type == "dub" -> 2
+            type == "soft" -> 0
+            carriesSubtitleTracks -> 0
+            else -> 1
+        }
+    }
+
+    // ---- Resolve-preferred-only (1.23.16, row 635) ----
+    data class ResolveCandidate(
+        val preferred: Boolean,
+        val groupKey: String,
+        val score: Int = 0
+    )
+
+    /** Which videos resolve NOW on the play road: the
+     *  preferred video and one representative per
+     *  type/language group (highest score in the group).
+     *  The other resolution variants defer to the Quality
+     *  drain instead of burning serial resolve shares
+     *  before first playback. Without deferral (drain /
+     *  hand pick) every video resolves. */
+    fun resolveNowIndices(
+        candidates: List<ResolveCandidate>,
+        deferVariants: Boolean
+    ): Set<Int> {
+        if (!deferVariants || candidates.size <= 1) {
+            return candidates.indices.toSet()
+        }
+        val out = mutableSetOf<Int>()
+        candidates.forEachIndexed { index, candidate ->
+            if (candidate.preferred) out += index
+        }
+        val byGroup = candidates.withIndex()
+            .groupBy { it.value.groupKey }
+        for ((_, group) in byGroup) {
+            val representative = group.maxWithOrNull(
+                compareBy<IndexedValue<ResolveCandidate>> {
+                    if (it.value.preferred) 1 else 0
+                }.thenBy { it.value.score }
+                    .thenBy { -it.index }
+            )
+            representative?.let { out += it.index }
+        }
+        if (out.isEmpty()) out += 0
+        return out
+    }
+
     /**
      * Plain reason a failed server didn't answer, from
      * its failure text (Diagnostics keeps the full text;
@@ -595,6 +823,11 @@ object StreamWalkPolicy {
             http == "429" || "too many requests" in text ||
                 "rate limit" in text || "rate-limit" in text ->
                 "Rate-limited — wait before trying this server again"
+            "unusable link shape" in text ||
+                "link player can't use" in text ||
+                "expected url scheme" in text ||
+                "no scheme was found" in text ->
+                "Gave a link the player can't use"
             "cf-mitigated" in text ||
                 "cloudflare check" in text ||
                 "security check" in text ||

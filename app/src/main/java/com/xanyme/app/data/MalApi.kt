@@ -73,6 +73,8 @@ import org.json.JSONObject
 
 const val MAL_EXPIRED_LINE =
     "Your MyAnimeList sign-in has expired — sign in again to keep syncing"
+const val MAL_BROKEN_TOKEN_LINE =
+    "Your saved MyAnimeList sign-in can't be read on this device — sign in again to keep syncing"
 const val MAL_NO_CONNECTION_LINE =
     "Couldn't reach MyAnimeList — your changes are saved here and will sync later"
 const val MAL_PARTIAL_PUSH_LINE =
@@ -858,6 +860,56 @@ internal fun malDeletePending(context: Context, mediaId: Int): Boolean {
 }
 
 /**
+ * Honest MAL pending count (second-review P2), pure:
+ *  - a library row counts only when it can actually
+ *    push: known no-MAL-id (cached 0) never counts
+ *    even against a baseline, and an unmappable
+ *    local status never counts forever;
+ *  - a delete tombstone with a MAL baseline counts
+ *    (Settings said "0 waiting" while the MAL
+ *    delete was still unverified) — unless the row
+ *    is back in the library, where the row itself
+ *    is the pending fact, never double-counted.
+ * [includeDeletePending] false = pushable-only, for
+ * sync triggers: a delete-only pending must not
+ * fetch the whole MAL list on every library write.
+ */
+internal fun malPendingCount(
+    rows: List<LibraryEntry>,
+    snapshot: Map<Int, MalBaseline>,
+    idMap: Map<Int, Int>,
+    deletedLocallyIds: Set<Int>,
+    includeDeletePending: Boolean = true
+): Int {
+    val libraryIds = rows.map { it.mediaId }.toSet()
+    val pushable = rows.count { row ->
+        row.mediaId > 0 &&
+            idMap[row.mediaId] != 0 &&
+            mapLocalStatusToMal(row.status) != null &&
+            run {
+                val baseline = snapshot[row.mediaId]
+                baseline == null ||
+                    baseline.progress != row.watchedEpisode ||
+                    (baseline.status != row.status &&
+                        baseline.status != pushableStatus(
+                            row.status,
+                            row.watchedEpisode,
+                            row.totalEpisodes
+                        ))
+            }
+    }
+    val deletes = if (includeDeletePending) {
+        deletedLocallyIds.count { mediaId ->
+            mediaId > 0 && mediaId !in libraryIds &&
+                snapshot.containsKey(mediaId)
+        }
+    } else {
+        0
+    }
+    return pushable + deletes
+}
+
+/**
  * The MAL sync facade, shaped like AniListSync's: [uiState] for
  * the Settings door, [syncNow] returning a plain-words summary
  * (full = pull + import + reconcile + push; push-flush = the
@@ -885,6 +937,7 @@ object MalSync {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runMutex = Mutex()
     private val watcherStarted = AtomicBoolean(false)
+    private val libraryWatcherStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
     // Burst guard for frequent-pull triggers (foreground +
@@ -1052,10 +1105,67 @@ object MalSync {
         }
     }
 
-    private fun startWatcher(context: Context) {
-        if (!watcherStarted.compareAndSet(false, true)) return
+    /** Changes waiting to send (Settings line):
+     *  pushable library rows differing from the MAL
+     *  baseline, plus unverified MAL deletes.
+     *  [includeDeletePending] false for sync
+     *  triggers (see malPendingCount). */
+    suspend fun pendingCount(
+        context: Context,
+        includeDeletePending: Boolean = true
+    ): Int {
         val appContext = context.applicationContext
+        return runCatching {
+            val db = AppDatabase.get(appContext)
+            val rows = db.library().all().first()
+            val deletedIds = if (includeDeletePending) {
+                db.anilistSync().all()
+                    .filter { it.deletedLocally }
+                    .map { it.mediaId }.toSet()
+            } else {
+                emptySet()
+            }
+            malPendingCount(
+                rows,
+                loadSnapshot(appContext),
+                loadIdMap(appContext),
+                deletedIds,
+                includeDeletePending
+            )
+        }.getOrDefault(0)
+    }
+
+    /** Immediate flush (player ON_STOP, 1.23.16): sync
+     *  scope, so leaving the player cannot cancel it;
+     *  backoff queues deferred via syncNow itself. */
+    fun flushPush(context: Context) {
+        val appContext = context.applicationContext
+        if (!MalAuth.isSignedIn(appContext) ||
+            MalAuth.isExpired(appContext)
+        ) {
+            return
+        }
+        pushJob?.cancel()
         appScope.launch {
+            if (pendingCount(
+                    appContext,
+                    includeDeletePending = false
+                ) > 0
+            ) {
+                runCatching {
+                    syncNow(appContext, full = false)
+                }
+            }
+        }
+    }
+
+    private fun startWatcher(context: Context) {
+        // Separate guards per job: one dying watcher
+        // never duplicates its surviving twin.
+        val appContext = context.applicationContext
+        if (watcherStarted.compareAndSet(false, true)) {
+        appScope.launch {
+          try {
             while (true) {
                 delay(30_000L)
                 if (!MalAuth.isSignedIn(appContext) || MalAuth.isExpired(appContext)) continue
@@ -1065,8 +1175,16 @@ object MalSync {
                     runCatching { syncNow(appContext, full = true) }
                 }
             }
+          } catch (e: CancellationException) {
+              throw e
+          } catch (t: Throwable) {
+              watcherStarted.set(false)
+          }
         }
+        }
+        if (libraryWatcherStarted.compareAndSet(false, true)) {
         appScope.launch {
+          try {
             // Every library write emits here; collectLatest +
             // delay is the debounce (a burst of writes becomes
             // one push-flush 10 s after the last of them, the
@@ -1084,27 +1202,13 @@ object MalSync {
                 // Any row without a baseline, or differing
                 // from it (pushable status / progress), is a
                 // real pending change and runs as before.
-                val snapshot = loadSnapshot(appContext)
-                val idMap = loadIdMap(appContext)
-                val pending = rows.any { row ->
-                    row.mediaId > 0 && run {
-                        val baseline = snapshot[row.mediaId]
-                        // Known to have no MAL listing (cached
-                        // 0) and no baseline: nothing can ever
-                        // push, so a library write must not
-                        // fetch the whole MAL list for it.
-                        if (baseline == null) {
-                            idMap[row.mediaId] != 0
-                        } else {
-                            baseline.progress != row.watchedEpisode ||
-                                (baseline.status != row.status &&
-                                    baseline.status != pushableStatus(
-                                        row.status, row.watchedEpisode,
-                                        row.totalEpisodes
-                                    ))
-                        }
-                    }
-                }
+                val pending = malPendingCount(
+                    rows,
+                    loadSnapshot(appContext),
+                    loadIdMap(appContext),
+                    deletedLocallyIds = emptySet(),
+                    includeDeletePending = false
+                ) > 0
                 if (pending &&
                     MalAuth.isSignedIn(appContext) &&
                     !MalAuth.isExpired(appContext)
@@ -1120,6 +1224,12 @@ object MalSync {
                     }
                 }
             }
+          } catch (e: CancellationException) {
+              throw e
+          } catch (t: Throwable) {
+              libraryWatcherStarted.set(false)
+          }
+        }
         }
     }
 
@@ -1135,7 +1245,13 @@ object MalSync {
         manual: Boolean = false
     ): String {
         val appContext = context.applicationContext
-        if (!MalAuth.isSignedIn(appContext)) return "Not signed in to MyAnimeList"
+        if (!MalAuth.isSignedIn(appContext)) {
+            return if (MalAuth.hasBrokenToken(appContext)) {
+                MAL_BROKEN_TOKEN_LINE
+            } else {
+                "Not signed in to MyAnimeList"
+            }
+        }
         if (MalAuth.isExpired(appContext)) return MAL_EXPIRED_LINE
         if (!manual && !autoAllowed()) {
             // Not discarded: one coalesced run is queued
@@ -1175,7 +1291,10 @@ object MalSync {
             followUpFull = null
             followUpManual = false
             if (follow != null) {
-                if (followManual || autoAllowed()) {
+                // A queued manual follow-up never
+                // hammers straight after a fresh 429:
+                // backoff defers it like any auto run.
+                if (autoAllowed()) {
                     appScope.launch {
                         runCatching {
                             syncNow(appContext, follow, manual = followManual)
@@ -1183,6 +1302,21 @@ object MalSync {
                     }
                 } else {
                     scheduleDeferredRetry(appContext, follow)
+                }
+            } else if (!autoAllowed()) {
+                // Offline/429 delayed retry: pending
+                // changes retry once backoff expires,
+                // coalesced — never an immediate loop.
+                appScope.launch {
+                    if (pendingCount(
+                            appContext,
+                            includeDeletePending = false
+                        ) > 0
+                    ) {
+                        scheduleDeferredRetry(
+                            appContext, full = false
+                        )
+                    }
                 }
             }
         }

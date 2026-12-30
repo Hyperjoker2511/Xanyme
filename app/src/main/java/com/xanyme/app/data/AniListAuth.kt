@@ -49,6 +49,11 @@ import org.json.JSONObject
  *  AndroidKeyStore provider below. */
 interface AniListKeyProvider {
     fun getOrCreateKey(): SecretKey
+    /** Existing key only, never creates (1.23.16,
+     *  row 641): decrypt must not mint a fresh key
+     *  over a lost one and call the token broken
+     *  under a key that never encrypted it. */
+    fun existingKey(): SecretKey? = getOrCreateKey()
 }
 
 /** The production provider: the key is generated inside the
@@ -56,6 +61,13 @@ interface AniListKeyProvider {
  *  key hardware where present). */
 object AndroidKeyStoreKeyProvider : AniListKeyProvider {
     private const val ALIAS = "xanyme_anilist_auth_key"
+
+    override fun existingKey(): SecretKey? {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        return (keyStore.getEntry(ALIAS, null)
+            as? KeyStore.SecretKeyEntry)?.secretKey
+    }
 
     override fun getOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore")
@@ -85,6 +97,7 @@ class SoftwareAniListKeyProvider(
         .apply { init(256) }.generateKey()
 ) : AniListKeyProvider {
     override fun getOrCreateKey(): SecretKey = key
+    override fun existingKey(): SecretKey = key
 }
 
 object AniListAuth {
@@ -228,6 +241,14 @@ object AniListAuth {
 
     fun isSignedIn(context: Context): Boolean = token(context) != null
 
+    /** A saved sign-in exists but cannot be read
+     *  (1.23.16, row 641): distinct from signed-out and
+     *  from expired — the door says sign in AGAIN with
+     *  the plain reason, never a bare Sign in. */
+    fun hasBrokenToken(context: Context): Boolean =
+        !prefs(context).getString(KEY_TOKEN_CIPHER, null)
+            .isNullOrBlank() && token(context) == null
+
     /** Signed in, but the decoded expiry has passed. An unknown
      *  expiry (0) is NOT expired — the 401 backstop governs it. */
     fun isExpired(context: Context): Boolean {
@@ -350,7 +371,10 @@ object AniListAuth {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
-            keyProvider.getOrCreateKey(),
+            keyProvider.existingKey()
+                ?: throw IllegalStateException(
+                    "saved sign-in key is missing"
+                ),
             GCMParameterSpec(GCM_TAG_BITS, iv)
         )
         return String(cipher.doFinal(body), Charsets.UTF_8)

@@ -2,6 +2,7 @@ package com.xanyme.app.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -247,6 +248,8 @@ fun mapLocalStatusToRemote(local: String): String? = when (local) {
 }
 
 const val SYNC_EXPIRED_LINE = "Your AniList sign-in has expired — sign in again to keep syncing"
+const val SYNC_BROKEN_TOKEN_LINE =
+    "Your saved AniList sign-in can't be read on this device — sign in again to keep syncing"
 const val SYNC_RATE_LIMIT_LINE = "AniList is busy right now — sync paused and will try again later"
 const val SYNC_NO_CONNECTION_LINE =
     "Couldn't reach AniList — your changes are saved on this TV and will sync later"
@@ -269,6 +272,53 @@ fun syncPlainReason(httpStatus: Int?, errors: List<Map<String, Any>>?): String =
     else -> SYNC_NO_CONNECTION_LINE
 }
 
+
+/** Settings sync detail lines (1.23.16, row 637):
+ *  line 1 last pull / last push / pending count in
+ *  plain words, line 2 the FULL last summary (never
+ *  one-line-truncated). Username is the card's own
+ *  first line. Pure. */
+fun syncDetailLines(
+    lastPullMs: Long,
+    lastPushMs: Long,
+    pending: Int?,
+    summary: String?,
+    nowMs: Long = System.currentTimeMillis()
+): List<String> {
+    fun whenText(atMs: Long): String {
+        if (atMs <= 0L) return "never"
+        val date = java.util.Date(atMs)
+        val today = java.text.SimpleDateFormat(
+            "yyyy-MM-dd", java.util.Locale.US
+        ).format(date) == java.text.SimpleDateFormat(
+            "yyyy-MM-dd", java.util.Locale.US
+        ).format(java.util.Date(nowMs))
+        val time = java.text.SimpleDateFormat(
+            "HH:mm", java.util.Locale.US
+        ).format(date)
+        return if (today) {
+            "today $time"
+        } else {
+            java.text.SimpleDateFormat(
+                "yyyy-MM-dd", java.util.Locale.US
+            ).format(date) + " $time"
+        }
+    }
+    val pendingText = when {
+        pending == null -> "pending changes unknown"
+        pending == 0 -> "nothing waiting to send"
+        pending == 1 -> "1 change waiting to send"
+        else -> "$pending changes waiting to send"
+    }
+    return listOf(
+        "Last pull " + whenText(lastPullMs) +
+            " · Last push " + whenText(lastPushMs) +
+            " · " + pendingText,
+        summary?.takeIf { it.isNotBlank() }
+            ?: "Not synced yet"
+    )
+}
+
 object AniListSync {
 
     private val _uiState = MutableStateFlow<SyncUiState>(SyncUiState.Idle)
@@ -279,6 +329,13 @@ object AniListSync {
     private val supervisorStarted = AtomicBoolean(false)
 
     @Volatile private var followUpFull: Boolean? = null
+    @Volatile private var followUpManual: Boolean = false
+    // Deferred retry (1.23.16, row 638, MAL's shape): a
+    // trigger during backoff is queued, never discarded.
+    private val retryLock = Any()
+    private var retryJob: kotlinx.coroutines.Job? = null
+    private var pendingRetryFull: Boolean? = null
+    private var pushJob: kotlinx.coroutines.Job? = null
     // Frequent-pull triggers arrive in bursts (foreground +
     // Home composing together); one attempt per window, so a
     // burst never queues a duplicate follow-up pull.
@@ -306,6 +363,98 @@ object AniListSync {
 
     private fun autoAllowed(): Boolean = nowMs() >= nextAutoAttemptMs
 
+    /** Queue ONE auto run for when backoff expires,
+     *  coalesced (full wins). Re-reads the deadline. */
+    private fun scheduleDeferredRetry(
+        context: Context, full: Boolean
+    ) {
+        val appContext = context.applicationContext
+        synchronized(retryLock) {
+            pendingRetryFull =
+                (pendingRetryFull == true) || full
+            if (retryJob?.isActive == true) return
+            retryJob = appScope.launch {
+                while (true) {
+                    val waitMs = nextAutoAttemptMs - nowMs()
+                    if (waitMs <= 0L) break
+                    delay(waitMs)
+                }
+                val runFull = synchronized(retryLock) {
+                    val pending = pendingRetryFull
+                    pendingRetryFull = null
+                    retryJob = null
+                    pending
+                }
+                if (runFull != null &&
+                    AniListAuth.isSignedIn(appContext) &&
+                    !AniListAuth.isExpired(appContext)
+                ) {
+                    runCatching {
+                        syncNow(appContext, runFull)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Debounced push-flush after a watched write
+     *  (1.23.16, row 639): bursts coalesce into one
+     *  push; during backoff it queues deferred. */
+    fun requestPush(context: Context) {
+        val appContext = context.applicationContext
+        if (!AniListAuth.isSignedIn(appContext) ||
+            AniListAuth.isExpired(appContext)
+        ) {
+            return
+        }
+        startSupervisor(appContext, initialSync = false)
+        pushJob?.cancel()
+        pushJob = appScope.launch {
+            delay(PUSH_DEBOUNCE_MS)
+            runCatching {
+                syncNow(appContext, full = false)
+            }
+        }
+    }
+
+    /** Immediate flush (player ON_STOP, 1.23.16): runs
+     *  in the sync scope so leaving the player cannot
+     *  cancel it; backoff queues it deferred instead. */
+    fun flushPush(context: Context) {
+        val appContext = context.applicationContext
+        if (!AniListAuth.isSignedIn(appContext) ||
+            AniListAuth.isExpired(appContext)
+        ) {
+            return
+        }
+        pushJob?.cancel()
+        appScope.launch {
+            // ON_STOP flush only when something is
+            // actually dirty/watched-changed — leaving
+            // the player cleanly costs no network.
+            if (pendingCount(appContext) > 0) {
+                runCatching {
+                    syncNow(appContext, full = false)
+                }
+            }
+        }
+    }
+
+    /** Changes waiting to send (Settings line). */
+    suspend fun pendingCount(context: Context): Int =
+        runCatching {
+            val database = db(context.applicationContext)
+            val localIds = database.library().all()
+                .first().map { it.mediaId }.toSet()
+            // Honest count: a dirty row with no local
+            // entry and no deletion tombstone can never
+            // push — it is not "waiting to send".
+            database.anilistSync().all().count {
+                it.deletedLocally ||
+                    (it.dirty && it.mediaId in localIds)
+            }
+        }.getOrDefault(0)
+
     // ---- Test seams (production: always null / real clock) ----
     internal var dbOverride: AppDatabase? = null
     internal var authClientOverride: AniListAuthClient? = null
@@ -328,10 +477,28 @@ object AniListSync {
             tokenProvider = { AniListAuth.token(context.applicationContext) }
         )
 
-    suspend fun syncNow(context: Context, full: Boolean): String {
+    /** [manual] = viewer tapped Sync now (or just
+     *  signed in): bypasses auto backoff (1.23.16,
+     *  row 638, MAL's shape). Auto triggers during
+     *  backoff queue one deferred retry and leave the
+     *  recorded summary untouched. */
+    suspend fun syncNow(
+        context: Context,
+        full: Boolean,
+        manual: Boolean = false
+    ): String {
         val appContext = context.applicationContext
         if (!AniListAuth.isSignedIn(appContext)) {
-            return "Not signed in to AniList"
+            return if (AniListAuth.hasBrokenToken(appContext)) {
+                SYNC_BROKEN_TOKEN_LINE
+            } else {
+                "Not signed in to AniList"
+            }
+        }
+        if (!manual && !autoAllowed()) {
+            scheduleDeferredRetry(appContext, full)
+            return AniListAuth.lastSyncSummary(appContext)
+                ?: SYNC_RATE_LIMIT_LINE
         }
         // Pull-before-push: a push-flush with a stale (or
         // never-done) pull becomes a full sync, so the push
@@ -377,6 +544,7 @@ object AniListSync {
             // follow-up run (§5.1 rule 3).
             val prev = followUpFull
             followUpFull = (prev == true) || effectiveFull
+            followUpManual = followUpManual || manual
             return (_uiState.value as? SyncUiState.Running)?.text ?: "Sync already running"
         }
         try {
@@ -384,9 +552,36 @@ object AniListSync {
         } finally {
             runMutex.unlock()
             val follow = followUpFull
+            val followManual = followUpManual
             followUpFull = null
+            followUpManual = false
             if (follow != null) {
-                appScope.launch { runCatching { syncNow(appContext, follow) } }
+                // A queued manual follow-up never
+                // hammers straight after a fresh 429:
+                // backoff defers it like any auto run.
+                if (autoAllowed()) {
+                    appScope.launch {
+                        runCatching {
+                            syncNow(
+                                appContext, follow,
+                                manual = followManual
+                            )
+                        }
+                    }
+                } else {
+                    scheduleDeferredRetry(appContext, follow)
+                }
+            } else if (!autoAllowed()) {
+                // Offline/429 delayed retry: pending
+                // changes retry once backoff expires,
+                // coalesced — never an immediate loop.
+                appScope.launch {
+                    if (pendingCount(appContext) > 0) {
+                        scheduleDeferredRetry(
+                            appContext, full = false
+                        )
+                    }
+                }
             }
         }
     }
@@ -443,7 +638,17 @@ object AniListSync {
             return
         }
         startSupervisor(appContext, initialSync = false)
-        if (!autoAllowed()) return
+        if (!autoAllowed()) {
+            // Queued, not discarded (1.23.16, row 638):
+            // the pull still happens when backoff ends,
+            // even if no further screen opens.
+            if (nowMs() - AniListAuth.lastPullAt(appContext) >=
+                SYNC_PULL_FRESH_MS
+            ) {
+                scheduleDeferredRetry(appContext, full = true)
+            }
+            return
+        }
         if (_uiState.value is SyncUiState.Running) return
         val sincePull = nowMs() - AniListAuth.lastPullAt(appContext)
         if (sincePull < SYNC_PULL_FRESH_MS) return
@@ -458,6 +663,7 @@ object AniListSync {
         if (!supervisorStarted.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         appScope.launch {
+          try {
             if (initialSync && autoAllowed()) {
                 // App open: full pull when the last complete
                 // pull is stale (the normal case after the app
@@ -501,6 +707,15 @@ object AniListSync {
                     }
                 }
             }
+          } catch (e: CancellationException) {
+              throw e
+          } catch (t: Throwable) {
+              // Supervisor death must not wedge sync for
+              // the process life (1.23.16, row 640): reset
+              // the started flag so the next screen open
+              // restarts it.
+              supervisorStarted.set(false)
+          }
         }
     }
 
@@ -1500,7 +1715,10 @@ object AniListSync {
         // Both-push: the same changes go to MAL too when it
         // is connected — once per phase, debounced inside
         // MalSync; a no-op when MAL is signed out.
-        if (pushed > 0) MalSync.requestPush(context)
+        if (pushed > 0) {
+            AniListAuth.recordPush(context, nowMs())
+            MalSync.requestPush(context)
+        }
         return PushOutcome(pushed, failed)
     }
 

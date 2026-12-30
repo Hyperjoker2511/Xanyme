@@ -303,7 +303,11 @@ internal fun AccountCard(
     isTv: Boolean,
     onOpenSignIn: () -> Unit,
     onSync: () -> Unit,
-    onSignOutRequest: () -> Unit
+    onSignOutRequest: () -> Unit,
+    // 1.23.16 row 637/641: pull/push/pending + full
+    // summary lines, and the broken-token state.
+    detailLines: List<String> = emptyList(),
+    brokenToken: Boolean = false
 ) {
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val cardShape = RoundedCornerShape(if (isTv) 12.dp else 24.dp)
@@ -357,6 +361,13 @@ internal fun AccountCard(
                     )
                     Text(
                         when {
+                            brokenToken ->
+                                "Saved sign-in can't be read" +
+                                    if (username.isNotBlank()) {
+                                        " — $username"
+                                    } else {
+                                        ""
+                                    }
                             !signedIn -> signedOutLine
                             expired -> "Sign-in expired"
                             username.isNotBlank() -> username
@@ -369,7 +380,10 @@ internal fun AccountCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (signedIn && !expired && lastSyncLine != null) {
+                    if ((signedIn || brokenToken) &&
+                        !expired && lastSyncLine != null &&
+                        detailLines.isEmpty()
+                    ) {
                         Text(
                             lastSyncLine,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -379,6 +393,28 @@ internal fun AccountCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    // Full detail lines (1.23.16): pull /
+                    // push / pending, then the whole last
+                    // summary — never one-line truncated.
+                    if ((signedIn || brokenToken) && !expired) {
+                        detailLines.forEach { line ->
+                            Text(
+                                line,
+                                color = MaterialTheme
+                                    .colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography
+                                    .bodyMedium.copy(
+                                        fontSize = if (isTv) {
+                                            15.sp
+                                        } else {
+                                            14.sp
+                                        }
+                                    ),
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -390,7 +426,7 @@ internal fun AccountCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when {
-                    !signedIn -> {
+                    !signedIn && !brokenToken -> {
                         Button(
                             onClick = onOpenSignIn,
                             shape = RoundedCornerShape(20.dp),
@@ -399,7 +435,7 @@ internal fun AccountCard(
                             Text("Sign in", maxLines = 1, softWrap = false)
                         }
                     }
-                    expired -> {
+                    expired || brokenToken -> {
                         TextButton(shape = RoundedCornerShape(12.dp), 
                             onClick = onSignOutRequest,
                             modifier = Modifier.tvFocus(isTv, RoundedCornerShape(20.dp))
@@ -551,8 +587,25 @@ internal fun AniListDoor(
     val stateTick = authTick + localTick
     val signedIn = stateTick.let { AniListAuth.isSignedIn(context) }
     val expired = signedIn && AniListAuth.isExpired(context)
+    val brokenToken = stateTick.let {
+        AniListAuth.hasBrokenToken(context)
+    }
     val username = AniListAuth.username(context).orEmpty()
     val running = syncUiState as? SyncUiState.Running
+    // Capture the Sync now return itself (1.23.16,
+    // row 637): the full result the viewer just caused,
+    // not only whatever the store last recorded.
+    var lastResult by remember { mutableStateOf<String?>(null) }
+    var pendingCount by remember {
+        mutableStateOf<Int?>(null)
+    }
+    LaunchedEffect(signedIn, localTick, syncUiState) {
+        pendingCount = if (signedIn) {
+            AniListSync.pendingCount(context)
+        } else {
+            null
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showGroup) SettingGroup("AniList", isTv)
         AccountCard(
@@ -562,8 +615,21 @@ internal fun AniListDoor(
             username = username,
             signedOutLine = "Sync your library with your AniList list",
             lastSyncLine = running?.text
+                ?: lastResult
                 ?: AniListAuth.lastSyncSummary(context)
                 ?: "Not synced yet",
+            detailLines = if (running != null) {
+                listOf(running.text)
+            } else {
+                com.xanyme.app.data.syncDetailLines(
+                    AniListAuth.lastPullAt(context),
+                    AniListAuth.lastPushAt(context),
+                    pendingCount,
+                    lastResult
+                        ?: AniListAuth.lastSyncSummary(context)
+                )
+            },
+            brokenToken = brokenToken,
             syncRunning = running != null,
             isTv = isTv,
             onOpenSignIn = onOpenSignIn,
@@ -572,7 +638,9 @@ internal fun AniListDoor(
                 // the facade's uiState is the guard.
                 if (syncUiState !is SyncUiState.Running) {
                     doorScope.launch {
-                        AniListSync.syncNow(context, full = true)
+                        lastResult = AniListSync.syncNow(
+                            context, full = true, manual = true
+                        )
                         localTick++
                     }
                 }
@@ -666,8 +734,22 @@ internal fun MalDoor(
     val stateTick = authTick + localTick
     val signedIn = stateTick.let { MalAuth.isSignedIn(context) }
     val expired = signedIn && MalAuth.isExpired(context)
+    val brokenToken = stateTick.let {
+        MalAuth.hasBrokenToken(context)
+    }
     val username = MalAuth.username(context).orEmpty()
     val running = syncUiState as? SyncUiState.Running
+    var lastResult by remember { mutableStateOf<String?>(null) }
+    var pendingCount by remember {
+        mutableStateOf<Int?>(null)
+    }
+    LaunchedEffect(signedIn, localTick, syncUiState) {
+        pendingCount = if (signedIn) {
+            MalSync.pendingCount(context)
+        } else {
+            null
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showGroup) SettingGroup("MyAnimeList", isTv)
         AccountCard(
@@ -677,15 +759,30 @@ internal fun MalDoor(
             username = username,
             signedOutLine = "Optional second list — sync your library with MyAnimeList too",
             lastSyncLine = running?.text
+                ?: lastResult
                 ?: MalAuth.lastSyncSummary(context)
                 ?: "Not synced yet",
+            detailLines = if (running != null) {
+                listOf(running.text)
+            } else {
+                com.xanyme.app.data.syncDetailLines(
+                    MalAuth.lastPullAt(context),
+                    MalAuth.lastPushAt(context),
+                    pendingCount,
+                    lastResult
+                        ?: MalAuth.lastSyncSummary(context)
+                )
+            },
+            brokenToken = brokenToken,
             syncRunning = running != null,
             isTv = isTv,
             onOpenSignIn = onOpenSignIn,
             onSync = {
                 if (syncUiState !is SyncUiState.Running) {
                     doorScope.launch {
-                        MalSync.syncNow(context, full = true, manual = true)
+                        lastResult = MalSync.syncNow(
+                            context, full = true, manual = true
+                        )
                         localTick++
                     }
                 }

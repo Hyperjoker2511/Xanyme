@@ -359,8 +359,19 @@ internal const val PREFETCH_BUFFER_AHEAD_MS = 30_000L
 internal fun prefetchDue(
     positionMs: Long,
     durationMs: Long,
-    bufferedMs: Long
+    bufferedMs: Long,
+    weakDevice: Boolean = false
 ): Boolean {
+    // Adaptive preload throttle: weak devices preload
+    // only when this episode is fully buffered or
+    // three-quarters watched — never competing with
+    // the opening buffer. Strong/powerful as before.
+    if (weakDevice) {
+        return (durationMs > 0L &&
+            bufferedMs >= durationMs) ||
+            (durationMs > 0L &&
+                positionMs >= durationMs * 3 / 4)
+    }
     if (bufferedMs - positionMs >=
         PREFETCH_BUFFER_AHEAD_MS
     ) {
@@ -481,6 +492,30 @@ internal fun dubAudioPickIndex(
  * or -1 when none is named (the stream default then stands
  * — never guess a language a track didn't declare).
  */
+/**
+ * Which audio language the auto-apply wants
+ * (second-review P2): a MANUAL pick this session
+ * leads everything — a late subtitle reattach
+ * rebuilds the item, and the viewer's hand-picked
+ * language (or "orig", which blocks any preferred
+ * dub) must re-apply on the new track groups, not
+ * fall back to memory/intent/Settings. Without a
+ * manual pick: intent memory, then Settings.
+ */
+internal fun wantedAudioLanguage(
+    manualThisSession: Boolean,
+    manualLang: String?,
+    intentAudio: String?,
+    preferredLang: String
+): String = when {
+    manualThisSession && manualLang == "orig" -> ""
+    manualThisSession && !manualLang.isNullOrBlank() ->
+        manualLang
+    intentAudio.isNullOrBlank() -> preferredLang
+    intentAudio == "orig" -> ""
+    else -> intentAudio
+}
+
 internal fun originalAudioPickIndex(trackLangs: List<String>): Int =
     trackLangs.indexOfFirst {
         Regex("""\b(original|japanese|jpn|ja)\b""")
@@ -1116,7 +1151,14 @@ internal fun rankLinkIndices(
     subtitleProof: Map<String, String> = emptyMap(),
     preferredSubtitleLang: String = "English",
     preferredAudioLang: String = "",
-    priorityOrder: List<String> = emptyList()
+    priorityOrder: List<String> = emptyList(),
+    // The viewer's Preferred quality setting: the
+    // auto-pick actually tries it first (second-
+    // review P2 — it only sorted the Quality panel
+    // before, ranking hardcoded 1080). A per-show
+    // intent resolution still wins over it.
+    preferredQuality: Int =
+        com.xanyme.app.data.PlaybackSettings.DEFAULT_QUALITY
 ): List<Int> {
     val effectivePriority = if (priorityOrder.isNotEmpty()) {
         priorityOrder
@@ -1159,7 +1201,17 @@ internal fun rankLinkIndices(
             // subtitle/audio language, then resolution.
             // Unstated ("Auto") resolution sits mid-ladder:
             // behind a stated 1080p, ahead of a stated 360p.
-            var global = typeScore(type) - (res ?: 720)
+            // Preferred quality 1080 default: distance
+            // penalty capped small — variants rank inside
+            // their group, never a global re-sort that
+            // jumps a 2160 row over language/type truth.
+            var global = typeScore(type) +
+                minOf(
+                    400,
+                    kotlin.math.abs(
+                        (res ?: 720) - preferredQuality
+                    ) / 3
+                )
             // Extension metadata honoured inside the type:
             // preferred flag, then bitrate as tie-break.
             if (link.preferred) global -= 300
@@ -1253,14 +1305,19 @@ internal fun rankLinkIndices(
         // unstated ("Auto") behind a stated near match.
         val wantedRes = intent.resolution
         total += when {
-            wantedRes == null -> -(res ?: 720) / 10
+            wantedRes == null -> minOf(
+                300,
+                kotlin.math.abs(
+                    (res ?: 720) - preferredQuality
+                ) / 4
+            )
             // Unstated may be adaptive at the wanted height:
             // near, behind exact, ahead of a stated lower row.
             res == null -> 100
             res == wantedRes -> 0
             res > wantedRes ->
-                minOf(2_000, (res - wantedRes) / 2)
-            else -> minOf(4_000, wantedRes - res)
+                minOf(900, (res - wantedRes) / 2)
+            else -> minOf(900, wantedRes - res)
         }
         // Audio language: a stated match first; no stated
         // audio can still be the embedded/original track.
@@ -1317,10 +1374,13 @@ internal fun nextFailoverLinkIndex(
     types: List<String>? = null,
     subtitleProof: Map<String, String> = emptyMap(),
     preferredSubtitleLang: String = "English",
-    preferredAudioLang: String = ""
+    preferredAudioLang: String = "",
+    preferredQuality: Int =
+        com.xanyme.app.data.PlaybackSettings.DEFAULT_QUALITY
 ): Int? = rankLinkIndices(
     links, intent, preferredSubType, sourceName, types,
-    subtitleProof, preferredSubtitleLang, preferredAudioLang
+    subtitleProof, preferredSubtitleLang, preferredAudioLang,
+    preferredQuality = preferredQuality
 ).firstOrNull { it !in tried }
 
 /** Plain name of an intent for notes: "Dub · Reanime · 1080p". */
@@ -2002,6 +2062,40 @@ internal fun qualityGroupLabel(
  * claimed/selected one and switching back lands on the
  * same row. Order is each set's first appearance.
  */
+/**
+ * Stable content identity of one Quality row (1.23.16
+ * row 632, evidence-free fresh-review P1): type, server,
+ * resolution, title language, URL host (path only when
+ * unnamed) — never the link index, label, detail, badge,
+ * or the subtitle/audio language sets. Those sets are
+ * EVIDENCE: a late donor attaching subtitle files to the
+ * playing Dub link must not change its identity, or the
+ * same server duplicates as a second row beside itself.
+ */
+internal fun qualityRowStableKey(
+    link: VideoLink,
+    type: String = effectiveSubType(link)
+): String {
+    fun hostOf(url: String): String =
+        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)""")
+            .find(url.trim())?.groupValues?.get(1)
+            ?.substringAfterLast('@')
+            ?.substringBefore(':')
+            ?.lowercase() ?: ""
+    fun pathOf(url: String): String =
+        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+(/[^?#]*)""")
+            .find(url.trim())?.groupValues?.get(1)
+            ?.lowercase() ?: ""
+    val server = videoLinkServerName(link, type).lowercase()
+    return listOf(
+        type, server,
+        videoLinkResolution(link)?.toString() ?: "auto",
+        titleLanguageOf(link)?.lowercase() ?: "",
+        hostOf(link.url),
+        if (server.isBlank()) pathOf(link.url) else ""
+    ).joinToString("|")
+}
+
 internal fun qualityRowIndices(
     links: List<VideoLink>,
     types: List<String>,
@@ -2010,12 +2104,6 @@ internal fun qualityRowIndices(
     // Stated languages as a normalised SET: order and
     // duplicate same-language files do not make a new
     // choice; a different language on offer does.
-    fun langSet(pairs: List<Pair<String, String>>): String =
-        pairs.map { (raw, _) ->
-            (canonicalLanguageName(cleanSubtitleLabel(raw))
-                ?: cleanSubtitleLabel(raw)).lowercase()
-        }.filter { it.isNotBlank() }
-            .toSortedSet().joinToString(",")
     // Host only (no path/query): mirror URLs of one server
     // on one host are duplicates; another host is another
     // link even when the source named neither. Parsed by
@@ -2047,16 +2135,80 @@ internal fun qualityRowIndices(
             // they collapsed into one Quality row and one
             // language was unreachable by hand.
             titleLanguageOf(link)?.lowercase() ?: "",
-            langSet(link.subtitleUrls),
-            langSet(link.audioUrls),
+            // Evidence (subtitle/audio sets) is NOT
+            // identity: a late donor must not split one
+            // server into two rows. The representative
+            // below keeps the richest evidence instead.
             hostOf(link.url),
             if (server.isBlank()) pathOf(link.url) else ""
         ).joinToString("|")
         groups.getOrPut(key) { mutableListOf() } += idx
     }
     return groups.values.map { dupes ->
-        if (currentIndex in dupes) currentIndex else dupes.first()
+        when {
+            currentIndex in dupes -> currentIndex
+            else -> dupes.maxWithOrNull(
+                compareBy<Int> {
+                    links[it].subtitleUrls.size +
+                        links[it].audioUrls.size
+                }.thenBy { -it }
+            ) ?: dupes.first()
+        }
     }
+}
+
+/**
+ * Merge late-arrival / hand-pick links into the live set
+ * (fresh-review P2): a link whose URL+quality already
+ * exists is the SAME server returning with more evidence
+ * (subtitle/audio files) — its tracks merge into the
+ * existing row instead of duplicating the server beside
+ * itself. Truly new links append. Returns the merged
+ * list and the indices that are genuinely fresh.
+ */
+internal fun mergeIncomingLinks(
+    existing: List<VideoLink>,
+    incoming: List<VideoLink>
+): Pair<List<VideoLink>, List<Int>> {
+    val out = existing.toMutableList()
+    val fresh = mutableListOf<Int>()
+    fun keyOf(link: VideoLink): String =
+        link.url + "|" + link.quality.lowercase()
+    for (link in incoming) {
+        val at = out.indexOfFirst {
+            keyOf(it) == keyOf(link)
+        }
+        if (at < 0) {
+            fresh += out.size
+            out += link
+        } else {
+            val old = out[at]
+            fun unionTracks(
+                a: List<Pair<String, String>>,
+                b: List<Pair<String, String>>
+            ): List<Pair<String, String>> =
+                (a + b).distinctBy {
+                    it.first.lowercase() + "=" + it.second
+                }
+            out[at] = old.copy(
+                subtitleUrls = unionTracks(
+                    old.subtitleUrls, link.subtitleUrls
+                ),
+                audioUrls = unionTracks(
+                    old.audioUrls, link.audioUrls
+                ),
+                borrowedSubtitlesFrom =
+                    old.borrowedSubtitlesFrom.ifBlank {
+                        link.borrowedSubtitlesFrom
+                    },
+                borrowedSubtitleHeaders =
+                    old.borrowedSubtitleHeaders.ifEmpty {
+                        link.borrowedSubtitleHeaders
+                    }
+            )
+        }
+    }
+    return out to fresh
 }
 
 /**
@@ -2069,6 +2221,195 @@ internal fun qualityRowIndices(
  * own embedded tracks reported at play time; those are
  * observed fact for that row only.
  */
+/** Extension quality text preserved (AniZen target):
+ *  the raw source title minus what the row already
+ *  states (server, type, resolution, language) — a
+ *  remainder like "Premium", "HD-2", "60fps" or "HEVC"
+ *  rides the detail instead of being silently dropped. */
+/** One secondary-subtitle cue (simple on-demand dual
+ *  subs): parsed from a stated SRT/WebVTT file only,
+ *  shown as a second line; primary track untouched. */
+internal data class SecondaryCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+internal fun parseSecondaryCues(raw: String): List<SecondaryCue> {
+    fun stamp(value: String): Long? {
+        val parts = value.trim().replace(',', '.')
+            .split(":")
+        if (parts.size !in 2..3) return null
+        val secParts = parts.last().split(".")
+        val sec = secParts.getOrNull(0)?.toLongOrNull()
+            ?: return null
+        val ms = secParts.getOrNull(1)
+            ?.padEnd(3, '0')?.take(3)?.toLongOrNull() ?: 0L
+        val min = parts[parts.size - 2].toLongOrNull()
+            ?: return null
+        val hour = if (parts.size == 3) {
+            parts[0].toLongOrNull() ?: return null
+        } else {
+            0L
+        }
+        return ((hour * 60 + min) * 60 + sec) * 1000 + ms
+    }
+    val out = mutableListOf<SecondaryCue>()
+    val blocks = raw.replace("\r\n", "\n")
+        .split(Regex("\n\s*\n"))
+    for (block in blocks) {
+        val lines = block.lines().map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val timing = lines.firstOrNull { "-->" in it }
+            ?: continue
+        val sides = timing.split("-->")
+        if (sides.size != 2) continue
+        val start = stamp(sides[0]) ?: continue
+        val end = stamp(
+            sides[1].trim().split(Regex("\\s+")).first()
+        ) ?: continue
+        val text = lines.dropWhile { "-->" !in it }
+            .drop(1).joinToString("\n")
+            .replace(Regex("<[^>]+>"), "")
+            .trim()
+        if (text.isNotBlank() && end > start) {
+            out += SecondaryCue(start, end, text)
+        }
+        if (out.size >= 4000) break
+    }
+    return out
+}
+
+internal fun secondaryCueAt(
+    cues: List<SecondaryCue>,
+    positionMs: Long
+): String? = cues.firstOrNull {
+    positionMs in it.startMs until it.endMs
+}?.text
+
+/** Bounded streaming read: at most [limit] bytes
+ *  ever land in memory, however large the answer
+ *  claims to be. Pure over the stream. */
+internal fun readBoundedBytes(
+    input: java.io.InputStream,
+    limit: Int
+): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (out.size() < limit) {
+        val want = minOf(buffer.size, limit - out.size())
+        val read = input.read(buffer, 0, want)
+        if (read <= 0) break
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
+}
+
+const val SECONDARY_SUB_MAX_BYTES = 2_000_000
+
+/**
+ * Fetch secondary-subtitle cues (second-review P2):
+ * the SHARED client (same DNS-over-HTTPS, cookies
+ * and UA lockstep as every other road — a bare
+ * HttpURLConnection resolved through the ISP
+ * resolver that sinkholes source domains), the
+ * subtitle road's own headers (donor identity for
+ * borrowed files, never the stream's raw set), a
+ * real status check (a 403 error page is not
+ * cues), and a bounded streaming read (the old
+ * readBytes().take() held the WHOLE answer in
+ * memory first). App-road marker: never
+ * deadline-cancelled by a resolving candidate.
+ */
+internal fun fetchSecondarySubtitleCues(
+    url: String,
+    headers: Map<String, String>
+): List<SecondaryCue> {
+    if (!url.startsWith("http://", ignoreCase = true) &&
+        !url.startsWith("https://", ignoreCase = true)
+    ) {
+        return emptyList()
+    }
+    val client = eu.kanade.tachiyomi.network.NetworkHelper
+        .get().client.newBuilder()
+        .connectTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .readTimeout(
+            8, java.util.concurrent.TimeUnit.SECONDS
+        )
+        .build()
+    val builder = okhttp3.Request.Builder().url(url)
+    headers.forEach { (name, value) ->
+        if (!name.equals("Host", ignoreCase = true) &&
+            !name.equals(
+                "Content-Length", ignoreCase = true
+            ) &&
+            !name.equals("Connection", ignoreCase = true) &&
+            !name.equals(
+                "Accept-Encoding", ignoreCase = true
+            )
+        ) {
+            runCatching { builder.header(name, value) }
+        }
+    }
+    builder.header("X-Xanyme-App-Road", "1")
+    return runCatching {
+        client.newCall(builder.build()).execute()
+            .use { response ->
+                if (response.code !in 200..299) {
+                    return@use emptyList()
+                }
+                val body = response.body
+                    ?: return@use emptyList()
+                val bytes = body.byteStream().use {
+                    readBoundedBytes(
+                        it, SECONDARY_SUB_MAX_BYTES
+                    )
+                }
+                parseSecondaryCues(
+                    String(bytes, Charsets.UTF_8)
+                )
+            }
+    }.getOrDefault(emptyList())
+}
+
+internal fun extensionQualityText(link: VideoLink): String {
+    var text = link.quality.trim()
+    if (text.isBlank()) return ""
+    val server = videoLinkServerName(link)
+    if (server.isNotBlank()) {
+        text = text.replace(server, "", ignoreCase = true)
+    }
+    text = text
+        .replace(
+            Regex(
+                "\\b(hard|soft)?\\s*(sub|dub|subbed|dubbed)\\b",
+                RegexOption.IGNORE_CASE
+            ), ""
+        )
+        .replace(
+            Regex("\\b\\d{3,4}p\\b", RegexOption.IGNORE_CASE),
+            ""
+        )
+        .replace(
+            Regex(
+                "\\b(english|japanese|hindi|tamil|telugu|" +
+                    "korean|chinese|multi)\\b",
+                RegexOption.IGNORE_CASE
+            ), ""
+        )
+        .replace(Regex("[\\s·|\\-–—:()\\[\\]]+"), " ")
+        .trim()
+    return if (text.length >= 2 &&
+        text.any { it.isLetter() }
+    ) {
+        text
+    } else {
+        ""
+    }
+}
+
 internal fun videoLinkDetail(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link),
@@ -2141,6 +2482,8 @@ internal fun videoLinkDetail(
         }
     }
     val parts = mutableListOf<String>()
+    extensionQualityText(link).takeIf { it.isNotBlank() }
+        ?.let { parts += it }
     if (audioLangs.isNotEmpty()) {
         parts += "Audio: " + audioLangs.joinToString(", ")
     }
@@ -2346,7 +2689,14 @@ internal fun nextUntriedLinkIndex(
  * Pure, contract-tested.
  */
 internal fun borrowSiblingSubtitles(
-    links: List<VideoLink>
+    links: List<VideoLink>,
+    // Playing links PROVEN to carry no text track
+    // (tracksReady and no supported text group,
+    // 1.23.16 row 633): a Soft/unknown recipient may
+    // borrow then — and only then, because without
+    // that proof its subtitles may be embedded and
+    // borrowing would double them. Hard never borrows.
+    provenNoTextUrls: Set<String> = emptySet()
 ): List<VideoLink> {
     // Soft donors only (1.22.42): a hard-sub sibling
     // has no subtitle files to lend (AniDB Japanese
@@ -2404,9 +2754,11 @@ internal fun borrowSiblingSubtitles(
                 """\b(dub|dubbed)\b""",
                 RegexOption.IGNORE_CASE
             ).containsMatchIn(link.quality)
+        val provenNoText = link.url in provenNoTextUrls &&
+            effectiveSubType(link) != "hard"
         if (link.subtitleUrls.isNotEmpty() ||
             link.hardSubbed || link.subType == "hard" ||
-            !dubEvidence ||
+            (!dubEvidence && !provenNoText) ||
             link.url == donor.url
         ) {
             link
@@ -4493,24 +4845,40 @@ internal fun plainPhoneQualityGroup(group: String): String =
         .trim()
         .ifBlank { "Not stated" }
 
-/** Phone Quality row detail (1.23.4): only words the
- *  viewer acts on. Language lists live in the group
- *  header and the Audio/Subtitles sheets; repeating
- *  them on every row was the spam in the proof video. */
+/** Phone Quality row detail: the languages are the
+ *  choice, so they stay — subtitle languages always,
+ *  audio languages when there is more than one to
+ *  pick between (the row label already names the
+ *  single audio language). Technical extension text
+ *  and other diagnostics words drop. The row
+ *  reserves two detail lines, so the list wraps
+ *  instead of ellipsising away. */
 internal fun plainPhoneQualityDetail(
     detail: String?
 ): String? {
     val d = detail?.trim().orEmpty()
     if (d.isBlank()) return null
-    return when {
-        d.contains("Your choice for this show") ->
-            "Your choice for this show"
-        d.contains("didn't load last time") ->
-            "Subtitles didn't load last time"
-        d.contains("from another server") ->
-            "Subtitles from another server"
-        else -> null
+    val kept = mutableListOf<String>()
+    for (segment in d.split(" \u00b7 ").map { it.trim() }) {
+        when {
+            segment.startsWith("Subtitles:") ->
+                kept += segment
+            segment.startsWith("Audio:") &&
+                segment.contains(",") -> kept += segment
+            segment.contains(
+                "no subtitles from source"
+            ) -> kept += "Subtitles: none from source"
+            segment.contains(
+                "subtitles not stated by source"
+            ) -> kept +=
+                "Subtitles: not stated by source"
+            segment.contains(
+                "Your choice for this show"
+            ) -> kept += "Your choice for this show"
+        }
     }
+    return kept.distinct().joinToString(" \u00b7 ")
+        .ifBlank { null }
 }
 
 /** Phone resolution row (1.23.4): "1080p", never

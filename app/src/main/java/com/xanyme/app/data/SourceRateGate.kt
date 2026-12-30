@@ -883,6 +883,17 @@ object SourceRateGate {
         // manual try is consumed); a manual-strike
         // breaker still refuses — no hammering.
         breakerManualTry: Boolean = false,
+        // Bounded parallel batch member (Quality
+        // drain, second-review P2): admission —
+        // breaker, quiet, manual yield, spacing — is
+        // still serialised under the background mutex,
+        // but the extraction itself runs OUTSIDE it.
+        // Holding the mutex through the block made
+        // the drain's parallel batch serial in fact,
+        // each member burning the batch budget
+        // waiting for its sibling. Batch size and
+        // same-host serial are the caller's caps.
+        parallelBatch: Boolean = false,
         block: suspend () -> T
     ): T {
         val gate = gates.computeIfAbsent(source.id) { Gate() }
@@ -943,10 +954,14 @@ object SourceRateGate {
                 synchronized(gate) { gate.manualActive-- }
             }
         }
-        // Background: serialised, spaced, yields to manual,
-        // quiet after a real 429, never retries. Both
-        // road breakers bind background work.
-        return gate.bgMutex.withLock {
+        // Background: serialised admission, spaced,
+        // yields to manual, quiet after a real 429,
+        // never retries. Both road breakers bind
+        // background work. Ordinary background work
+        // also holds the mutex through its block
+        // (fully serial); a parallel-batch member
+        // releases it after admission.
+        suspend fun admit() {
             if (breakerManualTry &&
                 road == Road.STREAM
             ) {
@@ -991,6 +1006,8 @@ object SourceRateGate {
                 delay(minOf(waitMs, YIELD_POLL_MS))
             }
             synchronized(gate) { gate.lastStartAt = System.currentTimeMillis() }
+        }
+        suspend fun runBlock(): T {
             try {
                 val result = block()
                 if (clearOnSuccess && sideEffectGuard()) {
@@ -1008,5 +1025,15 @@ object SourceRateGate {
                 throw t
             }
         }
+        return if (parallelBatch) {
+            gate.bgMutex.withLock { admit() }
+            runBlock()
+        } else {
+            gate.bgMutex.withLock {
+                admit()
+                runBlock()
+            }
+        }
     }
+
 }

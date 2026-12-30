@@ -140,7 +140,7 @@ enum class CurtainRetarget {
     AlreadyTarget
 }
 
-enum class DeviceTierKind { Strong, Weak }
+enum class DeviceTierKind { Powerful, Strong, Weak }
 
 /**
  * Automatic device tier: strong phone gets full motion;
@@ -155,6 +155,49 @@ object DeviceTier {
     var kind: DeviceTierKind by mutableStateOf(DeviceTierKind.Strong)
         private set
     val weak: Boolean get() = kind == DeviceTierKind.Weak
+    val powerful: Boolean
+        get() = kind == DeviceTierKind.Powerful
+
+    // Auto-downgrade on sustained dropped frames:
+    // Powerful -> Strong -> Weak for HEAVY extras only
+    // (parallel caps, preload, glow). A manual motion
+    // choice still wins for animation mode; weak is
+    // never punished further. Never upgrades in-session.
+    private var slowFrameStreak = 0
+    fun noteFrameTime(frameMs: Long) {
+        if (frameMs > 32L) {
+            slowFrameStreak++
+            if (slowFrameStreak >= 45) {
+                slowFrameStreak = 0
+                kind = when (kind) {
+                    DeviceTierKind.Powerful ->
+                        DeviceTierKind.Strong
+                    DeviceTierKind.Strong ->
+                        DeviceTierKind.Weak
+                    DeviceTierKind.Weak ->
+                        DeviceTierKind.Weak
+                }
+            }
+        } else if (slowFrameStreak > 0) {
+            slowFrameStreak--
+        }
+    }
+
+    /** Parallel extraction cap by tier: weak safe,
+     *  powerful unlocks one more; same-domain serial
+     *  and 429 guard apply at every tier. */
+    fun parallelCap(drain: Boolean): Int = when {
+        drain && weak -> 1
+        drain && powerful -> 3
+        drain -> 2
+        weak -> 2
+        powerful -> 4
+        else -> 3
+    }
+
+    /** Next-episode preload: strong/powerful only,
+     *  throttled by the caller; weak never pays. */
+    val preloadAllowed: Boolean get() = !weak
 
     fun resolve(
         totalMemBytes: Long,
@@ -168,6 +211,11 @@ object DeviceTier {
         // TV focus must stay instant; only a genuinely
         // large-memory TV earns Strong.
         isTv && totalMemBytes < 5_000_000_000L -> DeviceTierKind.Weak
+        // Powerful unlocks heavier smooth/preload/
+        // parallel options; weak stays the safe default.
+        totalMemBytes >= 6_000_000_000L &&
+            sdkInt >= Build.VERSION_CODES.S ->
+            DeviceTierKind.Powerful
         else -> DeviceTierKind.Strong
     }
 
@@ -220,7 +268,12 @@ object MotionPolicy {
     const val MEDIUM_MS = 240
     const val PAGE_PHONE_MS = 220
     const val PAGE_TV_MS = 120
-    const val SHEET_MS = 280
+    const val SHEET_MS = 350
+    // AniZen calm-motion target, own implementation:
+    // player chrome 100ms enter / 300ms exit, sheet
+    // 350ms anchored, Reduced fade, Off snap.
+    const val PLAYER_ENTER_MS = 100
+    const val PLAYER_EXIT_MS = 300
     const val ACCENT_MS = 250
     const val HERO_MS = 320
     const val SKELETON_MS = 220

@@ -116,6 +116,23 @@ fun deriveContinueWatching(
     finishedFraction: Double = CW_FINISHED_FRACTION
 ): List<CwEntry> {
     val progressByMedia = progressRows.groupBy { it.mediaId }
+    // updatedAt flood guard: a bulk import/sync touching
+    // many rows in the same minute must not flood CW
+    // with watched-0 E1 cards or push real recent shows
+    // out. Genuine few synced rows still cross.
+    val bulkUpdatedMinutes = library
+        .filter { it.lastWatched <= 0L && it.updatedAt > 0L }
+        .groupBy { it.updatedAt / 60_000L }
+        .filterValues { it.size > limit.coerceAtLeast(1) }
+        .keys
+    fun trustedUpdatedAt(entry: LibraryEntry): Long =
+        if (entry.lastWatched <= 0L &&
+            entry.updatedAt / 60_000L in bulkUpdatedMinutes
+        ) {
+            0L
+        } else {
+            entry.updatedAt
+        }
     val out = ArrayList<CwEntry>()
     // Every library row is covered, whatever its status: the
     // progress-only road below is only for shows with NO
@@ -193,16 +210,23 @@ fun deriveContinueWatching(
         // (touched on the other device inside the window);
         // an old imported watching-at-0 list must not
         // flood the row.
+        // Recency stamp (1.23.16, row 642): a row synced
+        // from the other device may carry lastWatched=0
+        // (the tracker stamp landed in updatedAt only) —
+        // fall back to updatedAt so its Up-next card
+        // still crosses. A truly old row stays out.
+        val recencyMs = entry.lastWatched.takeIf { it > 0L }
+            ?: trustedUpdatedAt(entry)
         val recentWatching = (effectiveStatus == "WATCHING" ||
             effectiveStatus == "REPEATING") &&
-            entry.lastWatched > 0L &&
-            nowMs - entry.lastWatched in 0..CW_RECENT_WINDOW_MS
+            recencyMs > 0L &&
+            nowMs - recencyMs in 0..CW_RECENT_WINDOW_MS
         if (exact == null && watched == 0 && !recentWatching) continue
         // Planning-partial needs recency too: an old
         // planning row carrying stale progress is not
         // something the viewer is in the middle of.
-        val recentPartial = entry.lastWatched > 0L &&
-            nowMs - entry.lastWatched in 0..CW_RECENT_WINDOW_MS
+        val recentPartial = recencyMs > 0L &&
+            nowMs - recencyMs in 0..CW_RECENT_WINDOW_MS
         if (planningPartial && exact == null && !recentPartial) continue
         val episode = exact?.episode ?: (watched + 1)
         if (total != null && total > 0 && episode > total) continue
@@ -224,9 +248,12 @@ fun deriveContinueWatching(
             episode = episode,
             kind = if (exact != null) CwKind.EXACT_LOCAL else CwKind.UP_NEXT,
             progress = exact,
-            sortMs = exact?.updatedAt
-                ?: entry.lastWatched.takeIf { it > 0L }
-                ?: entry.updatedAt,
+            sortMs = minOf(
+                nowMs,
+                exact?.updatedAt
+                    ?: entry.lastWatched.takeIf { it > 0L }
+                    ?: trustedUpdatedAt(entry)
+            ),
             libraryEntry = entry,
             dismissKey = key
         )
@@ -255,7 +282,7 @@ fun deriveContinueWatching(
             episode = newest.episode,
             kind = CwKind.EXACT_LOCAL,
             progress = newest,
-            sortMs = newest.updatedAt,
+            sortMs = minOf(nowMs, newest.updatedAt),
             libraryEntry = null,
             dismissKey = key
         )

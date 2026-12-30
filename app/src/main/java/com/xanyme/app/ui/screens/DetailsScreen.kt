@@ -6274,6 +6274,19 @@ fun DetailsScreen(
                         color = com.xanyme.app.ui.theme.TextPrimary,
                         fontSize = 16.sp
                     )
+                    if (!inLibrary) {
+                        // Honest gate (1.23.16, row 643):
+                        // watching never auto-adds, so this
+                        // show's progress cannot sync until
+                        // the viewer adds it to My List.
+                        Text(
+                            "Not in My List — watching won't add it by itself. " +
+                                "Add it to My List and watched progress will sync " +
+                                "between your devices.",
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
                     libraryScore?.let { sc ->
                         Text(
                             "Your score: $sc (kept on this device — AniList score sync isn't part of the sync engine yet)",
@@ -6288,7 +6301,7 @@ fun DetailsScreen(
                     }
                     Button(
                         onClick = {
-                            scope.launch { AniListSync.syncNow(syncContext, full = true) }
+                            scope.launch { AniListSync.syncNow(syncContext, full = true, manual = true) }
                         },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = SurfaceVariantDark,

@@ -2,7 +2,8 @@ package keiyoushi.network
 
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.await
-import eu.kanade.tachiyomi.network.normalizeUrlForHttp
+import eu.kanade.tachiyomi.network.SourceUrlContext
+import eu.kanade.tachiyomi.network.requireHttpUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -33,8 +34,17 @@ suspend fun OkHttpClient.get(
     headers: Headers? = null,
     cache: CacheControl = CacheControl.Builder().maxAge(10, TimeUnit.MINUTES).build(),
     ensureSuccess: Boolean = true,
-): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).cacheControl(cache).apply {
+): Response {
+    // Source base rides the coroutine context element
+    // across dispatchers; carry it explicitly into IO.
+    val base = SourceUrlContext.currentBase()
+    val httpUrl = SourceUrlContext.withBase(base) {
+        requireHttpUrl(url)
+    }
+    return withContext(
+        Dispatchers.IO + SourceUrlContext.element(base)
+    ) {
+    val req = Request.Builder().url(httpUrl).cacheControl(cache).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -42,6 +52,7 @@ suspend fun OkHttpClient.get(
         throwForHttpError(res)
     }
     res
+    }
 }
 
 suspend fun OkHttpClient.get(
@@ -55,8 +66,17 @@ suspend fun OkHttpClient.post(
     body: RequestBody,
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
-): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).post(body).apply {
+): Response {
+    // Source base rides the coroutine context element
+    // across dispatchers; carry it explicitly into IO.
+    val base = SourceUrlContext.currentBase()
+    val httpUrl = SourceUrlContext.withBase(base) {
+        requireHttpUrl(url)
+    }
+    return withContext(
+        Dispatchers.IO + SourceUrlContext.element(base)
+    ) {
+    val req = Request.Builder().url(httpUrl).post(body).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -64,6 +84,7 @@ suspend fun OkHttpClient.post(
         throwForHttpError(res)
     }
     res
+    }
 }
 
 suspend fun OkHttpClient.put(
@@ -71,8 +92,17 @@ suspend fun OkHttpClient.put(
     body: RequestBody,
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
-): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).put(body).apply {
+): Response {
+    // Source base rides the coroutine context element
+    // across dispatchers; carry it explicitly into IO.
+    val base = SourceUrlContext.currentBase()
+    val httpUrl = SourceUrlContext.withBase(base) {
+        requireHttpUrl(url)
+    }
+    return withContext(
+        Dispatchers.IO + SourceUrlContext.element(base)
+    ) {
+    val req = Request.Builder().url(httpUrl).put(body).apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -80,14 +110,24 @@ suspend fun OkHttpClient.put(
         throwForHttpError(res)
     }
     res
+    }
 }
 
 suspend fun OkHttpClient.head(
     url: String,
     headers: Headers? = null,
     ensureSuccess: Boolean = true,
-): Response = withContext(Dispatchers.IO) {
-    val req = Request.Builder().url(normalizeUrlForHttp(url) ?: url).head().apply {
+): Response {
+    // Source base rides the coroutine context element
+    // across dispatchers; carry it explicitly into IO.
+    val base = SourceUrlContext.currentBase()
+    val httpUrl = SourceUrlContext.withBase(base) {
+        requireHttpUrl(url)
+    }
+    return withContext(
+        Dispatchers.IO + SourceUrlContext.element(base)
+    ) {
+    val req = Request.Builder().url(httpUrl).head().apply {
         if (headers != null) this.headers(headers)
     }.build()
     val res = newCall(req).await()
@@ -95,4 +135,5 @@ suspend fun OkHttpClient.head(
         throwForHttpError(res)
     }
     res
+    }
 }

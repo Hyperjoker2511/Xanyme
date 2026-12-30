@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
@@ -388,6 +389,9 @@ internal fun TvSettingsHub(
     // first by default, Soft/Dub as options.
     var tvPreferredSubType by remember {
         mutableStateOf(PlaybackSettings.preferredSubType(context))
+    }
+    var tvPreferredQuality by remember {
+        mutableStateOf(PlaybackSettings.preferredQuality(context))
     }
     var tvPriorityOrder by remember {
         mutableStateOf(
@@ -797,6 +801,36 @@ internal fun TvSettingsHub(
             .then(link)
     val aniSignedIn = aniListAuthTick.let { AniListAuth.isSignedIn(context) }
     val malSignedIn = malAuthTick.let { MalAuth.isSignedIn(context) }
+    // Sync detail capture (1.23.16, row 637): the Sync
+    // now return itself + pending counts, both trackers.
+    var aniSyncResult by remember {
+        mutableStateOf<String?>(null)
+    }
+    var malSyncResult by remember {
+        mutableStateOf<String?>(null)
+    }
+    var aniPendingCount by remember {
+        mutableStateOf<Int?>(null)
+    }
+    var malPendingCount by remember {
+        mutableStateOf<Int?>(null)
+    }
+    LaunchedEffect(
+        aniSignedIn, aniListAuthTick, aniListSyncState
+    ) {
+        aniPendingCount = if (aniSignedIn) {
+            AniListSync.pendingCount(context)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(malSignedIn, malAuthTick, malSyncState) {
+        malPendingCount = if (malSignedIn) {
+            MalSync.pendingCount(context)
+        } else {
+            null
+        }
+    }
     val settingsBody: @Composable () -> Unit = {
     Box(
         modifier = Modifier
@@ -853,8 +887,22 @@ internal fun TvSettingsHub(
                         signedOutText =
                             "Not signed in — sign in to sync your library",
                         lastSyncLine = running?.text
+                            ?: aniSyncResult
                             ?: AniListAuth.lastSyncSummary(context)
                             ?: "Not synced yet",
+                        detailLines = if (running != null) {
+                            listOf(running.text)
+                        } else {
+                            com.xanyme.app.data.syncDetailLines(
+                                AniListAuth.lastPullAt(context),
+                                AniListAuth.lastPushAt(context),
+                                aniPendingCount,
+                                aniSyncResult ?: AniListAuth
+                                    .lastSyncSummary(context)
+                            )
+                        },
+                        brokenToken = AniListAuth
+                            .hasBrokenToken(context),
                         syncRunning = running != null,
                         firstActionModifier = hubStop(
                             hubGate,
@@ -864,7 +912,7 @@ internal fun TvSettingsHub(
                                 // Left reaches Sign out when it
                                 // exists; signed out, Left exits
                                 // to the rail as before.
-                                left = if (aniSignedIn) aniSignOutGate else null,
+                                left = if (aniSignedIn || AniListAuth.hasBrokenToken(context)) aniSignOutGate else null,
                                 rightCancel = true
                             )
                         ),
@@ -872,7 +920,7 @@ internal fun TvSettingsHub(
                             aniSignOutGate,
                             Modifier.tvHubLink(
                                 upCancel = true,
-                                down = if (malSignedIn) malSignOutGate else malGate,
+                                down = if (malSignedIn || MalAuth.hasBrokenToken(context)) malSignOutGate else malGate,
                                 right = hubGate
                             )
                         ),
@@ -880,7 +928,11 @@ internal fun TvSettingsHub(
                         onSync = {
                             if (aniListSyncState !is SyncUiState.Running) {
                                 hubScope.launch {
-                                    AniListSync.syncNow(context, full = true)
+                                    aniSyncResult = AniListSync
+                                        .syncNow(
+                                            context, full = true,
+                                            manual = true
+                                        )
                                     onAniListAuthChanged()
                                 }
                             }
@@ -913,22 +965,36 @@ internal fun TvSettingsHub(
                         signedOutText =
                             "Not signed in — optional second list",
                         lastSyncLine = running?.text
+                            ?: malSyncResult
                             ?: MalAuth.lastSyncSummary(context)
                             ?: "Not synced yet",
+                        detailLines = if (running != null) {
+                            listOf(running.text)
+                        } else {
+                            com.xanyme.app.data.syncDetailLines(
+                                MalAuth.lastPullAt(context),
+                                MalAuth.lastPushAt(context),
+                                malPendingCount,
+                                malSyncResult ?: MalAuth
+                                    .lastSyncSummary(context)
+                            )
+                        },
+                        brokenToken = MalAuth
+                            .hasBrokenToken(context),
                         syncRunning = running != null,
                         firstActionModifier = hubStop(
                             malGate,
                             Modifier.tvHubLink(
                                 up = hubGate,
                                 down = primaryAniGate,
-                                left = if (malSignedIn) malSignOutGate else null,
+                                left = if (malSignedIn || MalAuth.hasBrokenToken(context)) malSignOutGate else null,
                                 rightCancel = true
                             )
                         ),
                         signOutModifier = hubStop(
                             malSignOutGate,
                             Modifier.tvHubLink(
-                                up = if (aniSignedIn) aniSignOutGate else hubGate,
+                                up = if (aniSignedIn || AniListAuth.hasBrokenToken(context)) aniSignOutGate else hubGate,
                                 down = primaryAniGate,
                                 right = malGate
                             )
@@ -937,7 +1003,7 @@ internal fun TvSettingsHub(
                         onSync = {
                             if (malSyncState !is SyncUiState.Running) {
                                 hubScope.launch {
-                                    MalSync.syncNow(
+                                    malSyncResult = MalSync.syncNow(
                                         context,
                                         full = true,
                                         manual = true
@@ -1349,6 +1415,27 @@ internal fun TvSettingsHub(
                                                 onPick = {
                                                     tvPreferredSubType = it
                                                     PlaybackSettings.setPreferredSubType(context, it)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.HighQuality,
+                                        title = "Preferred quality",
+                                        subtitle = "Quality new episodes try first inside each server",
+                                        value = "${tvPreferredQuality}p"
+                                    ) {
+                                        openPicker(
+                                            TvPickerRequest(
+                                                title = "Preferred quality",
+                                                options = PlaybackSettings.QUALITY_CHOICES.map {
+                                                    it.toString() to "${it}p"
+                                                },
+                                                current = tvPreferredQuality.toString(),
+                                                onPick = {
+                                                    tvPreferredQuality = it.toInt()
+                                                    PlaybackSettings.setPreferredQuality(context, tvPreferredQuality)
                                                 }
                                             )
                                         )
@@ -2691,7 +2778,9 @@ internal fun TvAccountCard(
     signOutModifier: Modifier = Modifier,
     onOpenSignIn: () -> Unit,
     onSync: () -> Unit,
-    onSignOutConfirmed: () -> Unit
+    onSignOutConfirmed: () -> Unit,
+    detailLines: List<String> = emptyList(),
+    brokenToken: Boolean = false
 ) {
     var signOutConfirmOpen by remember { mutableStateOf(false) }
     Column(
@@ -2745,15 +2834,30 @@ internal fun TvAccountCard(
                 )
                 Text(
                     when {
+                        brokenToken ->
+                            "Saved sign-in can't be read — sign in again to keep syncing"
                         !signedIn -> signedOutText
                         expired -> "Sign-in expired — sign in again to keep syncing"
+                        detailLines.isNotEmpty() ->
+                            detailLines.first()
                         else -> lastSyncLine ?: "Signed in — not synced yet"
                     },
                     color = TvColors.Secondary,
                     fontSize = su(12.8f),
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if ((signedIn || brokenToken) && !expired) {
+                    detailLines.drop(1).forEach { line ->
+                        Text(
+                            line,
+                            color = TvColors.Secondary,
+                            fontSize = su(12.8f),
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
         Row(
@@ -2764,7 +2868,7 @@ internal fun TvAccountCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             when {
-                !signedIn -> {
+                !signedIn && !brokenToken -> {
                     TvAccountActionPill(
                         label = "Sign in",
                         primary = true,
@@ -2772,7 +2876,7 @@ internal fun TvAccountCard(
                         onClick = onOpenSignIn
                     )
                 }
-                expired -> {
+                expired || brokenToken -> {
                     TvAccountActionPill(
                         label = "Sign out",
                         primary = false,

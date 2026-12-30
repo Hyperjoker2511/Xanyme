@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.normalizeUrlForHttp
+import eu.kanade.tachiyomi.network.requireHttpUrl
 import keiyoushi.annotation.AnikkuOnly
 import keiyoushi.annotation.AnimiruOnly
 import okhttp3.Headers
@@ -286,15 +287,21 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
      * through here since 1.1.8: the builders the sanitizer missed
      * in 1.1.7 were exactly the ones that kept 123Anime broken.
      */
-    protected fun httpUrlOrRaw(raw: String): String = normalizeUrlForHttp(raw, baseUrl) ?: raw
+    protected fun httpUrlOrRaw(raw: String): String =
+        // 1.23.16: never raw scheme-less to OkHttp — a
+        // shape that cannot be made usable is a typed
+        // plain failure (shape class only).
+        requireHttpUrl(raw, baseUrl)
 
-    open fun getAnimeUrl(anime: SAnime): String {
-        return if (anime.url.startsWith("http")) anime.url else baseUrl + anime.url
-    }
+    open fun getAnimeUrl(anime: SAnime): String =
+        // Normalized vs base (1.23.16): bare-host /
+        // protocol-relative / relative shapes all land
+        // correctly; concatenation mangled them.
+        normalizeUrlForHttp(anime.url, baseUrl) ?: anime.url
 
-    open fun getEpisodeUrl(episode: SEpisode): String {
-        return if (episode.url.startsWith("http")) episode.url else baseUrl + episode.url
-    }
+    open fun getEpisodeUrl(episode: SEpisode): String =
+        normalizeUrlForHttp(episode.url, baseUrl)
+            ?: episode.url
 
     open fun prepareNewEpisode(episode: SEpisode, anime: SAnime) {}
 

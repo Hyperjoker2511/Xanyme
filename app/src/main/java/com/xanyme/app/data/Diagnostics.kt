@@ -49,6 +49,15 @@ object Diagnostics {
         }
     }
 
+
+    /** Shape class of a source-handed link (1.23.16,
+     *  row 630): Diagnostics names the KIND of address
+     *  (blob / protocol-relative / bare-host / relative…)
+     *  so a scheme-less failure is diagnosable from the
+     *  report alone — the address itself never rides. */
+    fun linkShapeClass(raw: String?): String =
+        eu.kanade.tachiyomi.network.urlShapeClass(raw)
+
     val FILTERS = listOf("All", "Playback", "Sources", "System")
 
     /** Summary counts line, e.g. "12 reports · 5
@@ -213,6 +222,36 @@ object Diagnostics {
                 """https?://(?:[^/@\s?#]+@)?([^/\s?#]+)[^\s]*"""
             ),
             "https://$1/…"
+        )
+        // Scheme-less signed shapes (1.23.16): blob:,
+        // protocol-relative and bare-host links reduce
+        // to their shape class, never the signed tail.
+        out = out.replace(
+            Regex("""(?i)\bblob:[^\s"'<>]+"""),
+            "blob:<link shape blob>"
+        )
+        // Protocol-relative with or without a path.
+        out = out.replace(
+            Regex(
+                """(?<![\w:/])//[^/\s?#"'<>]+""" +
+                    """(?:/[^\s"'<>]*)?(?:\?[^\s"'<>]*)?"""
+            ),
+            "<link shape protocol-relative>"
+        )
+        // Bare host / bare IP, alone or with
+        // port/path/query. File extensions and longer
+        // dotted class names are not hosts.
+        out = out.replace(
+            Regex(
+                """(?<![\w:/.-])(?:(?:[a-z0-9-]+\.)+""" +
+                    """(?!(?:kt|java|json|xml|txt|md|png|jpg|""" +
+                    """mp4|mkv|m3u8|vtt|srt)\b)[a-z]{2,}|""" +
+                    """(?:\d{1,3}\.){3}\d{1,3})""" +
+                    """(?::\d+)?(?:/[^\s"'<>]*)?""" +
+                    """(?:\?[^\s"'<>]*)?(?![\w.-])""",
+                RegexOption.IGNORE_CASE
+            ),
+            "<link shape bare-host>"
         )
         // JSON-shaped secrets (final review P2):
         // "token":"..." / 'session': '...' survived

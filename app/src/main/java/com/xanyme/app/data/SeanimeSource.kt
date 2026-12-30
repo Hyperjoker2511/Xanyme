@@ -293,16 +293,29 @@ class SeanimeSource(
             .RequestDeadline.isManual(id)
         val timeoutMs = (remainingMs ?: 30_000L)
             .coerceIn(1_000L, 60_000L)
+        // This candidate's own deadline entry,
+        // captured HERE (the caller's context names
+        // it) and carried onto the executor thread:
+        // its fetch registers under it alone, and a
+        // timeout cancels it alone — never whichever
+        // sibling happens to govern by then
+        // (second-review P1).
+        val ownEntry = eu.kanade.tachiyomi.network
+            .RequestDeadline.governing(id)
         try {
             val future = executor.submit<
                 com.google.gson.JsonElement?> {
-                val session = session(manual)
-                current.set(session)
-                session.call(
-                    method, argJson, secondArgJson,
-                    manual = manual,
-                    timeoutMs = timeoutMs
-                )
+                eu.kanade.tachiyomi.network
+                    .RequestDeadline.withEntry(ownEntry) {
+                        val session = session(manual)
+                        current.set(session)
+                        session.call(
+                            method, argJson,
+                            secondArgJson,
+                            manual = manual,
+                            timeoutMs = timeoutMs
+                        )
+                    }
             }
             return try {
                 future.get(
@@ -319,12 +332,10 @@ class SeanimeSource(
                 // (reviewer P1): cancelSource also killed
                 // a sibling manual Play/drain candidate
                 // for this same source.
-                eu.kanade.tachiyomi.network
-                    .RequestDeadline.governing(id)
-                    ?.let { entry ->
-                        eu.kanade.tachiyomi.network
-                            .RequestDeadline.cancel(entry)
-                    }
+                ownEntry?.let { entry ->
+                    eu.kanade.tachiyomi.network
+                        .RequestDeadline.cancel(entry)
+                }
                 synchronized(this) {
                     if (wedged != null &&
                         session === wedged

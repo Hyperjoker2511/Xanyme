@@ -319,6 +319,13 @@ object MalAuth {
 
     fun isSignedIn(context: Context): Boolean = accessToken(context) != null
 
+    /** Saved sign-in present but unreadable (1.23.16,
+     *  row 641): sign in AGAIN, distinct from signed
+     *  out / expired. */
+    fun hasBrokenToken(context: Context): Boolean =
+        !prefs(context).getString(KEY_ACCESS_CIPHER, null)
+            .isNullOrBlank() && accessToken(context) == null
+
     /** The access token is past (or near) its expiry and should
      *  be refreshed before use. Unknown expiry (0) is NOT due —
      *  the 401 path in MalApi is the backstop. */
@@ -429,11 +436,17 @@ object MalAuth {
 
     // ---- Crypto (AniListAuth's shape, MAL's own key) ----
 
-    private fun key(): SecretKey {
+    /** Existing key only — decrypt never creates
+     *  (1.23.16, row 641). */
+    private fun existingKey(): SecretKey? {
         val keyStore = KeyStore.getInstance("AndroidKeyStore")
         keyStore.load(null)
-        (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)
-            ?.let { return it.secretKey }
+        return (keyStore.getEntry(KEY_ALIAS, null)
+            as? KeyStore.SecretKeyEntry)?.secretKey
+    }
+
+    private fun key(): SecretKey {
+        existingKey()?.let { return it }
         val generator = KeyGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore"
         )
@@ -466,7 +479,10 @@ object MalAuth {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
-            key(),
+            existingKey()
+                ?: throw IllegalStateException(
+                    "saved sign-in key is missing"
+                ),
             GCMParameterSpec(GCM_TAG_BITS, iv)
         )
         return String(cipher.doFinal(body), Charsets.UTF_8)

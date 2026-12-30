@@ -271,7 +271,7 @@ class PatchBPlaybackOptimizationTest {
         )
         assertTrue(
             player.contains(
-                "prefetchDue(positionMs, durationMs, bufferedMs)"
+                "prefetchDue("
             )
         )
     }

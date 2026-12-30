@@ -398,7 +398,7 @@ fun AniListSignInPanel(
                     // auto push after watching until restart.
                     AniListSync.onSignedIn(context)
                     CoroutineScope(Dispatchers.IO).launch {
-                        runCatching { AniListSync.syncNow(context, full = true) }
+                        runCatching { AniListSync.syncNow(context, full = true, manual = true) }
                     }
                 }
                 is AniListViewerResult.Rejected -> {

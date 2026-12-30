@@ -319,6 +319,20 @@ object SourceHealth {
                 legacyRestored + it
             }
         }
+        // Per-server health memory (1.23.16, row 634):
+        // "identity\tserverKey\tsuccess\tfail\tstreak".
+        for (line in prefs.getStringSet(
+            "server_health", emptySet()
+        ).orEmpty()) {
+            val parts = line.split('\t')
+            if (parts.size != 5) continue
+            serverHealth[parts[0] + "\t" + parts[1]] =
+                StreamWalkPolicy.ServerHealthMemory(
+                    lastSuccessMs = parts[2].toLongOrNull() ?: 0L,
+                    lastFailMs = parts[3].toLongOrNull() ?: 0L,
+                    failStreak = parts[4].toIntOrNull() ?: 0
+                )
+        }
         republish()
     }
 
@@ -426,6 +440,72 @@ object SourceHealth {
         statusOf(sourceId) is SourceStatus.Working -> 0
         statusOf(sourceId) is SourceStatus.Failed -> 2
         else -> 1
+    }
+
+
+    // ---- Per-server health memory (1.23.16, row 634) ----
+    // Remembered-working servers walk first, known-dead
+    // last (still visible/tappable). Keyed by source
+    // identity + server key, persisted beside the stream
+    // marks so a restart keeps the lesson.
+    private val serverHealth =
+        java.util.concurrent.ConcurrentHashMap<
+            String, StreamWalkPolicy.ServerHealthMemory>()
+
+    private fun serverHealthKey(
+        sourceId: Long, serverKey: String
+    ): String = keyForId(sourceId) + "\t" +
+        serverKey.replace('\t', ' ').replace('\n', ' ')
+
+    fun serverHealthRank(
+        sourceId: Long,
+        serverKey: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int = StreamWalkPolicy.serverHealthRank(
+        serverHealth[serverHealthKey(sourceId, serverKey)],
+        nowMs
+    )
+
+    fun recordServerOutcome(
+        sourceId: Long,
+        serverKey: String,
+        playable: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (sourceId == 0L || serverKey.isBlank()) return
+        val key = serverHealthKey(sourceId, serverKey)
+        val previous = serverHealth[key]
+            ?: StreamWalkPolicy.ServerHealthMemory()
+        serverHealth[key] = if (playable) {
+            previous.onSuccess(nowMs)
+        } else {
+            previous.onFailure(nowMs)
+        }
+        // Bound the memory: oldest failures fall out first.
+        if (serverHealth.size > 512) {
+            serverHealth.entries
+                .sortedBy {
+                    maxOf(
+                        it.value.lastSuccessMs,
+                        it.value.lastFailMs
+                    )
+                }
+                .take(serverHealth.size - 512)
+                .forEach { serverHealth.remove(it.key) }
+        }
+        persistServerHealth()
+    }
+
+    private fun persistServerHealth() {
+        val context = appContext ?: return
+        val lines = serverHealth.entries.map { (key, memory) ->
+            key + "\t" + memory.lastSuccessMs + "\t" +
+                memory.lastFailMs + "\t" + memory.failStreak
+        }.toSet()
+        context.getSharedPreferences(
+            "source_stream_health",
+            android.content.Context.MODE_PRIVATE
+        ).edit().putStringSet("server_health", lines).apply()
     }
 
     /** The stream road failed (extraction gave nothing
