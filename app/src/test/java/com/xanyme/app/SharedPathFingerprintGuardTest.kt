@@ -76,7 +76,8 @@ class SharedPathFingerprintGuardTest {
             "fun pickableSnapshot(): List<Hoster>",
             "Union only (vanish fix)",
             "pending.markFailed(next)",
-            "429 hard stop (serial walk too)"
+            // Rows 653/670: parallel walk, same invariant.
+            "429 hard stop: no new launches"
         )
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerScreen.kt",

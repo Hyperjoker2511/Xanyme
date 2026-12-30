@@ -222,6 +222,15 @@ fun deriveContinueWatching(
             recencyMs > 0L &&
             nowMs - recencyMs in 0..CW_RECENT_WINDOW_MS
         if (exact == null && watched == 0 && !recentWatching) continue
+        // Row 642: a synced row with no local watch stamp
+        // (lastWatched = 0) crosses only on a recent
+        // updatedAt — a truly old synced row stays out
+        // however far its watched count got. A row watched
+        // here (real lastWatched) and an exact local resume
+        // keep the previous behaviour.
+        if (exact == null && entry.lastWatched <= 0L &&
+            !recentWatching
+        ) continue
         // Planning-partial needs recency too: an old
         // planning row carrying stale progress is not
         // something the viewer is in the middle of.

@@ -2392,6 +2392,16 @@ internal fun extensionQualityText(link: VideoLink): String {
             Regex("\\b\\d{3,4}p\\b", RegexOption.IGNORE_CASE),
             ""
         )
+        // A dimension ("1280x720") is the same resolution
+        // fact the row already states as 720p — never
+        // detail-line jargon beside Audio/Subtitles.
+        .replace(
+            Regex(
+                "\\b\\d{3,4}\\s*x\\s*\\d{3,4}\\b",
+                RegexOption.IGNORE_CASE
+            ),
+            ""
+        )
         .replace(
             Regex(
                 "\\b(english|japanese|hindi|tamil|telugu|" +
@@ -6163,6 +6173,26 @@ internal object PlayerFullscreenOwner {
  *  (MainActivity's portrait return must not fight it). */
 internal fun playerOwnsOrientation(): Boolean =
     PlayerFullscreenOwner.token != null
+
+/**
+ * The ONE gate for hiding the phone player's system bars,
+ * pure so the contract test can pin it: only a fullscreen
+ * phone player outside PiP is immersive. TV is never
+ * touched, a non-fullscreen phone player keeps its bars
+ * (never trapped without them), and PiP owns its window.
+ * Every re-apply road — fullscreen toggle, lifecycle
+ * resume, window-focus gain, controls auto-hide, external
+ * return — asks this same question. Lives with the other
+ * pure player seams here, not in PlayerScreen.kt: loading
+ * that file's class on the JVM threw ClassFormatError in
+ * the contract test (CI 1.23.16).
+ */
+internal fun shouldHidePlayerSystemBars(
+    isTv: Boolean,
+    fullScreen: Boolean,
+    inPip: Boolean
+): Boolean = !isTv && fullScreen && !inPip
+
 
 /**
  * The phone player's orientation truth, pure so the contract

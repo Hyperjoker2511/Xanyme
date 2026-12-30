@@ -164,10 +164,12 @@ class PortraitReturnContractTest {
         assertTrue(
             player.split("applyPlayerSystemBars(").size - 1 >= 6
         )
-        // Every road asks the one gate.
+        // Every road asks the one gate (definition lives
+        // in PlayerLogic.kt with the pure seams; the four
+        // call roads stay here).
         assertTrue(
             player.split("shouldHidePlayerSystemBars(")
-                .size - 1 >= 5
+                .size - 1 >= 4
         )
     }
 }

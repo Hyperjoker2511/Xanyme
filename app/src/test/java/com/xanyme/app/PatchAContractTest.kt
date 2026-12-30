@@ -223,7 +223,14 @@ class PatchAContractTest {
         // Header entry emitted only for multi-row servers
         // and rendered as plain (non-focusable) text, so
         // TV focus stops are unchanged.
-        assertTrue(panels.contains("\"qs:\" + serverKey"))
+        // Row 648: the qs header entry is built in
+        // StreamEngine (stable qs:section|server key,
+        // multi-row blocks only) and rendered in the
+        // panel as the plain q-server note.
+        val engine = src("data/StreamEngine.kt")
+        assertTrue(engine.contains("\"qs:\" + section"))
+        assertTrue(engine.contains("blockTotal > 1"))
+        assertTrue(panels.contains("\"q-server\""))
         assertTrue(panels.contains("resolutions\""))
         assertTrue(panels.contains("qualityRowDisplayLabel("))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
@@ -233,7 +240,7 @@ class PatchAContractTest {
         // variant header appends it once.
         assertTrue(panels.contains("qualityServerKey("))
         assertTrue(panels.contains("qualityLanguages"))
-        assertTrue(panels.contains("headerDisplay"))
+        assertTrue(panels.contains("entry.headerText"))
         assertTrue(panels.contains("variantLanguage"))
     }
 

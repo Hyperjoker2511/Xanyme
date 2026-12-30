@@ -465,6 +465,28 @@ object AniListSync {
      *  from). Null = total still unknown. */
     internal var totalRefresherOverride: (suspend (Int) -> Int?)? = null
 
+    /** Test-only isolation (row 659): the singleton's
+     *  auto backoff / deferred retry / follow-up state
+     *  is process state, so one scenario's 401/429 must
+     *  never gate the next scenario's direct syncNow —
+     *  in production that state is exactly what stops
+     *  auto triggers hammering after a failure, while
+     *  manual Sync now bypasses it. */
+    internal fun resetStateForTest() {
+        synchronized(retryLock) {
+            retryJob?.cancel()
+            retryJob = null
+            pendingRetryFull = null
+        }
+        pushJob?.cancel()
+        pushJob = null
+        followUpFull = null
+        followUpManual = false
+        lastPullTriggerMs = 0L
+        noteSuccess()
+        _uiState.value = SyncUiState.Idle
+    }
+
     private suspend fun refreshTotal(mediaId: Int): Int? =
         totalRefresherOverride?.invoke(mediaId)
             ?: AniListApi.mediaById(mediaId)?.episodes?.takeIf { it > 0 }

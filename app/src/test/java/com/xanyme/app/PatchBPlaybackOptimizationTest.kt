@@ -157,13 +157,16 @@ class PatchBPlaybackOptimizationTest {
                 "PlayerLogic.kt"
         )
         assertTrue(logic.contains("storedPlaybackIntent("))
-        // Manual pick road never consults the rank:
-        // the pending pick extracts its named server
-        // directly (fetchRemaining/pickPending shape
-        // unchanged by Patch B).
-        assertFalse(
-            bridge.contains("chosenServerRank(\n                hoster.hosterName, statedTypeOf")
-        )
+        // The auto walk consults the rank for its
+        // preferred-index grace (rows 635/653)...
+        assertTrue(bridge.contains("fun isPreferredIndex"))
+        // ...but the manual pick road never does: the
+        // pending pick extracts its named server
+        // directly, never re-ranked or gate-blocked.
+        val manualPick = bridge
+            .substringAfter("suspend fun fetchPendingManual(")
+            .substringBefore("suspend fun fetchNextPending(")
+        assertFalse(manualPick.contains("chosenServerRank("))
     }
 
     // ---- B3 ----

@@ -212,7 +212,14 @@ object Diagnostics {
      *  they appear, not only inside URLs. Pure. */
     fun scrubForCopy(
         text: String,
-        maxChars: Int = 2000
+        maxChars: Int = 2000,
+        // CallLedger's report is hosts-only BY DESIGN
+        // (old host vs main host is the evidence), so it
+        // keeps bare host names while every signed tail
+        // (path/query/port) and secret still scrubs.
+        // Diagnostics copy keeps the row-650 default:
+        // bare hosts reduce to their shape class.
+        keepBareHosts: Boolean = false
     ): String {
         var out = text
         // URL -> scheme://host/… (userinfo, path,
@@ -243,7 +250,7 @@ object Diagnostics {
         // dotted class names are not hosts.
         out = out.replace(
             Regex(
-                """(?<![\w:/.-])(?:(?:[a-z0-9-]+\.)+""" +
+                """(?<![\w:/.-])((?:[a-z0-9-]+\.)+""" +
                     """(?!(?:kt|java|json|xml|txt|md|png|jpg|""" +
                     """mp4|mkv|m3u8|vtt|srt)\b)[a-z]{2,}|""" +
                     """(?:\d{1,3}\.){3}\d{1,3})""" +
@@ -251,7 +258,7 @@ object Diagnostics {
                     """(?:\?[^\s"'<>]*)?(?![\w.-])""",
                 RegexOption.IGNORE_CASE
             ),
-            "<link shape bare-host>"
+            if (keepBareHosts) "$1" else "<link shape bare-host>"
         )
         // JSON-shaped secrets (final review P2):
         // "token":"..." / 'session': '...' survived

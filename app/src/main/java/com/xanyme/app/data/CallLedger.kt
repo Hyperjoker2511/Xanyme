@@ -326,7 +326,11 @@ object CallLedger {
                 )
             }
         }
-        return Diagnostics.scrubForCopy(text, 8000)
+        // Hosts are this report's evidence (old vs main
+        // host); signed tails and secrets still scrub.
+        return Diagnostics.scrubForCopy(
+            text, 8000, keepBareHosts = true
+        )
     }
 
     /** Report for the retained ring of [sourceId]. */

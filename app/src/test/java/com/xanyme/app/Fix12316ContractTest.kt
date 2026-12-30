@@ -830,9 +830,13 @@ class Fix12316ContractTest {
         val frozen = StreamEngine.FrozenQualityOrder(
             StreamEngine.qualitySectionOrder("hard")
         )
+        // Production comparator shape: server block
+        // first, then the row label inside the block
+        // (a label-only sort would put Beep English
+        // before AniDB Japanese on first arrival).
         val byLabel = compareBy<StreamEngine.QualityPanelRow> {
-            it.label
-        }
+            it.serverBase
+        }.thenBy { it.label }
         val first = listOf(
             row("AniDB", "Japanese", 1080),
             row("Beep", "English", 720)

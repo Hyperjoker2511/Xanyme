@@ -132,6 +132,7 @@ class AniListSyncEngineTest {
         fake = FakeAniList()
         gateNow = 1_700_000_000_000L
         val gate = AniListRateGate(nowMs = { gateNow }, delayMs = { gateNow += it })
+        AniListSync.resetStateForTest()
         AniListSync.dbOverride = db
         AniListSync.authClientOverride = AniListAuthClient(
             tokenProvider = { AniListAuth.token(context) },
@@ -143,6 +144,7 @@ class AniListSyncEngineTest {
 
     @After
     fun tearDown() {
+        AniListSync.resetStateForTest()
         AniListSync.dbOverride = null
         AniListSync.authClientOverride = null
         db.close()

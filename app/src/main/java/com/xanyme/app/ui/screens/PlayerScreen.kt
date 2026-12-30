@@ -1568,22 +1568,6 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * The ONE gate for hiding the phone player's system bars,
- * pure so the contract test can pin it: only a fullscreen
- * phone player outside PiP is immersive. TV is never
- * touched, a non-fullscreen phone player keeps its bars
- * (never trapped without them), and PiP owns its window.
- * Every re-apply road — fullscreen toggle, lifecycle
- * resume, window-focus gain, controls auto-hide, external
- * return — asks this same question.
- */
-internal fun shouldHidePlayerSystemBars(
-    isTv: Boolean,
-    fullScreen: Boolean,
-    inPip: Boolean
-): Boolean = !isTv && fullScreen && !inPip
-
-/**
  * The ONE road that shows/hides the player's system bars.
  * Hiding is immersive with transient-by-swipe, so a swipe
  * still brings the bars back briefly and the system puts

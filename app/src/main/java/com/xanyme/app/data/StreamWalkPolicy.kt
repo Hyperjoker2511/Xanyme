@@ -757,10 +757,18 @@ object StreamWalkPolicy {
         carriesSubtitleTracks: Boolean
     ): Int {
         val type = statedTypeOf(hosterName, videoTitles)
+        // Donor ordering only: a bare "Soft" / "Hard"
+        // server word ("Yuki Soft") is donor evidence
+        // here even though statedType (the walk's
+        // Sub/Dub gate) rightly needs "soft sub".
+        val bare = (hosterName + " " +
+            videoTitles.joinToString(" ")).lowercase()
         return when {
             type == "hard" || type == "dub" -> 2
             type == "soft" -> 0
+            Regex("""\bsoft\b""").containsMatchIn(bare) -> 0
             carriesSubtitleTracks -> 0
+            Regex("""\bhard\b""").containsMatchIn(bare) -> 2
             else -> 1
         }
     }
