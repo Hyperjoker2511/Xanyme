@@ -2281,7 +2281,6 @@ internal fun PlayerCore(
     var externalResumeAtLaunchMs by remember {
         mutableLongStateOf(0L)
     }
-    var historyLogged by remember { mutableStateOf(false) }
     var watchedMarked by remember { mutableStateOf(false) }
     // External player: the Settings choice, read once when
     // this episode's core opens (each episode gets a fresh
@@ -6524,12 +6523,28 @@ internal fun PlayerCore(
                 durationMs = dur
             )
         )
-        if (!historyLogged) {
-            historyLogged = true
-            db.history().insert(
-                HistoryEntry(mediaId = mid, title = title, coverUrl = coverUrl, episode = episodeNumber)
-            )
+        // History upserts its ONE row per episode on
+        // every persist (1.23.17): the old session-flag
+        // gate could skip the row for a whole episode
+        // while progress saved (owner: Demon Slayer E19
+        // "Left at 18:28" but no History), and duplicates
+        // piled up per session. A blank title/cover from
+        // a title-less road heals from the Library here,
+        // and the DAO never lets blank erase real.
+        val libraryHeal = if (title.isBlank() || coverUrl.isNullOrBlank()) {
+            db.library().get(mid)
+        } else {
+            null
         }
+        db.history().insert(
+            HistoryEntry(
+                mediaId = mid,
+                title = title.ifBlank { libraryHeal?.title.orEmpty() },
+                coverUrl = coverUrl?.takeIf { it.isNotBlank() }
+                    ?: libraryHeal?.coverUrl,
+                episode = episodeNumber
+            )
+        )
         // Mark watched at (Patch F3): the viewer's
         // 70/80/90/100 pick, 90 default (was fixed 92).
         if (dur > 0 && pos.toDouble() / dur.toDouble() >=
@@ -6618,8 +6633,7 @@ internal fun PlayerCore(
         } else {
             markWatched()
             val mid = mediaId
-            if (!historyLogged && mid != null) {
-                historyLogged = true
+            if (mid != null) {
                 db.history().insert(
                     HistoryEntry(
                         mediaId = mid, title = title,
@@ -10391,7 +10405,7 @@ internal fun PlayerCore(
         return
     }
 
-    PlayerRootBox(
+    PlayerRootBoxParts(
         anchorGate = controlsAnchorGate,
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
@@ -10489,10 +10503,10 @@ internal fun PlayerCore(
             // Locked (1.22.9): every key but OK/Back does
             // nothing — no chrome wake, no countdown stop,
             // no auto-hide clock to restart.
-            if (screenLocked) return@PlayerRootBox
+            if (screenLocked) return@PlayerRootBoxParts
             // Up Next card owns D-pad selection; keys do not
             // stop its countdown or wake the chrome under it.
-            if (nextCardVisible) return@PlayerRootBox
+            if (nextCardVisible) return@PlayerRootBoxParts
             val anyPanelOpen = settingsOpen || sourcesOpen || episodesOpen
             if (anyPanelOpen) {
                 reportPanelActivity()
@@ -10513,8 +10527,14 @@ internal fun PlayerCore(
                     controlsVisible = true
                 }
             }
-        }
-    ) {
+        },
+        // 1.23.17 crash fix: content in part lambdas
+        // built here, each capturing only its slice.
+        // One lambda capturing 254 vars made dex invoke
+        // outs=257 (>255 byte limit) -> VerifyError on
+        // every play. No outer union lambda.
+        parts = listOf(
+        {
         // Player background (Patch D): Black (default) /
         // Ambient / Poster, one layer under BOTH the
         // loading screen and the playing picture, so the
@@ -11166,6 +11186,8 @@ internal fun PlayerCore(
             }
         }
 
+        },
+        {
         // Resume choice — shown before playback starts when this
         // episode has a saved position. Two big focusable choices;
         // Resume takes first focus on TV.
@@ -11383,6 +11405,8 @@ internal fun PlayerCore(
         // (1.22.11): no floating corner row to overlap
         // Skip or the note.
 
+        },
+        {
         // Controls overlay — gradient scrims only, never solid
         // bars. Material 3 frame (1.5.0): topControls /
         // centerControls / bottomControls slots on scrim-role
@@ -12401,6 +12425,8 @@ internal fun PlayerCore(
         // 1.22.9 fresh review): a quiet pill low on the
         // picture when the player recovered on its own.
         // Servers that didn't answer are named ONLY in the
+        },
+        {
         // Quality panel, never here (owner, 1.22.27). It
         // rides playerNoteAlpha, NOT the chrome: hiding the
         // controls (tap-off, 5 s auto-hide) must not take
@@ -12530,6 +12556,8 @@ internal fun PlayerCore(
                 )
             }
         }
+        },
+        {
         // Hand pick of a pending/skipped server from
         // Quality: extract exactly that server (18s,
         // walk gates bypassed in the bridge) and play
@@ -13431,6 +13459,8 @@ internal fun PlayerCore(
         // whole resolve, phone tap and TV D-pad alike, and
         // a pick here wins by generation (switchSource).
         // It also covers a switch whose chrome auto-hid;
+        },
+        {
         // while the chrome itself is up its own doors serve
         // and this bar stands down (no double top bar, no
         // focus fight with the seek claim).
@@ -13973,5 +14003,7 @@ internal fun PlayerCore(
                     .background(Color.Black.copy(alpha = lightsAlpha))
             )
         }
-    }
+        }
+        )
+    )
 }

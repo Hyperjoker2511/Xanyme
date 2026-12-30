@@ -6436,6 +6436,54 @@ internal fun PlayerRootBox(
 }
 
 /**
+ * Player root with content in slices (1.23.17 crash
+ * fix). The old single content lambda captured 254
+ * variables, so its dex invoke needed 257 argument
+ * words — over the 255 one-byte limit — and ART
+ * rejected the class with VerifyError on every play
+ * tap. Each part lambda is built in PlayerCore and
+ * captures only its slice's variables; there is NO
+ * outer lambda capturing the union (that was the
+ * fresh-review P1 on the first attempt). Parts
+ * compose in order inside the same Box, so layers,
+ * focus and hit-testing are unchanged.
+ */
+@Composable
+internal fun PlayerRootBoxParts(
+    anchorGate: FocusGate,
+    anchorParked: Boolean,
+    onToggleControls: () -> Unit,
+    onAnyKeyDown: () -> Unit,
+    onMediaPlayPause: (() -> Unit)? = null,
+    onMediaPlay: (() -> Unit)? = null,
+    onMediaPause: (() -> Unit)? = null,
+    onBackKey: (() -> Unit)? = null,
+    onDirectionKey: ((Key) -> Boolean)? = null,
+    parts: List<@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit>
+) {
+    PlayerRootBox(
+        anchorGate = anchorGate,
+        anchorParked = anchorParked,
+        onToggleControls = onToggleControls,
+        onAnyKeyDown = onAnyKeyDown,
+        onMediaPlayPause = onMediaPlayPause,
+        onMediaPlay = onMediaPlay,
+        onMediaPause = onMediaPause,
+        onBackKey = onBackKey,
+        onDirectionKey = onDirectionKey
+    ) {
+        // Explicit order, same layers as the old single
+        // content lambda.
+        if (parts.size > 0) parts[0]()
+        if (parts.size > 1) parts[1]()
+        if (parts.size > 2) parts[2]()
+        if (parts.size > 3) parts[3]()
+        if (parts.size > 4) parts[4]()
+        if (parts.size > 5) parts[5]()
+    }
+}
+
+/**
  * The phone gesture layer (Patch C), composed by the
  * player core directly above the video surface and
  * below every control layer (resume, chrome, panels,

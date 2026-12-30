@@ -5,6 +5,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -86,7 +87,10 @@ data class WatchProgress(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "history")
+@Entity(
+    tableName = "history",
+    indices = [Index(value = ["mediaId", "episode"], unique = true)]
+)
 data class HistoryEntry(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val mediaId: Int,
@@ -334,19 +338,87 @@ interface ProgressDao {
 }
 
 @Dao
-interface HistoryDao {
-    @Query("SELECT * FROM history ORDER BY watchedAt DESC LIMIT 100")
-    fun all(): Flow<List<HistoryEntry>>
+abstract class HistoryDao {
+    @Query("SELECT * FROM history ORDER BY watchedAt DESC LIMIT 500")
+    abstract fun all(): Flow<List<HistoryEntry>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insert(e: HistoryEntry)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insertIgnore(e: HistoryEntry): Long
+
+    // Replay of the same episode updates its one row:
+    // newest time wins, and a blank title/cover from a
+    // title-less road never erases the real one.
+    @Query(
+        "UPDATE history SET watchedAt = :watchedAt, " +
+            "title = CASE WHEN TRIM(:title) <> '' THEN :title ELSE title END, " +
+            "coverUrl = CASE WHEN :coverUrl IS NOT NULL AND TRIM(:coverUrl) <> '' " +
+            "THEN :coverUrl ELSE coverUrl END " +
+            "WHERE mediaId = :mediaId AND episode = :episode"
+    )
+    abstract suspend fun updateExisting(
+        mediaId: Int, episode: Int, title: String,
+        coverUrl: String?, watchedAt: Long
+    )
+
+    /**
+     * One row per (mediaId, episode), always (1.23.17).
+     * The old autogenerate-PK REPLACE insert could never
+     * conflict, so every session added a duplicate row,
+     * and a session-flag gate could skip the row for a
+     * whole episode (progress saved, History missing).
+     * INSERT OR IGNORE + UPDATE is used instead of
+     * SQLite UPSERT syntax, which Android 9's SQLite
+     * does not support.
+     */
+    @androidx.room.Transaction
+    open suspend fun insert(e: HistoryEntry) {
+        if (insertIgnore(e) == -1L) {
+            updateExisting(
+                e.mediaId, e.episode, e.title, e.coverUrl, e.watchedAt
+            )
+        }
+    }
+
+    /**
+     * Self-heal (1.23.17): progress rows that never got
+     * a history row (the skipped-gate loss) gain one,
+     * titled from the Library when it knows the show.
+     * Existing rows are never touched by this insert.
+     */
+    @Query(
+        "INSERT OR IGNORE INTO history " +
+            "(mediaId, title, coverUrl, episode, watchedAt) " +
+            "SELECT p.mediaId, COALESCE(l.title, ''), l.coverUrl, " +
+            "p.episode, p.updatedAt FROM progress p " +
+            "LEFT JOIN library l ON l.mediaId = p.mediaId"
+    )
+    abstract suspend fun backfillFromProgress()
+
+    /** Blank-title / missing-cover rows heal from Library. */
+    @Query(
+        "UPDATE history SET " +
+            "title = CASE WHEN TRIM(title) = '' THEN COALESCE(" +
+            "(SELECT l.title FROM library l WHERE l.mediaId = history.mediaId), title) " +
+            "ELSE title END, " +
+            "coverUrl = CASE WHEN coverUrl IS NULL OR TRIM(coverUrl) = '' THEN COALESCE(" +
+            "(SELECT l.coverUrl FROM library l WHERE l.mediaId = history.mediaId), coverUrl) " +
+            "ELSE coverUrl END " +
+            "WHERE TRIM(title) = '' OR coverUrl IS NULL OR TRIM(coverUrl) = ''"
+    )
+    abstract suspend fun healBlankFromLibrary()
+
+    @androidx.room.Transaction
+    open suspend fun backfillAndHeal() {
+        backfillFromProgress()
+        healBlankFromLibrary()
+    }
 
     @Query("DELETE FROM history WHERE watchedAt < :before")
-    suspend fun trimOlderThan(before: Long)
+    abstract suspend fun trimOlderThan(before: Long)
     @Query("DELETE FROM history WHERE mediaId = :mediaId AND episode = :episode")
-    suspend fun deleteOne(mediaId: Int, episode: Int)
+    abstract suspend fun deleteOne(mediaId: Int, episode: Int)
     @Query("DELETE FROM history")
-    suspend fun clearAll()
+    abstract suspend fun clearAll()
 }
 
 @Dao
@@ -497,7 +569,7 @@ interface SourceTestDao {
         RecentSearch::class, InstalledSource::class, AnimeSourcePick::class,
         SourceShowRef::class, DiagnosticEntry::class, SourceTestResult::class,
         AniListSyncState::class, SourcePackRecord::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -731,6 +803,49 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** 7 -> 8 (1.23.17, owner History proof: Black
+         *  Clover Ep1 three times + a blank-title row,
+         *  Demon Slayer E19 missing): history gains a
+         *  UNIQUE (mediaId, episode) index so one episode
+         *  can only ever have one row. The table is
+         *  rebuilt deduped — newest watchedAt wins, and
+         *  title/cover come from the newest row that
+         *  actually has them, so the blank-title twin
+         *  heals into the real row instead of surviving.
+         *  internal so the migration contract test can
+         *  run this exact object. */
+        internal val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS history_new (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "mediaId INTEGER NOT NULL, title TEXT NOT NULL, " +
+                        "coverUrl TEXT, episode INTEGER NOT NULL, " +
+                        "watchedAt INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "INSERT INTO history_new (mediaId, title, coverUrl, episode, watchedAt) " +
+                        "SELECT h.mediaId, " +
+                        "COALESCE((SELECT h2.title FROM history h2 " +
+                        "WHERE h2.mediaId = h.mediaId AND h2.episode = h.episode " +
+                        "AND TRIM(h2.title) <> '' ORDER BY h2.watchedAt DESC LIMIT 1), ''), " +
+                        "(SELECT h3.coverUrl FROM history h3 " +
+                        "WHERE h3.mediaId = h.mediaId AND h3.episode = h.episode " +
+                        "AND h3.coverUrl IS NOT NULL AND TRIM(h3.coverUrl) <> '' " +
+                        "ORDER BY h3.watchedAt DESC LIMIT 1), " +
+                        "h.episode, MAX(h.watchedAt) " +
+                        "FROM history h GROUP BY h.mediaId, h.episode"
+                )
+                db.execSQL("DROP TABLE history")
+                db.execSQL("ALTER TABLE history_new RENAME TO history")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_history_mediaId_episode " +
+                        "ON history (mediaId, episode)"
+                )
+            }
+        }
+
         @Volatile private var INSTANCE: AppDatabase? = null
         fun get(context: Context): AppDatabase =
             INSTANCE ?: synchronized(this) {
@@ -739,7 +854,8 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java, "xanyme.db"
                 ).addMigrations(
                     MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
-                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7
+                    MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                    MIGRATION_7_8
                 )
                     // No destructive fallback (2026-12-11 review):
                     // a migration gap must fail loudly in testing,

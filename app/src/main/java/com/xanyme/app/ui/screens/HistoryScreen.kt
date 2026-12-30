@@ -97,6 +97,46 @@ internal fun historyTotalsLabel(episodes: Int, shows: Int): String =
             "$shows show${if (shows == 1) "" else "s"} watched on this device"
     }
 
+/**
+ * One row per (mediaId, episode), newest first
+ * (1.23.17). Defence in depth behind the unique
+ * index + migration: even a pre-migration duplicate
+ * set renders once, keeping the newest time and the
+ * newest non-blank title/cover among its twins.
+ */
+internal fun dedupeHistoryEntries(
+    rows: List<HistoryEntry>
+): List<HistoryEntry> =
+    rows.groupBy { it.mediaId to it.episode }
+        .values
+        .map { twins ->
+            val newest = twins.maxByOrNull { it.watchedAt }!!
+            val byNewest = twins.sortedByDescending { it.watchedAt }
+            newest.copy(
+                title = byNewest.firstOrNull { it.title.isNotBlank() }
+                    ?.title ?: newest.title,
+                coverUrl = byNewest.firstOrNull {
+                    !it.coverUrl.isNullOrBlank()
+                }?.coverUrl ?: newest.coverUrl
+            )
+        }
+        .sortedByDescending { it.watchedAt }
+
+/** Blank title/cover heal from the Library; the row
+ *  never renders empty — last resort is the episode. */
+internal fun healHistoryEntry(
+    entry: HistoryEntry,
+    libraryTitle: String?,
+    libraryCover: String?
+): HistoryEntry = entry.copy(
+    title = entry.title.ifBlank {
+        libraryTitle?.takeIf { it.isNotBlank() }
+            ?: "Episode ${entry.episode}"
+    },
+    coverUrl = entry.coverUrl?.takeIf { it.isNotBlank() }
+        ?: libraryCover
+)
+
 @Composable
 fun HistoryScreen(
     isTv: Boolean,
@@ -116,8 +156,25 @@ fun HistoryScreen(
     val context = LocalContext.current
     val navClearance =
         com.xanyme.app.ui.components.rememberPhoneNavClearance()
-    val history by db.history().all().collectAsState(initial = emptyList())
+    val rawHistory by db.history().all().collectAsState(initial = emptyList())
     val progressRows by db.progress().recentFlow().collectAsState(initial = emptyList())
+    val libraryRows by db.library().all().collectAsState(initial = emptyList())
+    // Self-heal on open (1.23.17): episodes whose
+    // progress saved but whose history row was skipped
+    // (owner's Demon Slayer E19) come back; blank
+    // rows heal from the Library. Idempotent.
+    LaunchedEffect(db) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { db.history().backfillAndHeal() }
+        }
+    }
+    val history: List<HistoryEntry> = remember(rawHistory, libraryRows) {
+        val libraryById = libraryRows.associateBy { it.mediaId }
+        dedupeHistoryEntries(rawHistory).map { entry ->
+            val lib = libraryById[entry.mediaId]
+            healHistoryEntry(entry, lib?.title, lib?.coverUrl)
+        }
+    }
     // 1.22.2: TvShell already insets tab content inside the
     // safe frame; adding sidePad again shrank TV History.
     val sidePad = if (isTv) 0.dp else SafeMargins.margin(context, isTv)
@@ -129,7 +186,20 @@ fun HistoryScreen(
     val animeRows: List<HistoryEntry> = remember(history) {
         history.groupBy { it.mediaId }
             .values
-            .mapNotNull { rows -> rows.maxByOrNull { it.watchedAt } }
+            .mapNotNull { rows ->
+                val newest = rows.maxByOrNull { it.watchedAt }
+                    ?: return@mapNotNull null
+                // A blank-titled newest episode heals from
+                // any sibling episode of the same show.
+                val siblingTitle = rows.sortedByDescending { it.watchedAt }
+                    .firstOrNull {
+                        it.title.isNotBlank() &&
+                            !it.title.startsWith("Episode ")
+                    }?.title
+                val siblingCover = rows.sortedByDescending { it.watchedAt }
+                    .firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+                healHistoryEntry(newest, siblingTitle, siblingCover)
+            }
             .sortedByDescending { it.watchedAt }
     }
     val progressByMedia = remember(progressRows) {
@@ -391,9 +461,9 @@ private fun HistoryRow(
     gate: FocusGate? = null
 ) {
     val focusReporter = LocalTvFocusReporter.current
-    val posterW = if (isTv) du(54f) else 62.dp
-    val posterH = if (isTv) du(81f) else 93.dp
-    val shape = RoundedCornerShape(if (isTv) du(10f) else 20.dp)
+    val posterW = if (isTv) du(64f) else 62.dp
+    val posterH = if (isTv) du(96f) else 93.dp
+    val shape = RoundedCornerShape(if (isTv) du(14f) else 20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -412,7 +482,14 @@ private fun HistoryRow(
             .cardGlowShadow(shape)
             .tvRowFocus(isTv, shape)
             .clip(shape)
-            .background(SurfaceFill)
+            .background(
+                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        SurfaceFill
+                    )
+                )
+            )
             .then(
                 when {
                     onClick != null ->
@@ -499,6 +576,27 @@ private fun HistoryRow(
                     )
                 }
             }
+        }
+        // Visual Resume door (1.23.17): the row itself
+        // stays the one focusable/clickable target, so
+        // D-pad travel is exactly as before.
+        Spacer(modifier = Modifier.width(if (isTv) du(14f) else 14.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(if (isTv) du(14f) else 14.dp))
+                .background(MaterialTheme.colorScheme.primary)
+                .padding(
+                    horizontal = if (isTv) du(16f) else 16.dp,
+                    vertical = if (isTv) du(9f) else 9.dp
+                )
+        ) {
+            Text(
+                "▶ Resume",
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = if (isTv) su(14f) else 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
     }
 }
@@ -675,12 +773,30 @@ private fun PhoneHistory(
         }
         groups.forEach { (label, entries) ->
             item(key = "day-$label") {
-                Text(label, color = com.xanyme.app.ui.components.Pack.Muted,
-                    fontSize = ad.sp(15f), fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = ad.dp(12f), bottom = 2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = ad.dp(16f), bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, color = com.xanyme.app.ui.components.Pack.Text,
+                        fontSize = ad.sp(17f), fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(ad.dp(8f)))
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                            .padding(horizontal = ad.dp(8f), vertical = ad.dp(2f))
+                    ) {
+                        Text(
+                            "${entries.size} episode${if (entries.size == 1) "" else "s"}",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontSize = ad.sp(11.5f),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
-            itemsIndexed(entries, key = { i, e ->
-                "hist-$label-$i-${e.mediaId}-${e.episode}-${e.watchedAt}"
+            itemsIndexed(entries, key = { _, e ->
+                "hist-${e.mediaId}-${e.episode}"
             }) { _, entry ->
                 val prog = progressByMedia[entry.mediaId]
                     ?.firstOrNull { it.episode == entry.episode }
@@ -688,83 +804,160 @@ private fun PhoneHistory(
                     (prog.positionMs.toFloat() / prog.durationMs)
                         .coerceIn(0f, 1f)
                 } else 0f
+                val finished = fraction >= finishedFraction.toFloat()
+                // Beautiful card (1.23.17, owner: "History
+                // also not good ui it's just plain"): real
+                // portrait poster with glow, soft gradient
+                // card in the current theme, episode + %
+                // pills, clear progress, big Resume door.
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(com.xanyme.app.ui.components.Pack.Card)
+                        .cardGlowShadow(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    com.xanyme.app.ui.components.Pack.Card2,
+                                    com.xanyme.app.ui.components.Pack.Card
+                                )
+                            )
+                        )
                         .clickable { onOpenEntry(entry) }
-                        .padding(ad.dp(10f)),
+                        .padding(ad.dp(12f)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.width(ad.dp(118f)).height(ad.dp(66f))
-                            .clip(RoundedCornerShape(com.xanyme.app.ui.theme.AppearanceStore.cardRoundnessDp.dp))
+                        modifier = Modifier.width(ad.dp(76f)).height(ad.dp(110f))
+                            .cardGlowShadow(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(com.xanyme.app.ui.components.Pack.Card2),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (entry.coverUrl != null) {
+                        if (!entry.coverUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = coil.request.ImageRequest.Builder(
                                     androidx.compose.ui.platform.LocalContext.current
                                 ).data(
                                     com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)
-                                ).size(360, 202)
+                                ).size(228, 330)
                                     .precision(coil.size.Precision.EXACT)
                                     .memoryCacheKey(
-                                        "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@360x202"
+                                        "${com.xanyme.app.data.upgradeAniListCoverUrl(entry.coverUrl)}@228x330"
                                     ).crossfade(false).build(),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            Box(
+                                modifier = Modifier.fillMaxSize()
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.45f)
+                                            )
+                                        )
+                                    )
+                            )
+                        } else {
+                            Text("▶", color = com.xanyme.app.ui.components.Pack.Muted,
+                                fontSize = ad.sp(22f))
                         }
                         Box(
-                            modifier = Modifier.size(ad.dp(36f))
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(bottom = ad.dp(8f))
+                                .size(ad.dp(34f))
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.9f)),
+                                .background(Color.White.copy(alpha = 0.92f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("▶", color = Color.Black, fontSize = ad.sp(14f))
+                            Text("▶", color = Color.Black, fontSize = ad.sp(13f))
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(start = ad.dp(14f))) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(entry.title, color = com.xanyme.app.ui.components.Pack.Text,
+                                fontSize = ad.sp(16.5f),
+                                fontWeight = FontWeight.Bold, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                            Text("✕", color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.5f),
+                                fontSize = ad.sp(16f),
+                                modifier = Modifier.clickable { onRemove(entry) }
+                                    .padding(start = ad.dp(8f), bottom = ad.dp(4f)))
+                        }
+                        Row(
+                            modifier = Modifier.padding(top = ad.dp(6f)),
+                            horizontalArrangement = Arrangement.spacedBy(ad.dp(6f))
+                        ) {
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                                    .padding(horizontal = ad.dp(8f), vertical = ad.dp(3f))
+                            ) {
+                                Text("Episode ${entry.episode}",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = ad.sp(11.5f),
+                                    fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .padding(horizontal = ad.dp(8f), vertical = ad.dp(3f))
+                            ) {
+                                Text(
+                                    when {
+                                        finished -> "Finished"
+                                        fraction > 0f -> "${(fraction * 100).toInt()}% watched"
+                                        else -> "Watched"
+                                    },
+                                    color = com.xanyme.app.ui.components.Pack.Muted,
+                                    fontSize = ad.sp(11.5f),
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
                         }
                         if (fraction > 0f) {
                             Box(
-                                modifier = Modifier.align(Alignment.BottomStart)
-                                    .fillMaxWidth().height(3.dp)
-                                    .background(Color.White.copy(alpha = 0.25f))
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(top = ad.dp(10f))
+                                    .height(ad.dp(5f))
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.14f))
                             ) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth(fraction)
-                                        .height(3.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.primary)
                                 )
                             }
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = ad.dp(10f)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(fmt.format(Date(entry.watchedAt)),
+                                color = com.xanyme.app.ui.components.Pack.Muted,
+                                fontSize = ad.sp(12f), maxLines = 1,
+                                modifier = Modifier.weight(1f))
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable { onOpenEntry(entry) }
+                                    .padding(
+                                        horizontal = ad.dp(14f),
+                                        vertical = ad.dp(7f)
+                                    )
+                            ) {
+                                Text(
+                                    if (finished) "Watch again" else "▶ Resume",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontSize = ad.sp(12.5f),
+                                    fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f).padding(start = ad.dp(12f))) {
-                        Text(entry.title, color = com.xanyme.app.ui.components.Pack.Text, fontSize = ad.sp(14.5f),
-                            fontWeight = FontWeight.Bold, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                        Text("Episode ${entry.episode}",
-                            color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.7f),
-                            fontSize = ad.sp(12.5f), maxLines = 1,
-                            modifier = Modifier.padding(top = 2.dp))
-                        Text(
-                            when {
-                                fraction >= finishedFraction.toFloat() -> "Finished"
-                                fraction > 0f ->
-                                    "${(fraction * 100).toInt()}% watched"
-                                else -> "Watched"
-                            } + " · " + fmt.format(Date(entry.watchedAt)),
-                            color = com.xanyme.app.ui.components.Pack.Muted,
-                            fontSize = ad.sp(12f), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                    Text("✕", color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.5f),
-                        fontSize = ad.sp(17f),
-                        modifier = Modifier.clickable { onRemove(entry) }
-                            .padding(ad.dp(10f)))
                 }
             }
         }
