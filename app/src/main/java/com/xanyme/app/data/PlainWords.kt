@@ -42,7 +42,15 @@ fun plainReason(t: Throwable): String {
                 return "This link didn't serve a playable video"
             name.contains("UnknownHost") ->
                 return "Couldn't reach the site — its address didn't answer"
-            name.contains("SocketTimeout") || name.contains("TimeoutException") ->
+            name.contains("SocketTimeout") || name.contains("TimeoutException") ||
+                // OkHttp's callTimeout surfaces as a bare
+                // InterruptedIOException("timeout") — a
+                // stall, not a broken connection. It read
+                // as "connection broke" on browse while
+                // the socket had simply said nothing.
+                (name.contains("InterruptedIOException") &&
+                    (msg.equals("timeout", ignoreCase = true) ||
+                        msg.contains("timed out", ignoreCase = true))) ->
                 return "The site took too long to answer"
             name.contains("NetworkOnMainThread") ->
                 return "The app tried to load this the wrong way — an app problem, not the source's"

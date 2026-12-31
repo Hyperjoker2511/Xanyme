@@ -661,6 +661,11 @@ fun SourceBrowseScreen(
         }
         if (reset) {
             loading = true; loadError = null; moreError = null
+            // A page-2 load this reset supersedes must
+            // not leave loadingMore standing: its stale
+            // exit rightly touches nothing, and the
+            // fresh list would then never paginate.
+            loadingMore = false
             ledgerReport = null; reportCopied = false
         } else {
             if (loadingMore) return
@@ -759,6 +764,32 @@ fun SourceBrowseScreen(
                 )
             }
         } catch (e: CancellationException) {
+            // Cancellation with no replacement load
+            // (unlock-effect superseded, an internal
+            // source cancellation the bridge could not
+            // convert) must not strand the skeleton:
+            // when this generation still owns the
+            // screen, surface a plain error with Retry
+            // before rethrowing. A stale cancellation
+            // (tab/query moved on) touches nothing —
+            // the newer load owns loading.
+            if (!stale()) {
+                if (reset) {
+                    loading = false
+                    if (loadError == null) {
+                        loadError =
+                            "The site took too long " +
+                                "to answer"
+                    }
+                } else {
+                    loadingMore = false
+                    if (moreError == null) {
+                        moreError =
+                            "The site took too long " +
+                                "to answer"
+                    }
+                }
+            }
             throw e
         } catch (t: Throwable) {
             if (stale()) return
@@ -787,6 +818,17 @@ fun SourceBrowseScreen(
                 moreError = t.userReason()
             }
         } finally {
+            // Skeleton safety net (1.23.20): every
+            // non-stale exit — success, error,
+            // cancellation, an evidence-recording
+            // throw — leaves loading cleared. Only a
+            // stale exit skips this, because the
+            // newer generation owns the screen and
+            // its own exit clears it.
+            if (!stale()) {
+                if (reset) loading = false
+                else loadingMore = false
+            }
             if (!stale()) {
             com.xanyme.app.data.CallLedger.disarm(
                 source.id

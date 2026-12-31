@@ -489,4 +489,78 @@ class VideoFetchContractTest {
             source.fetchedHosterUrls
         )
     }
+
+    @Test
+    fun failedWalk_publishesIdentity_andHandPickPlays() =
+        runBlocking {
+            // 1.23.20 owner shape: every server fails
+            // the walk (AniAra never answers, OkCDN
+            // fails once), nothing plays — then a hand
+            // tap on OkCDN in the Server tab must play
+            // it. Identity/rows must exist after the
+            // FAILED walk, not only after a success.
+            var okCdnCalls = 0
+            val source = FakeUniversalSource(
+                name = "FakeFailedWalk",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl =
+                            "https://site.example.com/embed/okcdn",
+                        hosterName = "OkCDN"
+                    ),
+                    Hoster(
+                        hosterUrl =
+                            "https://site.example.com/embed/aniara",
+                        hosterName = "AniAra"
+                    )
+                ),
+                onGetVideoList = { hoster ->
+                    if (hoster.hosterName == "OkCDN") {
+                        okCdnCalls++
+                        if (okCdnCalls == 1) {
+                            error("first try fails")
+                        }
+                        listOf(
+                            Video(
+                                videoUrl =
+                                    "https://cdn.example.com/okcdn.mp4",
+                                videoTitle = "720p",
+                                initialized = true
+                            )
+                        )
+                    } else {
+                        error("never answers")
+                    }
+                }
+            )
+            val ep = episode("/watch/failed-walk")
+            val failure = runCatching {
+                ExtensionBridge.videos(source, ep)
+            }.exceptionOrNull()
+            assertTrue(failure != null)
+            // Whose pending set this is, published by
+            // the failed walk itself.
+            assertEquals(
+                "${source.id}|${ep.url}",
+                ExtensionBridge.manualPendingIdentity
+                    .value?.key
+            )
+            val rows = ExtensionBridge.pendingServerRows(
+                source.id, ep.url
+            )
+            assertEquals(
+                setOf("OkCDN", "AniAra"),
+                rows.map { it.name }.toSet()
+            )
+            assertTrue(rows.all { it.failed })
+            // The hand tap plays exactly that server.
+            val picked = ExtensionBridge.fetchPendingManual(
+                source.id, ep.url, "OkCDN"
+            )
+            assertEquals(
+                listOf("https://cdn.example.com/okcdn.mp4"),
+                picked?.map { it.videoUrl }
+            )
+            assertEquals(2, okCdnCalls)
+        }
 }

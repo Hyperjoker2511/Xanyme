@@ -144,7 +144,6 @@ internal fun libraryQuickPlay(
 
 internal object LibraryStateCache {
     var library: List<LibraryEntry>? = null
-    var history: List<com.xanyme.app.data.HistoryEntry>? = null
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -177,16 +176,16 @@ fun LibraryScreen(
     // last known rows at once; loading is cold-only.
     val libraryFlow by remember(db) { db.library().all() }
         .collectAsState(initial = LibraryStateCache.library)
-    val historyFlow by remember(db) { db.history().all() }
-        .collectAsState(initial = LibraryStateCache.history)
     androidx.compose.runtime.SideEffect {
         if (libraryFlow != null) LibraryStateCache.library = libraryFlow
-        if (historyFlow != null) LibraryStateCache.history = historyFlow
     }
     // Flicker fix (1.22.1): never show empty state before first DB emission.
-    val libraryLoaded = libraryFlow != null && historyFlow != null
+    // Library reads ONLY the library table: History is its
+    // own screen and no longer rides inside Library (no
+    // History section, and history rows alone never keep
+    // an empty Library looking populated).
+    val libraryLoaded = libraryFlow != null
     val library = libraryFlow.orEmpty()
-    val history = historyFlow.orEmpty()
     // Auto tracker pull on library open (1.20.1): throttled
     // + backoff-gated inside the sync facades, IO only —
     // no UI, no focus work, never blocks the screen.
@@ -447,7 +446,7 @@ fun LibraryScreen(
         }
         return
     }
-    if (library.isEmpty() && history.isEmpty()) {
+    if (library.isEmpty()) {
         // 1.17.10: on TV the page host owns this state's
         // entry focus — the Browse button is its preferred
         // AND fallback target (always composed, visible).
@@ -542,9 +541,13 @@ fun LibraryScreen(
     }
 
     // Pack Library (1.22.0): ScreenTitle, AniList sync card,
-    // status chips with counts, sort row, vertical cards
-    // (72x104 cover, progress, Ep x/y, NEW badge). Real data
-    // only; long-press keeps Open/Remove; schedule door kept.
+    // status chips with counts (All / Watching / Watchlist /
+    // Completed / Rewatching / On hold / Dropped), sort row,
+    // then the L1 poster grid by default; the vertical-card
+    // list (72x104 cover, progress, Ep x/y, NEW badge) only
+    // on an explicit List pick. No History section here —
+    // History is its own screen. Real data only; long-press
+    // keeps Open/Remove; schedule door kept.
     Box(modifier = Modifier.fillMaxSize().background(com.xanyme.app.ui.components.Pack.Bg)) {
         val filters = listOf(
             "ALL" to "All", "WATCHING" to "Watching",
@@ -575,8 +578,14 @@ fun LibraryScreen(
             }
         }
         val shownEntries = sortLibraryEntries(titleFiltered, phoneSort)
+        // Poster grid is the DEFAULT (L1): grid unless the
+        // viewer explicitly picked List in Settings. This
+        // used to read `libraryView == "grid"`, so the
+        // default/existing value ("") rendered the list —
+        // the same rows as History — and the grid only
+        // appeared after a manual Grid pick.
         val phoneGrid =
-            com.xanyme.app.ui.theme.AppearanceStore.libraryView == "grid"
+            com.xanyme.app.ui.theme.AppearanceStore.libraryGrid
         // Poster size on phone (was dead here): grid density
         // and list thumbnail follow the same pick as TV.
         val phonePoster = PosterSizeSetting.current(LocalContext.current)
@@ -950,47 +959,6 @@ fun LibraryScreen(
                 }
             }
             }
-            if (history.isNotEmpty() && phoneFilter == "ALL") {
-                item {
-                    com.xanyme.app.ui.components.MobileSectionTitle(
-                        "History", modifier = Modifier.padding(top = 16.dp)
-                    )
-                    Column(
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
-                            .background(com.xanyme.app.ui.components.Pack.Card)
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        history.take(20).forEach { h ->
-                            Text(
-                                text = "${h.title}  •  Episode ${h.episode}",
-                                color = com.xanyme.app.ui.components.Pack.Text.copy(alpha = 0.85f),
-                                fontSize = 14.5.sp, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                                    .then(
-                                        if (h.mediaId > 0) {
-                                            Modifier.clickable {
-                                                com.xanyme.app.data.DetailsPartialSeedCache.put(
-                                                    com.xanyme.app.data.Media(
-                                                        id = h.mediaId,
-                                                        title = com.xanyme.app.data.MediaTitle(
-                                                            english = h.title
-                                                        ),
-                                                        coverImage = com.xanyme.app.data.CoverImage(
-                                                            large = h.coverUrl
-                                                        )
-                                                    )
-                                                )
-                                                onOpenDetails(h.mediaId)
-                                            }
-                                        } else Modifier
-                                    )
-                                    .padding(vertical = 10.dp)
-                            )
-                        }
-                    }
-                }
-            }
         }
         actionEntry?.let { ae ->
             PosterActionsDialog(
@@ -1247,9 +1215,7 @@ private fun TvLibraryContent(
         }
         // List view (1.22.7): same entries/gates/doors, one
         // compact row each. Default stays the grid.
-        if (com.xanyme.app.ui.theme.AppearanceStore.libraryView ==
-            "list"
-        ) {
+        if (!com.xanyme.app.ui.theme.AppearanceStore.libraryGrid) {
             // Glow room (1.22.21 P2): the focused row's
             // glow was clipped at the list edges (no
             // start/end padding, 10du spacing). Glow on

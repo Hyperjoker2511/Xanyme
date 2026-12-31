@@ -123,8 +123,11 @@ class AnimeXBrowseIsolationContractTest {
         assertFalse(catalogPost("""{"page":1}"""))
         assertFalse(catalogPost("page=1&sort=popular"))
         assertFalse(catalogPost(""))
-        // Ordinary POST to an ordinary host: never.
-        assertFalse(
+        // A proven GraphQL query document replays on
+        // ANY host/path (1.23.20): the document is
+        // the read-only proof, not a graphql-shaped
+        // door. Opaque bodies above still never do.
+        assertTrue(
             catalogPost(
                 """{"query":"query Q { Page { id } }"}""",
                 host = "animex.one",
@@ -353,7 +356,11 @@ class AnimeXBrowseIsolationContractTest {
         val helper = net.substringAfter(
             "private fun proceedWithFreshSocketRetry"
         ).substringBefore("    // Domain-changer")
-        assertTrue(helper.contains("isTransientSocketFailure"))
+        assertTrue(
+            helper.contains(
+                "isTransientConnectionFailure"
+            )
+        )
         assertFalse(helper.contains("403"))
         assertFalse(helper.contains("429"))
         // Lockstep: home host only, family clear.

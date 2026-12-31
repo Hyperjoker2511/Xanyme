@@ -63,13 +63,14 @@ fun POST(
  * Explicit read-only catalog marker: the source
  * declares this POST only READS a catalog (search /
  * Popular / Latest GraphQL-style query), so one
- * fresh-socket retry after a socket close may replay
- * it (NetworkHelper). The tag is never sent on the
- * wire, headers/body stay byte-exact, and a body
- * that still reads as a GraphQL mutation is never
- * replayed despite the marker. Unmarked POSTs keep
- * the old rule: never replayed, except a proven
- * read-only GraphQL query at a GraphQL door.
+ * fresh-socket retry after a transient connection
+ * failure may replay it (NetworkHelper). The tag is
+ * never sent on the wire, headers/body stay
+ * byte-exact, and a body that still reads as a
+ * GraphQL mutation is never replayed despite the
+ * marker. Unmarked POSTs are never replayed,
+ * except a proven read-only GraphQL query
+ * document on any host/path.
  */
 class ReadOnlyCatalogTag
 

@@ -1367,12 +1367,12 @@ internal fun PlayerErrorView(
     // the same episode on the same source.
     unlockDoorLabel: String? = null,
     onUnlockDoor: (() -> Unit)? = null,
-    // Servers still pickable when nothing played
-    // (pending + failed): shown tappable here, never
-    // hidden behind a playing-only Quality panel.
-    pendingServers: List<String> = emptyList(),
-    pendingBusy: String? = null,
-    onPendingServer: ((String) -> Unit)? = null
+    // Door to the Quality/Server tab, where every
+    // server lives (owner, 1.23.20: no server names
+    // or per-server buttons on the loading/error
+    // screen — plain couldn't-play + Retry here, the
+    // servers themselves only inside the tab).
+    onOpenServers: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isTvLocal = remember { context.isTv() }
@@ -1404,71 +1404,23 @@ internal fun PlayerErrorView(
                 fontSize = 18.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
             )
-            Text(stage, color = Color(0xFFCCCCCC), fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
-            // The reason is plain words (1.1.9) — the full technical
-            // text lives in Diagnostics, one tap below. Selectable
-            // + scrollable stays: a multi-source failure line can
-            // still be long.
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                Text(
-                    reason,
-                    color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                        .heightIn(max = 300.dp)
-                        .verticalScroll(rememberScrollState())
-                )
-            }
-            if (pendingServers.isNotEmpty() &&
-                onPendingServer != null
-            ) {
-                Text(
-                    "Servers you can still try:",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 20.dp)
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 8.dp),
-                    horizontalAlignment =
-                        Alignment.CenterHorizontally
-                ) {
-                    pendingServers.forEach { name ->
-                        OutlinedButton(
-                            // Per-row busy: tapping
-                            // another server supersedes
-                            // the loading one, never a
-                            // dead tap.
-                            onClick = {
-                                onPendingServer(name)
-                            },
-                            modifier = Modifier
-                                .padding(vertical = 4.dp)
-                                .tvFocus(
-                                    isTvLocal,
-                                    RoundedCornerShape(12.dp)
-                                )
-                        ) {
-                            Text(
-                                when {
-                                    pendingBusy == name ->
-                                        "Loading $name…"
-                                    pendingBusy != null ->
-                                        "Try $name instead"
-                                    else -> "Try $name"
-                                },
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            }
+            // Plain words only (owner, 1.23.20): the
+            // stage/reason can name servers and sources
+            // ("No server answered — OkCDN: …") and none
+            // of that belongs on this screen. The full
+            // detail is saved in Diagnostics, one tap
+            // below; servers live in the Server tab.
+            Text(
+                if (onOpenServers != null) {
+                    "Try again, or choose a server " +
+                        "from the Servers tab."
+                } else {
+                    "Try again in a moment."
+                },
+                color = Color(0xFFCCCCCC),
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 12.dp)
+            )
             if (unlockDoorLabel != null && onUnlockDoor != null) {
                 // The door on its own row: a long host label
                 // must never squeeze Back/Retry off a phone
@@ -1494,10 +1446,15 @@ internal fun PlayerErrorView(
                     }
                 }
             }
-            Row(
+            // Wraps instead of squeezing/overlapping on
+            // a phone when every door is present.
+            androidx.compose.foundation.layout.FlowRow(
                 modifier = Modifier.padding(
                     top = if (unlockDoorLabel != null) 12.dp else 24.dp
-                )
+                ),
+                horizontalArrangement =
+                    androidx.compose.foundation.layout
+                        .Arrangement.Center
             ) {
                 TextButton(
                     onClick = onBack,
@@ -1529,6 +1486,13 @@ internal fun PlayerErrorView(
                             )
                             .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                     ) { Text("Retry") }
+                }
+                if (onOpenServers != null) {
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenServers,
+                        modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    ) { Text("Servers", color = Color.White) }
                 }
                 if (onOpenSources != null && sourceRelated) {
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -2571,6 +2535,72 @@ internal fun PlayerCore(
     var pendingPickBusy by remember {
         mutableStateOf<String?>(null)
     }
+    // The ONE hand-pick job: a newer tap cancels the
+    // older pick outright (supersede), instead of two
+    // picks racing removeByName / extracting in
+    // parallel against one source while the loser's
+    // result was silently discarded (1.23.20).
+    var pendingPickJob by remember {
+        mutableStateOf<Job?>(null)
+    }
+    // Whose pending servers the Server tab shows
+    // (1.23.20 root): serving identity only arrives
+    // on a SUCCESSFUL load, so during loading and
+    // after failure it is 0/blank and every pending
+    // row/tap keyed on it was dead. The bridge now
+    // publishes the latest manual resolve's identity
+    // with its pending set; adopt it only when it
+    // published while this player lives (a stale set
+    // from an earlier play is never guessed at).
+    val pendingPlayerOpenedAtMs = remember {
+        System.currentTimeMillis()
+    }
+    val pendingFlow by ExtensionBridge
+        .pendingServersFlow.collectAsState()
+    val manualPendingIdentity by ExtensionBridge
+        .manualPendingIdentity.collectAsState()
+    val pendingIdentityKey =
+        com.xanyme.app.data.StreamWalkPolicy
+            .pendingIdentityKey(
+                pendingKeys = pendingFlow.keys,
+                servingKey =
+                    "$servingSourceId|$servingEpisodeUrl",
+                identityEpisodeUrl = identityEpisodeUrl,
+                latestManualKey = manualPendingIdentity
+                    ?.takeIf {
+                        it.atMs >=
+                            pendingPlayerOpenedAtMs - 1_000L
+                    }?.key,
+                preferLatestManual = loading ||
+                    sourceSwitching || loadError != null ||
+                    videos.isEmpty()
+            )
+    val pendingIdentityKeyNow by
+        rememberUpdatedState(pendingIdentityKey)
+    val pendingSourceId = pendingIdentityKey
+        ?.substringBefore('|')?.toLongOrNull() ?: 0L
+    val pendingEpisodeUrl = pendingIdentityKey
+        ?.substringAfter('|', "") ?: ""
+    // Rows follow the identity live: the walk
+    // publishing/answering/failing servers updates
+    // the Server tab during loading, union-only so
+    // a row never vanishes under the viewer.
+    LaunchedEffect(pendingIdentityKey, pendingFlow) {
+        val key = pendingIdentityKey ?: return@LaunchedEffect
+        val sid = key.substringBefore('|')
+            .toLongOrNull() ?: return@LaunchedEffect
+        val epUrl = key.substringAfter('|', "")
+        if (sid == 0L || epUrl.isBlank()) {
+            return@LaunchedEffect
+        }
+        pendingServerNames = unionPendingNames(
+            sid, epUrl,
+            pendingFlow[key]?.map { it.name }
+                ?: ExtensionBridge.pendingServerNames(
+                    sid, epUrl
+                )
+        )
+    }
     // Source generation token (row 193): EVERY resolve road
     // — Stage 2 first load, automatic cross-source failover,
     // manual Source pick — captures ++generation when it
@@ -2838,16 +2868,18 @@ internal fun PlayerCore(
             // Nothing playing yet is NOT a reason to
             // drop an arrival (vanish fix): failed /
             // pending servers must still be named and
-            // tappable on the error surface. Only the
-            // live-merge into a playing link set waits
-            // for videos below.
-            if (servingSourceId == 0L ||
-                arrival.sourceId != servingSourceId
-            ) {
-                return@collect
-            }
-            if (servingEpisodeUrl.isNotBlank() &&
-                arrival.episodeUrl != servingEpisodeUrl
+            // tappable in the Server tab. Identity is
+            // the pending identity (known during
+            // loading/failure), not only the serving
+            // identity (known only after success).
+            // Only the live-merge into a playing link
+            // set waits for videos below.
+            val arrivalKey =
+                "${arrival.sourceId}|${arrival.episodeUrl}"
+            val servingKey =
+                "$servingSourceId|$servingEpisodeUrl"
+            if (arrivalKey != servingKey &&
+                arrivalKey != pendingIdentityKeyNow
             ) {
                 return@collect
             }
@@ -2981,10 +3013,16 @@ internal fun PlayerCore(
         // quick door or phone switcher tab — is the
         // viewer's hand: drain upgrade (manualOpen)
         // + retained-domain retry (gate P1-4).
+        // Drain only beside PLAYBACK: opening the
+        // Server tab during loading shows the pending
+        // rows for a hand tap, it must not auto-extract
+        // them in parallel with the walk still running
+        // (serial extraction, never hammering).
         if (settingsOpen &&
             (settingsSection == "quality" ||
                 sheetDoor == "quality" ||
                 sheetDoor == "server") &&
+            !loading && videos.isNotEmpty() &&
             servingSourceId != 0L &&
             servingEpisodeUrl.isNotBlank()
         ) {
@@ -4840,6 +4878,9 @@ internal fun PlayerCore(
         // the viewer's chosen source resolves must not bump
         // the generation and drop their pick.
         if (sourceSwitching) return
+        // A hand pick in flight outranks automatic
+        // failover too: never bump its generation away.
+        if (pendingPickBusy != null) return
         // Row 193: automatic failover is a generation too —
         // a manual pick made while it resolves supersedes it.
         val generation = ++sourceGeneration
@@ -5155,6 +5196,7 @@ internal fun PlayerCore(
             // the old code stranded the spinner forever).
             sourceGeneration++
             currentResolveGeneration = 0
+            pendingPickJob?.cancel()
             resolveJob?.cancel()
             resolveJob = null
             resolveJobKind = ""
@@ -5198,6 +5240,7 @@ internal fun PlayerCore(
         // Cancel the superseded resolve outright (first load,
         // failover or an earlier pick) — generation guard is
         // the backstop, not the mechanism.
+        pendingPickJob?.cancel()
         resolveJob?.cancel()
         resolveJobKind = "switch"
         currentResolveGeneration = generation
@@ -10521,157 +10564,21 @@ internal fun PlayerCore(
         label = "playerPanel"
     )
 
-    // Nothing-played hand pick: extract exactly the
-    // tapped pending/failed server and play it here;
-    // failure keeps the error surface and the row.
-    fun pickPendingFromLoading(sid: Long, epUrl: String, name: String) {
-        if (sid == 0L || epUrl.isBlank()) {
-            playerNote = "That server can't be tried here"
-            return
-        }
-        // Supersede, never dead-end (REA §6): tapping
-        // another pending server while one loads makes
-        // the new tap the pick (new generation below
-        // discards the old result); every tap answers
-        // visibly, busy shows on that row only.
-        pendingPickBusy = name
-        playerNote = "Trying $name…"
-        // Hand pick supersedes the running resolve:
-        // new generation + cancel, so the walk landing
-        // later can never overwrite the viewer's pick.
-        val pickGeneration = ++sourceGeneration
-        currentResolveGeneration = pickGeneration
-        resolveJob?.cancel()
-        resolveJob = null
-        resolveJobKind = ""
-        externalPrepareToken++
-        externalPreparing = false
-        servingSourceId = sid
-        servingEpisodeUrl = epUrl
-        scope.launch {
-            try {
-                // Bounded wait: a stuck fetch must not
-                // leave the row busy forever.
-                val fetched = kotlinx.coroutines
-                    .withTimeoutOrNull(25_000L) {
-                        ExtensionBridge.fetchPendingManual(
-                            sid, epUrl, name, mediaId
-                        )
-                    }
-                if (pickGeneration != sourceGeneration) {
-                    return@launch
-                }
-                if (!fetched.isNullOrEmpty()) {
-                    val baseUrl = (LoadedExtensions.byId(sid)
-                        as? eu.kanade.tachiyomi.animesource
-                            .online.AnimeHttpSource)?.baseUrl
-                    val incoming = fetched.toLinks(
-                        baseUrl,
-                        PlaybackSettings
-                            .preferredSubType(context)
-                    )
-                    if (incoming.isNotEmpty()) {
-                        // Intent resolution, not ranked
-                        // first (gate P1-10).
-                        val target =
-                            manualPendingTargetIndex(
-                                incoming, incoming,
-                                incoming.indices.toList(),
-                                playbackIntent?.resolution
-                                    ?: PlaybackSettings
-                                        .preferredQuality(
-                                            context
-                                        )
-                            ).coerceAtLeast(0)
-                        videos = incoming
-                        currentIndex = target
-                        loadError = null
-                        loading = false
-                        sourceSwitching = false
-                        applyServerAudioIntent(
-                            incoming[target], null
-                        )
-                        prepare(incoming[target], 0L, true)
-                    } else {
-                        playerNote =
-                            "$name gave no usable link — tap another server"
-                        if (videos.isEmpty()) {
-                            loading = false
-                            loadError = StageException(
-                                "Loading videos",
-                                "$name didn't answer. Tap another server or Retry."
-                            )
-                        }
-                    }
-                } else {
-                    playerNote =
-                        "$name didn't answer — tap another server or Retry"
-                    if (videos.isEmpty()) {
-                        loading = false
-                        loadError = StageException(
-                            "Loading videos",
-                            "$name didn't answer. Tap another server or Retry."
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                if (pickGeneration == sourceGeneration) {
-                    playerNote =
-                        "$name didn't answer — tap another server or Retry"
-                    if (videos.isEmpty()) {
-                        loading = false
-                        loadError = StageException(
-                            "Loading videos",
-                            "$name didn't answer. Tap another server or Retry."
-                        )
-                    }
-                }
-            } finally {
-                // Only the latest pick clears busy; a
-                // superseded fetch landing late must not
-                // un-busy the row now loading.
-                if (pendingPickBusy == name) {
-                    pendingPickBusy = null
-                }
-                pendingServerNames = unionPendingNames(
-                    sid, epUrl,
-                    ExtensionBridge
-                        .pendingServerNames(sid, epUrl)
-                )
-            }
-        }
-    }
-    fun pickPendingFromError(name: String) {
-        pickPendingFromLoading(servingSourceId, servingEpisodeUrl, name)
-    }
-    if (loadError != null) {
-        // Refresh the pickable union for the error
-        // surface (pending + failed, never shrinking).
-        if (servingSourceId != 0L &&
-            servingEpisodeUrl.isNotBlank()
-        ) {
-            val freshNames = ExtensionBridge
-                .pendingServerNames(
-                    servingSourceId, servingEpisodeUrl
-                )
-            if (freshNames.any { name ->
-                    pendingServerNames.none {
-                        it.equals(name, true)
-                    }
-                }
-            ) {
-                pendingServerNames = unionPendingNames(
-                    servingSourceId, servingEpisodeUrl,
-                    freshNames
-                )
-            }
-        }
+    // Error surface: plain couldn't-play + Retry +
+    // a Servers door into the Quality/Server tab
+    // (owner, 1.23.20 — no server names/buttons here).
+    // While that tab is open the root (and its panel)
+    // composes instead; closing it returns here. The
+    // ONE hand-pick road lives with the panel below
+    // and serves loading / error / playing alike.
+    if (loadError != null && !settingsOpen) {
         PlayerErrorView(
             stage = loadError!!.stage,
             reason = loadError!!.reason,
-            onRetry = { retryTick++ },
+            onRetry = {
+                pendingPickJob?.cancel()
+                retryTick++
+            },
             onBack = onBack,
             onOpenSources = onOpenSources,
             onOpenDiagnostics = onOpenDiagnostics,
@@ -10689,9 +10596,14 @@ internal fun PlayerCore(
             } else {
                 null
             },
-            pendingServers = pendingServerNames,
-            pendingBusy = pendingPickBusy,
-            onPendingServer = { pickPendingFromError(it) }
+            onOpenServers = if (localMode) {
+                null
+            } else {
+                {
+                    settingsSection = "server"
+                    settingsOpen = true
+                }
+            }
         )
         return
     }
@@ -10713,10 +10625,10 @@ internal fun PlayerCore(
             // focus (see claimDoor) — the anchor parking
             // here fought it and stranded the doors.
             !buffering &&
-            // Loading excluded (REA §6): the first
-            // pending-server row claims TV focus; the
-            // parked full-screen anchor's D-pad search
-            // finds nothing and OK only toggled/paused.
+            // Loading excluded: the Back/Source/Servers
+            // door bar claims TV focus then; the parked
+            // full-screen anchor's D-pad search finds
+            // nothing and OK only toggled/paused.
             !loading &&
             resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
@@ -10964,20 +10876,6 @@ internal fun PlayerCore(
                         )
                     }
                 }
-                if (stillLoading) {
-                    val pendingMap by ExtensionBridge
-                        .pendingServersFlow.collectAsState()
-                    LoadingPendingServers(
-                        pending = pendingMap,
-                        servingKey = "$servingSourceId|$servingEpisodeUrl",
-                        identityEpisodeUrl = identityEpisodeUrl,
-                        busyName = pendingPickBusy,
-                        isTv = isTv,
-                        onPick = { sid, epUrl, name ->
-                            pickPendingFromLoading(sid, epUrl, name)
-                        }
-                    )
-                }
             }
         } else if (streamError != null) {
             // Plain words inside TV safe margins (1.1.9): the
@@ -11000,23 +10898,16 @@ internal fun PlayerCore(
                     fontSize = 18.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
                 )
+                // Plain words only (owner, 1.23.20): no
+                // server/source names on the error
+                // screen; detail lives in Diagnostics,
+                // servers in the Server tab.
                 Text(
-                    "Playing the stream",
+                    "Try again, or choose a server " +
+                        "from the Servers tab.",
                     color = Color(0xFFCCCCCC),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(top = 12.dp)
-                )
-                Text(
-                    streamError!!,
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-                Text(
-                    "The full details of this failure are saved in Settings → Report a problem.",
-                    color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 8.dp)
                 )
                 unlockDoor?.let { door ->
                     // Same door, own row, first focus —
@@ -11051,10 +10942,13 @@ internal fun PlayerCore(
                         }
                     }
                 }
-                Row(
+                androidx.compose.foundation.layout.FlowRow(
                     modifier = Modifier.padding(
                         top = if (unlockDoor != null) 12.dp else 24.dp
-                    )
+                    ),
+                    horizontalArrangement =
+                        androidx.compose.foundation.layout
+                            .Arrangement.Center
                 ) {
                     TextButton(
                         onClick = onBack,
@@ -11113,6 +11007,16 @@ internal fun PlayerCore(
                                 )
                                 .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                    }
+                    if (!localMode) {
+                        Spacer(modifier = Modifier.padding(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                settingsSection = "server"
+                                settingsOpen = true
+                            },
+                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        ) { Text("Servers", color = Color.White) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
                     OutlinedButton(
@@ -11340,13 +11244,11 @@ internal fun PlayerCore(
         // modifier eating touches before either saw them
         // (hold never boosted). One detector here owns tap /
         // double-tap / hold, so nothing can swallow them.
-        // Loading excluded (REA §6, owner AniSnatch
-        // proof): the pending-server buttons compose
-        // in the loading layer BEFORE this overlay, so
-        // a full-screen gesture layer here ate every
-        // tap and toggled invisible controls instead.
-        // During loading there is nothing to toggle,
-        // seek or boost — the buttons own the touch.
+        // Loading excluded: during loading there is
+        // nothing to toggle, seek or boost — the
+        // Back/Source/Servers door bar owns the touch,
+        // and a full-screen gesture layer here would
+        // eat its taps.
         if (!isTv && !loading && streamError == null &&
             !screenLocked &&
             !settingsOpen && !sourcesOpen && !episodesOpen &&
@@ -12874,51 +12776,97 @@ internal fun PlayerCore(
         }
         },
         {
-        // Hand pick of a pending/skipped server from
-        // Quality: extract exactly that server (18s,
-        // walk gates bypassed in the bridge) and play
-        // it at the carried place. Runs in the core
-        // scope, not the drain job — closing the panel
-        // stops the drain, never this pick.
+        // The ONE hand-pick road (1.23.20): a pending/
+        // failed server tapped in the Quality/Server
+        // tab, in EVERY state — playing, loading, or
+        // failed with nothing playing. Extract exactly
+        // that server (one total budget in the bridge,
+        // walk gates bypassed) and play it at the
+        // carried place. Runs in the core scope, not
+        // the drain job — closing the panel stops the
+        // drain, never this pick. Identity is the
+        // PENDING identity: serving identity only
+        // arrives on success, so keying the tap on it
+        // made every loading/error tap dead.
         fun pickPendingServer(name: String) {
-            val sid = servingSourceId
-            val epUrl = servingEpisodeUrl
+            val sid = pendingSourceId
+            val epUrl = pendingEpisodeUrl
             if (sid == 0L || epUrl.isBlank()) {
                 playerNote =
                     "That server can't be tried here"
                 return
             }
-            // Supersede (REA §6): a tap while another
-            // server loads replaces the pick; the old
-            // fetch's result is discarded by the busy
-            // check after it lands. Visible feedback
-            // on every tap, busy on that row only.
+            val wasEmpty = videos.isEmpty()
+            // Supersede for real: a newer tap cancels
+            // the older pick job AND the resolve it
+            // replaced (generation bump), instead of
+            // two picks racing extraction against one
+            // source. Visible feedback on every tap,
+            // busy on that row only, plain words (no
+            // server name outside the tab).
+            pendingPickJob?.cancel()
+            val pickGeneration = ++sourceGeneration
+            currentResolveGeneration = pickGeneration
+            resolveJob?.cancel()
+            resolveJob = null
+            resolveJobKind = ""
+            externalPrepareToken++
+            externalPreparing = false
             pendingPickBusy = name
-            playerNote = "Trying $name…"
-            scope.launch {
+            playerNote = "Trying that server…"
+            if (wasEmpty) {
+                loading = true
+            }
+            pendingPickJob = scope.launch {
+                val thisPickJob = coroutineContext[Job]
                 var played = false
+                fun pickFailed() {
+                    if (pickGeneration !=
+                        sourceGeneration
+                    ) {
+                        return
+                    }
+                    finishResolve(pickGeneration)
+                    sourceSwitching = false
+                    if (videos.isEmpty()) {
+                        loading = false
+                        loadError = StageException(
+                            "Loading videos",
+                            "Couldn't play this episode."
+                        )
+                        playerNote =
+                            "That server didn't answer — " +
+                                "try another in Servers"
+                    } else {
+                        playerNote =
+                            "That server didn't answer — " +
+                                "the servers here still play"
+                    }
+                }
                 try {
                     val fetched = kotlinx.coroutines
-                        .withTimeoutOrNull(25_000L) {
+                        .withTimeoutOrNull(
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .MANUAL_PENDING_TOTAL_MS
+                        ) {
                             ExtensionBridge
                                 .fetchPendingManual(
                                     sid, epUrl, name,
                                     mediaId
                                 )
                         }
-                    if (pendingPickBusy != name) {
+                    if (pickGeneration !=
+                        sourceGeneration
+                    ) {
                         // Superseded by a newer tap:
                         // its row is the busy one now,
                         // this result never plays.
                         return@launch
                     }
                     when {
-                        fetched == null -> playerNote =
-                            "$name couldn't be retried here — " +
-                                "tap another server or Retry"
-                        fetched.isEmpty() -> playerNote =
-                            "$name didn't answer — the " +
-                                "servers below still play"
+                        fetched.isNullOrEmpty() ->
+                            pickFailed()
                         else -> {
                             val baseUrl = (LoadedExtensions
                                 .byId(sid) as?
@@ -12931,8 +12879,7 @@ internal fun PlayerCore(
                                     .preferredSubType(context)
                             )
                             if (incoming.isEmpty()) {
-                                playerNote =
-                                    "$name gave no usable link"
+                                pickFailed()
                             } else {
                                 val playingBeforePick =
                                     currentIndex
@@ -13041,15 +12988,38 @@ internal fun PlayerCore(
                                         prepare(
                                             link,
                                             pickResumeMs,
-                                            if (goesExternal) {
-                                                false
-                                            } else {
-                                                exoPlayer
+                                            when {
+                                                goesExternal ->
+                                                    false
+                                                // Nothing was
+                                                // playing: a
+                                                // hand pick is
+                                                // a play intent,
+                                                // never a
+                                                // paused prepare
+                                                // behind a
+                                                // spinner.
+                                                wasEmpty -> true
+                                                else -> exoPlayer
                                                     .playWhenReady
                                             }
                                         )
                                     }
                                     played = true
+                                    // Success in every
+                                    // state: this pick IS
+                                    // the serving road now,
+                                    // spinner/error/switch
+                                    // flags all settle.
+                                    servingSourceId = sid
+                                    servingEpisodeUrl = epUrl
+                                    loading = false
+                                    loadError = null
+                                    streamError = null
+                                    sourceSwitching = false
+                                    finishResolve(
+                                        pickGeneration
+                                    )
                                     if (goesExternal) {
                                         settingsOpen = false
                                         playerNote =
@@ -13062,6 +13032,8 @@ internal fun PlayerCore(
                                     } else {
                                         playerNote = "Playing"
                                     }
+                                } else {
+                                    pickFailed()
                                 }
                             }
                         }
@@ -13069,16 +13041,38 @@ internal fun PlayerCore(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    playerNote = t.plainUserReason()
-                } finally {
-                    if (pendingPickBusy == name) {
-                        pendingPickBusy = null
+                    if (pickGeneration ==
+                        sourceGeneration
+                    ) {
+                        // Plain words; the detail is in
+                        // Diagnostics. Nothing-playing
+                        // lands on the plain error
+                        // surface, playing keeps playing.
+                        pickFailed()
                     }
-                    pendingServerNames = unionPendingNames(
-                        sid, epUrl,
-                        ExtensionBridge
-                            .pendingServerNames(sid, epUrl)
-                    )
+                } finally {
+                    // Busy clears unless a NEWER pick
+                    // owns the row now — a switch/retry
+                    // superseding this pick must not
+                    // strand the busy row forever.
+                    if (pendingPickJob === thisPickJob) {
+                        pendingPickJob = null
+                        if (pendingPickBusy == name) {
+                            pendingPickBusy = null
+                        }
+                    }
+                    if (pickGeneration ==
+                        sourceGeneration
+                    ) {
+                        pendingServerNames =
+                            unionPendingNames(
+                                sid, epUrl,
+                                ExtensionBridge
+                                    .pendingServerNames(
+                                        sid, epUrl
+                                    )
+                            )
+                    }
                     // The pick cancelled the drain to stay
                     // serial; a successful pick resumes it
                     // behind the still-open panel. A failed
@@ -13409,8 +13403,8 @@ internal fun PlayerCore(
                     // Fresh Quality union per serving
                     // source + episode: a source switch
                     // never carries the old source's rows.
-                    qualityUnionKey =
-                        "$servingSourceId|$servingEpisodeUrl",
+                    qualityUnionKey = pendingIdentityKey
+                        ?: "$servingSourceId|$servingEpisodeUrl",
                     qualityPendingServers = pendingServerNames,
                     qualityPendingBusy = pendingPickBusy,
                     onPendingServer = { pickPendingServer(it) },
@@ -13793,16 +13787,15 @@ internal fun PlayerCore(
                 )
             }
         }
-        // Loading Back/Source bar (row 193, owner: cannot
-        // change source while loading on mobile). The full
-        // chrome is hidden while loading (chromeWanted
-        // carries !loading) and the phone's only Source
-        // door lived inside Settings — so a slow/hung first
-        // source left Back-by-gesture and nothing else.
-        // This bar is its own layer: Back and a labelled
-        // Source door stay visible and reachable for the
-        // whole resolve, phone tap and TV D-pad alike, and
-        // a pick here wins by generation (switchSource).
+        // Loading Back/Source/Servers bar (row 193 +
+        // 1.23.20): the full chrome is hidden while
+        // loading (chromeWanted carries !loading), so
+        // this bar is the reachable layer for the whole
+        // resolve, phone tap and TV D-pad alike. Back,
+        // a labelled Source door, and a Servers door
+        // into the Quality/Server tab — where every
+        // server lives; no server names/buttons on the
+        // loading screen itself (owner).
         // It also covers a switch whose chrome auto-hid;
         },
         {
@@ -13817,7 +13810,8 @@ internal fun PlayerCore(
         // door (D-pad reach). One visibility truth.
         if (((loading || sourceSwitching) ||
                 (isTv && buffering)) &&
-            !chromeWanted && (isTv || controlsVisible) &&
+            !chromeWanted &&
+            (isTv || controlsVisible || loading) &&
             streamError == null && resumePrompt == null &&
             !externalReturnAskOpen && !externalBounceOpen &&
             externalMessage == null &&
@@ -13848,7 +13842,7 @@ internal fun PlayerCore(
             // (no steal from hidden-controls seeking when
             // the picture is actually playing).
             val claimDoor = isTv &&
-                (controlsVisible || buffering) &&
+                (controlsVisible || buffering || loading) &&
                 !sourcesOpen && !settingsOpen && !episodesOpen
             Row(
                 modifier = Modifier
@@ -13865,8 +13859,9 @@ internal fun PlayerCore(
                         icon = Icons.Filled.ArrowBack,
                         onClick = { onBack() },
                         isFirst = true,
-                        isLast = !canPickSource,
-                        claimFocus = claimDoor && !canPickSource
+                        isLast = !canPickSource && localMode,
+                        claimFocus = claimDoor &&
+                            !canPickSource && localMode
                     )
                     if (canPickSource) {
                         TvControlPill(
@@ -13874,8 +13869,22 @@ internal fun PlayerCore(
                             icon = Icons.Filled.SwapHoriz,
                             onClick = { sourcesOpen = true },
                             isFirst = false,
-                            isLast = true,
+                            isLast = localMode,
                             claimFocus = claimDoor
+                        )
+                    }
+                    if (!localMode) {
+                        TvControlPill(
+                            label = "Servers",
+                            icon = Icons.Filled.HighQuality,
+                            onClick = {
+                                settingsSection = "server"
+                                settingsOpen = true
+                            },
+                            isFirst = false,
+                            isLast = true,
+                            claimFocus = claimDoor &&
+                                !canPickSource
                         )
                     }
                 } else {
@@ -13955,6 +13964,16 @@ internal fun PlayerCore(
                             Icons.Filled.SwapHoriz,
                             sourceDoorLabel
                         ) { sourcesOpen = true }
+                    }
+                    if (!localMode) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        door(
+                            Icons.Filled.HighQuality,
+                            "Servers"
+                        ) {
+                            settingsSection = "server"
+                            settingsOpen = true
+                        }
                     }
                 }
             }

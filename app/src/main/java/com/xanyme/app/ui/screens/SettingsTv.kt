@@ -2398,12 +2398,12 @@ internal fun TvSettingsHub(
                                         icon = Icons.Filled.Image,
                                         title = "Library view",
                                         subtitle = "Grid or list in your library",
-                                        value = when (AppearanceStore.libraryView) { "grid" -> "Grid"; "list" -> "List"; else -> "Default" }
+                                        value = when (AppearanceStore.libraryView) { "grid" -> "Grid"; "list" -> "List"; else -> "Default (Grid)" }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
                                                 title = "Library view",
-                                                options = listOf("" to "Default", "grid" to "Grid", "list" to "List"),
+                                                options = listOf("" to "Default (Grid)", "grid" to "Grid", "list" to "List"),
                                                 current = AppearanceStore.libraryView,
                                                 onPick = { AppearanceStore.setLibraryView(context, it) }
                                             )

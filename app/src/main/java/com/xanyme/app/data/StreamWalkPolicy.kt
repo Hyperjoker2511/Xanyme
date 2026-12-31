@@ -81,6 +81,99 @@ object StreamWalkPolicy {
      *  (drain + hand pick of a pending server). */
     const val REMAINING_HOSTER_MS = 18_000L
     const val MANUAL_PENDING_MS = 18_000L
+    // One hand pick, ONE total budget (1.23.20 owner
+    // proof: tap OkCDN -> Loading -> back to Try, no
+    // play). The pick road used to stack three clocks
+    // that did not fit inside each other: join an
+    // already-running extraction for 18s, cancel it,
+    // restart the SAME server for a fresh 18s, wait up
+    // to 5s for the drain to stop first — while the
+    // player killed the whole pick at 25s. A slow but
+    // working server was therefore cut off by our own
+    // outer clock and reported as "didn't answer".
+    // Now: joining shares the running extraction's own
+    // budget (never a second extraction behind it),
+    // and the player's outer wait is this total, which
+    // strictly contains drain-stop + one extraction +
+    // proxy/prepare overhead. Every leg reads these
+    // constants; no leg invents its own number.
+    const val PENDING_DRAIN_JOIN_MS = 5_000L
+    const val MANUAL_PENDING_TOTAL_MS =
+        MANUAL_PENDING_MS + PENDING_DRAIN_JOIN_MS +
+            7_000L
+
+    /** Budget left for a pick's OWN extraction after
+     *  time already spent joining a shared extraction
+     *  that was cancelled by its owner / stopping the
+     *  drain. Never a fresh full budget stacked behind
+     *  the join: the total above bounds the whole tap.
+     *  Below 3s there is no honest try left — the
+     *  caller answers plainly and the row stays
+     *  tappable for a fresh explicit tap. Pure. */
+    fun manualPendingOwnBudgetMs(elapsedMs: Long): Long {
+        val left = MANUAL_PENDING_TOTAL_MS - elapsedMs -
+            2_000L
+        return if (left < 3_000L) {
+            0L
+        } else {
+            minOf(MANUAL_PENDING_MS, left)
+        }
+    }
+
+    /** Which pending set belongs to THIS player
+     *  (1.23.20): the serving identity once a load
+     *  landed; else the latest MANUAL resolve's set
+     *  (published by the bridge while the walk runs —
+     *  serving identity only arrives on success, so
+     *  during loading and after failure it is still
+     *  unknown and every pending row/tap keyed on it
+     *  was dead); else the set for this episode URL;
+     *  else a single live set. A stale set from
+     *  another episode is never guessed at when
+     *  several are live. Pure. */
+    fun pendingIdentityKey(
+        pendingKeys: Set<String>,
+        servingKey: String,
+        identityEpisodeUrl: String,
+        latestManualKey: String?,
+        // Loading / switching / failed: the resolve in
+        // flight (or just failed) owns the Server tab,
+        // even when an older serving set still exists.
+        // Playing: the serving source's set owns it.
+        preferLatestManual: Boolean = false
+    ): String? {
+        if (preferLatestManual &&
+            !latestManualKey.isNullOrBlank() &&
+            latestManualKey in pendingKeys
+        ) {
+            return latestManualKey
+        }
+        if (servingKey.isNotBlank() &&
+            servingKey in pendingKeys
+        ) {
+            return servingKey
+        }
+        if (!latestManualKey.isNullOrBlank() &&
+            latestManualKey in pendingKeys
+        ) {
+            return latestManualKey
+        }
+        if (identityEpisodeUrl.isNotBlank()) {
+            pendingKeys.firstOrNull {
+                it.substringAfter('|', "") ==
+                    identityEpisodeUrl
+            }?.let { return it }
+        }
+        // Serving identity known but its set already
+        // drained empty: still the player's identity
+        // (rows simply read empty), never a stranger's.
+        if (servingKey.isNotBlank() &&
+            !servingKey.endsWith("|")
+        ) {
+            return servingKey
+        }
+        return pendingKeys.singleOrNull()
+    }
     // Post-processing (track recovery / strip / auto
     // expansion) lives INSIDE the candidate budget, but
     // the reserve is left ONLY when post-processing will

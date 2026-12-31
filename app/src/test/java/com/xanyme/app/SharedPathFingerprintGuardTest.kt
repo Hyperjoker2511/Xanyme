@@ -84,8 +84,12 @@ class SharedPathFingerprintGuardTest {
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerScreen.kt",
             "Union-only pending rows (vanish fix)",
-            "Servers you can still try:",
-            "fun pickPendingFromError(name: String)"
+            // Owner 1.23.20: no server names/buttons on
+            // loading/error; Servers door into the tab,
+            // ONE hand-pick road for every state.
+            "onOpenServers",
+            "fun pickPendingServer(name: String)",
+            "MANUAL_PENDING_TOTAL_MS"
         )
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt",

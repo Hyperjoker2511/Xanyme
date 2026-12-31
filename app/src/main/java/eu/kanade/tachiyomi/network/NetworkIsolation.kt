@@ -30,6 +30,19 @@ package eu.kanade.tachiyomi.network
  * audio/subtitle/video requests are never dropped
  * or re-typed by these rules, and explicit request
  * headers (Cookie, Referer, UA) pass byte-exact.
+ *
+ * 1.23.20 follow-up (owner video: Popular/Latest
+ * skeleton, then "connection broke", on repeat):
+ * the isolation half above was not the whole road.
+ * A catalog call that STALLS (read/call timeout on
+ * a dead pooled connection) or dies as a protocol /
+ * DNS / TLS-reset failure never reached the
+ * fresh-socket retry — only socket-close/EOF did —
+ * and a proven GraphQL query POST was refused
+ * replay unless its host/path spelled graphql.
+ * [isTransientConnectionFailure] and the doorless
+ * GraphQL-read rule below close those two holes
+ * for every source, not one site.
  */
 
 /** First labels that name an API door, not a home page. */
@@ -134,15 +147,25 @@ internal fun dropCookieForApiHost(
  *  - method POST with a body the caller already
  *    proved replayable (checked in NetworkHelper);
  *  - either explicitly marked read-only catalog by
- *    the source ([marked]), or a GraphQL door
- *    (graphql/gql host label or path segment);
- *  - the body is a GraphQL *query* (anonymous or
+ *    the source ([marked]), or the body itself
+ *    proves a GraphQL *query* (anonymous or
  *    `query …`), never a mutation/subscription, and
  *    never an unparseable/opaque body.
  * A marked POST whose body still reads as a GraphQL
  * mutation is refused — the marker never widens
- * replay past a write. Ordinary form/JSON POSTs to
- * ordinary hosts are never replayed.
+ * replay past a write. Ordinary form/JSON POSTs are
+ * never replayed.
+ *
+ * The GraphQL-read proof is the DOCUMENT, not the
+ * door shape: requiring a graphql/gql host label or
+ * path segment (the earlier rule) refused replay to
+ * every catalog API mounted at /api/… or on the
+ * home host, however plainly its body read as a
+ * query — one more skeleton-then-broke road. A
+ * GraphQL query is read-only by the protocol's own
+ * definition, on any host; [host]/[pathSegments]
+ * stay in the signature for the caller's ledger
+ * shape and future narrowing, but no longer gate.
  */
 internal fun isReadOnlyCatalogPost(
     method: String,
@@ -167,15 +190,72 @@ internal fun isReadOnlyCatalogPost(
         // for.
         return true
     }
-    val cleanHost = host.trim().trim('.').lowercase()
-    val firstLabel = cleanHost.substringBefore('.')
-    val graphQlDoor = firstLabel in setOf("graphql", "gql") ||
-        pathSegments.any {
-            it.equals("graphql", true) ||
-                it.equals("gql", true)
-        }
-    if (!graphQlDoor) return false
     return operation == GraphQlOperation.READ
+}
+
+/**
+ * True when [error] is a transient CONNECTION
+ * failure — no HTTP answer was received and a fresh
+ * socket can plausibly succeed: socket close/reset,
+ * EOF, a stall (socket read/connect timeout, or
+ * OkHttp's callTimeout InterruptedIOException), a
+ * protocol-level truncation ("unexpected end of
+ * stream"), a DNS miss, a TLS handshake reset, or
+ * an HTTP/2 stream/connection shutdown.
+ *
+ * The earlier rule named only socket-close/EOF (and
+ * the two HTTP/2 shapes), so the commonest dead-
+ * pooled-connection shape — the server/edge holds
+ * the socket and says nothing until read/call
+ * timeout — was never retried: skeleton for the
+ * whole timeout, "connection broke", and Retry
+ * walked the same road. This runs only after a
+ * failure with NO response (a 403/429 status is an
+ * answer and never reaches here), only for a
+ * replayable request (GET/HEAD, or a proven
+ * read-only catalog POST), and only inside the
+ * governing deadline (NetworkHelper caps both).
+ *
+ * Never transient: a local permission failure, a
+ * cancellation (deadline/abandon — retrying would
+ * resurrect a call the viewer already left), and a
+ * certificate-validation failure anywhere in the
+ * cause chain (a fresh socket must not be used to
+ * re-ask a bad certificate).
+ */
+internal fun isTransientConnectionFailure(
+    error: java.io.IOException
+): Boolean {
+    var cur: Throwable? = error
+    while (cur != null) {
+        val name = cur::class.simpleName.orEmpty()
+        if (name.contains("Certificate") ||
+            name.contains("CertPathValidator")
+        ) {
+            return false
+        }
+        cur = cur.cause
+    }
+    val msg = error.message?.lowercase().orEmpty()
+    if (msg.contains("permission") ||
+        msg.contains("eperm") ||
+        msg == "canceled" || msg == "cancelled"
+    ) {
+        return false
+    }
+    if (error is java.net.SocketException ||
+        error is java.io.EOFException ||
+        error is java.net.SocketTimeoutException ||
+        error is java.io.InterruptedIOException ||
+        error is java.net.ProtocolException ||
+        error is java.net.UnknownHostException ||
+        error is javax.net.ssl.SSLException
+    ) {
+        return true
+    }
+    val name = error::class.simpleName.orEmpty()
+    return name == "StreamResetException" ||
+        name == "ConnectionShutdownException"
 }
 
 internal enum class GraphQlOperation { READ, WRITE, UNKNOWN }
@@ -196,7 +276,25 @@ internal fun graphQlOperationKind(
     val document = when {
         "graphql" in type && "json" !in type -> body
         else -> extractJsonQueryString(body)
-            ?: return GraphQlOperation.UNKNOWN
+            // Raw document under a plain/absent
+            // content type (text/plain GraphQL is a
+            // real catalog shape). A JSON object
+            // also starts with "{" — its first key
+            // is quoted, an anonymous GraphQL
+            // operation's first field is not — so a
+            // quoted-key body stays UNKNOWN here
+            // and opaque bodies are never reads.
+            ?: run {
+                val trimmed = body.trimStart()
+                val afterBrace = trimmed
+                    .removePrefix("{").trimStart()
+                if (trimmed.startsWith("{") &&
+                    afterBrace.startsWith("\"")
+                ) {
+                    return GraphQlOperation.UNKNOWN
+                }
+                return graphQlDocumentKind(body)
+            }
     }
     return graphQlDocumentKind(document)
 }

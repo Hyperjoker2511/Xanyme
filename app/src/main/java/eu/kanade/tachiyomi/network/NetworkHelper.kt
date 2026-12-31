@@ -1055,16 +1055,12 @@ class NetworkHelper(context: Context) {
         return simple
     }
 
-    private fun isTransientSocketFailure(error: java.io.IOException): Boolean {
-        if (error is java.net.SocketException || error is java.io.EOFException) {
-            val msg = error.message?.lowercase().orEmpty()
-            // Do not retry explicit local permission failures.
-            if (msg.contains("permission") || msg.contains("eperm")) return false
-            return true
-        }
-        val name = error::class.simpleName.orEmpty()
-        return name == "StreamResetException" || name == "ConnectionShutdownException"
-    }
+    // Transient-connection rule lives pure in
+    // NetworkIsolation.kt (isTransientConnectionFailure):
+    // socket close/EOF, stall timeouts, protocol
+    // truncation, DNS and TLS-reset shapes all earn
+    // the one fresh-socket retry; permission,
+    // cancellation and certificate failures never do.
 
     /** Deadline-shrunk retry client (1.23.18): the
      *  dedicated HTTP/1.1 retry pool only — the shared
@@ -1100,18 +1096,19 @@ class NetworkHelper(context: Context) {
     /**
      * Replay rule for the ONE fresh-socket retry.
      * GET/HEAD as before, plus exactly one POST shape:
-     * a proven read-only catalog query (GraphQL query
-     * at a GraphQL door — the AnimeX Popular shape —
-     * or a source-marked read-only catalog POST; see
+     * a proven read-only catalog query (a GraphQL
+     * query document on any host/path, or a
+     * source-marked read-only catalog POST; see
      * NetworkIsolation.kt). Every other POST is never
      * replayed, however replayable its body looks —
      * the first attempt may have reached the server.
-     * This runs only after a socket/EOF failure with
-     * NO response: a 403/429 (or any status) is an
-     * answer, never retried here. Body must be small,
-     * known-length and re-readable; headers ride
-     * byte-exact on the retry (only Connection: close
-     * is added, to force the fresh socket).
+     * This runs only after a transient connection
+     * failure with NO response: a 403/429 (or any
+     * status) is an answer, never retried here. Body
+     * must be small, known-length and re-readable;
+     * headers ride byte-exact on the retry (only
+     * Connection: close is added, to force the fresh
+     * socket).
      */
     private fun canReplayForSocketRetry(
         request: okhttp3.Request,
@@ -1164,7 +1161,10 @@ class NetworkHelper(context: Context) {
     /**
      * One logical request, one fresh-socket retry:
      * [proceed] runs the first attempt; on a transient
-     * socket/EOF failure with a replayable request
+     * connection failure (close/EOF, stall timeout,
+     * protocol truncation, DNS/TLS reset — see
+     * isTransientConnectionFailure) with a replayable
+     * request
      * (see [canReplayForSocketRetry]) the SAME request
      * — same URL/server, same exact headers — runs
      * once more on the dedicated HTTP/1.1 retry pool
@@ -1190,7 +1190,7 @@ class NetworkHelper(context: Context) {
         try {
             return SocketRetryOutcome(proceed(), false)
         } catch (e: java.io.IOException) {
-            if (!isTransientSocketFailure(e) ||
+            if (!isTransientConnectionFailure(e) ||
                 !canReplayForSocketRetry(
                     sentRequest, call, deadlineEntry
                 )

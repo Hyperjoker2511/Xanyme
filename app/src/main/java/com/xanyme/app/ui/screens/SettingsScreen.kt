@@ -1967,7 +1967,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Library view",
                 "Grid or list in your library",
                 options = listOf(
-                    "" to "Default", "grid" to "Grid", "list" to "List"
+                    "" to "Default (Grid)", "grid" to "Grid",
+                    "list" to "List"
                 ),
                 selected = AppearanceStore.libraryView
             ) { AppearanceStore.setLibraryView(context, it) }

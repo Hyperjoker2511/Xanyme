@@ -95,6 +95,12 @@ object AppearanceStore {
     const val KEY_HERO_CHIPS = "appearance_hero_chips"
     const val KEY_GLASS = "appearance_glass_intensity"
     const val KEY_LIBRARY_VIEW = "appearance_library_view"
+    // One-time L1 migration flag: poster grid becomes the
+    // Library default for existing installs too (see init).
+    const val KEY_LIBRARY_VIEW_GRID_DEFAULT_V1 =
+        "appearance_library_view_grid_default_v1"
+    const val LIBRARY_VIEW_GRID = "grid"
+    const val LIBRARY_VIEW_LIST = "list"
     const val KEY_LIBRARY_SORT = "appearance_library_sort"
     const val KEY_SUB_COLOR = "appearance_subtitle_color"
     const val KEY_SUB_BG = "appearance_subtitle_bg"
@@ -374,9 +380,23 @@ object AppearanceStore {
     /** 0 soft / 1 standard (shipped) / 2 strong glass. */
     var glassIntensity by mutableStateOf(1)
         private set
-    /** "" = face default (phone list, TV grid) / "grid" / "list". */
-    var libraryView by mutableStateOf("")
+    /** "grid" (default, both faces) / "list" (explicit pick
+     *  only) / "" = Default, which is the poster grid.
+     *  Pre-init state is grid too, so no frame can paint
+     *  the old phone list before init runs. */
+    var libraryView by mutableStateOf(LIBRARY_VIEW_GRID)
         private set
+    /** The one Library-layout decision both faces read:
+     *  poster grid unless the viewer explicitly picked
+     *  List. "" (Default) and any unknown value are grid,
+     *  matching the TV face's long-standing rule — the
+     *  phone face used to invert this (`== "grid"`), so
+     *  every default/existing phone install saw the list
+     *  (the L1 grid only appeared after a manual Grid
+     *  pick in Settings). */
+    val libraryGrid: Boolean
+        get() = libraryView != LIBRARY_VIEW_LIST
+
     /** "recent" (shipped) / "az" / "score". */
     var librarySort by mutableStateOf("recent")
         private set
@@ -643,8 +663,29 @@ object AppearanceStore {
         cardEpisodes = p.getBoolean(KEY_CARD_EPISODES, true)
         heroChips = p.getBoolean(KEY_HERO_CHIPS, true)
         glassIntensity = p.getInt(KEY_GLASS, 1).coerceIn(0, 2)
-        libraryView = p.getString(KEY_LIBRARY_VIEW, "")
-            ?.takeIf { it in listOf("", "grid", "list") } ?: ""
+        // L1 grid-default migration, once: the poster grid
+        // is the Library default on BOTH faces, existing
+        // installs included. Before this, "" meant phone
+        // list / TV grid, so existing phone users never
+        // saw the claimed L1 grid. The first init under
+        // this build writes "grid" + the flag together,
+        // whatever was stored before (unset, "", or even
+        // a stored "list" from the old default era); after
+        // that, an explicit List pick in Settings is
+        // stored with the flag already set and sticks
+        // across restarts exactly as picked.
+        val gridDefaultApplied =
+            p.getBoolean(KEY_LIBRARY_VIEW_GRID_DEFAULT_V1, false)
+        libraryView = migrateLibraryView(
+            stored = p.getString(KEY_LIBRARY_VIEW, null),
+            gridDefaultApplied = gridDefaultApplied
+        )
+        if (!gridDefaultApplied) {
+            p.edit()
+                .putString(KEY_LIBRARY_VIEW, libraryView)
+                .putBoolean(KEY_LIBRARY_VIEW_GRID_DEFAULT_V1, true)
+                .apply()
+        }
         librarySort = p.getString(KEY_LIBRARY_SORT, "recent")
             ?.takeIf { it in listOf("recent", "az", "score") } ?: "recent"
         subtitleColorName = p.getString(KEY_SUB_COLOR, "White")
@@ -829,8 +870,19 @@ object AppearanceStore {
     }
 
     fun setLibraryView(context: Context, value: String) {
-        libraryView = value
-        prefs(context).edit().putString(KEY_LIBRARY_VIEW, value).apply()
+        // Only grid / list / "" (Default = grid) are real
+        // picks; anything else lands on the grid default
+        // instead of a value no face understands. The
+        // migration flag rides every explicit pick, so a
+        // List chosen after the migration can never be
+        // force-migrated back to grid on a later init.
+        libraryView = value.takeIf {
+            it in listOf("", LIBRARY_VIEW_GRID, LIBRARY_VIEW_LIST)
+        } ?: LIBRARY_VIEW_GRID
+        prefs(context).edit()
+            .putString(KEY_LIBRARY_VIEW, libraryView)
+            .putBoolean(KEY_LIBRARY_VIEW_GRID_DEFAULT_V1, true)
+            .apply()
     }
 
     fun setLibrarySort(context: Context, value: String) {
@@ -1222,6 +1274,28 @@ internal fun isWatchedForRecommendations(
     "COMPLETED", "REPEATING" -> true
     "WATCHING" -> watchedEpisode > 0
     else -> false
+}
+
+/**
+ * L1 Library-view migration decision, pure for the
+ * contract test. Until the one-time grid-default
+ * migration has run, EVERY stored value (unset, "",
+ * "grid", "list", garbage) resolves to the poster
+ * grid, so existing installs visibly get the new
+ * default on first launch. Once it has run, a stored
+ * explicit pick wins as-is ("list" stays list, ""
+ * stays Default); unset/garbage still resolve to grid,
+ * never to the old phone list.
+ */
+internal fun migrateLibraryView(
+    stored: String?,
+    gridDefaultApplied: Boolean
+): String = when {
+    !gridDefaultApplied -> AppearanceStore.LIBRARY_VIEW_GRID
+    stored == AppearanceStore.LIBRARY_VIEW_LIST ->
+        AppearanceStore.LIBRARY_VIEW_LIST
+    stored == "" -> ""
+    else -> AppearanceStore.LIBRARY_VIEW_GRID
 }
 
 /**

@@ -474,6 +474,31 @@ object ExtensionBridge {
             return result as T
         } catch (e: CancellationException) {
             if (!child.isCompleted) abandon()
+            // Internal cancellation is a FAILURE, not
+            // the viewer's leaving (1.23.20 browse
+            // skeleton): an extension's own withTimeout
+            // (TimeoutCancellationException), a source
+            // cancelling its own job, or a cancelled
+            // sibling leg all surface here as
+            // CancellationException while THIS caller
+            // is still active and waiting. Rethrowing
+            // it as cancellation told every caller
+            // "you were cancelled" — browse rethrew
+            // and never cleared its skeleton, with no
+            // replacement load coming. Only a caller
+            // that is itself cancelled (tab switch,
+            // leaving the screen) propagates
+            // cancellation; a live caller gets the
+            // same plain bounded timeout as a hang.
+            if (kotlinx.coroutines
+                    .currentCoroutineContext().isActive
+            ) {
+                throw java.util.concurrent
+                    .TimeoutException(
+                        "$what timed out (the source " +
+                            "cancelled its own call)"
+                    )
+            }
             throw e
         }
     }
@@ -1397,9 +1422,10 @@ object ExtensionBridge {
     /**
      * One tappable pending/failed server row, as data:
      * plain unique label + whether it already failed
-     * (plain retry) or is still untried. The player
-     * shows these DURING loading (black screen) so a
-     * slow walk never hides the servers; a tap calls
+     * (plain retry) or is still untried. These rows
+     * live ONLY in the player's Quality/Server tab
+     * (owner, 1.23.20: no server names or buttons on
+     * the loading/error screen); a tap there calls
      * [fetchPendingManual] with [name].
      */
     data class PendingServerRow(
@@ -1409,7 +1435,7 @@ object ExtensionBridge {
 
     // Live pending rows keyed "sourceId|episodeUrl",
     // published incrementally as the walk stores /
-    // answers / fails servers — the loading screen
+    // answers / fails servers — the Server tab
     // collects this instead of polling after the
     // resolve ends. Empty list = nothing pending.
     private val _pendingServersFlow =
@@ -1419,6 +1445,37 @@ object ExtensionBridge {
     val pendingServersFlow:
         StateFlow<Map<String, List<PendingServerRow>>> =
         _pendingServersFlow.asStateFlow()
+
+    /** The latest MANUAL resolve's pending identity
+     *  ("sourceId|episodeUrl" + when it published).
+     *  The player only learns its serving identity
+     *  when a load SUCCEEDS, so during loading and
+     *  after failure it cannot name whose pending
+     *  servers these are — every row/tap keyed on the
+     *  serving identity was dead exactly when the
+     *  viewer needed it (1.23.20). The walk itself
+     *  knows, so the walk publishes it. Background /
+     *  prefetch / probe roads never publish here. */
+    data class ManualPendingIdentity(
+        val key: String,
+        val atMs: Long
+    )
+
+    private val _manualPendingIdentity =
+        MutableStateFlow<ManualPendingIdentity?>(null)
+    val manualPendingIdentity:
+        StateFlow<ManualPendingIdentity?> =
+        _manualPendingIdentity.asStateFlow()
+
+    private fun noteManualPendingIdentity(
+        source: AnimeCatalogueSource, episode: SEpisode
+    ) {
+        _manualPendingIdentity.value =
+            ManualPendingIdentity(
+                droppedKey(source, episode),
+                System.currentTimeMillis()
+            )
+    }
 
     /** Publish the current rows for one
      *  source+episode (called on every store /
@@ -2359,8 +2416,12 @@ object ExtensionBridge {
 
     /**
      * The viewer's hand pick of ONE pending/skipped
-     * server from Quality: a real manual extraction of
-     * exactly that server, 18s budget, bypassing the
+     * server from the Quality/Server tab: a real
+     * manual extraction of exactly that server inside
+     * ONE total budget
+     * ([StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS] —
+     * join/drain-stop/own extraction never stack
+     * fresh budgets behind each other), bypassing the
      * walk's domain gate and the Sub/Dub non-crossing
      * gate entirely (the hand pick always works). The
      * drain yields to it (cancelled first, its
@@ -2385,6 +2446,7 @@ object ExtensionBridge {
         val epoch = resolveEpochs.current(key)
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
+        val pickStartedAtMs = System.currentTimeMillis()
         var taken: Hoster? = null
         // One extraction per identity (gate P1-5):
         // pending is published during the walk, so this
@@ -2402,15 +2464,19 @@ object ExtensionBridge {
         ) {
             try {
                 // A tap joins the extraction already
-                // running, but only for one manual
-                // budget: a shared extraction that has
-                // not answered by then is superseded —
-                // cancelled, and this tap runs its own
-                // extraction below with a fresh budget
-                // instead of waiting on a stuck road
-                // forever. A rate limit still stops the
-                // retry plainly; a tap never re-asks
-                // behind a 429.
+                // running and shares ITS budget. If it
+                // has not answered inside one manual
+                // budget it is stuck past its own caps:
+                // stop it and answer with a plain
+                // timeout outcome (the row stays
+                // tappable in the Server tab for a fresh
+                // explicit tap). Never cancel-and-restart
+                // the same server inside the same tap —
+                // that stacked 18s join + 18s restart
+                // behind the player's shorter outer
+                // clock, so a working server was cut off
+                // and reported as not answering
+                // (1.23.20 OkCDN proof).
                 withTimeoutOrNull(
                     StreamWalkPolicy.MANUAL_PENDING_MS
                 ) { shared.await() } ?: run {
@@ -2424,7 +2490,24 @@ object ExtensionBridge {
                             wait, statedBySite = false
                         )
                     }
-                    null
+                    val err =
+                        java.util.concurrent.TimeoutException(
+                            "server took too long to answer"
+                        )
+                    HosterOutcome(
+                        peeked.hosterName, emptyList(),
+                        listOf(
+                            droppedHoster(
+                                peeked,
+                                err.stackTraceToString(), err
+                            )
+                        ),
+                        listOf(err),
+                        displayName =
+                            hosterDisplayName(peeked),
+                        identity =
+                            hosterIdentityOf(peeked)
+                    )
                 }
             } catch (e: CancellationException) {
                 // This tap itself was cancelled (a newer
@@ -2474,9 +2557,41 @@ object ExtensionBridge {
             drainWasActive = pending.draining.get()
             pending.drainJob?.let { job ->
                 job.cancel()
-                withTimeoutOrNull(5_000L) { job.join() }
+                withTimeoutOrNull(
+                    StreamWalkPolicy.PENDING_DRAIN_JOIN_MS
+                ) { job.join() }
             }
-            try {
+            // Own extraction gets only the time left
+            // inside this tap's ONE total budget (a
+            // cancelled shared join / drain stop already
+            // spent some of it) — never a fresh full
+            // budget stacked behind them.
+            val ownBudgetMs = StreamWalkPolicy
+                .manualPendingOwnBudgetMs(
+                    System.currentTimeMillis() -
+                        pickStartedAtMs
+                )
+            if (ownBudgetMs <= 0L) {
+                val hoster = pending.peekByName(hosterName)
+                    ?: return null
+                taken = hoster
+                val err =
+                    java.util.concurrent.TimeoutException(
+                        "server took too long to answer"
+                    )
+                HosterOutcome(
+                    hoster.hosterName, emptyList(),
+                    listOf(
+                        droppedHoster(
+                            hoster,
+                            err.stackTraceToString(), err
+                        )
+                    ),
+                    listOf(err),
+                    displayName = hosterDisplayName(hoster),
+                    identity = hosterIdentityOf(hoster)
+                )
+            } else try {
                 SourceRateGate.run(
                     pending.source, manual = true,
                     road = SourceRateGate.Road.STREAM,
@@ -2511,8 +2626,7 @@ object ExtensionBridge {
                                         fetchHosterGuarded(
                                             pending.source,
                                             hoster,
-                                            StreamWalkPolicy
-                                                .MANUAL_PENDING_MS,
+                                            ownBudgetMs,
                                             manual = true,
                                             // Hand pick:
                                             // resolve every
@@ -2528,8 +2642,7 @@ object ExtensionBridge {
                                             walkDeadlineAtMs =
                                                 System
                                                     .currentTimeMillis() +
-                                                StreamWalkPolicy
-                                                    .MANUAL_PENDING_MS
+                                                ownBudgetMs
                                         )
                                     }
                                 registerExtraction(
@@ -2813,7 +2926,7 @@ object ExtensionBridge {
      * playback starts, in-flight successes collect
      * briefly, and the rest wait pending
      * ([PendingHosters], published live for the
-     * loading screen) until Quality drain
+     * Quality/Server tab) until Quality drain
      * ([fetchRemaining] merges them live, rounds
      * until empty) or a hand pick. A failed server
      * stays named + tappable with a plain reason;
@@ -3768,6 +3881,11 @@ object ExtensionBridge {
                 ),
                 preferredLanguage = preferredLanguage
             )
+            // Whose servers these are, published with
+            // them: the Server tab can name/tap them
+            // during loading, before any success
+            // teaches the player its serving identity.
+            noteManualPendingIdentity(source, episode)
         }
         // Pre-extraction failover type gate (1.22.46
         // P1-C): type known from HOSTER NAMES (not
@@ -4652,6 +4770,12 @@ object ExtensionBridge {
                         slots[i]?.dropped.isNullOrEmpty()
                 }
             )
+            if (manual && probeBudgetMs == null) {
+                // Success or failure alike: this set
+                // is the player's Server-tab set until
+                // a newer manual resolve replaces it.
+                noteManualPendingIdentity(source, episode)
+            }
         }
 
         val videos = outcomes.flatMap { it.videos }
