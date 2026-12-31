@@ -476,30 +476,50 @@ internal fun ExternalPlayerPickerDialog(
 
 /**
  * Every door opens the SAME player-settings sheet
- * (owner proof: the gear still opened the old long
- * list and TV never got the tabs). The gear (null /
- * unknown) lands on Audio; a quick door lands on its
- * own tab. Nothing from the old full list is lost:
- * each tab carries its grouped cards below the tab's
- * own choices (volume under Audio, subtitle look
- * under Subs, playback/skip under Speed, this-episode
- * and screen actions under Server).
+ * with SIX tabs (REA deep study §9, owner proof:
+ * customize options were split across Server/Speed
+ * and the gear had no home of its own):
+ * Audio | Subs | Quality | Speed | Server | Player.
+ * The gear (null / unknown) lands on Player — every
+ * customize row lives there (playback, skip & next,
+ * episode & screen, volume/boost). Speed carries
+ * speed only, Server carries source + servers only,
+ * Audio carries audio tracks only. A quick door
+ * lands on its own tab; nothing is lost, each row
+ * moved to the one tab its job belongs to.
  */
 internal fun normalizePlayerSheetDoor(door: String?): String =
     when (door) {
-        "audio", "subs", "quality", "speed", "server" -> door
-        else -> "audio"
+        "audio", "subs", "quality", "speed", "server",
+        "player" -> door
+        else -> "player"
     }
 
 internal fun playerSheetSectionsForDoor(
     door: String?
 ): List<String> = when (normalizePlayerSheetDoor(door)) {
-    "audio" -> listOf("audio", "audiolook")
+    "audio" -> listOf("audio")
     "subs" -> listOf("subs", "sublook")
     "quality" -> listOf("quality")
-    "speed" -> listOf("speed", "playback", "skipnext")
-    else -> listOf("server", "episode", "more")
+    "speed" -> listOf("speed")
+    "server" -> listOf("server")
+    else -> listOf(
+        "playback", "skipnext", "episode", "more",
+        "audiolook"
+    )
 }
+
+/** Six equal tabs, switcher order (REA §9). Local to
+ *  the panel: the five-tab list in PlayerLogic is
+ *  superseded here, never edited from this file. */
+internal val PLAYER_SHEET_TABS = listOf(
+    "audio" to "Audio",
+    "subs" to "Subs",
+    "quality" to "Quality",
+    "speed" to "Speed",
+    "server" to "Server",
+    "player" to "Player"
+)
 
 /**
  * Plain words for a failed server, shown at its row.
@@ -532,8 +552,9 @@ internal fun plainServerFailureReason(reason: String?): String {
 }
 
 /**
- * Segmented sliding-pill tabs — Five EQUAL tabs
- * (Audio / Subs / Quality / Speed / Server) on BOTH
+ * Segmented sliding-pill tabs — Six EQUAL tabs
+ * (Audio / Subs / Quality / Speed / Server / Player)
+ * on BOTH
  * faces, gear included. One pill track, the filled
  * pill slides to the picked tab; TV tabs are real
  * D-pad stops (Up from the rows reaches them, Left /
@@ -551,10 +572,11 @@ internal fun PlayerSheetSwitcher(
         "subs" to Icons.Filled.Subtitles,
         "quality" to Icons.Filled.HighQuality,
         "speed" to Icons.Filled.Speed,
-        "server" to Icons.Filled.SwapHoriz
+        "server" to Icons.Filled.SwapHoriz,
+        "player" to Icons.Filled.Settings
     )
     val selectedDoor = normalizePlayerSheetDoor(door)
-    val selectedIndex = PLAYER_SHEET_PHONE_LABELS
+    val selectedIndex = PLAYER_SHEET_TABS
         .indexOfFirst { it.first == selectedDoor }
         .coerceAtLeast(0)
     val pillFill = AccentStore.current.color.takeIf {
@@ -584,7 +606,7 @@ internal fun PlayerSheetSwitcher(
             )
             .padding(4.dp)
     ) {
-        val tabWidth = maxWidth / PLAYER_SHEET_PHONE_LABELS.size
+        val tabWidth = maxWidth / PLAYER_SHEET_TABS.size
         val indicatorX by animateDpAsState(
             targetValue = tabWidth * selectedIndex,
             animationSpec = tween(240),
@@ -599,7 +621,7 @@ internal fun PlayerSheetSwitcher(
                 .background(pillFill)
         )
         Row(modifier = Modifier.fillMaxWidth()) {
-            for ((key, label) in PLAYER_SHEET_PHONE_LABELS) {
+            for ((key, label) in PLAYER_SHEET_TABS) {
                 val selected = selectedDoor == key
                 val content = if (selected) {
                     onPill
@@ -640,7 +662,7 @@ internal fun PlayerSheetSwitcher(
                     Text(
                         label,
                         color = content,
-                        fontSize = if (isTv) su(13f) else 13.sp,
+                        fontSize = if (isTv) su(13f) else 12.sp,
                         fontWeight =
                             androidx.compose.ui.text.font
                                 .FontWeight.SemiBold,
@@ -777,7 +799,8 @@ internal fun BoostPillRow(
  * halo ring, panel traps focus, Back returns to the player
  * controls. Every door — gear included, both faces — opens the
  * same tabbed sheet (Audio / Subs / Quality / Speed /
- * Server) on its own tab; the old full list's groups
+ * Server / Player) on its own tab; customize groups
+ * live in Player, never split across Server/Speed;
  * live as grouped cards inside their tab.
  * Every row is wired to a real consumer in PlayerCore; rows
  * with no honest consumer (audio delay) have no row and are
@@ -793,7 +816,7 @@ internal fun PlayerSettingsPanel(
     episodeLabel: String = "",
     currentAudioLabel: String,
     currentSubLabel: String,
-    autoSubLabel: String = "English first",
+    autoSubLabel: String = "Source default",
     tracksReady: Boolean = true,
     hasPrev: Boolean,
     onPrevEpisode: () -> Unit,
@@ -820,9 +843,9 @@ internal fun PlayerSettingsPanel(
     // old source's servers never ride into the new
     // source's panel.
     qualityUnionKey: String = "",
-    // Dropped hosters of the current set, named at the
-    // Quality header — aggregate, never just the first.
-    qualityDroppedNote: String? = null,
+    // No dropped-servers paragraph (REA §5): failed
+    // servers are tappable rows under DIDN'T ANSWER,
+    // never a joined note naming them all again.
     qualityDroppedServers: List<String> = emptyList(),
     // Pending/skipped servers, tappable: a hand pick
     // extracts exactly that server and plays it.
@@ -1309,9 +1332,10 @@ internal fun PlayerSettingsPanel(
     // never eats the next press.
     BackHandler(enabled = !exiting) { onDismiss() }
     // One sheet, every door: the gear (null) lands on
-    // Audio, a quick door on its tab, and the sliding
+    // Player, a quick door on its tab, and the sliding
     // pill tabs move between Audio / Subs / Quality /
-    // Speed / Server without closing — phone and TV
+    // Speed / Server / Player without closing — phone
+    // and TV
     // alike, playback and focus context stay put.
     var door by remember(initialExpanded) {
         mutableStateOf(normalizePlayerSheetDoor(initialExpanded))
@@ -1350,6 +1374,33 @@ internal fun PlayerSettingsPanel(
                 (qualityDroppedServers.isNotEmpty() ||
                     untriedPendingServers.isNotEmpty())
         )
+    }
+    // REA §5: the collapsed group follows the truth
+    // until the viewer touches it — no working server
+    // yet starts it open (retry rows are the only
+    // choices), the first working row landing
+    // auto-collapses it so playing/working rows are
+    // never buried under failed clutter. A manual
+    // tap wins from then on, this door visit only.
+    var otherServersUserToggled by remember(door) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(
+        door, effectiveQualityRows.isEmpty(),
+        qualityDroppedServers.isEmpty(),
+        untriedPendingServers.isEmpty()
+    ) {
+        if (!otherServersUserToggled) {
+            showOtherServers =
+                effectiveQualityRows.isEmpty() &&
+                    (qualityDroppedServers.isNotEmpty() ||
+                        untriedPendingServers.isNotEmpty())
+        }
+    }
+    // Unknown-language subtitle tracks collapse into
+    // one grouped row (REA §8) until tapped open.
+    var showUnknownSubs by remember(door) {
+        mutableStateOf(false)
     }
     var expanded by remember(door) {
         mutableStateOf(
@@ -1583,8 +1634,14 @@ internal fun PlayerSettingsPanel(
                     "pending:" + untriedPendingServers.first()
                 else -> "none"
             }
+            // Scroll the playing row into view on BOTH
+            // faces (REA §5: phone never scrolled, so a
+            // working row landing above the fold read as
+            // "no working server"). Once per playing
+            // row; arrivals that keep the same playing
+            // row never re-scroll under the viewer.
             LaunchedEffect(door, expanded, isTv, hasVariants, qualityClaimantPos, qualityEntries.size, qualityClaimantKey) {
-                if (isTv && quick && door == "quality" && expanded == "quality" && qualityScrolledFor != qualityClaimantKey) {
+                if (door == "quality" && expanded == "quality" && qualityScrolledFor != qualityClaimantKey) {
                     val topPills = qualityPillSlotCount
                     val targetIdx = when {
                         hasVariants -> {
@@ -2011,17 +2068,13 @@ internal fun PlayerSettingsPanel(
                                     "q-group" ->
                                         PlayerSettingsGroupHeader(
                                             if (isTv) {
+                                                // No count here:
+                                                // server counts
+                                                // are stated once,
+                                                // in the status
+                                                // pill above.
                                                 entry.headerText
-                                                    .uppercase() +
-                                                    " — " +
-                                                    entry.blockRowCount +
-                                                    if (entry
-                                                            .blockRowCount == 1
-                                                    ) {
-                                                        " video"
-                                                    } else {
-                                                        " videos"
-                                                    }
+                                                    .uppercase()
                                             } else {
                                                 plainPhoneQualityGroup(
                                                     entry.headerText
@@ -2166,24 +2219,15 @@ internal fun PlayerSettingsPanel(
                                 item(key = "q:other-servers") {
                                     PlayerSettingsRow(
                                         label = "Other servers",
-                                        detail = listOfNotNull(
-                                            qualityDroppedServers
-                                                .size.takeIf {
-                                                    it > 0
-                                                }?.let {
-                                                    "$it didn't answer"
-                                                },
-                                            untriedPendingServers
-                                                .size.takeIf {
-                                                    it > 0
-                                                }?.let {
-                                                    "$it not tried yet"
-                                                }
-                                        ).joinToString(" \u00b7 ") +
+                                        // Counts live once,
+                                        // in the status pill;
+                                        // this row only says
+                                        // what a tap does.
+                                        detail =
                                             if (showOtherServers) {
-                                                " \u00b7 tap to hide"
+                                                "Tap to hide"
                                             } else {
-                                                " \u00b7 tap to show"
+                                                "Tap to show"
                                             },
                                         selected = false,
                                         isTv = isTv,
@@ -2192,6 +2236,7 @@ internal fun PlayerSettingsPanel(
                                             qualityClaimantPos == null &&
                                             !showOtherServers,
                                         onClick = {
+                                            otherServersUserToggled = true
                                             showOtherServers =
                                                 !showOtherServers
                                         },
@@ -2200,8 +2245,79 @@ internal fun PlayerSettingsPanel(
                                         focusGate = gateFor(
                                             "q:other-servers"
                                         ),
-                                        trailingChip =
-                                            "$otherServerCount",
+                                        plain = true
+                                    )
+                                }
+                            }
+                            // Pending/skipped servers stay
+                            // tappable inside the same
+                            // collapsed group.
+                            if (showOtherServers &&
+                                untriedPendingServers
+                                    .isNotEmpty()
+                            ) {
+                                item(key = "q:pending-head") {
+                                    PlayerSettingsGroupHeader(
+                                        "NOT TRIED YET",
+                                        isTv
+                                    )
+                                }
+                                items(
+                                    untriedPendingServers.size,
+                                    key = {
+                                        "q:pending:" +
+                                            untriedPendingServers[it]
+                                    }
+                                ) { pi ->
+                                    val pendingName =
+                                        untriedPendingServers[pi]
+                                    val busy =
+                                        qualityPendingBusy ==
+                                            pendingName
+                                    PlayerSettingsRow(
+                                        label = pendingName,
+                                        selected = busy,
+                                        detail = when {
+                                            busy ->
+                                                "Loading this " +
+                                                    "server…"
+                                            qualityPendingBusy !=
+                                                null ->
+                                                // Per-row busy
+                                                // (REA §6): only
+                                                // the busy row
+                                                // waits; tapping
+                                                // another row
+                                                // supersedes it.
+                                                "Tap to try this " +
+                                                    "server instead"
+                                            else ->
+                                                "Tap to load and " +
+                                                    "play this server"
+                                        },
+                                        isTv = isTv,
+                                        claimFocus = quick &&
+                                            !hasVariants &&
+                                            qualityClaimantPos == null &&
+                                            pi == 0,
+                                        onClick = {
+                                            focusRestore
+                                                .onRowSelected(
+                                                    "q:pending:" +
+                                                        pendingName
+                                                )
+                                            onPendingServer(
+                                                pendingName
+                                            )
+                                        },
+                                        focusKey = "q:pending:" +
+                                            pendingName,
+                                        focusRestore = focusRestore,
+                                        focusGate = gateFor(
+                                            "q:pending:" +
+                                                pendingName
+                                        ),
+                                        reserveDetailHeight = true,
                                         plain = true
                                     )
                                 }
@@ -2210,8 +2326,7 @@ internal fun PlayerSettingsPanel(
                                 qualityDroppedServers.isNotEmpty()) {
                                 item(key = "q:dropped-head") {
                                     PlayerSettingsGroupHeader(
-                                        "DIDN'T ANSWER — " +
-                                            qualityDroppedServers.size,
+                                        "DIDN'T ANSWER",
                                         isTv
                                     )
                                 }
@@ -2260,7 +2375,13 @@ internal fun PlayerSettingsPanel(
                                         )
                                     PlayerSettingsRow(
                                         label = droppedLabel,
-                                        selected = false,
+                                        selected =
+                                            qualityPendingBusy !=
+                                                null &&
+                                                sameServerRow(
+                                                    qualityPendingBusy,
+                                                    droppedName
+                                                ),
                                         detail = when {
                                             qualityPendingBusy !=
                                                 null &&
@@ -2278,11 +2399,10 @@ internal fun PlayerSettingsPanel(
                                         claimFocus = quick &&
                                             !hasVariants &&
                                             qualityClaimantPos == null &&
+                                            untriedPendingServers.isEmpty() &&
                                             di == 0,
                                         onClick = {
-                                            if (qualityPendingBusy ==
-                                                null
-                                            ) {
+                                            run {
                                                 droppedTapName =
                                                     droppedName
                                                 focusRestore
@@ -2320,113 +2440,11 @@ internal fun PlayerSettingsPanel(
                                         plain = true
                                     )
                                 }
-                            } else {
-                                qualityDroppedNote?.let { note ->
-                                    item(key = "q:dropped") {
-                                        PlayerSettingsNote(note, isTv)
-                                    }
-                                }
                             }
-                            // Pending/skipped servers stay
-                            // tappable inside the same
-                            // collapsed group.
-                            if (showOtherServers &&
-                                untriedPendingServers
-                                    .isNotEmpty()
-                            ) {
-                                item(key = "q:pending-head") {
-                                    PlayerSettingsGroupHeader(
-                                        "NOT TRIED YET — " +
-                                            untriedPendingServers
-                                                .size,
-                                        isTv
-                                    )
-                                }
-                                items(
-                                    untriedPendingServers.size,
-                                    key = {
-                                        "q:pending:" +
-                                            untriedPendingServers[it]
-                                    }
-                                ) { pi ->
-                                    val pendingName =
-                                        untriedPendingServers[pi]
-                                    val busy =
-                                        qualityPendingBusy ==
-                                            pendingName
-                                    PlayerSettingsRow(
-                                        label = pendingName,
-                                        selected = busy,
-                                        detail = when {
-                                            busy ->
-                                                "Loading this " +
-                                                    "server…"
-                                            qualityPendingBusy !=
-                                                null ->
-                                                "Wait for the " +
-                                                    "loading server"
-                                            else ->
-                                                "Tap to load and " +
-                                                    "play this server"
-                                        },
-                                        isTv = isTv,
-                                        claimFocus = quick &&
-                                            !hasVariants &&
-                                            qualityClaimantPos == null &&
-                                            qualityDroppedServers.isEmpty() &&
-                                            pi == 0,
-                                        onClick = {
-                                            if (qualityPendingBusy ==
-                                                null
-                                            ) {
-                                                focusRestore
-                                                    .onRowSelected(
-                                                        "q:pending:" +
-                                                            pendingName
-                                                    )
-                                                onPendingServer(
-                                                    pendingName
-                                                )
-                                            }
-                                        },
-                                        focusKey = "q:pending:" +
-                                            pendingName,
-                                        focusRestore = focusRestore,
-                                        focusGate = gateFor(
-                                            "q:pending:" +
-                                                pendingName
-                                        ),
-                                        reserveDetailHeight = true,
-                                        plain = true
-                                    )
-                                }
-                            }
-                            // Phone: playback numbers are
-                            // not a Quality choice — the
-                            // row lives in the gear list's
-                            // More section instead, so this
-                            // sheet stays servers only.
-                            // TV keeps its row here exact.
-                            if (isTv) item(key = "q:stats-hud") {
-                                PlayerSettingsRow(
-                                    label = "Stats for nerds overlay",
-                                    detail = if (statsHud) {
-                                        "On — showing bitrate, buffer, dropped frames & decoder"
-                                    } else {
-                                        "Off — tap to show live playback stats on video"
-                                    },
-                                    selected = statsHud,
-                                    isTv = isTv,
-                                    claimFocus = false,
-                                    onClick = {
-                                        focusRestore.onRowSelected("q:stats-hud")
-                                        onStatsHud(!statsHud)
-                                    },
-                                    focusKey = "q:stats-hud",
-                                    focusRestore = focusRestore,
-                                    focusGate = gateFor("q:stats-hud")
-                                )
-                            }
+                            // Playback numbers live in
+                            // Player (EPISODE & SCREEN)
+                            // on both faces — Quality is
+                            // servers only.
                         }
                     }
                 }
@@ -2457,27 +2475,22 @@ internal fun PlayerSettingsPanel(
                         }
                     }
                     if (expanded == "audio") {
-                        val nowPlayingFormat = audioOptions
-                            .firstOrNull { it.selected && it.format != null }
-                            ?.format
-                        if (nowPlayingFormat != null && isTv) {
-                            item {
-                                PlayerSettingsNote(
-                                    "Playing now: " +
-                                        audioFormatDetail(nowPlayingFormat),
-                                    isTv
-                                )
-                            }
-                        } else if (isTv &&
-                            streamInfoSummary.isNotBlank()
-                        ) {
-                            item(key = "aud:stream-info") {
-                                PlayerSettingsNote(
-                                    "Stream: $streamInfoSummary",
-                                    isTv
-                                )
-                            }
-                        }
+                        // Audio tab clean (owner): tracks
+                        // only, playing row first and
+                        // ticked — selected IS playing.
+                        // Volume/boost customize lives in
+                        // Player; no count/format notes
+                        // above the choices.
+                        val sortedAudioOptions =
+                            audioOptions.sortedWith(
+                                compareBy<TrackOption> {
+                                    if (it.selected) 0 else 1
+                                }.thenBy {
+                                    plainPhoneAudioLabel(
+                                        it.label
+                                    ).lowercase()
+                                }
+                            )
                         if (unsupportedAudioNote.isNotBlank()) {
                             item(key = "aud:unsupported") {
                                 PlayerSettingsNote(
@@ -2502,26 +2515,6 @@ internal fun PlayerSettingsPanel(
                                         focusGate = gateFor("aud:unsupported-ext")
                                     )
                                 }
-                            }
-                        }
-                        // Phone: boost FIRST, before the
-                        // audio tracks — below them it sat
-                        // under the fold and read as missing.
-                        // TV keeps the after-tracks position
-                        // below (D-pad walk unchanged).
-                        if (!isTv) {
-                            item(key = "aud:boost-head") {
-                                PlayerSettingsGroupHeader(
-                                    "AUDIO BOOST / NIGHT MODE",
-                                    isTv
-                                )
-                            }
-                            item(key = "aud:boost-row") {
-                                BoostPillRow(
-                                    isTv = isTv,
-                                    boostMb = boostMb,
-                                    onBoost = onBoost
-                                )
                             }
                         }
                         if (!isTv && expanded == "audio" &&
@@ -2569,23 +2562,11 @@ internal fun PlayerSettingsPanel(
                                 }
                             }
                         }
-                        if (audioOptions.size > 1 && isTv) {
-                            item {
-                                PlayerSettingsNote(
-                                    "${audioOptions.size} audio " +
-                                        "choices · " +
-                                        audioOptions.joinToString(
-                                            ", "
-                                        ) { it.label },
-                                    isTv
-                                )
-                            }
-                        }
                         items(
-                            audioOptions.size,
-                            key = { audioOptions[it].key }
+                            sortedAudioOptions.size,
+                            key = { sortedAudioOptions[it].key }
                         ) { i ->
-                            val option = audioOptions[i]
+                            val option = sortedAudioOptions[i]
                             PlayerSettingsRow(
                                 label = if (isTv) {
                                     option.label
@@ -2594,44 +2575,31 @@ internal fun PlayerSettingsPanel(
                                         option.label
                                     )
                                 },
-                                detail = if (isTv) {
-                                    option.format?.let {
+                                detail = when {
+                                    option.selected ->
+                                        "Playing now"
+                                    isTv -> option.format?.let {
                                         audioFormatDetail(it)
                                     }
-                                } else if (option.selected) {
-                                    "Playing now"
-                                } else {
-                                    null
+                                    else -> null
                                 },
                                 selected = option.selected,
                                 isTv = isTv,
                                 claimFocus = quick &&
-                                    (audioOptions.indexOfFirst {
-                                        it.selected
-                                    }.takeIf { it >= 0 } ?: 0) == i,
+                                    (sortedAudioOptions
+                                        .indexOfFirst {
+                                            it.selected
+                                        }.takeIf { it >= 0 }
+                                        ?: 0) == i,
                                 onClick = {
                                     focusRestore.onRowSelected(option.key)
                                     onAudio(option)
                                 },
                                 focusKey = option.key,
                                 focusRestore = focusRestore,
-                                focusGate = gateFor(option.key)
+                                focusGate = gateFor(option.key),
+                                playing = option.selected
                             )
-                        }
-                        if (isTv) {
-                            item(key = "aud:boost-head") {
-                                PlayerSettingsGroupHeader(
-                                    "AUDIO BOOST / NIGHT MODE",
-                                    isTv
-                                )
-                            }
-                            item(key = "aud:boost-row") {
-                                BoostPillRow(
-                                    isTv = isTv,
-                                    boostMb = boostMb,
-                                    onBoost = onBoost
-                                )
-                            }
                         }
                     }
                 }
@@ -2742,22 +2710,42 @@ internal fun PlayerSettingsPanel(
                                 )
                             }
                         }
-                        if (subtitleOptions.isNotEmpty() && isTv) {
-                            item {
-                                PlayerSettingsNote(
-                                    "${subtitleOptions.size} " +
-                                        if (subtitleOptions.size == 1) {
-                                            "choice"
-                                        } else {
-                                            "choices"
-                                        } + " · " +
-                                        subtitleOptions.joinToString(
-                                            ", "
-                                        ) { it.label },
-                                    isTv
-                                )
+                        // Clean sorted options: the playing
+                        // track first (ticked, in Auto too —
+                        // it IS the source default playing),
+                        // then known languages A-Z.
+                        // Unknown-language tracks group into
+                        // one row instead of identical
+                        // repeats. No count/list note.
+                        fun subLanguageKnown(
+                            option: TrackOption
+                        ): Boolean =
+                            canonicalLanguageName(
+                                option.format?.language
+                            ) != null ||
+                                canonicalLanguageName(
+                                    option.format?.label
+                                ) != null ||
+                                canonicalLanguageName(
+                                    option.label
+                                ) != null
+                        val knownSubOptions = subtitleOptions
+                            .filter { subLanguageKnown(it) }
+                            .sortedWith(
+                                compareBy<TrackOption> {
+                                    if (it.selected) 0 else 1
+                                }.thenBy {
+                                    it.label.lowercase()
+                                }
+                            )
+                        val unknownSubOptions =
+                            subtitleOptions.filter {
+                                !subLanguageKnown(it)
                             }
-                        }
+                        val playingSubOption =
+                            subtitleOptions.firstOrNull {
+                                it.selected
+                            }
                         if (!isTv) {
                             item(key = "sub:lang-head") {
                                 PlayerSettingsGroupHeader(
@@ -2792,12 +2780,19 @@ internal fun PlayerSettingsPanel(
                                 // Off-trap door) but must not
                                 // promise a language this
                                 // stream does not carry.
-                                detail = if (tracksReady &&
-                                    subtitleOptions.isEmpty()
-                                ) {
-                                    "None in this stream"
-                                } else {
-                                    autoSubLabel
+                                detail = when {
+                                    tracksReady &&
+                                        subtitleOptions
+                                            .isEmpty() ->
+                                        "None in this stream"
+                                    subtitleMode == "auto" &&
+                                        playingSubOption !=
+                                        null ->
+                                        "Playing " +
+                                            playingSubOption
+                                                .label +
+                                            " · source default"
+                                    else -> autoSubLabel
                                 },
                                 selected = subtitleMode == "auto",
                                 isTv = isTv,
@@ -2814,13 +2809,16 @@ internal fun PlayerSettingsPanel(
                         }
                         }
                         items(
-                            subtitleOptions.size,
-                            key = { subtitleOptions[it].key }
+                            knownSubOptions.size,
+                            key = { knownSubOptions[it].key }
                         ) { i ->
-                            val option = subtitleOptions[i]
+                            val option = knownSubOptions[i]
                             PlayerSettingsRow(
                                 label = option.label,
                                 detail = when {
+                                    option.selected &&
+                                        subtitleMode != "off" ->
+                                        "Playing now"
                                     option.format?.id
                                         ?.startsWith("external:") == true ->
                                         "External subtitle file"
@@ -2837,14 +2835,15 @@ internal fun PlayerSettingsPanel(
                                             "Forced"
                                         }
                                     isTv -> "In stream"
-                                    option.selected &&
-                                        subtitleMode
-                                            .startsWith("track:") ->
-                                        "Playing now"
                                     else -> null
                                 },
+                                // Ticked = playing, Auto
+                                // included (REA §8): Auto
+                                // playing the source
+                                // default ticks that row,
+                                // never nothing.
                                 selected = option.selected &&
-                                    subtitleMode.startsWith("track:"),
+                                    subtitleMode != "off",
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
@@ -2853,8 +2852,101 @@ internal fun PlayerSettingsPanel(
                                 },
                                 focusKey = option.key,
                                 focusRestore = focusRestore,
-                                focusGate = gateFor(option.key)
+                                focusGate = gateFor(option.key),
+                                playing = option.selected &&
+                                    subtitleMode != "off"
                             )
+                        }
+                        // Unknown-language tracks: one
+                        // grouped row, tap to open; a
+                        // playing unknown track ticks the
+                        // group so playing is never hidden.
+                        if (unknownSubOptions.isNotEmpty()) {
+                            item(key = "sub:unknown-group") {
+                                val unknownPlaying =
+                                    unknownSubOptions.any {
+                                        it.selected
+                                    } && subtitleMode != "off"
+                                PlayerSettingsRow(
+                                    label = "Other languages",
+                                    detail = when {
+                                        unknownPlaying &&
+                                            !showUnknownSubs ->
+                                            "Playing now · " +
+                                                "tap to show"
+                                        showUnknownSubs ->
+                                            "Tap to hide"
+                                        else ->
+                                            unknownSubOptions
+                                                .size
+                                                .toString() +
+                                                " tracks · " +
+                                                "tap to show"
+                                    },
+                                    selected = unknownPlaying,
+                                    isTv = isTv,
+                                    claimFocus = false,
+                                    onClick = {
+                                        showUnknownSubs =
+                                            !showUnknownSubs
+                                    },
+                                    focusKey =
+                                        "sub:unknown-group",
+                                    focusRestore =
+                                        focusRestore,
+                                    focusGate = gateFor(
+                                        "sub:unknown-group"
+                                    ),
+                                    playing = unknownPlaying
+                                )
+                            }
+                            if (showUnknownSubs) {
+                                items(
+                                    unknownSubOptions.size,
+                                    key = {
+                                        unknownSubOptions[it]
+                                            .key
+                                    }
+                                ) { i ->
+                                    val option =
+                                        unknownSubOptions[i]
+                                    PlayerSettingsRow(
+                                        label = option.label,
+                                        detail = if (
+                                            option.selected &&
+                                            subtitleMode !=
+                                            "off"
+                                        ) {
+                                            "Playing now"
+                                        } else {
+                                            null
+                                        },
+                                        selected =
+                                            option.selected &&
+                                                subtitleMode !=
+                                                "off",
+                                        isTv = isTv,
+                                        claimFocus = false,
+                                        onClick = {
+                                            focusRestore
+                                                .onRowSelected(
+                                                    option.key
+                                                )
+                                            onSubtitle(option)
+                                        },
+                                        focusKey = option.key,
+                                        focusRestore =
+                                            focusRestore,
+                                        focusGate = gateFor(
+                                            option.key
+                                        ),
+                                        playing =
+                                            option.selected &&
+                                                subtitleMode !=
+                                                "off"
+                                    )
+                                }
+                            }
                         }
                         if (subtitleOptions.isNotEmpty()) {
                             item(key = "sub:secondary") {
@@ -3221,7 +3313,7 @@ internal fun PlayerSettingsPanel(
                         )
                     }
                 }
-                // ---------- AUDIO (volume + boost) ----------
+                // ---------- PLAYER (volume + boost) ----------
                 if ("audiolook" in sections) {
                     item { PlayerSettingsGroupHeader("VOLUME", isTv) }
                     item {
@@ -3258,6 +3350,22 @@ internal fun PlayerSettingsPanel(
                                 focusGate = gateFor("vol:$i")
                             )
                         }
+                    }
+                    // Boost/night mode is customize:
+                    // Player tab, beside Volume — the
+                    // Audio tab stays tracks only.
+                    item(key = "aud:boost-head") {
+                        PlayerSettingsGroupHeader(
+                            "AUDIO BOOST / NIGHT MODE",
+                            isTv
+                        )
+                    }
+                    item(key = "aud:boost-row") {
+                        BoostPillRow(
+                            isTv = isTv,
+                            boostMb = boostMb,
+                            onBoost = onBoost
+                        )
                     }
                 }
                 // ---------- SPEED SHEET (step 3) ----------
@@ -3534,27 +3642,19 @@ internal fun PlayerSettingsPanel(
                         item(key = "server:other-servers") {
                             PlayerSettingsRow(
                                 label = "Other servers",
-                                detail = listOfNotNull(
-                                    qualityDroppedServers.size
-                                        .takeIf { it > 0 }
-                                        ?.let {
-                                            "$it didn't answer"
-                                        },
-                                    untriedPendingServers.size
-                                        .takeIf { it > 0 }
-                                        ?.let {
-                                            "$it not tried yet"
-                                        }
-                                ).joinToString(" \u00b7 ") +
+                                // Counts once, in the
+                                // status note above.
+                                detail =
                                     if (showOtherServers) {
-                                        " \u00b7 tap to hide"
+                                        "Tap to hide"
                                     } else {
-                                        " \u00b7 tap to show"
+                                        "Tap to show"
                                     },
                                 selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
+                                    otherServersUserToggled = true
                                     showOtherServers =
                                         !showOtherServers
                                 },
@@ -3563,7 +3663,6 @@ internal fun PlayerSettingsPanel(
                                 focusGate = gateFor(
                                     "server:other-servers"
                                 ),
-                                trailingChip = "$serverOtherCount",
                                 plain = true
                             )
                         }
@@ -3572,8 +3671,7 @@ internal fun PlayerSettingsPanel(
                         untriedPendingServers.isNotEmpty()) {
                         item(key = "server:pending-head") {
                             PlayerSettingsGroupHeader(
-                                "NOT TRIED YET — " +
-                                    untriedPendingServers.size,
+                                "NOT TRIED YET",
                                 isTv
                             )
                         }
@@ -3598,8 +3696,8 @@ internal fun PlayerSettingsPanel(
                                     busy ->
                                         "Loading this server…"
                                     qualityPendingBusy != null ->
-                                        "Wait for the " +
-                                            "loading server"
+                                        "Tap to try this " +
+                                            "server instead"
                                     else ->
                                         "Tap to load and play " +
                                             "this server"
@@ -3607,9 +3705,7 @@ internal fun PlayerSettingsPanel(
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
-                                    if (qualityPendingBusy ==
-                                        null
-                                    ) {
+                                    run {
                                         focusRestore
                                             .onRowSelected(
                                                 "server:pending:" +
@@ -3639,8 +3735,7 @@ internal fun PlayerSettingsPanel(
                         qualityDroppedServers.isNotEmpty()) {
                         item(key = "server:dropped-head") {
                             PlayerSettingsGroupHeader(
-                                "DIDN'T ANSWER — " +
-                                    qualityDroppedServers.size,
+                                "DIDN'T ANSWER",
                                 isTv
                             )
                         }
@@ -3675,7 +3770,12 @@ internal fun PlayerSettingsPanel(
                                     .hosterDisplayLabel(
                                         droppedName
                                     ),
-                                selected = false,
+                                selected =
+                                    qualityPendingBusy != null &&
+                                        sameServerRow(
+                                            qualityPendingBusy,
+                                            droppedName
+                                        ),
                                 detail = when {
                                     qualityPendingBusy != null &&
                                         sameServerRow(
@@ -3691,9 +3791,7 @@ internal fun PlayerSettingsPanel(
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
-                                    if (qualityPendingBusy ==
-                                        null
-                                    ) {
+                                    run {
                                         droppedTapName =
                                             droppedName
                                         focusRestore
@@ -3724,47 +3822,8 @@ internal fun PlayerSettingsPanel(
                 // ---------- PLAYBACK ----------
                 if ("playback" in sections) {
                     item { PlayerSettingsGroupHeader("PLAYBACK", isTv) }
-                    // Speed itself is the tab's segmented
-                    // control above — never a second copy.
-                    if ("speed" !in sections) item {
-                        PlayerSettingsSummaryRow(
-                            label = "Speed",
-                            value = if (speed == 1f) "1.0×" else "${speed}×",
-                            expanded = expanded == "speed",
-                            isTv = isTv,
-                            claimFocus = false,
-                            onClick = {
-                                focusRestore.onRowSelected("sum:speed")
-                                expanded =
-                                    if (expanded == "speed") null else "speed"
-                            },
-                            focusKey = "sum:speed",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("sum:speed")
-                        )
-                    }
-                    if (expanded == "speed" &&
-                        "speed" !in sections
-                    ) {
-                        items(7) { i ->
-                            val s = listOf(
-                                0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f
-                            )[i]
-                            PlayerSettingsRow(
-                                label = if (s == 1f) "Normal (1×)" else "${s}×",
-                                selected = speed == s,
-                                isTv = isTv,
-                                claimFocus = false,
-                                onClick = {
-                                    focusRestore.onRowSelected("speed:$i")
-                                    onSpeed(s)
-                                },
-                                focusKey = "speed:$i",
-                                focusRestore = focusRestore,
-                                focusGate = gateFor("speed:$i")
-                            )
-                        }
-                    }
+                    // Speed lives in the Speed tab only
+                    // (REA §9) — no second copy here.
                     item {
                         PlayerSettingsSummaryRow(
                             label = "Screen fit",
@@ -4361,7 +4420,7 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    if (!isTv) {
+                    run {
                         item(key = "more:stats-hud") {
                             PlayerSettingsRow(
                                 label = "Playback numbers",
@@ -7475,6 +7534,9 @@ internal fun LoadingPendingServers(
     val sourceId = entry.key.substringBefore('|').toLongOrNull() ?: return
     val episodeUrl = entry.key.substringAfter('|', "")
     if (episodeUrl.isBlank() || entry.value.isEmpty()) return
+    // Pending before failed (REA §5/§6), source order
+    // kept inside each group.
+    val rows = entry.value.sortedBy { it.failed }
     Column(
         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
         modifier = Modifier.padding(top = 16.dp)
@@ -7490,19 +7552,37 @@ internal fun LoadingPendingServers(
                 .heightIn(max = 280.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-        entry.value.forEach { row ->
+        rows.forEachIndexed { index, row ->
+            // Per-row busy (REA §6): every row stays
+            // tappable while one loads — tapping another
+            // supersedes, it never dead-ends. On TV the
+            // first row claims focus so D-pad/OK land on
+            // a real server, not the parked anchor.
             Button(
                 onClick = { onPick(sourceId, episodeUrl, row.name) },
-                enabled = busyName == null,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .padding(top = 8.dp)
+                    .then(
+                        if (index == 0) {
+                            Modifier
+                                .tvClaimFocusUntilDelivered(
+                                    isTv
+                                )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .tvFocus(isTv, RoundedCornerShape(12.dp))
             ) {
                 Text(
                     when {
-                        busyName == row.name -> "${row.name} — trying…"
-                        row.failed -> "${row.name} — tap to try again"
+                        busyName == row.name ->
+                            "${row.name} — trying…"
+                        busyName != null ->
+                            "${row.name} — tap to try instead"
+                        row.failed ->
+                            "${row.name} — tap to try again"
                         else -> row.name
                     },
                     maxLines = 1

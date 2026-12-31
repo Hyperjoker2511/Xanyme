@@ -2401,8 +2401,40 @@ object ExtensionBridge {
             peeked != null
         ) {
             try {
-                shared.await()
+                // A tap joins the extraction already
+                // running, but only for one manual
+                // budget: a shared extraction that has
+                // not answered by then is superseded —
+                // cancelled, and this tap runs its own
+                // extraction below with a fresh budget
+                // instead of waiting on a stuck road
+                // forever. A rate limit still stops the
+                // retry plainly; a tap never re-asks
+                // behind a 429.
+                withTimeoutOrNull(
+                    StreamWalkPolicy.MANUAL_PENDING_MS
+                ) { shared.await() } ?: run {
+                    shared.cancel()
+                    val wait = SourceRateGate
+                        .manualBreakerRemainingSeconds(
+                            pending.source
+                        )
+                    if (wait > 0) {
+                        throw SourceRateLimitedException(
+                            wait, statedBySite = false
+                        )
+                    }
+                    null
+                }
             } catch (e: CancellationException) {
+                // This tap itself was cancelled (a newer
+                // tap, panel closed): stop here, never
+                // restart an extraction nobody waits on.
+                if (!kotlinx.coroutines
+                        .currentCoroutineContext().isActive
+                ) {
+                    throw e
+                }
                 // The owning road cancelled it (grace /
                 // deadline / same-host 429): fall through
                 // to an own extraction below, unless the
@@ -4215,6 +4247,56 @@ object ExtensionBridge {
                                 true
                             }
                         }
+                        .filter { index ->
+                            // Lazy means the source marked
+                            // this server expensive to ask:
+                            // the auto walk does not extract
+                            // it while a non-lazy server is
+                            // still to answer, and never
+                            // once something already plays.
+                            // It stays pending and tappable;
+                            // a hand pick or the Quality
+                            // drain force-loads it. If every
+                            // non-lazy server fails (or all
+                            // are lazy), it gets its try in
+                            // this same walk, so playback is
+                            // never stranded on a lazy-only
+                            // answer. The viewer's chosen
+                            // server is exempt: they asked
+                            // for that one by name.
+                            val hoster = ordered[index]
+                            if (!hoster.lazy) {
+                                true
+                            } else {
+                                val chosen = StreamWalkPolicy
+                                    .chosenServerRank(
+                                        hoster.hosterName,
+                                        statedTypeOf(hoster),
+                                        preferredServer,
+                                        preferredType
+                                    ) == 0
+                                val alreadyPlaying = slots.any {
+                                    it?.videos
+                                        ?.isNotEmpty() == true
+                                }
+                                val nonLazyWaiting =
+                                    candidateIndices.any {
+                                        other ->
+                                        !ordered[other].lazy &&
+                                            slots[other] == null &&
+                                            (other in inFlight ||
+                                                (other !in
+                                                    startedAt &&
+                                                    skipped.none {
+                                                        it.first ===
+                                                            ordered[other]
+                                                    }))
+                                    }
+                                chosen ||
+                                    (!alreadyPlaying &&
+                                        !nonLazyWaiting)
+                            }
+                        }
                     val batch =
                         StreamWalkPolicy.parallelBatchTiered(
                         launchable,
@@ -4696,42 +4778,16 @@ object ExtensionBridge {
         // getVideoList below is the ORIGINAL object
         // (opaque hosterUrl IDs parse in the extension).
         val hosterBase = hosterFetchBase(source, hoster)
-        val carried = hoster.videoList?.takeIf { it.isNotEmpty() }
-        // Fail-fast scheme (1.23.16, row 631): an unusable
-        // hoster address with no carried videos fails
-        // typed and plain NOW — no extraction budget is
-        // burned discovering what the shape already says,
-        // and the walk moves to the next server at once.
-        if (carried == null &&
-            hoster.hosterName != Hoster.NO_HOSTER_LIST &&
-            hoster.hosterUrl.isNotBlank() &&
-            normalizeUrlForHttp(
-                hoster.hosterUrl, sourceBaseOf(source)
-            ) == null &&
-            // Opaque IDs / relative tokens are the
-            // extension's to parse — only a clearly
-            // URL-like shape that no door can use
-            // (blob:uuid, foreign scheme, placeholder)
-            // fails fast here.
-            urlShapeClass(hoster.hosterUrl) in setOf(
-                "blob", "other-scheme", "placeholder"
-            )
-        ) {
-            val err = UnusableUrlException(
-                urlShapeClass(hoster.hosterUrl)
-            )
-            return HosterOutcome(
-                hoster.hosterName, emptyList(),
-                listOf(
-                    droppedHoster(
-                        hoster, err.stackTraceToString(), err
-                    )
-                ),
-                listOf(err),
-                displayName = hosterDisplayName(hoster),
-                identity = hosterIdentityOf(hoster)
-            )
-        }
+        // A carried list is the extension's answer,
+        // even when it is empty: empty means this
+        // server has no videos, it is never a reason
+        // to fetch. Only no carried list at all
+        // (null) asks the extension. The hoster is
+        // handed over exactly as given — its address
+        // may be an opaque ID only the extension can
+        // parse, so no address shape is judged here
+        // and no server is dropped before it is asked.
+        val carried = hoster.videoList
         val vids = carried ?: try {
             if (hoster.hosterName ==
                 eu.kanade.tachiyomi.animesource.model.Hoster.NO_HOSTER_LIST
@@ -4841,24 +4897,55 @@ object ExtensionBridge {
                     .animesource.model.Track>
             ) = list.mapNotNull { track ->
                 // Separate audio/subtitle tracks are
-                // unconditional: every stated track is
-                // sanitized against the video, then the
-                // hoster, then the source base — a
-                // relative track beside an absolute
-                // video (or the reverse) still lands.
-                // Non-HTTP track addresses (content://,
-                // file://, data:, rtsp) are preserved —
-                // Media3 plays them.
-                (normalizeUrlForPlayback(track.url, url)
-                    ?: normalizeUrlForPlayback(
-                        track.url, hosterBase
-                    )
-                    ?: normalizeUrlForPlayback(
-                        track.url, sourceBaseOf(source)
-                    ))?.let { track.copy(url = it) }
+                // unconditional: no hard/soft/dub label
+                // and no address shape drops one. Every
+                // stated track is sanitized against the
+                // video, then the hoster, then the
+                // source base; one no door can rewrite
+                // rides verbatim for the player to try,
+                // exactly as the extension stated it.
+                // Only a blank placeholder address (no
+                // track there at all) is left out, so
+                // the first track is a real one. Source
+                // order is kept exactly — the first
+                // track is the source's own default for
+                // sound and subtitles, never re-sorted
+                // toward any language here.
+                if (StreamWalkPolicy
+                        .isBlankPlaceholderUrl(track.url)
+                ) {
+                    null
+                } else {
+                    val cleaned =
+                        normalizeUrlForPlayback(
+                            track.url, url
+                        ) ?: normalizeUrlForPlayback(
+                            track.url, hosterBase
+                        ) ?: normalizeUrlForPlayback(
+                            track.url,
+                            sourceBaseOf(source)
+                        ) ?: track.url
+                    track.copy(url = cleaned)
+                }
+            }.distinctBy {
+                it.lang.trim().lowercase() + "|" + it.url
             }
+            // Headers: the video's own, exactly as
+            // stated. Only when it states none do the
+            // source's headers ride along — the same
+            // Referer/Origin/cookies the extension
+            // itself sends — so a referer-strict
+            // server is not asked bare. Stated video
+            // headers are never merged over or
+            // replaced.
+            val headers = video.headers
+                ?.takeIf { it.size > 0 }
+                ?: runCatching {
+                    (source as? AnimeHttpSource)?.headers
+                }.getOrNull()?.takeIf { it.size > 0 }
             return video.copy(
                 videoUrl = url,
+                headers = headers,
                 subtitleTracks = tracks(video.subtitleTracks),
                 audioTracks = tracks(video.audioTracks)
             )
@@ -4945,7 +5032,15 @@ object ExtensionBridge {
                         )
                     }
                 }
-            if (source !is AnimeHttpSource) {
+            if (source !is AnimeHttpSource ||
+                v.initialized
+            ) {
+                // Already initialized means the extension
+                // already finished this video: its link,
+                // headers and tracks are final and it is
+                // never resolved again. Asking again is
+                // the extra round trip that lost working
+                // links (and time) on ready servers.
                 if (!StreamWalkPolicy
                         .isBlankPlaceholderUrl(v.videoUrl)
                 ) {
@@ -5046,12 +5141,21 @@ object ExtensionBridge {
                                     .animesource.model.Track>
                         ): List<eu.kanade.tachiyomi
                             .animesource.model.Track> {
+                            // Extraction order first: the
+                            // first audio/subtitle track is
+                            // the source's own default, and
+                            // resolve must not move it.
+                            // Tracks only the resolved
+                            // video states are appended
+                            // after, in their own order —
+                            // every stated sound and
+                            // subtitle survives the merge.
                             val pairs = StreamWalkPolicy
                                 .mergeTrackPairs(
-                                    resolvedTracks.map {
+                                    originalTracks.map {
                                         it.lang to it.url
                                     },
-                                    originalTracks.map {
+                                    resolvedTracks.map {
                                         it.lang to it.url
                                     }
                                 )
@@ -5071,12 +5175,39 @@ object ExtensionBridge {
                             }
                         }
                         val headers = run {
+                            // Judged on what each side
+                            // actually stated, before the
+                            // source-headers fallback: a
+                            // resolved video stating its
+                            // own headers gets exactly
+                            // those, never source headers
+                            // merged underneath; only when
+                            // neither states any does the
+                            // fallback ride (already on
+                            // the original above).
+                            val originalStated =
+                                v.headers?.size?.let {
+                                    it > 0
+                                } == true
+                            val resolvedStated =
+                                resolved?.headers?.size?.let {
+                                    it > 0
+                                } == true
                             val originalPairs = original
                                 .headers?.toList().orEmpty()
                             val resolvedPairs =
                                 resolvedVideo.headers
                                     ?.toList().orEmpty()
-                            if (originalPairs.isEmpty()) {
+                            if (!originalStated &&
+                                resolvedStated
+                            ) {
+                                resolvedVideo.headers
+                            } else if (
+                                originalStated &&
+                                !resolvedStated
+                            ) {
+                                original.headers
+                            } else if (originalPairs.isEmpty()) {
                                 resolvedVideo.headers
                             } else if (
                                 resolvedPairs.isEmpty()
@@ -5155,9 +5286,17 @@ object ExtensionBridge {
             val originalUsable = originalNormalized != null
             val resolvedUsable = resolvedNormalized != null
             when {
+                resolved == null && resolveError == null &&
+                    originalUsable ->
+                    // Resolve answered nothing, but the
+                    // link extraction already gave is
+                    // usable: keep it. Nothing-back means
+                    // no better link, not a dead one —
+                    // discarding it lost working servers.
+                    out += originalNormalized!!
                 resolved == null && resolveError == null -> {
-                    // resolveVideo answered null: the source
-                    // itself says this video is not playable.
+                    // Resolve answered nothing and there
+                    // is no usable original link either.
                     val err = IllegalStateException(
                         "Server ${hoster.hosterName} could not resolve ${v.videoTitle}"
                     )
@@ -5704,19 +5843,31 @@ object ExtensionBridge {
                 if (hostDir(video.videoUrl) != probeDir) {
                     video
                 } else {
+                    // Union, never replace: stated tracks
+                    // keep their order (first = source
+                    // default), recovered sounds and
+                    // subtitles the extension dropped are
+                    // appended — a video that stated one
+                    // sound still gains the master's
+                    // other languages. Silent: recovery
+                    // failure above already returned the
+                    // videos exactly as stated.
+                    fun union(
+                        stated: List<eu.kanade.tachiyomi
+                            .animesource.model.Track>,
+                        recovered: List<eu.kanade.tachiyomi
+                            .animesource.model.Track>
+                    ) = (stated + recovered).distinctBy {
+                        it.lang.trim().lowercase() +
+                            "|" + it.url
+                    }
                     video.copy(
-                        audioTracks = if (video.audioTracks.isEmpty()) {
-                            tracks.audio
-                        } else {
-                            video.audioTracks
-                        },
-                        subtitleTracks = if (
-                            video.subtitleTracks.isEmpty()
-                        ) {
-                            tracks.subs
-                        } else {
-                            video.subtitleTracks
-                        }
+                        audioTracks = union(
+                            video.audioTracks, tracks.audio
+                        ),
+                        subtitleTracks = union(
+                            video.subtitleTracks, tracks.subs
+                        )
                     )
                 }
             }

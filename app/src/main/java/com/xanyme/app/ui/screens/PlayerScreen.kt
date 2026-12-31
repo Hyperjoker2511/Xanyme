@@ -1441,10 +1441,12 @@ internal fun PlayerErrorView(
                 ) {
                     pendingServers.forEach { name ->
                         OutlinedButton(
+                            // Per-row busy: tapping
+                            // another server supersedes
+                            // the loading one, never a
+                            // dead tap.
                             onClick = {
-                                if (pendingBusy == null) {
-                                    onPendingServer(name)
-                                }
+                                onPendingServer(name)
                             },
                             modifier = Modifier
                                 .padding(vertical = 4.dp)
@@ -1454,10 +1456,12 @@ internal fun PlayerErrorView(
                                 )
                         ) {
                             Text(
-                                if (pendingBusy == name) {
-                                    "Loading $name…"
-                                } else {
-                                    "Try $name"
+                                when {
+                                    pendingBusy == name ->
+                                        "Loading $name…"
+                                    pendingBusy != null ->
+                                        "Try $name instead"
+                                    else -> "Try $name"
                                 },
                                 color = Color.White
                             )
@@ -3211,10 +3215,13 @@ internal fun PlayerCore(
             sourceName = servingSourceName ?: activeSourceName,
             types = types,
             subtitleProof = subtitleProofMemory,
+            // Explicit pref only: blank means the
+            // source's own default, never forced
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
-                prefSubLang.ifBlank { "English" }
+                prefSubLang
             },
             preferredAudioLang = doorLang.ifBlank {
                 prefAudioLang
@@ -3259,10 +3266,13 @@ internal fun PlayerCore(
             sourceName = activeSourceName,
             types = types,
             subtitleProof = subtitleProofMemory,
+            // Explicit pref only: blank means the
+            // source's own default, never forced
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
-                prefSubLang.ifBlank { "English" }
+                prefSubLang
             },
             preferredAudioLang = prefAudioLang,
             preferredQuality = PlaybackSettings
@@ -3336,7 +3346,7 @@ internal fun PlayerCore(
                     ?: titleLanguageOf(link)
                     ?: playbackIntent?.subtitleLang
                         ?.takeIf { it.isNotBlank() }
-                    ?: prefSubLang.ifBlank { "English" }
+                    ?: prefSubLang
                 )
         }
         return Triple(audioLang, subMode, subLang)
@@ -3488,7 +3498,7 @@ internal fun PlayerCore(
                 "hard" to ""
             else -> "auto" to (
                 intent.subtitleLang.takeIf { it.isNotBlank() }
-                    ?: prefSubLang.ifBlank { "English" }
+                    ?: prefSubLang
                 )
         }
         persistPlaybackIntent(
@@ -4542,7 +4552,16 @@ internal fun PlayerCore(
                 playbackIntent?.subtitleLang
                     ?.takeIf { it.isNotBlank() } != null ->
                     playbackIntent?.subtitleLang ?: ""
-                else -> prefSubLang
+                // Explicit user pref only. No pref:
+                // source default wins — a sentinel
+                // matching no language flags no file
+                // DEFAULT (blank would force English
+                // in buildVideoMediaItem); the
+                // stream's DEFAULT flag / source
+                // order is picked in applySubtitlePref.
+                else -> prefSubLang.ifBlank {
+                    "source-default"
+                }
             }
         )
         val mainSource = sourceFactory.createMediaSource(item)
@@ -4625,12 +4644,11 @@ internal fun PlayerCore(
                     C.TRACK_TYPE_TEXT, subOffNow
                 )
                 // Preferred text language on the
-                // selector itself (1.22.42): embedded
-                // soft renditions auto-select the
-                // remembered language (English first)
-                // even before applySubtitlePref pins
-                // the same track. Off/hard: no
-                // preference, text disabled above.
+                // selector itself: explicit user/intent
+                // language only. Blank = no preference,
+                // so the source's DEFAULT rendition /
+                // source order stands — never forced
+                // English. Off/hard: text disabled.
                 .setPreferredTextLanguage(
                     if (subOffNow) {
                         null
@@ -4648,7 +4666,6 @@ internal fun PlayerCore(
                                             it.isNotBlank()
                                         }
                                         ?: prefSubLang
-                                            .ifBlank { "English" }
                             }
                         )
                     }
@@ -5566,12 +5583,20 @@ internal fun PlayerCore(
                 C.SELECTION_FLAG_FORCED != 0
             val sdh = fmt.roleFlags and
                 C.ROLE_FLAG_DESCRIBES_VIDEO != 0
+            val isDefault = fmt.selectionFlags and
+                C.SELECTION_FLAG_DEFAULT != 0
+            // The source's DEFAULT-flagged track is
+            // its stated default: it represents its
+            // language ahead of an unflagged twin
+            // (REA §8 dead-twin fix), then full
+            // embedded, then external file.
             return when {
-                forced -> 4
-                sdh && external -> 3
-                sdh -> 2
-                external -> 1
-                else -> 0
+                forced -> 5
+                sdh && external -> 4
+                sdh -> 3
+                isDefault -> 0
+                external -> 2
+                else -> 1
             }
         }
         val representatives = textTracks
@@ -5613,19 +5638,17 @@ internal fun PlayerCore(
                         supported = true
                     )
                 },
-                // 1.22.14 (row 121): no language preference
-                // set still means English first — the soft
-                // server's English file was DEFAULT-flagged
-                // and showed, the dub's embedded English was
-                // not and a Hindi-first rendition order
-                // could win Auto instead. The show's manual
-                // intent language outranks the global one.
+                // Owner correction: Auto respects the
+                // source default (DEFAULT flag, then
+                // source order). Only an explicitly set
+                // user/intent language outranks it;
+                // blank never means English.
                 playbackIntent?.subtitleLang
                     ?.takeIf {
                         it.isNotBlank() &&
                             playbackIntent?.subtitleMode != "off"
                     }
-                    ?: prefSubLang.ifBlank { "English" }
+                    ?: prefSubLang
             )
             if (pick >= 0) {
                 val (group, i, _) = representatives[pick]
@@ -5640,7 +5663,7 @@ internal fun PlayerCore(
                 subtitleLanguageCode(
                     playbackIntent?.subtitleLang
                         ?.takeIf { it.isNotBlank() }
-                        ?: prefSubLang.ifBlank { "English" }
+                        ?: prefSubLang
                 )
             )
             .clearOverridesOfType(C.TRACK_TYPE_TEXT)
@@ -5895,10 +5918,13 @@ internal fun PlayerCore(
             sourceName = activeSourceName,
             types = types,
             subtitleProof = subtitleProofMemory,
+            // Explicit pref only: blank means the
+            // source's own default, never forced
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
-                prefSubLang.ifBlank { "English" }
+                prefSubLang
             },
             preferredAudioLang = prefAudioLang,
             priorityOrder = com.xanyme.app.data.StreamEngine.storedPriority(context),
@@ -5970,7 +5996,7 @@ internal fun PlayerCore(
                 playbackIntent?.subtitleMode == "track") ->
                 playbackIntent?.subtitleLang ?: ""
             else -> prefSubLang
-        }.ifBlank { "English" }
+        }
         val selectedIdx = selected
             ?.takeIf { it.external }
             ?.format?.id?.removePrefix("external:")
@@ -6386,7 +6412,9 @@ internal fun PlayerCore(
                 currentKey = selected.key,
                 currentLanguage = selected.languageName,
                 triedKeys = cueTriedTrackKeys,
-                preferredLang = prefSubLang.ifBlank { "English" }
+                preferredLang = prefSubLang.ifBlank {
+                    selected.languageName ?: ""
+                }
             )
         } else {
             null
@@ -7376,8 +7404,14 @@ internal fun PlayerCore(
                 playbackIntent?.subtitleMode == "track" ->
                 playbackIntent?.subtitleLang
                     ?.takeIf { it.isNotBlank() }
-                    ?: prefSubLang.ifBlank { "English" }
-            else -> prefSubLang.ifBlank { "English" }
+                    ?: prefSubLang.ifBlank {
+                        link.subtitleUrls
+                            .firstOrNull()?.first ?: ""
+                    }
+            else -> prefSubLang.ifBlank {
+                link.subtitleUrls.firstOrNull()?.first
+                    ?: ""
+            }
         }
         val sourceKey = activeSourceName ?: sourceName
             ?: com.xanyme.app.data.ExternalStreamProxy
@@ -8151,22 +8185,78 @@ internal fun PlayerCore(
                             serverAudioIntent = null
                         }
                     }
-                    if (!memoryApplied && !prefApplied &&
-                        !intentApplied
-                    ) {
-                        val anySelected = audioGroups.any { g ->
-                            (0 until g.length).any { g.isTrackSelected(it) }
+                    // Exactly one sound at start (owner:
+                    // AnimeX/AniSnatch): none selected
+                    // pins the first supported track —
+                    // never silence, whatever memory /
+                    // preference / intent applied — and
+                    // several selected (merged separate
+                    // audio beside the video's own)
+                    // collapses to one, the picked
+                    // separate file winning when merged.
+                    val selectedAudio = mutableListOf<
+                        Pair<Tracks.Group, Int>>()
+                    for (g in audioGroups) {
+                        for (t in 0 until g.length) {
+                            if (g.isTrackSelected(t)) {
+                                selectedAudio += g to t
+                            }
                         }
-                        val firstGroup = audioGroups.firstOrNull { it.length > 0 }
-                        if (!anySelected && firstGroup != null) {
+                    }
+                    // audioPick >= 0: a merged separate
+                    // file is (re)preparing; pinning the
+                    // old embedded group here would fight
+                    // it — the new item re-applies above.
+                    if (selectedAudio.isEmpty() &&
+                        audioPick < 0
+                    ) {
+                        val firstSupported = audioGroups
+                            .firstNotNullOfOrNull { g ->
+                                (0 until g.length)
+                                    .firstOrNull {
+                                        g.isTrackSupported(it)
+                                    }?.let { g to it }
+                            }
+                        if (firstSupported != null) {
                             exoPlayer.trackSelectionParameters =
                                 exoPlayer.trackSelectionParameters.buildUpon()
                                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                                     .setOverrideForType(
-                                        TrackSelectionOverride(firstGroup.mediaTrackGroup, listOf(0))
+                                        TrackSelectionOverride(
+                                            firstSupported.first.mediaTrackGroup,
+                                            listOf(firstSupported.second)
+                                        )
                                     )
                                     .build()
                         }
+                    } else if (selectedAudio.size > 1) {
+                        val mergedLang = if (audioPick >= 0) {
+                            link?.audioUrls
+                                ?.getOrNull(audioPick)?.first
+                        } else {
+                            null
+                        }
+                        val keep = selectedAudio
+                            .firstOrNull { (g, t) ->
+                                mergedLang != null &&
+                                    (languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).language
+                                    ) || languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).label
+                                    ))
+                            } ?: selectedAudio.first()
+                        exoPlayer.trackSelectionParameters =
+                            exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(
+                                        keep.first.mediaTrackGroup,
+                                        listOf(keep.second)
+                                    )
+                                )
+                                .build()
                     }
                 }
             }
@@ -9527,20 +9617,48 @@ internal fun PlayerCore(
     // the same language in several groups/renditions, which
     // listed "English" two/three times (owner proof). Dedupe
     // by label, keeping the selected track when one is.
+    val rawSubtitleOptions = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_TEXT }
+        ?.flatMapIndexed { gi, g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { i ->
+                    val format = g.getTrackFormat(i)
+                    TrackOption(
+                        subtitleTrackLabel(format), g.isTrackSelected(i),
+                        g, i, format, key = "sub:$gi:$i:${format.id ?: ""}"
+                    )
+                }
+        } ?: emptyList()
+    // Source-default twin rule: when the source flags
+    // an external file DEFAULT for a language, that
+    // file represents the language in the menu too —
+    // the unflagged embedded twin must not be the row
+    // shown while the file is what plays.
+    val defaultExternalSubLangs = rawSubtitleOptions
+        .filter { option ->
+            val f = option.format
+            f?.id?.startsWith("external:") == true &&
+                (f.selectionFlags and
+                    C.SELECTION_FLAG_DEFAULT) != 0
+        }
+        .mapNotNull { option ->
+            canonicalLanguageName(option.format?.language)
+                ?: canonicalLanguageName(option.format?.label)
+        }
+        .map { it.lowercase() }
+        .toSet()
     val subtitleOptions = dedupeSubtitleOptions(
-        tracks?.groups
-            ?.filter { it.type == C.TRACK_TYPE_TEXT }
-            ?.flatMapIndexed { gi, g ->
-                (0 until g.length)
-                    .filter { g.isTrackSupported(it) }
-                    .map { i ->
-                        val format = g.getTrackFormat(i)
-                        TrackOption(
-                            subtitleTrackLabel(format), g.isTrackSelected(i),
-                            g, i, format, key = "sub:$gi:$i:${format.id ?: ""}"
-                        )
-                    }
-            } ?: emptyList()
+        rawSubtitleOptions.filter { option ->
+            val f = option.format
+            val external =
+                f?.id?.startsWith("external:") == true
+            val lang = (canonicalLanguageName(f?.language)
+                ?: canonicalLanguageName(f?.label))
+                ?.lowercase()
+            external || lang == null ||
+                lang !in defaultExternalSubLangs
+        }
     )
     // While a separate audio file is merged in, IT is the audio —
     // listing the embedded tracks would just describe that same
@@ -9918,6 +10036,9 @@ internal fun PlayerCore(
             }
             option.externalAudioIndex == -1 -> {
                 rememberAudio("orig")
+                if (audioPick == -1) {
+                    playerNote = "Audio: ${option.label}"
+                }
                 if (audioPick != -1) {
                     audioPick = -1
                     playerNote = "Audio: ${option.label}"
@@ -9939,7 +10060,11 @@ internal fun PlayerCore(
                     option.format?.language?.let { "lang:$it" }
                         ?: "embedded"
                 )
-                val group = option.group ?: return
+                val group = option.group ?: run {
+                    playerNote =
+                        "That audio track isn't available"
+                    return
+                }
                 // Embedded track: override in place, position
                 // untouched, no re-prepare (no restart-to-zero).
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -10400,9 +10525,17 @@ internal fun PlayerCore(
     // tapped pending/failed server and play it here;
     // failure keeps the error surface and the row.
     fun pickPendingFromLoading(sid: Long, epUrl: String, name: String) {
-        if (pendingPickBusy != null) return
-        if (sid == 0L || epUrl.isBlank()) return
+        if (sid == 0L || epUrl.isBlank()) {
+            playerNote = "That server can't be tried here"
+            return
+        }
+        // Supersede, never dead-end (REA §6): tapping
+        // another pending server while one loads makes
+        // the new tap the pick (new generation below
+        // discards the old result); every tap answers
+        // visibly, busy shows on that row only.
         pendingPickBusy = name
+        playerNote = "Trying $name…"
         // Hand pick supersedes the running resolve:
         // new generation + cancel, so the walk landing
         // later can never overwrite the viewer's pick.
@@ -10417,8 +10550,14 @@ internal fun PlayerCore(
         servingEpisodeUrl = epUrl
         scope.launch {
             try {
-                val fetched = ExtensionBridge
-                    .fetchPendingManual(sid, epUrl, name, mediaId)
+                // Bounded wait: a stuck fetch must not
+                // leave the row busy forever.
+                val fetched = kotlinx.coroutines
+                    .withTimeoutOrNull(25_000L) {
+                        ExtensionBridge.fetchPendingManual(
+                            sid, epUrl, name, mediaId
+                        )
+                    }
                 if (pickGeneration != sourceGeneration) {
                     return@launch
                 }
@@ -10490,7 +10629,12 @@ internal fun PlayerCore(
                     }
                 }
             } finally {
-                pendingPickBusy = null
+                // Only the latest pick clears busy; a
+                // superseded fetch landing late must not
+                // un-busy the row now loading.
+                if (pendingPickBusy == name) {
+                    pendingPickBusy = null
+                }
                 pendingServerNames = unionPendingNames(
                     sid, epUrl,
                     ExtensionBridge
@@ -10569,6 +10713,11 @@ internal fun PlayerCore(
             // focus (see claimDoor) — the anchor parking
             // here fought it and stranded the doors.
             !buffering &&
+            // Loading excluded (REA §6): the first
+            // pending-server row claims TV focus; the
+            // parked full-screen anchor's D-pad search
+            // finds nothing and OK only toggled/paused.
+            !loading &&
             resumePrompt == null && streamError == null,
         // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
@@ -11191,7 +11340,15 @@ internal fun PlayerCore(
         // modifier eating touches before either saw them
         // (hold never boosted). One detector here owns tap /
         // double-tap / hold, so nothing can swallow them.
-        if (!isTv && streamError == null && !screenLocked &&
+        // Loading excluded (REA §6, owner AniSnatch
+        // proof): the pending-server buttons compose
+        // in the loading layer BEFORE this overlay, so
+        // a full-screen gesture layer here ate every
+        // tap and toggled invisible controls instead.
+        // During loading there is nothing to toggle,
+        // seek or boost — the buttons own the touch.
+        if (!isTv && !loading && streamError == null &&
+            !screenLocked &&
             !settingsOpen && !sourcesOpen && !episodesOpen &&
             !nextCardVisible && resumePrompt == null
         ) {
@@ -12724,18 +12881,37 @@ internal fun PlayerCore(
         // scope, not the drain job — closing the panel
         // stops the drain, never this pick.
         fun pickPendingServer(name: String) {
-            if (pendingPickBusy != null) return
             val sid = servingSourceId
             val epUrl = servingEpisodeUrl
-            if (sid == 0L || epUrl.isBlank()) return
+            if (sid == 0L || epUrl.isBlank()) {
+                playerNote =
+                    "That server can't be tried here"
+                return
+            }
+            // Supersede (REA §6): a tap while another
+            // server loads replaces the pick; the old
+            // fetch's result is discarded by the busy
+            // check after it lands. Visible feedback
+            // on every tap, busy on that row only.
             pendingPickBusy = name
+            playerNote = "Trying $name…"
             scope.launch {
                 var played = false
                 try {
-                    val fetched = ExtensionBridge
-                        .fetchPendingManual(
-                            sid, epUrl, name, mediaId
-                        )
+                    val fetched = kotlinx.coroutines
+                        .withTimeoutOrNull(25_000L) {
+                            ExtensionBridge
+                                .fetchPendingManual(
+                                    sid, epUrl, name,
+                                    mediaId
+                                )
+                        }
+                    if (pendingPickBusy != name) {
+                        // Superseded by a newer tap:
+                        // its row is the busy one now,
+                        // this result never plays.
+                        return@launch
+                    }
                     when {
                         fetched == null -> playerNote =
                             "$name couldn't be retried here — " +
@@ -12895,7 +13071,9 @@ internal fun PlayerCore(
                 } catch (t: Throwable) {
                     playerNote = t.plainUserReason()
                 } finally {
-                    pendingPickBusy = null
+                    if (pendingPickBusy == name) {
+                        pendingPickBusy = null
+                    }
                     pendingServerNames = unionPendingNames(
                         sid, epUrl,
                         ExtensionBridge
@@ -13042,7 +13220,12 @@ internal fun PlayerCore(
                                         videos[idx], rowType,
                                         playbackIntent?.subtitleLang
                                             ?.takeIf { it.isNotBlank() }
-                                            ?: prefSubLang.ifBlank { "English" }
+                                            ?: prefSubLang.ifBlank {
+                                                videos[idx]
+                                                    .subtitleUrls
+                                                    .firstOrNull()
+                                                    ?.first ?: ""
+                                            }
                                     )
                                     val detail = videoLinkDetail(
                                         videos[idx],
@@ -13152,17 +13335,19 @@ internal fun PlayerCore(
                     episodeLabel = episodeLabel,
                     currentAudioLabel = currentAudioLabel,
                     currentSubLabel = currentSubLabel,
+                    // Auto = source default (owner
+                    // correction): name the playing
+                    // track, else say source default —
+                    // never promise English.
                     autoSubLabel = subtitleOptions
                         .firstOrNull { it.selected }?.label
                         ?.takeIf { subPref == "auto" }
-                        ?: subtitleOptions.firstOrNull {
-                            it.label.equals(
-                                prefSubLang.ifBlank { "English" },
-                                ignoreCase = true
-                            )
-                        }?.label
-                        ?: subtitleOptions.firstOrNull()?.label
-                        ?: "English first",
+                        ?.let { "Playing $it" }
+                        ?: if (prefSubLang.isNotBlank()) {
+                            "$prefSubLang first"
+                        } else {
+                            "Source default"
+                        },
                     tracksReady = tracksReady,
                     hasPrev = onPrev != null,
                     onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
@@ -13213,19 +13398,10 @@ internal fun PlayerCore(
                     // "Server" / "Didn't answer" inside
                     // DroppedHoster, so no blank filter
                     // may silently drop a server here).
-                    qualityDroppedNote =
-                        qualityDroppedPairs
-                            .map { (label, reason) ->
-                                com.xanyme.app.data.Diagnostics
-                                    .droppedServerLine(
-                                        label, reason
-                                    )
-                            }
-                            .takeIf { it.isNotEmpty() }
-                            ?.let { lines ->
-                                "Servers that didn't answer: " +
-                                    lines.joinToString(", ")
-                            },
+                    // No dropped paragraph (REA §5):
+                    // failed servers are rows under
+                    // DIDN'T ANSWER, counts once in
+                    // the status pill.
                     qualityDroppedServers =
                         qualityDroppedPairs.map { it.first },
                     qualityDroppedReasons =

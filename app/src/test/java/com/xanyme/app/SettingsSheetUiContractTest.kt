@@ -33,12 +33,12 @@ class SettingsSheetUiContractTest {
     }
 
     @Test
-    fun gearAndUnknownLandOnAudioTab() {
-        assertEquals("audio", normalizePlayerSheetDoor(null))
-        assertEquals("audio", normalizePlayerSheetDoor(""))
-        assertEquals("audio", normalizePlayerSheetDoor("gear"))
+    fun gearAndUnknownLandOnPlayerTab() {
+        assertEquals("player", normalizePlayerSheetDoor(null))
+        assertEquals("player", normalizePlayerSheetDoor(""))
+        assertEquals("player", normalizePlayerSheetDoor("gear"))
         for (door in listOf(
-            "audio", "subs", "quality", "speed", "server"
+            "audio", "subs", "quality", "speed", "server", "player"
         )) {
             assertEquals(door, normalizePlayerSheetDoor(door))
         }
@@ -47,7 +47,7 @@ class SettingsSheetUiContractTest {
     @Test
     fun everyOldSectionLivesInExactlyOneTab() {
         val all = listOf(
-            "audio", "subs", "quality", "speed", "server"
+            "audio", "subs", "quality", "speed", "server", "player"
         ).flatMap { playerSheetSectionsForDoor(it) }
         assertEquals(
             listOf(
@@ -58,9 +58,9 @@ class SettingsSheetUiContractTest {
             all.sorted()
         )
         assertEquals(all.size, all.distinct().size)
-        // Gear = Audio tab sections, never the old list.
+        // Gear = Player tab sections, never the old list.
         assertEquals(
-            playerSheetSectionsForDoor("audio"),
+            playerSheetSectionsForDoor("player"),
             playerSheetSectionsForDoor(null)
         )
     }

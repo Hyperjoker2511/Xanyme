@@ -6,15 +6,18 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.network.NetworkHelper
 import com.xanyme.app.data.ExtensionBridge
 import kotlinx.coroutines.runBlocking
+import okhttp3.Headers
 import okhttp3.Request
 import okhttp3.Response
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -133,5 +136,357 @@ class VideoFetchContractTest {
         }
         val out = ExtensionBridge.videos(source, episode)
         assertEquals(listOf("https://cdn.example.com/v.mp4"), out.map { it.videoUrl })
+    }
+
+    /**
+     * Universal server contract (deep REA 2026-12-31):
+     * ready videos are not resolved again, resolve
+     * answering nothing keeps a usable link, opaque
+     * server addresses reach the extension verbatim,
+     * an empty carried list is an answer (never a
+     * fetch), lazy servers wait pending until picked,
+     * source headers fill only a headerless video,
+     * and every stated sound/subtitle survives in
+     * source order (first track = source default).
+     */
+    private class FakeUniversalSource(
+        override val name: String,
+        private val hosters: List<Hoster>,
+        private val onGetVideoList: (Hoster) -> List<Video> =
+            { error("getVideoList must not be called") },
+        private val onResolve: (Video) -> Video? =
+            { it }
+    ) : AnimeHttpSource() {
+        override val lang: String = "en"
+        override val supportsLatest: Boolean = true
+        override val baseUrl: String = "https://site.example.com"
+        val fetchedHosterUrls = mutableListOf<String>()
+        var resolveCalls = 0
+
+        override fun headersBuilder(): Headers.Builder =
+            Headers.Builder()
+                .add("Referer", "https://site.example.com/")
+                .add("User-Agent", "FakeSource/1.0")
+
+        override suspend fun getHosterList(
+            episode: SEpisode
+        ): List<Hoster> = hosters
+
+        override suspend fun getVideoList(
+            hoster: Hoster
+        ): List<Video> {
+            fetchedHosterUrls += hoster.hosterUrl
+            return onGetVideoList(hoster)
+        }
+
+        override suspend fun resolveVideo(
+            video: Video
+        ): Video? {
+            resolveCalls++
+            return onResolve(video)
+        }
+
+        override fun popularAnimeRequest(page: Int): Request = error("not used")
+        override fun popularAnimeParse(response: Response): AnimesPage = error("not used")
+        override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request =
+            error("not used")
+        override fun searchAnimeParse(response: Response): AnimesPage = error("not used")
+        override fun latestUpdatesRequest(page: Int): Request = error("not used")
+        override fun latestUpdatesParse(response: Response): AnimesPage = error("not used")
+        override fun animeDetailsParse(response: Response): SAnime = error("not used")
+        override fun episodeListParse(response: Response): List<SEpisode> = error("not used")
+        override fun seasonListParse(response: Response): List<SAnime> = error("not used")
+        override fun hosterListParse(response: Response): List<Hoster> = error("not used")
+    }
+
+    private fun episode(url: String): SEpisode =
+        SEpisode.create().apply {
+            this.url = url
+            episode_number = 1f
+        }
+
+    @Test
+    fun initializedVideo_isNotResolvedAgain_andKeepsSourceOrderAndHeadersFallback() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeInitialized",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/1",
+                        hosterName = "Ready",
+                        videoList = listOf(
+                            Video(
+                                videoUrl = "https://cdn.example.com/v.mp4",
+                                videoTitle = "720p",
+                                initialized = true,
+                                subtitleTracks = listOf(
+                                    Track("https://cdn.example.com/ja.vtt", "Japanese"),
+                                    Track("https://cdn.example.com/en.vtt", "English")
+                                ),
+                                audioTracks = listOf(
+                                    Track("", "Placeholder"),
+                                    Track("https://cdn.example.com/ja.m4a", "Japanese"),
+                                    Track("blob:opaque-audio", "Hindi")
+                                )
+                            )
+                        )
+                    )
+                ),
+                onResolve = { error("initialized video resolved again") }
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/initialized")
+            )
+            assertEquals(1, out.size)
+            assertEquals(0, source.resolveCalls)
+            // Source default first, never re-sorted.
+            assertEquals(
+                listOf("Japanese", "English"),
+                out[0].subtitleTracks.map { it.lang }
+            )
+            // Every real sound kept, in source order,
+            // even one no door can rewrite.
+            assertEquals(
+                listOf("Japanese", "Hindi"),
+                out[0].audioTracks.map { it.lang }
+            )
+            assertEquals(
+                "blob:opaque-audio", out[0].audioTracks[1].url
+            )
+            // Headerless video gains the source headers.
+            assertEquals(
+                "https://site.example.com/",
+                out[0].headers?.get("Referer")
+            )
+        }
+
+    @Test
+    fun statedVideoHeaders_areNeverReplacedBySourceHeaders() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeStatedHeaders",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/2",
+                        hosterName = "Ready",
+                        videoList = listOf(
+                            Video(
+                                videoUrl = "https://cdn.example.com/v.mp4",
+                                videoTitle = "720p",
+                                initialized = true,
+                                headers = Headers.headersOf(
+                                    "Referer",
+                                    "https://megaplay.example.com/"
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/stated-headers")
+            )
+            assertEquals(
+                "https://megaplay.example.com/",
+                out[0].headers?.get("Referer")
+            )
+        }
+
+    @Test
+    fun resolveAnsweringNothing_keepsUsableOriginalLink() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeResolveNull",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/3",
+                        hosterName = "Server",
+                        videoList = listOf(
+                            Video(
+                                videoUrl = "https://cdn.example.com/original.mp4",
+                                videoTitle = "720p"
+                            )
+                        )
+                    )
+                ),
+                onResolve = { null }
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/resolve-null")
+            )
+            assertEquals(
+                listOf("https://cdn.example.com/original.mp4"),
+                out.map { it.videoUrl }
+            )
+        }
+
+    @Test
+    fun resolveMerge_keepsExtractionDefaultFirst_andAppendsNewTracks() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeResolveMerge",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/4",
+                        hosterName = "Server",
+                        videoList = listOf(
+                            Video(
+                                videoUrl = "https://cdn.example.com/v.mp4",
+                                videoTitle = "720p",
+                                subtitleTracks = listOf(
+                                    Track("https://cdn.example.com/ja.vtt", "Japanese"),
+                                    Track("https://cdn.example.com/en.vtt", "English")
+                                ),
+                                audioTracks = listOf(
+                                    Track("https://cdn.example.com/ja.m4a", "Japanese")
+                                )
+                            )
+                        )
+                    )
+                ),
+                onResolve = { video ->
+                    video.copy(
+                        subtitleTracks = listOf(
+                            Track("https://cdn.example.com/en.vtt", "English"),
+                            Track("https://cdn.example.com/hi.vtt", "Hindi")
+                        ),
+                        audioTracks = listOf(
+                            Track("https://cdn.example.com/hi.m4a", "Hindi")
+                        )
+                    )
+                }
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/resolve-merge")
+            )
+            assertEquals(
+                listOf("Japanese", "English", "Hindi"),
+                out[0].subtitleTracks.map { it.lang }
+            )
+            assertEquals(
+                listOf("Japanese", "Hindi"),
+                out[0].audioTracks.map { it.lang }
+            )
+        }
+
+    @Test
+    fun opaqueHosterAddress_reachesExtensionVerbatim() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeOpaque",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "blob:opaque-server-id-123",
+                        hosterName = "Opaque"
+                    )
+                ),
+                onGetVideoList = {
+                    listOf(
+                        Video(
+                            videoUrl = "https://cdn.example.com/opaque.mp4",
+                            videoTitle = "720p",
+                            initialized = true
+                        )
+                    )
+                }
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/opaque")
+            )
+            assertEquals(
+                listOf("blob:opaque-server-id-123"),
+                source.fetchedHosterUrls
+            )
+            assertEquals(
+                listOf("https://cdn.example.com/opaque.mp4"),
+                out.map { it.videoUrl }
+            )
+        }
+
+    @Test
+    fun emptyCarriedList_isAnAnswer_neverFetched() =
+        runBlocking {
+            val source = FakeUniversalSource(
+                name = "FakeEmptyCarried",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/empty",
+                        hosterName = "Empty",
+                        videoList = emptyList()
+                    ),
+                    Hoster(
+                        hosterUrl = "https://site.example.com/embed/full",
+                        hosterName = "Full",
+                        videoList = listOf(
+                            Video(
+                                videoUrl = "https://cdn.example.com/full.mp4",
+                                videoTitle = "720p",
+                                initialized = true
+                            )
+                        )
+                    )
+                )
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/empty-carried")
+            )
+            assertTrue(source.fetchedHosterUrls.isEmpty())
+            assertEquals(
+                listOf("https://cdn.example.com/full.mp4"),
+                out.map { it.videoUrl }
+            )
+        }
+
+    @Test
+    fun lazyServer_waitsPendingUntilPicked() = runBlocking {
+        val source = FakeUniversalSource(
+            name = "FakeLazy",
+            hosters = listOf(
+                Hoster(
+                    hosterUrl = "https://site.example.com/embed/lazy",
+                    hosterName = "LazyServer",
+                    lazy = true
+                ),
+                Hoster(
+                    hosterUrl = "https://site.example.com/embed/ready",
+                    hosterName = "ReadyServer",
+                    videoList = listOf(
+                        Video(
+                            videoUrl = "https://cdn.example.com/ready.mp4",
+                            videoTitle = "720p",
+                            initialized = true
+                        )
+                    )
+                )
+            ),
+            onGetVideoList = {
+                listOf(
+                    Video(
+                        videoUrl = "https://cdn.example.com/lazy.mp4",
+                        videoTitle = "720p",
+                        initialized = true
+                    )
+                )
+            }
+        )
+        val ep = episode("/watch/lazy")
+        val out = ExtensionBridge.videos(source, ep)
+        assertEquals(
+            listOf("https://cdn.example.com/ready.mp4"),
+            out.map { it.videoUrl }
+        )
+        assertTrue(source.fetchedHosterUrls.isEmpty())
+        // The hand pick force-loads the lazy server.
+        val picked = ExtensionBridge.fetchPendingManual(
+            source.id, ep.url, "LazyServer"
+        )
+        assertEquals(
+            listOf("https://cdn.example.com/lazy.mp4"),
+            picked?.map { it.videoUrl }
+        )
+        assertEquals(
+            listOf("https://site.example.com/embed/lazy"),
+            source.fetchedHosterUrls
+        )
     }
 }
