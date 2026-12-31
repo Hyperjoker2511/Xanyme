@@ -333,7 +333,10 @@ fun LibraryScreen(
     // without waiting for this screen to be recreated.
     val phoneSort =
         com.xanyme.app.ui.theme.AppearanceStore.librarySort
+    // Library L1: every status tab, not only three —
+    // All first, then each existing status.
     val statusGroups = listOf(
+        Triple("ALL", "All", library),
         Triple("WATCHING", "Watching", watching),
         Triple("PLANNING", "Watchlist", watchlist),
         Triple("COMPLETED", "Completed", completed),
