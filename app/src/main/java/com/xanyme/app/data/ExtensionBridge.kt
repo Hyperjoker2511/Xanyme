@@ -1796,7 +1796,7 @@ object ExtensionBridge {
         }
         paused.forEach { it.value.drainJob?.cancel() }
         if (paused.isEmpty()) return
-        bridgeScope.launch {
+        fillScope.launch {
             delay(90_000L)
             paused.forEach { (key, pending) ->
                 if (livePending(key) === pending &&
