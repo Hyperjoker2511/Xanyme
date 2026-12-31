@@ -232,7 +232,7 @@ class PhonePlayerSheets1234Test {
         assertTrue(panels.contains(".fillMaxHeight(0.85f)"))
         assertTrue(
             panels.contains(
-                "vertical = if (isTv) 0.dp else 10.dp"
+                "vertical = if (isTv) 0.dp else 8.dp"
             )
         )
         // 48dp phone boost + subtitle-sync pills.

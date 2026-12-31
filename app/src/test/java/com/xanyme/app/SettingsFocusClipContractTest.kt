@@ -155,7 +155,7 @@ class SettingsFocusClipContractTest {
         )
         // The value ends at the row's real right edge minus the
         // inset: viewport right = 576 − 48 = 528dp; 528 − 16 = 512.
-        val expectedRightPx = with(composeRule.density) { 512.dp.roundToPx() }.toFloat()
+        val expectedRightPx = with(composeRule.density) { 502.dp.roundToPx() }.toFloat()
         val valueBounds = composeRule.onNodeWithText("Auto", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(

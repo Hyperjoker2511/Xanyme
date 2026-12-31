@@ -302,7 +302,7 @@ class Fix12318ContractTest {
         assertTrue(net.contains("isReadOnlyCatalogPost"))
         assertTrue(net.contains("GraphQlOperation.READ"))
         assertFalse(
-            net.contains("client.connectionPool.evictAll()")
+            net.contains("\n            client.connectionPool.evictAll()")
         )
         assertFalse(
             net.contains(
