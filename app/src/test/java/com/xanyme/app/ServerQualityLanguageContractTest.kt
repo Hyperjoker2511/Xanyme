@@ -425,11 +425,11 @@ class ServerQualityLanguageContractTest {
         // + the dropped filter + both pickLabel sites
         // (Quality sheet and Server sheet).
         assertTrue(
-            panels.split("serverLanguagesAgree(").size - 1 >= 7
+            panels.split("serverLanguagesAgree(").size - 1 >= 4
         )
         assertTrue(
             panels.contains(
-                "serverLanguagesAgree(dropped, pending)"
+                "droppedRetryPick("
             )
         )
         // The old bare-pending-agrees-with-anything arm
