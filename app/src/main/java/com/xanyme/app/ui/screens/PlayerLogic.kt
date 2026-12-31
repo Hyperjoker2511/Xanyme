@@ -329,21 +329,30 @@ private const val DEFAULT_UA =
  */
 internal const val STALL_THRESHOLD_MS = 20_000L
 
-/** Black-stream first-frame watchdog (Patch B): no
- *  rendered first frame within the SAME 20s stall bar
- *  walks the same failover ladder — even when audio
- *  plays and the position advances (the position
- *  watchdog above can never see that shape). Pure:
- *  [waitedMs] is accumulated time the stream owed the
- *  viewer a picture (playWhenReady, not held/paused),
- *  so a viewer pause before the first frame never
- *  fires it on resume. */
+/** Black-stream first-frame watchdog (Patch B,
+ *  tightened 1.23.22): no rendered first frame walks
+ *  the same failover ladder. When NOTHING is
+ *  advancing (still buffering, no picture) the bar
+ *  is StreamWalkPolicy.FIRST_FRAME_WATCHDOG_MS
+ *  (10s — a stuck switch, not buffering patience);
+ *  when playback IS advancing (audio playing,
+ *  position moving, picture black) the old 20s
+ *  stall bar stands, so advancing playback is never
+ *  cut at 10s. Pure: [waitedMs] is accumulated time
+ *  the stream owed the viewer a picture
+ *  (playWhenReady, not held/paused), so a viewer
+ *  pause before the first frame never fires it on
+ *  resume. */
 internal fun firstFrameWatchdogDue(
     waitedMs: Long,
     firstFrameRendered: Boolean,
-    alreadyFired: Boolean
+    alreadyFired: Boolean,
+    advancing: Boolean = false
 ): Boolean = !firstFrameRendered && !alreadyFired &&
-    waitedMs >= STALL_THRESHOLD_MS
+    (com.xanyme.app.data.StreamWalkPolicy
+        .firstFrameWatchdogDue(waitedMs, advancing) ||
+        (advancing &&
+            waitedMs >= STALL_THRESHOLD_MS))
 
 /** Next-episode prefetch gate (Patch B): prefetch
  *  waits until this episode's first buffer is filled
@@ -1768,6 +1777,21 @@ internal fun videoLinkServerName(
         .replace(Regex("""\s+"""), " ")
         .trim()
     if (server.equals("auto", ignoreCase = true)) server = ""
+    // Expanded master Auto row (1.23.22): its title
+    // is "<server> Auto" — the Auto word is the
+    // quality choice, not part of the server name,
+    // or the Auto row would split into its own
+    // server block beside its height rows. Only
+    // stripped when a real name remains.
+    val withoutAuto = server
+        .replace(
+            Regex(
+                """\bauto\b""",
+                RegexOption.IGNORE_CASE
+            ), " "
+        )
+        .replace(Regex("""\s+"""), " ").trim()
+    if (withoutAuto.isNotBlank()) server = withoutAuto
     // The title's language belongs to the Quality group
     // header ("Dub · Hindi"), not the server name — strip
     // it when a real server name remains ("VidStream Hindi"
@@ -2242,7 +2266,15 @@ internal fun qualityRowIndices(
         when {
             currentIndex in dupes -> currentIndex
             else -> dupes.maxWithOrNull(
+                // Master+pin row beats the stated row
+                // it expanded from (same server +
+                // height + master URL): picking the
+                // row must pin the height, not drift
+                // adaptive. The playing row above
+                // still wins its own group.
                 compareBy<Int> {
+                    if (links[it].hasMasterPin) 1 else 0
+                }.thenBy {
                     links[it].subtitleUrls.size +
                         links[it].audioUrls.size
                 }.thenBy { -it }
@@ -2332,12 +2364,139 @@ internal fun mergeIncomingLinks(
                     old.hoster
                 } else {
                     link.hoster
-                }
+                },
+                // A master+pin arrival fills the pin
+                // in; a plain arrival never clears it.
+                hasMasterPin = old.hasMasterPin ||
+                    link.hasMasterPin,
+                masterPinHeight = if (old.hasMasterPin) {
+                    old.masterPinHeight
+                } else {
+                    link.masterPinHeight
+                },
+                fromDrain = old.fromDrain || link.fromDrain
             )
         }
     }
     return out to fresh
 }
+
+/**
+ * One server's known links for Server-tab master
+ * expansion (1.23.22): the label the expansion
+ * names rows with, the hoster identity its rows
+ * convert back under, and the links themselves,
+ * playing link first inside its group.
+ */
+internal data class KnownMasterGroup(
+    val serverLabel: String,
+    val hoster: com.xanyme.app.data.HosterIdentity?,
+    val links: List<VideoLink>
+)
+
+/**
+ * Group the links the player already holds by
+ * server for expandKnownMasters, playing server
+ * first and the playing link first inside it, so a
+ * bounded serial pass spends its budget on what is
+ * playing before anything else. Links that need no
+ * expansion never enter: already-expanded pin rows,
+ * a stated row whose master already expanded beside
+ * it (same URL + hoster identity), exact repeats,
+ * local/proxy addresses and non-http shapes (the
+ * engine would refuse those anyway — asking it
+ * would only spend the budget). Pure.
+ */
+internal fun knownMasterGroups(
+    links: List<VideoLink>,
+    currentIndex: Int
+): List<KnownMasterGroup> {
+    val expandedMasters = links
+        .filter { it.hasMasterPin }
+        .map { it.url + "|" + it.hoster.key }
+        .toSet()
+    val seen = mutableSetOf<String>()
+    val known = links.filter { link ->
+        val url = link.url.trim()
+        !link.hasMasterPin &&
+            (url.startsWith("http://") ||
+                url.startsWith("https://")) &&
+            !url.contains("://localhost") &&
+            !url.contains("://127.0.0.1") &&
+            (url + "|" + link.hoster.key) !in
+            expandedMasters &&
+            seen.add(
+                url + "|" + link.hoster.key + "|" +
+                    link.quality.lowercase()
+            )
+    }
+    if (known.isEmpty()) return emptyList()
+    val playing = links.getOrNull(currentIndex)
+    fun groupKey(link: VideoLink): String =
+        link.hoster.key + "|" +
+            videoLinkServerName(link).lowercase()
+    val ordered = known.sortedWith(
+        compareBy<VideoLink> {
+            if (playing != null &&
+                groupKey(it) == groupKey(playing)
+            ) {
+                0
+            } else {
+                1
+            }
+        }.thenBy { if (it === playing) 0 else 1 }
+    )
+    return ordered.groupBy { groupKey(it) }
+        .values.map { group ->
+            val first = group.first()
+            KnownMasterGroup(
+                serverLabel = first.hoster.name
+                    .ifBlank {
+                        videoLinkServerName(first)
+                    }
+                    .ifBlank { "Server" },
+                hoster = first.hoster
+                    .takeIf { it.isStated },
+                links = group
+            )
+        }
+}
+
+/**
+ * A known link back in the extension Video shape
+ * expandKnownMasters reads: URL, title, resolution,
+ * headers and separate tracks exactly as the link
+ * holds them. Internal data / memo never rode the
+ * link, so they stay unstated here — expansion
+ * only fetches the playlist and copies the row, it
+ * never needs the extension's opaque data.
+ */
+internal fun VideoLink.toKnownVideo(): Video = Video(
+    videoUrl = url,
+    videoTitle = quality,
+    resolution = resolution,
+    bitrate = bitrate,
+    headers = if (headers.isEmpty()) {
+        null
+    } else {
+        okhttp3.Headers.Builder().apply {
+            headers.forEach { (name, value) ->
+                add(name, value)
+            }
+        }.build()
+    },
+    preferred = preferred,
+    subtitleTracks = subtitleUrls.map {
+        eu.kanade.tachiyomi.animesource.model.Track(
+            it.second, it.first
+        )
+    },
+    audioTracks = audioUrls.map {
+        eu.kanade.tachiyomi.animesource.model.Track(
+            it.second, it.first
+        )
+    }
+)
 
 /**
  * Which merged row a manual pending pick plays
@@ -2849,6 +3008,13 @@ internal fun Video.toLink(
         }
     val subtitleUrls = convertTracks("subtitle", subtitleTracks)
     val audioUrls = convertTracks("audio", audioTracks)
+    // Master+pin stamp (1.23.22): an expanded row
+    // carries its pin into the link, whichever road
+    // converted it (opening resolve, drain arrival,
+    // Server-tab expansion). Null = plain stated row.
+    val masterPin =
+        com.xanyme.app.data.ExtensionBridge
+            .masterPinFor(this)
     return VideoLink(
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
@@ -2887,7 +3053,9 @@ internal fun Video.toLink(
             .VideoAbiCompat.memoJsonOf(this),
         statusName = com.xanyme.app.data
             .VideoAbiCompat.statusNameOf(this),
-        droppedTracks = droppedTracks.toList()
+        droppedTracks = droppedTracks.toList(),
+        hasMasterPin = masterPin != null,
+        masterPinHeight = masterPin?.height
     )
 }
 
@@ -5081,11 +5249,17 @@ internal fun nextAccumulatedSeekSec(
 internal fun swipeLevelFraction(
     startFraction: Float,
     dyPx: Float,
-    heightPx: Float
+    heightPx: Float,
+    // Volume swipes ride the one 0-200% volume, so
+    // their ceiling is 2f; brightness keeps 1f.
+    maxFraction: Float = 1f
 ): Float {
-    if (heightPx <= 0f) return startFraction.coerceIn(0f, 1f)
+    val ceiling = maxFraction.coerceAtLeast(0f)
+    if (heightPx <= 0f) {
+        return startFraction.coerceIn(0f, ceiling)
+    }
     return (startFraction - dyPx / (heightPx * 0.7f))
-        .coerceIn(0f, 1f)
+        .coerceIn(0f, ceiling)
 }
 
 /** Swipe brightness as a window percent, never 0 — a

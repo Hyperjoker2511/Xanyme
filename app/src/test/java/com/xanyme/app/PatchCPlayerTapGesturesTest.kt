@@ -129,6 +129,34 @@ class PatchCPlayerTapGesturesTest {
         assertEquals(
             50, swipeBrightnessPercent(50, 0f, 1000f)
         )
+        // Volume swipe ceiling is 2f (one 0-200%
+        // volume): past 100% into boost, clamped
+        // at 200%, brightness default stays 1f.
+        assertEquals(
+            1.5f,
+            swipeLevelFraction(
+                1f, -350f, 1000f, maxFraction = 2f
+            ),
+            0.001f
+        )
+        assertEquals(
+            2f,
+            swipeLevelFraction(
+                1.5f, -700f, 1000f, maxFraction = 2f
+            ),
+            0.001f
+        )
+        assertEquals(
+            1f, swipeLevelFraction(1.5f, 0f, 1000f),
+            0.001f
+        )
+        val panelsText = panels()
+        assertTrue(
+            panelsText.contains("maxFraction = 2f")
+        )
+        assertTrue(
+            panelsText.contains("lastVol / 2f")
+        )
     }
 
     // Seek-swipe: full width = the named span, clamped,
@@ -192,33 +220,57 @@ class PatchCPlayerTapGesturesTest {
         assertTrue(text.contains(".height(44.dp)"))
     }
 
-    // Seek: 48dp strip, thumb 14 -> 20 scrubbing, time
-    // bubble, commit on release only, no auto-hide
+    // Seek (1.23.22 custom strip, no M3 Slider):
+    // 60dp hit area centred on the track (floored
+    // 56dp), 5dp track, 19dp thumb / 24dp pressed,
+    // tap seeks on finger down, drag previews with
+    // the time bubble and seeks on release, the
+    // strip consumes the down so a miss never falls
+    // through to double-tap seek, no auto-hide
     // mid-scrub.
     @Test
     fun seekStripScrubCommitOnRelease() {
         val text = player()
-        assertTrue(text.contains(".height(48.dp)"))
-        assertTrue(text.contains("20.dp"))
-        assertTrue(text.contains("14.dp"))
-        assertTrue(text.contains("seekScrubbing"))
-        assertTrue(text.contains("onValueChangeFinished"))
-        // onValueChange previews; it must not seek.
-        val changeBlock = text
-            .substringAfter("onValueChange = { frac: Float ->")
-            .substringBefore("onValueChangeFinished")
-        assertFalse(changeBlock.contains("exoPlayer.seekTo"))
-        assertTrue(changeBlock.contains("seekScrubFraction"))
-        val finishedBlock = text
-            .substringAfter("onValueChangeFinished = {")
-            .substringBefore("interactionSource = seekInteraction")
-        assertTrue(finishedBlock.contains("exoPlayer.seekTo"))
+        val strip = text
+            .substringAfter("Custom seek strip (1.23.22")
+            .substringBefore("Scrub time bubble")
+        assertTrue(strip.contains("seekHitDp"))
+        assertTrue(
+            strip.contains(".coerceIn(56f, 64f).dp")
+        )
+        assertTrue(strip.contains(".height(seekHitDp)"))
+        assertTrue(strip.contains(".height(5.dp)"))
+        assertTrue(
+            strip.contains(".coerceIn(18f, 22f).dp")
+        )
+        assertTrue(strip.contains("24.dp"))
+        // No Slider road left in the strip.
+        assertFalse(strip.contains("onValueChange"))
+        assertFalse(
+            text.contains("PressInteraction.Cancel")
+        )
+        // Down is consumed, scrubbing (auto-hide
+        // pause) starts, tap seeks at once.
+        assertTrue(strip.contains("down.consume()"))
+        assertTrue(strip.contains("seekScrubbing = true"))
+        assertTrue(strip.contains("seekFractionForX("))
+        assertTrue(strip.contains("seekToFraction(frac)"))
+        // Drag previews; release seeks the preview.
+        assertTrue(strip.contains("seekScrubFraction"))
+        assertTrue(strip.contains("if (moved)"))
         // Bubble shows the scrub target time.
         assertTrue(text.contains("Scrub time bubble"))
-        // Auto-hide gated on not scrubbing.
+        // Auto-hide gated on not scrubbing; release
+        // drops the preview.
         assertTrue(text.contains("!seekScrubbing"))
-        // Cancelled scrub drops the preview.
-        assertTrue(text.contains("PressInteraction.Cancel"))
+        assertTrue(strip.contains("seekScrubbing = false"))
+        assertTrue(
+            strip.contains("seekScrubFraction = null")
+        )
+        // Bottom band owns fall-through touches.
+        assertTrue(
+            text.contains("Bottom band owns its touches")
+        )
     }
 
     // Gestures: immediate single tap, double-tap

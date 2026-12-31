@@ -404,7 +404,13 @@ object StreamEngine {
         // Server name with its language word removed:
         // the grouping base that keeps one server's
         // Japanese/English rows in ONE contiguous block.
-        val serverBase: String = ""
+        val serverBase: String = "",
+        // Master+pin Auto row (1.23.22): the row is
+        // the expanded master's Auto choice, so the
+        // Server tab plans it as the Auto row itself
+        // instead of a height-less link row beside a
+        // synthetic Auto.
+        val isMasterAuto: Boolean = false
     )
 
     /** Stable identity of one Quality row. */

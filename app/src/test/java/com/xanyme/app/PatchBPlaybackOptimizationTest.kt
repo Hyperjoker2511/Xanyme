@@ -60,11 +60,14 @@ class PatchBPlaybackOptimizationTest {
         // through it instead of fetching the master
         // a second time.
         assertTrue(bridge.contains("playlistTextCache"))
+        // Expansion reads through the shared cache
+        // WITH its HTTP status, so a master-fetch 429
+        // stops launching instead of vanishing.
         assertTrue(
-            bridge.contains(
-                "val text = fetchPlaylistText(\n" +
-                    "            masterUrl, video, expandTimeoutMs"
-            )
+            bridge.contains("fetchPlaylistOutcome(")
+        )
+        assertTrue(
+            bridge.contains("fetched.httpStatus == 429")
         )
     }
 
@@ -198,15 +201,37 @@ class PatchBPlaybackOptimizationTest {
     @Test
     fun firstFrameWatchdogSameStallBar() {
         assertEquals(20_000L, STALL_THRESHOLD_MS)
+        // 1.23.22: nothing advancing (still buffering,
+        // no picture) walks at the policy's 10s.
         assertFalse(
-            firstFrameWatchdogDue(19_999L, false, false)
+            firstFrameWatchdogDue(
+                9_999L, false, false, advancing = false
+            )
         )
         assertTrue(
-            firstFrameWatchdogDue(20_000L, false, false)
+            firstFrameWatchdogDue(
+                10_000L, false, false, advancing = false
+            )
         )
-        // Rendered frame clears it at any wait —
-        // audio/position advancing is not an input,
-        // so it can never clear it.
+        // Advancing playback (audio/position moving,
+        // picture black) keeps the 20s bar — never
+        // cut at 10s.
+        assertFalse(
+            firstFrameWatchdogDue(
+                10_000L, false, false, advancing = true
+            )
+        )
+        assertFalse(
+            firstFrameWatchdogDue(
+                19_999L, false, false, advancing = true
+            )
+        )
+        assertTrue(
+            firstFrameWatchdogDue(
+                20_000L, false, false, advancing = true
+            )
+        )
+        // Rendered frame clears it at any wait.
         assertFalse(
             firstFrameWatchdogDue(60_000L, true, false)
         )

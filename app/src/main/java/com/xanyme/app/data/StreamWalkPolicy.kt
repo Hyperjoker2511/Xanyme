@@ -314,7 +314,57 @@ object StreamWalkPolicy {
     // each round keeps the 60s/8 pacing bounds and rounds
     // CONTINUE until pending is empty or the episode/
     // source changes — no round cap hides the rest.
-    const val DRAIN_AUTO_DELAY_MS = 8_000L
+    // The auto drain must not compete with the opening
+    // buffer (1.23.21 proof: drain at extraction+8s while
+    // the first 1080p segments were still filling). It
+    // starts early only on a real first-frame signal with
+    // buffered-ahead media ([drainAutoStartDue], fed by
+    // ExtensionBridge.noteFirstFrame); with no signal the
+    // fallback delay is this longer one. Opening Quality
+    // (the viewer's hand) still expedites at once.
+    const val DRAIN_AUTO_DELAY_MS = 15_000L
+    /** Buffered-ahead media that proves playback is
+     *  stable enough for the behind-playback drain. */
+    const val DRAIN_MIN_BUFFERED_AHEAD_MS = 5_000L
+    /** Even with a first frame, the auto drain waits
+     *  this long after the resolve so prepare/first
+     *  segments never share the road with it. */
+    const val DRAIN_AUTO_MIN_DELAY_MS = 3_000L
+
+    /** May the behind-playback auto drain start?
+     *  Manual Quality-open always may. Otherwise a
+     *  first frame WITH buffered-ahead media releases
+     *  it early; no signal at all falls back to the
+     *  longer [DRAIN_AUTO_DELAY_MS]. Pure. */
+    fun drainAutoStartDue(
+        elapsedSinceResolveMs: Long,
+        firstFrameSeen: Boolean,
+        bufferedAheadMs: Long,
+        manualOpen: Boolean
+    ): Boolean = when {
+        manualOpen -> true
+        elapsedSinceResolveMs >= DRAIN_AUTO_DELAY_MS ->
+            true
+        firstFrameSeen &&
+            bufferedAheadMs >=
+            DRAIN_MIN_BUFFERED_AHEAD_MS &&
+            elapsedSinceResolveMs >=
+            DRAIN_AUTO_MIN_DELAY_MS -> true
+        else -> false
+    }
+
+    /** First-frame watchdog (switch black ~20s in the
+     *  1.23.21 proof): nothing advancing for this long
+     *  after prepare is a stuck switch, not buffering
+     *  patience. The player owns the timer; the number
+     *  and the due rule live here so every face agrees. */
+    const val FIRST_FRAME_WATCHDOG_MS = 10_000L
+
+    fun firstFrameWatchdogDue(
+        elapsedMs: Long,
+        advancing: Boolean
+    ): Boolean = !advancing &&
+        elapsedMs >= FIRST_FRAME_WATCHDOG_MS
 
     /** Failover order rank (lower leads): picked first,
      *  then last-working (most recent stream success),
@@ -971,12 +1021,66 @@ object StreamWalkPolicy {
     const val PARALLEL_HOSTERS_DRAIN = 2
     /** Brief wait for an in-flight preferred/remembered
      *  server before selecting a faster non-preferred
-     *  success (early select ONCE, never re-sort live). */
+     *  success (early select ONCE, never re-sort live).
+     *  Only a CHOSEN/remembered server earns this full
+     *  grace; an extension-preferred flag or a plain
+     *  in-flight sibling gets [FAST_GRACE_MS] — first
+     *  success plays, the rest arrive through the drain
+     *  (1.23.21 slow-loading proof). */
     const val PREFERRED_GRACE_MS = 1_200L
+    const val FAST_GRACE_MS = 300L
     /** Brief collect of already-in-flight successes after
      *  the selecting success, so Quality is complete
-     *  without holding first playback hostage. */
+     *  without holding first playback hostage. Same
+     *  chosen/remembered rule as the grace. */
     const val INFLIGHT_COLLECT_MS = 800L
+
+    /** Grace before selecting a faster success while
+     *  another server is still in flight. Pure. */
+    fun graceMs(chosenOrRememberedInFlight: Boolean): Long =
+        if (chosenOrRememberedInFlight) {
+            PREFERRED_GRACE_MS
+        } else {
+            FAST_GRACE_MS
+        }
+
+    /** Collect window for in-flight successes after the
+     *  selecting success. Pure. */
+    fun collectMs(chosenOrRememberedInFlight: Boolean): Long =
+        if (chosenOrRememberedInFlight) {
+            INFLIGHT_COLLECT_MS
+        } else {
+            FAST_GRACE_MS
+        }
+
+    /**
+     * May playlist post-processing (track recovery /
+     * in-stream-audio strip) leave the play road for
+     * the Quality drain? Only where first playback
+     * loses nothing it needs: the representative
+     * already carries subtitles, or its stated side
+     * (hard/dub) needs none, AND no separate-audio
+     * playlist rides it (the strip check protects the
+     * merge there — that stays). A soft/unstated
+     * representative with no subtitles keeps recovery
+     * on the road: subtitles are the point of that
+     * server. The drain road itself never defers.
+     * Pure.
+     */
+    fun postProcessDeferrable(
+        statedType: String,
+        representativeHasSubtitles: Boolean,
+        hasSeparateAudioPlaylist: Boolean,
+        drainRoad: Boolean
+    ): Boolean {
+        if (drainRoad || hasSeparateAudioPlaylist) {
+            return false
+        }
+        val side = sideOf(statedType.lowercase())
+        return representativeHasSubtitles ||
+            side == "dub" ||
+            statedType.lowercase().contains("hard")
+    }
 
     fun parallelHosterCap(manual: Boolean, drain: Boolean): Int =
         when {
@@ -1689,6 +1793,264 @@ object StreamWalkPolicy {
                 "not supported" in text ->
                 "This server isn't supported yet"
             else -> "Didn't answer"
+        }
+    }
+
+    // ---- Master-playlist qualities (all heights) ----
+    /** One rendition a master playlist declares. [uri]
+     *  is evidence for Diagnostics/verification only —
+     *  playback NEVER uses it bare; a quality row plays
+     *  the master with its height pinned, so separate
+     *  audio/subtitle renditions (EXT-X-MEDIA) and ABR
+     *  fallback survive every pick. */
+    data class MasterRendition(
+        val height: Int,
+        val bandwidth: Long,
+        val uri: String
+    )
+
+    /** One quality choice of one server: a pinned
+     *  [height], or Auto ([height] null, adaptive).
+     *  The UI renders these under their server; the
+     *  player pins [height] on the master stream. */
+    data class MasterQualityRow(
+        val height: Int?,
+        val bandwidth: Long,
+        val isAuto: Boolean
+    )
+
+    /**
+     * Renditions declared by an HLS master playlist
+     * text: one per height (highest bandwidth wins),
+     * best first. Empty when the text is not a master
+     * (no EXT-X-STREAM-INF) or declares no heights —
+     * a variant playlist, a disguised non-playlist and
+     * a media playlist all read empty, never invented
+     * rows. EXT-X-MEDIA renditions do NOT refuse the
+     * parse: rows play master+pin, so those tracks
+     * stay in-stream. Pure.
+     */
+    fun parseMasterRenditions(
+        text: String
+    ): List<MasterRendition> {
+        if ("#EXT-X-STREAM-INF" !in text) return emptyList()
+        val lines = text.lineSequence()
+            .map { it.trim() }.toList()
+        val found = mutableListOf<MasterRendition>()
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (!line.startsWith("#EXT-X-STREAM-INF")) {
+                continue
+            }
+            val height = Regex(
+                """RESOLUTION=\d+x(\d+)""",
+                RegexOption.IGNORE_CASE
+            ).find(line)?.groupValues?.get(1)
+                ?.toIntOrNull() ?: continue
+            if (height <= 0) continue
+            val bandwidth = Regex(
+                """(?:AVERAGE-)?BANDWIDTH=(\d+)""",
+                RegexOption.IGNORE_CASE
+            ).find(line)?.groupValues?.get(1)
+                ?.toLongOrNull() ?: 0L
+            val uri = lines.drop(i + 1)
+                .firstOrNull {
+                    it.isNotBlank() && !it.startsWith("#")
+                } ?: continue
+            found += MasterRendition(height, bandwidth, uri)
+        }
+        return found.groupBy { it.height }
+            .mapValues { (_, same) ->
+                same.maxByOrNull { it.bandwidth }!!
+            }
+            .values.sortedByDescending { it.height }
+    }
+
+    /**
+     * Quality rows for one master: every declared
+     * height best-first, Auto last as its own honest
+     * row. Fewer than two heights is no new choice
+     * (a single-height master gains nothing from a
+     * pin + Auto pair) and reads empty — the stated
+     * row stands exactly as the source gave it,
+     * whatever its label said. Pure.
+     */
+    fun masterQualityRows(
+        renditions: List<MasterRendition>
+    ): List<MasterQualityRow> {
+        if (renditions.size < 2) return emptyList()
+        return renditions.map {
+            MasterQualityRow(it.height, it.bandwidth, false)
+        } + MasterQualityRow(null, 0L, true)
+    }
+
+    // ---- Failed server: whose fault, plainly ----
+    /** Whose side a failed/untried server sits on. */
+    enum class ServerFault { SERVER, OURS }
+
+    /**
+     * One failed (or never-asked) server's verdict as
+     * data for the Server tab + Diagnostics: whose
+     * fault, a plain short reason (five words or
+     * fewer, for the collapsed failed rows), whether
+     * a hand retry can honestly help, whether it was
+     * never asked at all, and whether Unlock may be
+     * offered. A 429 is the server's, says wait, and
+     * NEVER earns Unlock or an automatic retry.
+     */
+    data class FailedServerVerdict(
+        val fault: ServerFault,
+        val shortReason: String,
+        val retryable: Boolean,
+        val neverAsked: Boolean = false,
+        val unlockAllowed: Boolean = false,
+        val httpStatus: Int? = null
+    )
+
+    /**
+     * Classify one server failure from its evidence.
+     * [asked] false = the walk never extracted it
+     * (cap/lane/lazy pending/domain-skip/breaker):
+     * ours, not tried, tappable. [headersStated]
+     * separates a 403 we caused (the request went out
+     * without the server's stated headers) from a 403
+     * with correct headers (the server refused; a
+     * browser check may earn Unlock). Unknown headers
+     * on a 403 read ours-ish — we cannot prove we
+     * asked correctly. Pure.
+     */
+    fun classifyFailedServer(
+        detail: String,
+        httpStatus: Int? = null,
+        headersStated: Boolean? = null,
+        asked: Boolean = true
+    ): FailedServerVerdict {
+        val text = detail.lowercase()
+        val http = httpStatus ?: Regex(
+            """\b(?:http(?:\s+error)?|response\s+code)\s*[:=]?\s*(\d{3})(?!\d)"""
+        ).find(text)?.groupValues?.get(1)?.toIntOrNull()
+        fun verdict(
+            fault: ServerFault,
+            reason: String,
+            retryable: Boolean,
+            neverAsked: Boolean = false,
+            unlock: Boolean = false
+        ) = FailedServerVerdict(
+            fault, reason, retryable, neverAsked, unlock,
+            http
+        )
+        return when {
+            // 429 outranks everything, even a challenge
+            // word beside it: stop, wait, never Unlock,
+            // never an automatic retry.
+            http == 429 || "too many requests" in text ||
+                "rate limited (429)" in text ||
+                "rate-limiting the app" in text ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Rate-limited — wait", false
+                )
+            // Never asked: our caps/lanes/queues held
+            // it back. Not a dead server — a tappable
+            // not-tried row.
+            !asked ||
+                "abandoncaprefusal" in text ||
+                "earlier calls inside this source" in text ||
+                "skipped — its server domain" in text ||
+                "domain-skip" in text ||
+                "not auto-tried" in text ||
+                "not tried in time" in text ||
+                "still checking" in text ||
+                "breaker" in text &&
+                ("paused" in text || "cooldown" in text) ->
+                verdict(
+                    ServerFault.OURS, "Not tried yet",
+                    true, neverAsked = true
+                )
+            // We dropped its link on shape: our limit,
+            // retrying the same shape cannot help.
+            "unusable link shape" in text ||
+                "link player can't use" in text ||
+                "expected url scheme" in text ||
+                "no scheme was found" in text ->
+                verdict(
+                    ServerFault.OURS,
+                    "Link shape we can't use", false
+                )
+            // Resolve timed out and the original link
+            // was kept/discarded by our share: ours.
+            "resolvevideo" in text &&
+                ("timeout" in text || "timed out" in text) ->
+                verdict(
+                    ServerFault.OURS,
+                    "Our resolve timed out", true
+                )
+            http == 404 || http == 410 ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Gone on server ($http)", false
+                )
+            http != null && http in 500..599 ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Server error ($http)", true
+                )
+            http == 401 || http == 403 -> when {
+                "cf-mitigated" in text ||
+                    "cloudflare check" in text ||
+                    "security check" in text ||
+                    "verify you are human" in text ->
+                    verdict(
+                        ServerFault.SERVER,
+                        "Browser check — Unlock", true,
+                        unlock = true
+                    )
+                headersStated == true ->
+                    verdict(
+                        ServerFault.SERVER,
+                        "Refused the request ($http)",
+                        true, unlock = true
+                    )
+                else ->
+                    verdict(
+                        ServerFault.OURS,
+                        "Refused — headers may be missing",
+                        true
+                    )
+            }
+            "gave no videos" in text ||
+                "no playable" in text ||
+                "no videos" in text ||
+                "returned nothing" in text ||
+                "gave no servers" in text ->
+                verdict(
+                    ServerFault.SERVER,
+                    "No videos from server", true
+                )
+            "manifest" in text || "playlist" in text &&
+                ("error" in text || "failed" in text ||
+                    "invalid" in text) ||
+                "segment" in text && "error" in text ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Playlist error on server", true
+                )
+            "timeout" in text || "timed out" in text ||
+                "took too long" in text ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Timed out — server slow", true
+                )
+            "unknownhost" in text ||
+                "couldn't reach" in text ||
+                "could not reach" in text ->
+                verdict(
+                    ServerFault.SERVER,
+                    "Couldn't reach server", true
+                )
+            else -> verdict(
+                ServerFault.SERVER, "Didn't answer", true
+            )
         }
     }
 

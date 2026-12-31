@@ -94,7 +94,9 @@ class SharedPathFingerprintGuardTest {
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt",
             "effectiveCurrentQuality",
-            "tap to try again"
+            // Merged Server tab (1.23.22): failed rows
+            // under DIDN'T ANSWER carry a Retry chip.
+            "if (busy) null else \"Retry\""
         )
     }
 

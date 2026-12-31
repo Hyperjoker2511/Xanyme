@@ -25,10 +25,11 @@ class PhonePlayerSheets1234Test {
     fun phoneTabsFullLabelsNeverClipped() {
         assertEquals(
             listOf(
-                // Six EQUAL tabs, gear included: the
-                // Player tab is the gear's own home.
-                "Audio", "Subs", "Quality",
-                "Speed", "Server", "Player"
+                // Five EQUAL tabs (1.23.22 merge:
+                // Quality inside Server), gear
+                // included: Player is the gear's home.
+                "Audio", "Subs", "Server",
+                "Speed", "Player"
             ),
             PLAYER_SHEET_TABS.map { it.second }
         )
@@ -235,17 +236,23 @@ class PhonePlayerSheets1234Test {
                 "vertical = if (isTv) 0.dp else 8.dp"
             )
         )
-        // 48dp phone boost + subtitle-sync pills.
-        assertEquals(
-            2,
+        // 48dp phone volume stepper pills (the
+        // subtitle-sync pills share the height
+        // shape in their own row).
+        assertTrue(
             panels.split(
                 "if (isTv) 42.dp else 48.dp"
-            ).size - 1
+            ).size - 1 >= 1
         )
-        // Six EQUAL tabs (Player included, gear lands
-        // there): no scrolling switcher row.
         assertTrue(
-            panels.contains("Six EQUAL tabs")
+            panels.split(
+                ".height(if (isTv) du(42f) else 48.dp)"
+            ).size - 1 >= 2
+        )
+        // Five EQUAL tabs (Player included, gear
+        // lands there): no scrolling switcher row.
+        assertTrue(
+            panels.contains("Five EQUAL tabs")
         )
         assertFalse(panels.contains("animateScrollTo("))
         assertFalse(panels.contains("selectedPillX"))
@@ -258,10 +265,10 @@ class PhonePlayerSheets1234Test {
         )
         assertTrue(
             panels.contains(
-                "if (showStreamInfoSlot) " +
-                    "item(key = \"q:stream-info\""
+                "item(key = \"server:stream-info\")"
             )
         )
+        assertFalse(panels.contains("\"q:stream-info\""))
         assertFalse(panels.contains("\"q:stats-hud\""))
         assertTrue(
             panels.contains("item(key = \"more:stats-hud\")")

@@ -1,39 +1,79 @@
 package com.xanyme.app
 
-import com.xanyme.app.ui.screens.PLAYER_SHEET_DOORS
+import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
 import com.xanyme.app.ui.screens.PLAYER_SPEED_CHOICES
 import com.xanyme.app.ui.screens.PlayerSheetLayout
-import com.xanyme.app.ui.screens.playerPanelSections
+import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
 import com.xanyme.app.ui.screens.playerSheetLayout
-import com.xanyme.app.ui.screens.playerSheetTitle
+import com.xanyme.app.ui.screens.playerSheetSectionsForDoor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Step 3 split player sheets guards. */
+/**
+ * Step 3 split player sheets guards, updated for
+ * the 1.23.22 merged sheet: five tabs (Audio /
+ * Subs / Server / Speed / Player), no Quality tab
+ * — the old Quality door lands on Server, where
+ * qualities live inside each server.
+ */
 class Step3PlayerSheetsContractTest {
 
     @Test
-    fun fiveDoorsEachOwnSheet() {
-        assertEquals(
-            listOf("audio", "subs", "quality", "speed", "server"),
-            PLAYER_SHEET_DOORS
-        )
-        assertEquals(listOf("speed"), playerPanelSections("speed"))
-        assertEquals(listOf("server"), playerPanelSections("server"))
-        for (door in PLAYER_SHEET_DOORS) {
-            assertFalse("episode" in playerPanelSections(door))
-            assertFalse("more" in playerPanelSections(door))
-            assertFalse("playback" in playerPanelSections(door))
-        }
-        // Gear full list unchanged (previous behaviour).
+    fun fiveTabsEachOwnSheet() {
         assertEquals(
             listOf(
-                "episode", "sublook", "audiolook",
-                "playback", "skipnext", "more"
+                "audio" to "Audio", "subs" to "Subs",
+                "server" to "Server", "speed" to "Speed",
+                "player" to "Player"
             ),
-            playerPanelSections(null)
+            PLAYER_SHEET_TABS
+        )
+        assertFalse(
+            PLAYER_SHEET_TABS.any { it.second == "Quality" }
+        )
+        assertEquals(
+            listOf("speed"),
+            playerSheetSectionsForDoor("speed")
+        )
+        assertEquals(
+            listOf("server"),
+            playerSheetSectionsForDoor("server")
+        )
+        // Old Quality doors keep working: Server tab.
+        assertEquals(
+            "server", normalizePlayerSheetDoor("quality")
+        )
+        assertEquals(
+            listOf("server"),
+            playerSheetSectionsForDoor("quality")
+        )
+        for (door in listOf("audio", "subs", "server", "speed")) {
+            assertFalse(
+                "episode" in playerSheetSectionsForDoor(door)
+            )
+            assertFalse(
+                "more" in playerSheetSectionsForDoor(door)
+            )
+            assertFalse(
+                "playback" in playerSheetSectionsForDoor(door)
+            )
+        }
+        // Gear lands on the Player tab, same sections.
+        assertEquals(
+            "player", normalizePlayerSheetDoor(null)
+        )
+        assertEquals(
+            playerSheetSectionsForDoor("player"),
+            playerSheetSectionsForDoor(null)
+        )
+        assertEquals(
+            listOf(
+                "playback", "skipnext", "episode",
+                "more", "audiolook"
+            ),
+            playerSheetSectionsForDoor(null)
         )
     }
 
@@ -59,14 +99,12 @@ class Step3PlayerSheetsContractTest {
     }
 
     @Test
-    fun titlesAndSpeedChoices() {
-        assertEquals("Audio", playerSheetTitle("audio"))
-        assertEquals("Subtitles", playerSheetTitle("subs"))
-        assertEquals("Quality", playerSheetTitle("quality"))
-        assertEquals("Speed", playerSheetTitle("speed"))
-        assertEquals("Server", playerSheetTitle("server"))
+    fun tabLabelsAndSpeedChoices() {
+        // Tab labels are the five merged tabs; there
+        // is no Quality title to pin any more.
         assertEquals(
-            "Player settings", playerSheetTitle(null)
+            listOf("Audio", "Subs", "Server", "Speed", "Player"),
+            PLAYER_SHEET_TABS.map { it.second }
         )
         assertTrue(1f in PLAYER_SPEED_CHOICES)
         assertEquals(7, PLAYER_SPEED_CHOICES.size)

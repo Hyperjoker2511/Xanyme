@@ -314,7 +314,23 @@ data class VideoLink(
     // Tracks the source stated that could not ride this
     // link (blank address): named here verbatim, never
     // silently dropped in conversion.
-    val droppedTracks: List<DroppedTrack> = emptyList()
+    val droppedTracks: List<DroppedTrack> = emptyList(),
+    // Master+pin choice (1.23.22): this row plays a
+    // master playlist with its video track pinned to
+    // [masterPinHeight]; null height with
+    // [hasMasterPin] is the Auto row (pin cleared,
+    // adaptive). Stamped in Video.toLink from
+    // ExtensionBridge.masterPinFor so every road that
+    // converts an expanded Video (resolve, drain,
+    // Server-tab expansion) carries the pin into the
+    // player; plain stated rows keep both defaults.
+    val hasMasterPin: Boolean = false,
+    val masterPinHeight: Int? = null,
+    // This link arrived behind playback through the
+    // pending-server drain (late arrival), not the
+    // opening resolve — Diagnostics names it honestly
+    // at first frame. Hand picks are not drain.
+    val fromDrain: Boolean = false
 )
 
 /**

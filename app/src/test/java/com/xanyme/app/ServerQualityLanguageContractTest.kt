@@ -405,25 +405,30 @@ class ServerQualityLanguageContractTest {
         assertTrue(panels.contains("qualityPreferredLanguage"))
         assertTrue(panels.contains("qualityDroppedReasons"))
         assertTrue(panels.contains("qualityUnionKey"))
-        assertTrue(panels.contains("qualityClaimantKey"))
-        assertTrue(panels.contains("effectiveVariantManualHeight"))
-        // Failed rows in both Quality and Server sheet.
+        // Merged Server tab (1.23.22): one claimant,
+        // the effective pin height, failed rows under
+        // the one DIDN'T ANSWER header.
+        assertTrue(panels.contains("serverClaimantKey"))
+        assertFalse(panels.contains("qualityClaimantKey"))
+        val player = src("ui/screens/PlayerScreen.kt")
         assertTrue(
-            panels.split("DIDN'T ANSWER").size >= 3
+            player.contains("effectiveVariantHeight")
+        )
+        assertTrue(
+            panels.contains("\"DIDN'T ANSWER\", isTv")
         )
         // Stable focus keys, not positions.
-        assertTrue(panels.contains("\"q:pending:\" +"))
-        assertFalse(panels.contains("\"q:pending:\$pi\""))
+        assertTrue(panels.contains("\"server:pending:\""))
+        assertFalse(panels.contains("\"q:pending:\""))
         assertFalse(panels.contains("\"server:row:\$si\""))
         // Language agreement gates every server-row
         // merge (reviewer P2): a bare dropped/working
         // row never hides a language-stated pending
         // row, and a dropped row's retry never
         // resolves a different-language pending row.
-        // Occurrences: two overload definitions + the
-        // string overload's inner call + alreadyWorking
-        // + the dropped filter + both pickLabel sites
-        // (Quality sheet and Server sheet).
+        // Occurrences in the merged Server tab: the
+        // definition(s) + alreadyWorking + the
+        // dropped filter.
         assertTrue(
             panels.split("serverLanguagesAgree(").size - 1 >= 4
         )

@@ -223,28 +223,36 @@ class PatchAContractTest {
             )
         )
         val panels = src("ui/screens/PlayerPanels.kt")
-        // Header entry emitted only for multi-row servers
-        // and rendered as plain (non-focusable) text, so
-        // TV focus stops are unchanged.
-        // Row 648: the qs header entry is built in
-        // StreamEngine (stable qs:section|server key,
-        // multi-row blocks only) and rendered in the
-        // panel as the plain q-server note.
+        // Merged Server tab (1.23.22): StreamEngine
+        // still emits the qs header entry only for
+        // multi-row servers (stable qs:section|server
+        // key, q-server content type), and the panel
+        // folds entries into server blocks — section
+        // header once, server named once, qualities
+        // inside it — instead of rendering the old
+        // q-server note row.
         val engine = src("data/StreamEngine.kt")
         assertTrue(engine.contains("\"qs:\" + blockKey"))
         assertTrue(engine.contains("blockTotal > 1"))
-        assertTrue(panels.contains("\"q-server\""))
+        assertTrue(
+            engine.contains("contentType = \"q-server\"")
+        )
         assertTrue(engine.contains("videos\""))
+        assertTrue(panels.contains("buildServerTabBlocks("))
+        assertTrue(panels.contains("block.sectionHeader"))
         assertTrue(panels.contains("resolutionChip") || panels.contains("Playing"))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
         assertTrue(panels.contains("\" videos\"") || panels.contains(" videos"))
         // Language rides identity/server keys and the
-        // qs header ("AniDB · Japanese"), and the
-        // variant header appends it once.
+        // server label ("AniDB · Japanese") once, via
+        // the block's own language — never repeated
+        // per quality row.
         assertTrue(panels.contains("qualityServerKey("))
-        assertTrue(panels.contains("qualityLanguages"))
-        assertTrue(panels.contains("entry.headerText"))
-        assertTrue(panels.contains("variantLanguage"))
+        assertTrue(panels.contains("block.language"))
+        assertTrue(panels.contains("serverLanguage"))
+        assertTrue(
+            panels.contains("qualityServerWithoutLanguage(")
+        )
     }
 
     // AniDB REAL shape (1.23.18): the HOSTER states
@@ -383,66 +391,63 @@ class PatchAContractTest {
         )
     }
 
-    // Boost discoverability + keep-screen-on:
-    // shared boost ladder (no +9 dB hand-written pill),
-    // boost/night mode in the Player tab beside Volume
-    // on both faces (Audio tab stays tracks only),
-    // active pill's TV ring in the on-accent ink
-    // (accent-filled rule); screen held awake only
-    // while playing, or buffering WITH play intent,
-    // outside PiP — paused mid-buffer clears it.
+    // One volume 0-200% (1.23.22): the same
+    // VolumePercentControl at the top of Audio and
+    // in Player, slider 0..200 + 10% stepper, no
+    // boost pill ladder left; screen held awake
+    // only while playing, or buffering WITH play
+    // intent, outside PiP — paused mid-buffer
+    // clears it.
     @Test
     fun boostPillsAndKeepScreenOn() {
         val panels = src("ui/screens/PlayerPanels.kt")
-        assertTrue(panels.contains("fun BoostPillRow("))
         assertTrue(
+            panels.contains("fun VolumePercentControl(")
+        )
+        assertFalse(panels.contains("fun BoostPillRow("))
+        assertFalse(
             panels.contains("PlayerPrefs.BOOST_CHOICES_MB")
         )
+        assertFalse(panels.contains("aud:boost-head"))
+        assertFalse(panels.contains("aud:boost-row"))
+        val control = panels
+            .substringAfter("fun VolumePercentControl(")
+            .substringBefore("internal fun PlayerSettingsPanel(")
+        assertTrue(control.contains("valueRange = 0f..200f"))
         assertTrue(
-            panels.contains("volumeBoostLabel(gainMb)")
+            control.contains("(percent - 10).coerceIn(0, 200)")
         )
-        assertFalse(panels.contains("900 to"))
-        // One boost home, both faces: inside the Player
-        // tab's audiolook section (only the Player door
-        // carries that section), after Volume and before
-        // Speed — never back in the Audio tracks list,
-        // and not split phone/TV any more.
+        assertTrue(
+            control.contains("(percent + 10).coerceIn(0, 200)")
+        )
+        // Two homes, one control: Audio top and
+        // Player (audiolook), each exactly once,
+        // Audio before Player before Speed.
+        assertEquals(
+            1,
+            panels.split("item(key = \"aud:volume\")")
+                .size - 1
+        )
+        assertEquals(
+            1,
+            panels.split("item(key = \"player:volume\")")
+                .size - 1
+        )
+        val audioVolume = panels.indexOf(
+            "item(key = \"aud:volume\")"
+        )
         val playerSection = panels.indexOf(
             "// ---------- PLAYER (volume + boost) ----------"
         )
-        val audiolook = panels.indexOf(
-            "if (\"audiolook\" in sections) {"
-        )
-        val boostHead = panels.indexOf(
-            "item(key = \"aud:boost-head\")"
-        )
-        val boostRowItem = panels.indexOf(
-            "item(key = \"aud:boost-row\")"
+        val playerVolume = panels.indexOf(
+            "item(key = \"player:volume\")"
         )
         val speedSection = panels.indexOf(
             "if (\"speed\" in sections) {"
         )
-        val audioHead = panels.indexOf(
-            "item(key = \"aud:head\")"
-        )
-        assertTrue(playerSection in 0 until audiolook)
-        assertTrue(audiolook in 0 until boostHead)
-        assertTrue(boostHead in 0 until boostRowItem)
-        assertTrue(boostRowItem in 0 until speedSection)
-        assertTrue(audioHead in 0 until playerSection)
-        assertEquals(
-            1,
-            panels.split("item(key = \"aud:boost-head\")")
-                .size - 1
-        )
-        // Active boost pill is accent-filled, so its TV
-        // focus ring rides the on-accent ink; inactive
-        // pills keep the default ring (null).
-        val boostRow = panels
-            .substringAfter("fun BoostPillRow(")
-            .substringBefore("internal fun PlayerSettingsPanel(")
-        assertTrue(boostRow.contains("ringColor = if (active)"))
-        assertTrue(boostRow.contains("AccentStore.onColor"))
+        assertTrue(audioVolume in 0 until playerSection)
+        assertTrue(playerSection in 0 until playerVolume)
+        assertTrue(playerVolume in 0 until speedSection)
         val player = src("ui/screens/PlayerScreen.kt")
         assertTrue(
             player.contains(

@@ -86,9 +86,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,6 +106,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -1560,13 +1562,68 @@ private fun applyPlayerSystemBars(
 }
 
 /**
+ * ONE volume, 0-200% (1.23.22), as a fraction 0f..2f
+ * (1f = 100%, the default). At or below 100% the leg is
+ * the player's own volume; above 100% the player stays
+ * at full and a LoudnessEnhancer adds gain linearly to
+ * +6 dB (600 mB) at 200%. State keeps the panel's two
+ * legs (volumeLevel = player leg 0f..1f, boostMb = gain
+ * leg) so the Audio/Player percent control and the
+ * swipe read and write the same one volume; the stored
+ * prefs keep their old keys and shapes. Pure helpers so
+ * the mapping is unit-testable.
+ */
+internal fun unifiedVolumeGainMb(unifiedFraction: Float): Int {
+    if (!unifiedFraction.isFinite()) return 0
+    val above = (unifiedFraction.coerceIn(0f, 2f) - 1f)
+        .coerceAtLeast(0f)
+    return (above * 600f + 0.5f).toInt().coerceIn(0, 600)
+}
+
+/** The player.volume leg of the unified volume. */
+internal fun unifiedVolumePlayerFraction(
+    unifiedFraction: Float
+): Float = if (unifiedFraction.isFinite()) {
+    unifiedFraction.coerceIn(0f, 1f)
+} else {
+    1f
+}
+
+/**
+ * The two stored legs read back as one unified fraction
+ * (for the swipe's starting point): boost present means
+ * the player leg is full and the percent rides the gain.
+ */
+internal fun unifiedVolumeFraction(
+    volumeLevel: Float,
+    boostMb: Int
+): Float = if (boostMb > 0) {
+    (1f + boostMb.coerceIn(0, 600) / 600f).coerceIn(1f, 2f)
+} else if (volumeLevel.isFinite()) {
+    volumeLevel.coerceIn(0f, 1f)
+} else {
+    1f
+}
+
+/** Phone seek strip: finger x -> episode fraction. */
+internal fun seekFractionForX(xPx: Float, widthPx: Float): Float =
+    if (widthPx <= 0f || !xPx.isFinite()) {
+        0f
+    } else {
+        (xPx / widthPx).coerceIn(0f, 1f)
+    }
+
+/**
  * The one shared player core. [loader] resolves the playable videos
  * (best-first) or throws a [StageException]. Handles resume,
  * progress/history/library persistence, watched-state, next/prev,
  * quality + speed selection, and honest staged errors with a Retry
  * that really re-runs the loader.
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+// UnstableApi: onAudioSessionIdChanged (volume-boost
+// re-attach) is Media3-unstable; the rest of the core
+// already rides the same player's unstable surface.
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class, UnstableApi::class)
 @Composable
 internal fun PlayerCore(
     episodeLabel: String,
@@ -1770,6 +1827,22 @@ internal fun PlayerCore(
         ) {
             controlsVisible = false
             lastTapToggleMs = System.currentTimeMillis()
+        }
+    }
+    // Show-tap disarm (1.23.22): the tap that SHOWS the
+    // chrome must not arm double-tap seek — a fast second
+    // tap aimed at the seek bar used to land as +10s
+    // instead. While this stamp is set, the gesture
+    // overlay's double-tap is disabled (the second tap is
+    // a plain toggle); it clears just past the double-tap
+    // window. A genuine double-tap's chrome restore does
+    // NOT set it (see onSetControls), so accumulating
+    // +10/+20s taps keep working.
+    var doubleTapRearmAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(doubleTapRearmAtMs) {
+        if (doubleTapRearmAtMs > 0L) {
+            delay(PLAYER_DOUBLE_TAP_WINDOW_MS + 50L)
+            doubleTapRearmAtMs = 0L
         }
     }
     val inPip by PipState.inPip.collectAsState()
@@ -2555,6 +2628,24 @@ internal fun PlayerCore(
     val pendingPlayerOpenedAtMs = remember {
         System.currentTimeMillis()
     }
+    // Server-tab master expansion (1.23.22): the
+    // signature of the known link set already
+    // expanded this play, and when a rate-limited
+    // pass last stopped — a fresh tab open inside
+    // the wait never re-asks, no Unlock, no retry
+    // row for a 429.
+    var masterExpandDoneKey by remember {
+        mutableStateOf("")
+    }
+    var masterExpandWaitKey by remember {
+        mutableStateOf("")
+    }
+    var masterExpandWaitAtMs by remember {
+        mutableLongStateOf(0L)
+    }
+    var masterExpandInFlightKey by remember {
+        mutableStateOf("")
+    }
     val pendingFlow by ExtensionBridge
         .pendingServersFlow.collectAsState()
     val manualPendingIdentity by ExtensionBridge
@@ -2661,8 +2752,18 @@ internal fun PlayerCore(
     // (1.17.1: MegaSkip's replacement — see PlayerPrefs).
     var episodesOpen by remember { mutableStateOf(false) }
     var episodeRange by remember { mutableStateOf(0) }
+    // ONE volume 0-200% (1.23.22), remembered globally
+    // in the existing prefs, default 100%. Two legs,
+    // matching the panel's percent control: volumeLevel
+    // is the player leg (0f..1f, the whole volume at or
+    // below 100%) and boostMb the LoudnessEnhancer gain
+    // leg above it (see unifiedVolumeFraction). A legacy
+    // boost past +6 dB caps at the 200% ceiling.
     var volumeLevel by remember {
-        mutableStateOf(prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f))
+        mutableStateOf(
+            prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f)
+                .coerceIn(0f, 1f)
+        )
     }
     var skipAmountSec by remember {
         mutableStateOf(PlayerPrefs.skipAmountSec(prefs))
@@ -2710,8 +2811,15 @@ internal fun PlayerCore(
             }
         )
     }
+    // Gain leg of the one volume: 0 at or below 100%,
+    // +600 mB (+6 dB) at 200%. The panel's percent
+    // control writes it through onBoost, the swipe
+    // through applyUnifiedVolume — never a second ladder.
     var boostMb by remember {
-        mutableStateOf(prefs.getInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, 0))
+        mutableStateOf(
+            prefs.getInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, 0)
+                .coerceIn(0, 600)
+        )
     }
     var statsHud by remember {
         mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_STATS_HUD, false))
@@ -2901,8 +3009,21 @@ internal fun PlayerCore(
                 // track evidence merges in place — never
                 // a duplicate Quality row (stable identity
                 // excludes subtitle/audio evidence).
-                val (mergedLinks, freshIndices) =
+                val (mergedRaw, freshIndices) =
                     mergeIncomingLinks(videos, incoming)
+                // Drain origin stamped on the genuinely
+                // fresh rows, so first frame can name
+                // it honestly in Diagnostics.
+                val mergedLinks = mergedRaw.mapIndexed {
+                    i, link ->
+                    if (i in freshIndices &&
+                        !link.fromDrain
+                    ) {
+                        link.copy(fromDrain = true)
+                    } else {
+                        link
+                    }
+                }
                 val fresh = freshIndices.map {
                     mergedLinks[it]
                 }
@@ -3048,6 +3169,175 @@ internal fun PlayerCore(
         // complete on next open; it stops on switch/
         // new resolve (epoch + one-drain rule), never
         // extracts unbounded.
+    }
+    // Server-tab master expansion (1.23.22): opening
+    // the Server tab is the ask — expand the masters
+    // of the links already known (playing server
+    // first) into every declared height, so a
+    // 1080p-labelled master shows its 720/360 rows
+    // without a re-resolve. Only on tab open, only
+    // beside a rendered first frame (never competing
+    // with the opening buffer or a switch resolve),
+    // serial per server inside one shared budget,
+    // off the main thread. A 429 stops the whole
+    // pass: rows already expanded stand, the viewer
+    // is told plainly to wait, and no Unlock/retry
+    // is offered for it. Merged rows append through
+    // the late-arrival merge, so the playing index
+    // never moves under the viewer.
+    LaunchedEffect(
+        settingsOpen, settingsSection, sheetDoor,
+        servingSourceId, servingEpisodeUrl,
+        firstFrameRendered
+    ) {
+        if (!settingsOpen || localMode || loading ||
+            sourceSwitching || !firstFrameRendered ||
+            videos.isEmpty() ||
+            servingSourceId == 0L ||
+            servingEpisodeUrl.isBlank() ||
+            !(settingsSection == "quality" ||
+                sheetDoor == "quality" ||
+                sheetDoor == "server")
+        ) {
+            return@LaunchedEffect
+        }
+        val groups = knownMasterGroups(
+            videos, currentIndex
+        )
+        if (groups.isEmpty()) return@LaunchedEffect
+        val expandKey = servingSourceId.toString() +
+            "|" + servingEpisodeUrl + "|" +
+            groups.flatMap { it.links }
+                .joinToString(",") {
+                    it.url + "#" + it.hoster.key
+                }
+        if (expandKey == masterExpandDoneKey) {
+            return@LaunchedEffect
+        }
+        if (expandKey == masterExpandWaitKey &&
+            System.currentTimeMillis() -
+            masterExpandWaitAtMs < 60_000L
+        ) {
+            return@LaunchedEffect
+        }
+        // Door sync on open can relaunch this effect
+        // while a pass runs: one pass per key, never
+        // two serial passes overlapping on one host.
+        if (expandKey == masterExpandInFlightKey) {
+            return@LaunchedEffect
+        }
+        masterExpandInFlightKey = expandKey
+        val servingAtStart =
+            servingSourceId to servingEpisodeUrl
+        val baseUrl = (LoadedExtensions
+            .byId(servingSourceId)
+            as? eu.kanade.tachiyomi.animesource
+                .online.AnimeHttpSource)?.baseUrl
+        val preferredSubType =
+            PlaybackSettings.preferredSubType(context)
+        try {
+        // Bounded pass completes even if the door
+        // sync relaunches the effect: rows merge for
+        // this open or the next, never half-asked.
+        val outcome = withContext(
+            kotlinx.coroutines.NonCancellable +
+                Dispatchers.IO
+        ) {
+            val deadlineMs =
+                System.currentTimeMillis() + 6_000L
+            val incoming = mutableListOf<VideoLink>()
+            var rateLimited = false
+            // Serial, playing server first: one
+            // master parse at a time across every
+            // group, inside the shared budget.
+            for (group in groups) {
+                val remainingMs = deadlineMs -
+                    System.currentTimeMillis()
+                if (rateLimited || remainingMs < 800L) {
+                    break
+                }
+                val expanded = try {
+                    ExtensionBridge.expandKnownMasters(
+                        group.serverLabel,
+                        group.links.map {
+                            it.toKnownVideo()
+                        },
+                        budgetMs = remainingMs
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                incoming += expanded.videos.toLinks(
+                    baseUrl, preferredSubType,
+                    hoster = group.hoster
+                ).links
+                if (expanded.rateLimited) {
+                    rateLimited = true
+                }
+            }
+            incoming to rateLimited
+        }
+        // Source/episode moved while expanding: the
+        // rows belong to the old play, never merged
+        // into the new one.
+        if (servingAtStart.first != servingSourceId ||
+            servingAtStart.second != servingEpisodeUrl ||
+            loading || videos.isEmpty()
+        ) {
+            return@LaunchedEffect
+        }
+        if (outcome.second) {
+            masterExpandWaitKey = expandKey
+            masterExpandWaitAtMs =
+                System.currentTimeMillis()
+            playerNote =
+                "Server asked us to wait — " +
+                    "qualities will load later."
+        } else {
+            masterExpandDoneKey = expandKey
+        }
+        if (outcome.first.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val playingBefore =
+            videos.getOrNull(currentIndex)
+        val beforeSignature =
+            subtitleSignature(playingBefore)
+        val (mergedLinks, _) = mergeIncomingLinks(
+            videos, outcome.first
+        )
+        if (mergedLinks == videos) {
+            return@LaunchedEffect
+        }
+        val union = borrowSiblingSubtitles(
+            mergedLinks, provenNoTextUrls()
+        )
+        videos = union
+        // Same borrowed-subtitle re-attach truth as
+        // a drain arrival: only when the playing
+        // link actually gained files it may show.
+        val playingAfter =
+            union.getOrNull(currentIndex)
+        if (playingAfter != null &&
+            playingAfter.url == playingBefore?.url &&
+            subtitleSignature(playingAfter) !=
+            beforeSignature &&
+            playingAfter.subtitleUrls.isNotEmpty() &&
+            subPref != "off" &&
+            !subtitleIntentOff() &&
+            !playingAfter.hardSubbed &&
+            playingAfter.subType != "hard"
+        ) {
+            subtitleReattachKey = playingAfter.url +
+                "|" + subtitleSignature(playingAfter)
+        }
+        } finally {
+            if (masterExpandInFlightKey == expandKey) {
+                masterExpandInFlightKey = ""
+            }
+        }
     }
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
@@ -3920,9 +4210,9 @@ internal fun PlayerCore(
     // stays on, so a software failure still hands over instead of
     // erroring). Software audio decode is cheap — well within the
     // box's budget. The bundled decoder package carries no video
-    // renderer, so video still uses the platform path. Volume is
-    // pinned to full at build — nothing in the app ever lowers it,
-    // and the player must not inherit a stale level. The audio
+    // renderer, so video still uses the platform path. Volume
+    // starts at the unified volume's player leg (below), so a
+    // rebuilt player never inherits a stale level. The audio
     // attributes give playback proper media focus (pre-1.1.6 there
     // was no focus handling at all).
     // Player factory (1.15.0): first attempts always build with
@@ -3954,7 +4244,10 @@ internal fun PlayerCore(
                     )
             )
             .build().apply {
-                volume = prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f)
+                // Unified volume's player leg only (<=100%);
+                // the boost leg rides the LoudnessEnhancer
+                // effect below, re-attached per session.
+                volume = volumeLevel.coerceIn(0f, 1f)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -4095,25 +4388,136 @@ internal fun PlayerCore(
             )
         }
     }
-    // Volume boost consumer (1.22.6): LoudnessEnhancer on the
-    // player's audio session. Recreated per player instance /
-    // gain; released on dispose. A device that refuses the
-    // effect simply plays at normal volume.
-    DisposableEffect(exoPlayer, boostMb) {
-        var enhancer: android.media.audiofx.LoudnessEnhancer? = null
-        if (boostMb > 0) {
-            enhancer = runCatching {
-                android.media.audiofx.LoudnessEnhancer(
-                    exoPlayer.audioSessionId
-                ).apply {
-                    setTargetGain(boostMb)
-                    enabled = true
-                }
-            }.getOrNull()
+    // Unified volume consumer (1.23.22): ONE volume
+    // 0-200%. At or below 100% only player.volume moves;
+    // above 100% the player stays full and a
+    // LoudnessEnhancer on the player's audio session adds
+    // up to +6 dB. The old consumer built the enhancer at
+    // first composition, when Media3's audioSessionId is
+    // still unset (0), without MODIFY_AUDIO_SETTINGS, and
+    // swallowed the failure — boost was dead. Now the
+    // enhancer attaches (and re-attaches) when the session
+    // id actually arrives/changes, gain changes update
+    // the live effect instead of recreating it (a swipe
+    // fires many), and a refusal is told to the viewer
+    // once instead of failing silently.
+    val volumeEnhancerRef = remember {
+        arrayOfNulls<android.media.audiofx.LoudnessEnhancer>(1)
+    }
+    val volumeEnhancerSession = remember { intArrayOf(0) }
+    var volumeBoostFailed by remember { mutableStateOf(false) }
+    fun surfaceVolumeBoostFailure(error: Throwable) {
+        Log.w("XanymePlayer", "Volume boost unavailable", error)
+        if (!volumeBoostFailed) {
+            volumeBoostFailed = true
+            playerNote = "Volume boost isn't available on " +
+                "this device — volume stays at 100%."
         }
+    }
+    fun releaseVolumeEnhancer() {
+        val old = volumeEnhancerRef[0]
+        volumeEnhancerRef[0] = null
+        volumeEnhancerSession[0] = 0
+        if (old != null) {
+            runCatching { old.enabled = false }
+            runCatching { old.release() }
+        }
+    }
+    // Attach to [sessionId] if boost is wanted, or update
+    // the live effect's gain. Session 0 = not ready yet;
+    // onAudioSessionIdChanged calls back when it is.
+    fun attachVolumeBoost(sessionId: Int) {
+        if (sessionId == 0) return
+        val gainMb = boostMb.coerceIn(0, 600)
+        val live = volumeEnhancerRef[0]
+        if (live != null &&
+            volumeEnhancerSession[0] == sessionId
+        ) {
+            runCatching {
+                live.setTargetGain(gainMb)
+                live.enabled = gainMb > 0
+            }.onFailure { surfaceVolumeBoostFailure(it) }
+            return
+        }
+        releaseVolumeEnhancer()
+        if (gainMb <= 0) return
+        runCatching {
+            android.media.audiofx.LoudnessEnhancer(
+                0, sessionId
+            ).apply {
+                setTargetGain(gainMb)
+                enabled = true
+            }
+        }.onSuccess { created ->
+            volumeEnhancerRef[0] = created
+            volumeEnhancerSession[0] = sessionId
+        }.onFailure { surfaceVolumeBoostFailure(it) }
+    }
+    // The roads every volume change takes, so state,
+    // player leg, gain leg and the remembered prefs can
+    // never drift apart. The panel percent control calls
+    // onVolume(player leg) then onBoost(gain leg); the
+    // swipe calls applyUnifiedVolume with percent/100.
+    fun applyVolumeLegs(
+        playerLeg: Float,
+        gainMb: Int,
+        persist: Boolean
+    ) {
+        val leg = if (playerLeg.isFinite()) {
+            playerLeg.coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val gain = gainMb.coerceIn(0, 600)
+        volumeLevel = leg
+        boostMb = gain
+        exoPlayer.volume = leg
+        val live = volumeEnhancerRef[0]
+        if (live != null &&
+            volumeEnhancerSession[0] == exoPlayer.audioSessionId &&
+            volumeEnhancerSession[0] != 0
+        ) {
+            runCatching {
+                live.setTargetGain(gain)
+                live.enabled = gain > 0
+            }.onFailure { surfaceVolumeBoostFailure(it) }
+        } else if (gain > 0) {
+            attachVolumeBoost(exoPlayer.audioSessionId)
+        }
+        if (persist) {
+            prefs.edit()
+                .putFloat(PlayerPrefs.KEY_VOLUME, leg)
+                .putInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, gain)
+                .apply()
+        }
+    }
+    fun applyUnifiedVolume(fraction: Float, persist: Boolean) {
+        applyVolumeLegs(
+            unifiedVolumePlayerFraction(fraction),
+            unifiedVolumeGainMb(fraction),
+            persist
+        )
+    }
+    DisposableEffect(exoPlayer) {
+        // Capture THIS instance: on a decoder rebuild the
+        // dispose below must unhook the old player, not
+        // whichever instance the state holds by then.
+        val player = exoPlayer
+        val listener = object : Player.Listener {
+            override fun onAudioSessionIdChanged(
+                audioSessionId: Int
+            ) {
+                attachVolumeBoost(audioSessionId)
+            }
+        }
+        player.addListener(listener)
+        // A rebuilt player may already carry a session;
+        // a fresh one reports 0 here and the listener
+        // above attaches when the real id lands.
+        attachVolumeBoost(player.audioSessionId)
         onDispose {
-            runCatching { enhancer?.enabled = false }
-            runCatching { enhancer?.release() }
+            player.removeListener(listener)
+            releaseVolumeEnhancer()
         }
     }
     DisposableEffect(exoPlayer, statsHud) {
@@ -4745,6 +5149,25 @@ internal fun PlayerCore(
         firstFrameFired = false
         bufferingAccumMs = 0L
         bufferingSinceMs = 0L
+        // Play-attempt record (1.23.22): the prepare
+        // leg, naming the server + height actually
+        // handed to the player — labels only, never
+        // a URL. First mark of the stage wins, so a
+        // retry/re-attach never rewrites the leg.
+        if (!localMode) {
+            com.xanyme.app.data.Diagnostics
+                .noteAttemptStage(
+                    "prepare",
+                    serverLabel = videoLinkServerName(
+                        playLink
+                    ).ifBlank {
+                        playLink.hoster.name
+                    },
+                    height = playLink.masterPinHeight
+                        ?: videoLinkResolution(playLink),
+                    fromDrain = playLink.fromDrain
+                )
+        }
     }
 
     // Late donor re-attach (1.23.16, row 633): the
@@ -8342,6 +8765,36 @@ internal fun PlayerCore(
                 // future cap talk; caps unchanged).
                 if (firstFrameRendered) return
                 firstFrameRendered = true
+                // Engine signal (1.23.22): first frame
+                // with its buffered-ahead media releases
+                // the behind-playback drain early and
+                // closes the play-attempt record.
+                if (!localMode &&
+                    servingSourceId != 0L &&
+                    servingEpisodeUrl.isNotBlank()
+                ) {
+                    val playingLink =
+                        videos.getOrNull(currentIndex)
+                    ExtensionBridge.noteFirstFrame(
+                        servingSourceId,
+                        servingEpisodeUrl,
+                        bufferedAheadMs = (
+                            exoPlayer.bufferedPosition -
+                                exoPlayer.currentPosition
+                            ).coerceAtLeast(0L),
+                        serverLabel = playingLink?.let {
+                            videoLinkServerName(it)
+                                .ifBlank { it.hoster.name }
+                        }.orEmpty(),
+                        height = playingLink
+                            ?.masterPinHeight
+                            ?: playingLink?.let {
+                                videoLinkResolution(it)
+                            },
+                        fromDrain = playingLink
+                            ?.fromDrain == true
+                    )
+                }
                 // Patch A: successful play — persist the
                 // last-played identity for instant Resume.
                 recordLastPlayedOnFirstFrame()
@@ -9554,19 +10007,23 @@ internal fun PlayerCore(
                 }
             }
             // Black-stream first-frame watchdog
-            // (Patch B): owed-picture time accumulates
-            // only while playback should be playing —
-            // a viewer pause / external hold / resolve
-            // in flight never counts. Position or audio
-            // advancing does NOT clear it; only
-            // onRenderedFirstFrame does. Same 20s bar,
-            // same failover ladder as the stall above.
+            // (Patch B, tightened 1.23.22):
+            // owed-picture time accumulates only
+            // while playback should be playing — a
+            // viewer pause / external hold / resolve
+            // in flight never counts. Nothing
+            // advancing (still buffering, no picture)
+            // walks the ladder at the policy's 10s;
+            // playback advancing with a black picture
+            // keeps the 20s bar. Only
+            // onRenderedFirstFrame clears it.
             if (shouldBePlaying && !firstFrameRendered) {
                 firstFrameWaitedMs += 500L
                 if (firstFrameWatchdogDue(
                         firstFrameWaitedMs,
                         firstFrameRendered,
-                        firstFrameFired
+                        firstFrameFired,
+                        advancing = exoPlayer.isPlaying
                     )
                 ) {
                     firstFrameFired = true
@@ -9754,26 +10211,43 @@ internal fun PlayerCore(
     val streamInfoSummary = streamInfoPillSummary(tracks)
     val unsupportedAudioNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_AUDIO)
     val unsupportedSubtitleNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_TEXT)
-    // Resolution variants of the playing stream (Quality
-    // panel): from Media3's track list only — no extra
+    // Resolution variants of the playing stream (Server
+    // tab): from Media3's track list only — no extra
     // fetch for any server, playing or not.
+    // Effective pin height (1.23.22): a master+pin
+    // row playing pins its own height (Auto row =
+    // 0, pin cleared) on every road that prepared it
+    // — manual pick, failover, drain — without
+    // rewriting the viewer's remembered height; a
+    // plain stated row rides the remembered height.
+    val effectiveVariantHeight = currentLink?.let {
+        if (it.hasMasterPin) {
+            it.masterPinHeight ?: 0
+        } else {
+            variantManualHeight
+        }
+    } ?: variantManualHeight
     val variantOptions = videoVariantOptions(
-        tracks, variantManualHeight
+        tracks, effectiveVariantHeight
     )
-    // Re-apply a remembered manual height once per link,
+    // Re-apply the effective pin height once per link,
     // when the new stream's variants land. Single-variant
     // streams need no override (nothing to pin); the key
     // is only claimed once a real choice existed, so a
     // late-arriving variant list still gets its pick.
-    LaunchedEffect(tracks, currentIndex, variantManualHeight) {
-        if (variantManualHeight <= 0) return@LaunchedEffect
+    LaunchedEffect(
+        tracks, currentIndex, effectiveVariantHeight
+    ) {
+        if (effectiveVariantHeight <= 0) {
+            return@LaunchedEffect
+        }
         val linkKey = currentTracksKey
             ?: return@LaunchedEffect
         if (appliedVariantLinkKey == linkKey) {
             return@LaunchedEffect
         }
         val options = videoVariantOptions(
-            tracks, variantManualHeight
+            tracks, effectiveVariantHeight
         )
         if (options.size <= 1) return@LaunchedEffect
         val target = options.firstOrNull { it.selected }
@@ -11206,7 +11680,7 @@ internal fun PlayerCore(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        bottom = if (isTv) 120.dp else 96.dp,
+                        bottom = if (isTv) 120.dp else 116.dp,
                         start = 32.dp, end = 32.dp
                     )
                     .background(
@@ -11280,15 +11754,32 @@ internal fun PlayerCore(
                 controlsVisible = controlsVisible,
                 onSetControls = { visible ->
                     if (visible != controlsVisible) {
+                        // Show-tap disarm (1.23.22): a tap
+                        // that shows hidden chrome must not
+                        // arm double-tap seek for the next
+                        // tap. A genuine double-tap's
+                        // restore also shows chrome, but it
+                        // follows a hide inside the window
+                        // (preTapControlsVisible true) —
+                        // that one keeps double-tap armed
+                        // so +10/+20s accumulation works.
+                        val nowMs = System.currentTimeMillis()
+                        val isDoubleTapRestore = visible &&
+                            preTapControlsVisible &&
+                            nowMs - lastTapToggleMs <=
+                            PLAYER_DOUBLE_TAP_WINDOW_MS + 50L
+                        if (visible && !isDoubleTapRestore) {
+                            doubleTapRearmAtMs = nowMs
+                        }
                         preTapControlsVisible =
                             controlsVisible
-                        lastTapToggleMs =
-                            System.currentTimeMillis()
+                        lastTapToggleMs = nowMs
                     }
                     controlsVisible = visible
                     if (visible) controlsTick++
                 },
-                doubleTapEnabled = !loading,
+                doubleTapEnabled = !loading &&
+                    doubleTapRearmAtMs == 0L,
                 // Double-tap seconds (Patch F4): 0 = side
                 // double-tap off, centre play/pause stays.
                 skipAmountSec = doubleTapSec,
@@ -11322,7 +11813,11 @@ internal fun PlayerCore(
                 seekSwipeEnabled = seekSwipe,
                 brightnessStartPercent =
                     brightnessStartPercent,
-                volumeStartFraction = volumeLevel,
+                // Swipe starts from the one volume as
+                // percent/100 (up to 2f into boost).
+                volumeStartFraction = unifiedVolumeFraction(
+                    volumeLevel, boostMb
+                ),
                 positionMs = positionMs,
                 durationMs = durationMs,
                 onBrightnessSwipe = { percent, commit ->
@@ -11337,16 +11832,12 @@ internal fun PlayerCore(
                     }
                 },
                 onVolumeSwipe = { fraction, commit ->
-                    volumeLevel = fraction
-                    exoPlayer.volume = fraction
-                    if (commit) {
-                        prefs.edit()
-                            .putFloat(
-                                PlayerPrefs.KEY_VOLUME,
-                                fraction
-                            )
-                            .apply()
-                    }
+                    // Unified 0-200%: the overlay swipe
+                    // ceiling is 2f, so swiping up past
+                    // 100% enters boost and swiping back
+                    // down through 100% leaves it — one
+                    // ladder, no snap guard.
+                    applyUnifiedVolume(fraction, commit)
                 },
                 onSeekSwipeCommit = { target ->
                     exoPlayer.seekTo(target)
@@ -12131,12 +12622,34 @@ internal fun PlayerCore(
                             )
                         )
                     )
-                    // Patch C: 2dp pad + 48dp seek strip
-                    // + 48dp door row. Door icon centres
-                    // stay 26dp from the bottom as before;
-                    // the seek track/thumb are offset
-                    // inside the strip to their old centre
-                    // (60dp from the bottom).
+                    // Bottom band owns its touches while
+                    // the chrome is visible (1.23.22): a
+                    // missed seek tap or a tap in the gaps
+                    // between doors must never fall through
+                    // to the picture's double-tap seek.
+                    // Children (doors, seek strip) handle
+                    // the Main pass first; this consumes
+                    // what is left, so the gesture overlay
+                    // below sees a consumed down and waits
+                    // the press out. Chrome hidden = this
+                    // column is not composed, so the whole
+                    // picture keeps double-tap as before.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                event.changes.forEach { change ->
+                                    if (change.pressed) {
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // 2dp pad + 60dp seek strip (hit area
+                    // centred on the track) + 48dp door
+                    // row. Door icon centres stay 26dp
+                    // from the bottom as before.
                     .padding(horizontal = sidePad, vertical = 2.dp)
             ) {
                 val seekFraction = seekScrubFraction ?: if (
@@ -12147,113 +12660,208 @@ internal fun PlayerCore(
                 } else {
                     0f
                 }
-                val seekInteraction = remember {
-                    androidx.compose.foundation.interaction
-                        .MutableInteractionSource()
-                }
-                // A cancelled scrub (finger slides off,
-                // gesture interrupted) drops the preview
-                // without seeking and frees auto-hide.
-                LaunchedEffect(seekInteraction) {
-                    seekInteraction.interactions.collect {
-                        if (it is androidx.compose.foundation
-                                .interaction.PressInteraction.Cancel
-                        ) {
-                            seekScrubbing = false
-                            seekScrubFraction = null
-                        }
-                    }
-                }
-                // Material3 1.5: custom thumb/track live on the
-                // SliderState overload (value overload deprecated).
-                // State mirrors seekFraction; scrub still previews
-                // via seekScrubFraction and commits on release.
-                val seekState = rememberSliderState(
-                    value = seekFraction
-                )
-                LaunchedEffect(seekFraction, seekScrubbing) {
-                    if (!seekScrubbing) {
-                        seekState.value = seekFraction
-                    }
+                // Custom seek strip (1.23.22, phone only;
+                // TV D-pad seek is the TV chrome's, untouched).
+                // The old M3 Slider sat offset inside a 48dp
+                // strip with ~10dp of live area below the
+                // track, committed only on release, and a
+                // miss fell through to double-tap seek. Now:
+                // 60dp hit area centred on the track (scaled
+                // with the controls size, floored at 56dp),
+                // 5dp track, 19dp white thumb (24dp + halo
+                // while pressed), the strip consumes the
+                // down, a tap seeks immediately on finger
+                // down, a drag previews with the time bubble
+                // and seeks on release. seekScrubbing is set
+                // on finger down, so auto-hide pauses for
+                // the whole press; release restarts its clock.
+                val seekHitDp = (60f * controlsScale)
+                    .coerceIn(56f, 64f).dp
+                val seekThumbDp = if (seekScrubbing) {
+                    24.dp
+                } else {
+                    (19f * controlsScale)
+                        .coerceIn(18f, 22f).dp
                 }
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Slider(
-                        state = seekState,
-                        onValueChange = { frac: Float ->
-                            seekState.value = frac
-                            // Scrub preview only: the
-                            // seek commits on release.
-                            seekScrubbing = true
-                            seekScrubFraction =
-                                frac.coerceIn(0f, 1f)
-                            controlsVisible = true
-                        },
-                        onValueChangeFinished = {
-                            val frac = seekScrubFraction
-                            if (frac != null &&
-                                durationMs > 0
-                            ) {
-                                val target =
-                                    (frac * durationMs).toLong()
-                                exoPlayer.seekTo(target)
-                                positionMs = target
-                            }
-                            seekScrubbing = false
-                            seekScrubFraction = null
-                            controlsTick++
-                        },
-                        interactionSource = seekInteraction,
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.30f)
-                        ),
-                        // Thin seek (mock A): 3dp track;
-                        // thumb 14dp, growing to 20dp
-                        // only while scrubbing. Both are
-                        // offset to the track's old visual
-                        // centre inside the 48dp hit strip.
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .offset(y = 14.dp)
-                                    .size(
-                                        if (seekScrubbing) {
-                                            20.dp
-                                        } else {
-                                            14.dp
-                                        }
-                                    )
-                                    .clip(androidx.compose.foundation.shape.CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        },
-                        track = {
-                            Box(
-                                modifier = Modifier
-                                    .offset(y = 14.dp)
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.30f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(seekFraction)
-                                        .fillMaxHeight()
-                                        .background(MaterialTheme.colorScheme.primary)
+                        .height(seekHitDp)
+                        .focusGate(seekGate)
+                        .focusable()
+                        .semantics {
+                            contentDescription = "Seek"
+                            progressBarRangeInfo =
+                                ProgressBarRangeInfo(
+                                    seekFraction, 0f..1f
                                 )
+                            setProgress { frac ->
+                                if (durationMs > 0) {
+                                    val target = (frac
+                                        .coerceIn(0f, 1f) *
+                                        durationMs).toLong()
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                    true
+                                } else {
+                                    false
+                                }
                             }
-                        },
+                        }
+                        .pointerInput(exoPlayer, durationMs) {
+                            val touchSlop =
+                                viewConfiguration.touchSlop
+                            fun seekToFraction(frac: Float) {
+                                if (durationMs > 0) {
+                                    val target =
+                                        (frac * durationMs)
+                                            .toLong()
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                }
+                            }
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val downEvent =
+                                        awaitPointerEvent()
+                                    val down = downEvent.changes
+                                        .firstOrNull {
+                                            it.pressed
+                                        } ?: continue
+                                    down.consume()
+                                    seekScrubbing = true
+                                    controlsVisible = true
+                                    var frac = seekFractionForX(
+                                        down.position.x,
+                                        size.width.toFloat()
+                                    )
+                                    seekScrubFraction = frac
+                                    // Tap seeks immediately,
+                                    // on finger down.
+                                    seekToFraction(frac)
+                                    var moved = false
+                                    try {
+                                        while (true) {
+                                            val event =
+                                                awaitPointerEvent()
+                                            val change = event
+                                                .changes
+                                                .firstOrNull {
+                                                    it.id == down.id
+                                                } ?: break
+                                            change.consume()
+                                            if (!change.pressed) {
+                                                if (moved) {
+                                                    frac =
+                                                        seekFractionForX(
+                                                            change
+                                                                .position
+                                                                .x,
+                                                            size.width
+                                                                .toFloat()
+                                                        )
+                                                    seekToFraction(
+                                                        frac
+                                                    )
+                                                }
+                                                break
+                                            }
+                                            if (kotlin.math.abs(
+                                                    change.position.x -
+                                                        down.position.x
+                                                ) > touchSlop
+                                            ) {
+                                                moved = true
+                                            }
+                                            if (moved) {
+                                                frac =
+                                                    seekFractionForX(
+                                                        change
+                                                            .position.x,
+                                                        size.width
+                                                            .toFloat()
+                                                    )
+                                                seekScrubFraction =
+                                                    frac
+                                            }
+                                        }
+                                    } finally {
+                                        // Release or cancel:
+                                        // drop the preview,
+                                        // free auto-hide and
+                                        // restart its clock.
+                                        seekScrubbing = false
+                                        seekScrubFraction = null
+                                        controlsTick++
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    // Track, centred in the hit area.
+                    Box(
                         modifier = Modifier
+                            .align(Alignment.Center)
                             .fillMaxWidth()
-                            .height(48.dp)
-                            .focusGate(seekGate)
-                            .tvClaimFocusUntilDelivered(isTv)
+                            .height(5.dp)
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(3.dp)
+                            )
+                            .background(
+                                Color.White.copy(alpha = 0.30f)
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(seekFraction)
+                                .fillMaxHeight()
+                                .background(Color.White)
+                        )
+                    }
+                    // Press halo + thumb, centred on the
+                    // track; white by default, no accent.
+                    if (seekScrubbing) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset(
+                                    x = (maxWidth * seekFraction -
+                                        18.dp).coerceIn(
+                                        0.dp,
+                                        (maxWidth - 36.dp)
+                                            .coerceAtLeast(0.dp)
+                                    )
+                                )
+                                .size(36.dp)
+                                .clip(
+                                    androidx.compose.foundation
+                                        .shape.CircleShape
+                                )
+                                .background(
+                                    Color.White.copy(
+                                        alpha = 0.18f
+                                    )
+                                )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(
+                                x = (maxWidth * seekFraction -
+                                    seekThumbDp / 2).coerceIn(
+                                    0.dp,
+                                    (maxWidth - seekThumbDp)
+                                        .coerceAtLeast(0.dp)
+                                )
+                            )
+                            .size(seekThumbDp)
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .CircleShape
+                            )
+                            .background(Color.White)
                     )
                     // Seek-bar markers: length-matched skip
                     // intervals as thin segments over the bar.
@@ -12263,9 +12871,8 @@ internal fun PlayerCore(
                         androidx.compose.foundation.Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(3.dp)
+                                .height(5.dp)
                                 .align(Alignment.Center)
-                                .offset(y = 14.dp)
                         ) {
                             val durSec = durationMs / 1000.0
                             for (iv in skipMatched) {
@@ -13197,6 +13804,11 @@ internal fun PlayerCore(
                                         ).ifBlank { serverName }
                                     }
                                 },
+                                isMasterAuto =
+                                    videos[idx].hasMasterPin &&
+                                        videos[idx]
+                                            .masterPinHeight ==
+                                        null,
                                 detail = run {
                                     // Current row only: the languages its
                                     // own embedded tracks reported (row
@@ -13435,6 +14047,16 @@ internal fun PlayerCore(
                                 recordManualQualityIntent(
                                     link, pickedType
                                 )
+                                // Master+pin row tapped
+                                // while playing: pin (or
+                                // Auto-clear) in place,
+                                // no re-prepare.
+                                if (link.hasMasterPin) {
+                                    selectVariant(
+                                        link.masterPinHeight
+                                            ?: 0
+                                    )
+                                }
                                 playerNote = "Saved for this show"
                             } else {
                             currentIndex = idx
@@ -13474,11 +14096,24 @@ internal fun PlayerCore(
                                 ),
                                 exoPlayer.playWhenReady
                             )
+                            // Master+pin pick (1.23.22):
+                            // remember + apply the pin
+                            // height through the same
+                            // variant road (Auto clears
+                            // it); prepare cleared the
+                            // old override and the
+                            // effective-height effect
+                            // lands it on the new tracks.
+                            if (link.hasMasterPin) {
+                                selectVariant(
+                                    link.masterPinHeight ?: 0
+                                )
+                            }
                             }
                         }
                     },
                     variantOptions = variantOptions,
-                    variantManualHeight = variantManualHeight,
+                    variantManualHeight = effectiveVariantHeight,
                     onVariant = { selectVariant(it) },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
@@ -13583,13 +14218,13 @@ internal fun PlayerCore(
                         settingsOpen = false
                         sourcesOpen = true
                     },
+                    // One 0-200% volume, two legs: the
+                    // panel percent control calls
+                    // onVolume(player leg) then
+                    // onBoost(gain leg) for one pick.
                     volumeLevel = volumeLevel,
                     onVolume = {
-                        volumeLevel = it
-                        exoPlayer.volume = it
-                        prefs.edit()
-                            .putFloat(PlayerPrefs.KEY_VOLUME, it)
-                            .apply()
+                        applyVolumeLegs(it, boostMb, true)
                     },
                     skipAmountSec = skipAmountSec,
                     onSkipAmount = {
@@ -13702,8 +14337,7 @@ internal fun PlayerCore(
                     },
                     boostMb = boostMb,
                     onBoost = {
-                        boostMb = it
-                        prefs.edit().putInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, it).apply()
+                        applyVolumeLegs(volumeLevel, it, true)
                     },
                     brightness = brightness,
                     onBrightness = {
@@ -14140,10 +14774,10 @@ internal fun PlayerCore(
                             bottom = du(176f)
                         )
                     } else {
-                        // Clear above the bottom bar (thin
-                        // seek + icon row, 1.22.13 A) — never
+                        // Clear above the bottom bar (60dp
+                        // seek strip + icon row) — never
                         // overlapping seek or doors.
-                        Modifier.padding(end = sidePad, bottom = 96.dp)
+                        Modifier.padding(end = sidePad, bottom = 116.dp)
                     }
                 )
         ) {
@@ -14243,7 +14877,7 @@ internal fun PlayerCore(
                             bottom = du(160f)
                         )
                     } else {
-                        Modifier.padding(end = sidePad, bottom = 96.dp)
+                        Modifier.padding(end = sidePad, bottom = 116.dp)
                     }
                 )
         ) {

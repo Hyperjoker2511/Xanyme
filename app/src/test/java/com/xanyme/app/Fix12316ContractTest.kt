@@ -334,7 +334,14 @@ class Fix12316ContractTest {
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
         assertTrue(panels.contains("FrozenQualityOrder"))
-        assertTrue(panels.contains("contentType ="))
+        // Merged Server tab (1.23.22): entry content
+        // types live in StreamEngine; the panel keys
+        // quality rows by server block + quality.
+        val engine = src(
+            "com/xanyme/app/data/StreamEngine.kt"
+        )
+        assertTrue(engine.contains("contentType = \"q-row\""))
+        assertTrue(panels.contains("\"srvq:\" + block.key"))
         assertTrue(
             panels.contains("remember(focusKey, label)")
         )
@@ -832,7 +839,11 @@ class Fix12316ContractTest {
         )
         assertTrue(panels.contains("blockPreferredRank"))
         assertTrue(panels.contains("qualitySectionOrder"))
-        assertTrue(panels.contains("truncate = true"))
+        // Merged Server tab (1.23.22): section headers
+        // are group headers keyed by section + block,
+        // not truncated server-note rows.
+        assertTrue(panels.contains("\"srvsec:\" +"))
+        assertTrue(panels.contains("block.sectionHeader"))
         // 1.23.18 row 692: no blank reserved pill
         // slots; pending servers stay named instead.
         assertFalse(panels.contains("pillExpectation"))
@@ -1395,7 +1406,7 @@ class Fix12316ContractTest {
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
         // Superseded by 1.23.21/code152.
-        assertTrue(gradle.contains("versionCode = 152"))
-        assertTrue(gradle.contains("versionName = \"1.23.21\""))
+        assertTrue(gradle.contains("versionCode = 153"))
+        assertTrue(gradle.contains("versionName = \"1.23.22\""))
     }
 }

@@ -716,7 +716,14 @@ object ExtensionBridge {
         // Diagnostics; Quality/Server rows show
         // [label] + [reason], never a bare "Error".
         val displayName: String = "",
-        val plainReason: String = ""
+        val plainReason: String = "",
+        // Server-vs-ours verdict as data (1.23.21
+        // proof): whose fault, plain short reason,
+        // retryable, never-asked, Unlock allowed,
+        // HTTP status. Derived from the detail when
+        // the caller states nothing sharper.
+        val verdict: StreamWalkPolicy.FailedServerVerdict =
+            StreamWalkPolicy.classifyFailedServer(detail)
     ) {
         val label: String
             get() = displayName.ifBlank {
@@ -728,6 +735,15 @@ object ExtensionBridge {
             get() = plainReason.ifBlank {
                 StreamWalkPolicy.failedPlainReason(detail)
             }
+        /** Collapsed-row reason, five words or fewer. */
+        val shortReason: String get() = verdict.shortReason
+        val fault: StreamWalkPolicy.ServerFault
+            get() = verdict.fault
+        val retryable: Boolean get() = verdict.retryable
+        val neverAsked: Boolean get() = verdict.neverAsked
+        val unlockAllowed: Boolean
+            get() = verdict.unlockAllowed
+        val httpStatus: Int? get() = verdict.httpStatus
     }
 
     /** The plain label one hoster answers to, language
@@ -871,7 +887,18 @@ object ExtensionBridge {
         detail = detail,
         displayName = hosterDisplayName(hoster),
         plainReason = error?.let { plainReason(it) }
-            ?: StreamWalkPolicy.failedPlainReason(detail)
+            ?: StreamWalkPolicy.failedPlainReason(detail),
+        verdict = StreamWalkPolicy.classifyFailedServer(
+            detail,
+            httpStatus = (error as? HttpException)?.code,
+            // A carried video stating headers proves
+            // the request shape; none stated reads
+            // unknown (a 403 then reads ours-ish —
+            // we cannot prove we asked correctly).
+            headersStated = hoster.videoList.orEmpty()
+                .takeIf { it.isNotEmpty() }
+                ?.any { (it.headers?.size ?: 0) > 0 }
+        )
     )
 
     /**
@@ -1080,7 +1107,12 @@ object ExtensionBridge {
                 video.audioTracks.map { it.lang },
                 video.internalData
             )
+        // Height rides in the key: master+pin quality
+        // rows share ONE master URL and differ only by
+        // pinned height — without it every height (and
+        // Auto) collapsed into one row.
         return video.videoUrl + "|" + video.videoTitle +
+            "|h:" + (video.resolution?.toString() ?: "auto") +
             "|lang:" + languages +
             "|sub:" + tracks(video.subtitleTracks) +
             "|aud:" + tracks(video.audioTracks)
@@ -1257,6 +1289,12 @@ object ExtensionBridge {
         // drain was still in its start delay: expedite.
         @Volatile var drainExpedite: Boolean = false
         @Volatile var drainManualOpen: Boolean = false
+        // First-frame signal for the auto-drain gate:
+        // the player notes it (noteFirstFrame) with
+        // buffered-ahead media; until then the auto
+        // drain holds off the opening buffer.
+        @Volatile var firstFrameSeen: Boolean = false
+        @Volatile var bufferedAheadMs: Long = 0L
         // Challenge/429-retained drain domains (1.23.18):
         // held on the pending set so opening Quality can
         // clear them for one fresh retained-domain retry
@@ -1430,8 +1468,31 @@ object ExtensionBridge {
      */
     data class PendingServerRow(
         val name: String,
-        val failed: Boolean
-    )
+        val failed: Boolean,
+        // Server-vs-ours as data: an untried row was
+        // never asked (our cap/lane/queue held it) —
+        // "Not tried yet", tappable, never dressed as
+        // a dead server. A failed row's full verdict
+        // rides its DroppedHoster; here it reads the
+        // honest short form.
+        val verdict: StreamWalkPolicy.FailedServerVerdict =
+            if (failed) {
+                StreamWalkPolicy.FailedServerVerdict(
+                    StreamWalkPolicy.ServerFault.SERVER,
+                    "Didn't answer", retryable = true
+                )
+            } else {
+                StreamWalkPolicy.classifyFailedServer(
+                    "", asked = false
+                )
+            }
+    ) {
+        val shortReason: String get() = verdict.shortReason
+        val fault: StreamWalkPolicy.ServerFault
+            get() = verdict.fault
+        val retryable: Boolean get() = verdict.retryable
+        val neverAsked: Boolean get() = verdict.neverAsked
+    }
 
     // Live pending rows keyed "sourceId|episodeUrl",
     // published incrementally as the walk stores /
@@ -1638,6 +1699,12 @@ object ExtensionBridge {
                 .forEach { pendingByKey.remove(it.key, it.value) }
         }
         if (existing != null) {
+            // A fresh resolve of this episode earns a
+            // fresh first-frame signal: last play's
+            // buffered-ahead must not release this
+            // play's drain into its opening buffer.
+            existing.firstFrameSeen = false
+            existing.bufferedAheadMs = 0L
             if (answered.isNotEmpty()) {
                 existing.removeHosters(answered)
             }
@@ -1695,6 +1762,13 @@ object ExtensionBridge {
         manual: Boolean = false,
         abandonManual: Boolean = manual,
         resolveAllVariants: Boolean = false,
+        // Representative-only resolve (hand pick): the
+        // preferred/representative per group resolves
+        // now, other variants ride stated or defer to
+        // the drain — never serial variant resolves
+        // behind a tap. Independent of master
+        // expansion, which the pick also asks for.
+        representativeOnly: Boolean = false,
         // Walk deadline (epoch ms) the resolve share
         // may draw from; 0 = candidate budget only.
         walkDeadlineAtMs: Long = 0L
@@ -1702,7 +1776,7 @@ object ExtensionBridge {
         val outcome = fetchHoster(
             source, hoster, budgetMs, expandAuto, manual,
             abandonManual, resolveAllVariants,
-            walkDeadlineAtMs
+            representativeOnly, walkDeadlineAtMs
         )
         // Health memory (1.23.16, row 634): a playable
         // answer is remembered-working; a failure is a
@@ -1796,9 +1870,26 @@ object ExtensionBridge {
         pending.drainJob = fillScope.launch {
             try {
                 if (autoDelayMs > 0 && !manualOpen) {
+                    // Gated on playback, not the clock
+                    // alone: a first frame with
+                    // buffered-ahead media releases the
+                    // drain early; no signal falls back
+                    // to the full delay. Quality-open
+                    // (drainExpedite) still releases at
+                    // once — the viewer's hand wins.
                     var waited = 0L
-                    while (waited < autoDelayMs &&
-                        !pending.drainExpedite
+                    while (!pending.drainExpedite &&
+                        !StreamWalkPolicy
+                            .drainAutoStartDue(
+                                elapsedSinceResolveMs =
+                                    waited,
+                                firstFrameSeen =
+                                    pending.firstFrameSeen,
+                                bufferedAheadMs =
+                                    pending.bufferedAheadMs,
+                                manualOpen = false
+                            ) &&
+                        waited < autoDelayMs
                     ) {
                         delay(500L)
                         waited += 500L
@@ -2308,6 +2399,40 @@ object ExtensionBridge {
             ?.drainJob?.cancel()
     }
 
+    /**
+     * The player reached its first frame for this
+     * source+episode, with [bufferedAheadMs] of media
+     * already buffered. Releases the behind-playback
+     * auto drain early (see
+     * [StreamWalkPolicy.drainAutoStartDue]) and closes
+     * the play-attempt record. Safe to call repeatedly
+     * (buffered-ahead only grows the signal); a no-op
+     * when no pending set is live. [serverLabel] /
+     * [height] name what actually played in
+     * Diagnostics — labels only, never a URL.
+     */
+    fun noteFirstFrame(
+        sourceId: Long,
+        episodeUrl: String,
+        bufferedAheadMs: Long,
+        serverLabel: String = "",
+        height: Int? = null,
+        fromDrain: Boolean = false
+    ) {
+        livePending("$sourceId|$episodeUrl")?.let {
+            it.firstFrameSeen = true
+            if (bufferedAheadMs > it.bufferedAheadMs) {
+                it.bufferedAheadMs = bufferedAheadMs
+            }
+        }
+        Diagnostics.noteAttemptStage(
+            "first-frame",
+            serverLabel = serverLabel,
+            height = height,
+            fromDrain = fromDrain
+        )
+    }
+
     /** Drain yields to the viewer's tap (Patch A): a
      *  Resume/Play tap (or any manual resolve) stops every
      *  behind-playback Quality drain first, so background
@@ -2627,12 +2752,28 @@ object ExtensionBridge {
                                             pending.source,
                                             hoster,
                                             ownBudgetMs,
+                                            // Hand pick expands
+                                            // its master now:
+                                            // every height of
+                                            // the picked server
+                                            // is the point of
+                                            // the tap, from ONE
+                                            // serial playlist
+                                            // parse (cached).
+                                            expandAuto = true,
                                             manual = true,
-                                            // Hand pick:
-                                            // resolve every
-                                            // variant now
-                                            // (1.23.16).
+                                            // Representative
+                                            // only: resolving
+                                            // every variant
+                                            // serially was the
+                                            // ~20s switch black.
+                                            // Other variants
+                                            // ride stated or
+                                            // stay deferred to
+                                            // the drain.
                                             resolveAllVariants =
+                                                false,
+                                            representativeOnly =
                                                 true,
                                             // Hand pick gets
                                             // its fresh manual
@@ -2755,20 +2896,45 @@ object ExtensionBridge {
             )
         }
         rewritten.zip(outcome.videos).forEach {
-            (video, _) ->
+            (video, original) ->
             registerHosterIdentity(video, outcome.identity)
+            // Master+pin facts ride the rewritten
+            // instance too (local-proxy copies are new
+            // objects; the pin must not be lost).
+            masterPinFor(original)?.let {
+                registerMasterPin(video, it)
+            }
+        }
+        // Representative-only pick left variants
+        // unresolved: the server stays pending
+        // deferred-only (hidden row, drain road) so
+        // the rest arrive behind playback instead of
+        // vanishing with the tap.
+        val deferredLeft = outcome.deferredVariants &&
+            outcome.videos.isNotEmpty() && taken != null
+        if (deferredLeft) {
+            pending.deferredOnlyKeys += hosterKey(taken!!)
+            pending.restoreFront(taken!!)
         }
         publishPendingServers(key)
         if (pending.isEmpty()) {
             pendingByKey.remove(key, pending)
             publishPendingServers(key)
-        } else if (drainWasActive) {
+        } else if (drainWasActive || deferredLeft) {
             fetchRemaining(
                 sourceId, episodeUrl,
                 mediaId = mediaId,
                 manualOpen = pending.drainManualOpen,
                 needsSubtitleDonor =
-                    pending.needsSubtitleDonor
+                    pending.needsSubtitleDonor,
+                // A fresh deferred drain waits for the
+                // first-frame gate like the auto drain;
+                // a resumed one keeps its own pacing.
+                autoDelayMs = if (drainWasActive) {
+                    0L
+                } else {
+                    StreamWalkPolicy.DRAIN_AUTO_DELAY_MS
+                }
             )
         }
         return rewritten
@@ -2903,8 +3069,12 @@ object ExtensionBridge {
                 )
             )
         }
-        rewritten.forEach {
-            registerHosterIdentity(it, outcome.identity)
+        rewritten.zip(outcome.videos).forEach {
+            (video, original) ->
+            registerHosterIdentity(video, outcome.identity)
+            masterPinFor(original)?.let { pin ->
+                registerMasterPin(video, pin)
+            }
         }
         publishPendingServers(key)
         if (pending.isEmpty()) {
@@ -2980,6 +3150,13 @@ object ExtensionBridge {
         // player adopts only its own show's door.
         doorMediaId: Int? = null
     ): List<Video> {
+        // Play-attempt record: a manual resolve is the
+        // tap leg when the player did not begin one;
+        // background/prefetch never overwrite the
+        // viewer's attempt.
+        if (manual && probeBudgetMs == null) {
+            Diagnostics.beginAttempt()
+        }
         // Resolve epoch (1.22.46 P1-E): this resolve
         // supersedes any earlier one for the same
         // source+episode; abandonment supersedes
@@ -3324,6 +3501,13 @@ object ExtensionBridge {
                 .forEach { (video, identity) ->
                     registerHosterIdentity(video, identity)
                 }
+            // Master+pin facts ride rewritten copies.
+            rewritten.zip(allVideos).forEach {
+                (video, original) ->
+                masterPinFor(original)?.let { pin ->
+                    registerMasterPin(video, pin)
+                }
+            }
             // What this resolve handed out, by identity
             // key: a hoster landing a breath later must
             // not park/publish a copy of it as if it
@@ -3834,6 +4018,9 @@ object ExtensionBridge {
                 hosterListStartedAt,
             "${hosters.size} servers"
         )
+        if (manual && probeBudgetMs == null) {
+            Diagnostics.noteAttemptStage("list")
+        }
         if (hosters.isEmpty()) {
             if (live()) {
                 pendingByKey.remove(
@@ -4027,6 +4214,18 @@ object ExtensionBridge {
             ) == 0 || hoster.videoList.orEmpty()
                 .any { it.preferred }
         }
+        // Chosen/remembered ONLY (the viewer's own
+        // server for this show): this alone earns the
+        // full grace. An extension-preferred flag is
+        // the source's opinion, not the viewer's hand,
+        // and gets the fast grace like any sibling.
+        fun isChosenIndex(index: Int): Boolean {
+            val hoster = ordered[index]
+            return StreamWalkPolicy.chosenServerRank(
+                hoster.hosterName, statedTypeOf(hoster),
+                preferredServer, preferredType
+            ) == 0
+        }
         // ---- Stream walk scheduler (code map) ----
         // Policy (pure, StreamWalkPolicy): serial lanes
         // (source-root distinct / external family /
@@ -4206,6 +4405,14 @@ object ExtensionBridge {
                                 }
                                 inFlight.remove(i)
                             }
+                    }
+                    if (outcome.videos.isNotEmpty()) {
+                        Diagnostics.noteAttemptStage(
+                            "extract",
+                            serverLabel = hosterDisplayName(
+                                ordered[index]
+                            )
+                        )
                     }
                     noteAttemptTiming(
                         source.name,
@@ -4628,8 +4835,15 @@ object ExtensionBridge {
                     if (firstSuccessAtMs > 0L &&
                         System.currentTimeMillis() -
                         firstSuccessAtMs >
-                        StreamWalkPolicy.PREFERRED_GRACE_MS +
-                        StreamWalkPolicy.INFLIGHT_COLLECT_MS
+                        StreamWalkPolicy.graceMs(
+                            inFlight.keys.any {
+                                isChosenIndex(it)
+                            }
+                        ) + StreamWalkPolicy.collectMs(
+                            inFlight.keys.any {
+                                isChosenIndex(it)
+                            }
+                        )
                     ) {
                         break
                     }
@@ -4669,17 +4883,30 @@ object ExtensionBridge {
                     }
                     val preferredInFlight = inFlight.keys
                         .any { isPreferredIndex(it) }
+                    // Full grace only while the viewer's
+                    // chosen/remembered server is the one
+                    // still in flight; otherwise first
+                    // success selects within the fast
+                    // grace and siblings drain behind
+                    // playback.
+                    val chosenInFlight = inFlight.keys
+                        .any { isChosenIndex(it) }
+                    val graceLimit = StreamWalkPolicy
+                        .graceMs(chosenInFlight)
                     val elapsedSinceSuccess =
                         System.currentTimeMillis() -
                             firstSuccessAtMs
                     val graceOver = preferredLanded ||
                         !preferredInFlight ||
-                        elapsedSinceSuccess >=
-                        StreamWalkPolicy.PREFERRED_GRACE_MS
+                        elapsedSinceSuccess >= graceLimit
                     val collectOver = inFlight.isEmpty() ||
                         elapsedSinceSuccess >=
-                        StreamWalkPolicy.INFLIGHT_COLLECT_MS
+                        StreamWalkPolicy
+                            .collectMs(chosenInFlight)
                     if (graceOver && collectOver) {
+                        Diagnostics.noteAttemptStage(
+                            "grace"
+                        )
                         stopLaunching = true
                         // Joined hand-pick extractions
                         // keep running for the viewer;
@@ -4695,9 +4922,7 @@ object ExtensionBridge {
                     // Grace/collect window: keep waiting
                     // for in-flight only, launch nothing new
                     // beyond the bounded batch already out.
-                    if (elapsedSinceSuccess >=
-                        StreamWalkPolicy.PREFERRED_GRACE_MS
-                    ) {
+                    if (elapsedSinceSuccess >= graceLimit) {
                         stopLaunching = true
                     }
                     if (inFlight.isEmpty()) break
@@ -4882,6 +5107,7 @@ object ExtensionBridge {
         // hand pick.
         abandonManual: Boolean = manual,
         resolveAllVariants: Boolean = false,
+        representativeOnly: Boolean = false,
         walkDeadlineAtMs: Long = 0L
     ): HosterOutcome {
         val startedAt = System.currentTimeMillis()
@@ -5082,13 +5308,15 @@ object ExtensionBridge {
         // preferred/representative per type+language
         // group; other variants arrive resolved through
         // the bounded Quality drain (hoster stays
-        // pending). Drain/hand-pick resolve everything.
+        // pending). The drain resolves everything; a
+        // hand pick resolves representative-only and
+        // expands the representative's master instead.
         // If every representative fails, deferred
         // variants get their try in a second pass — a
         // playable variant is never stranded by its
         // representative's failure.
-        val deferVariants = !expandAuto &&
-            !resolveAllVariants &&
+        val deferVariants = (representativeOnly ||
+            !expandAuto && !resolveAllVariants) &&
             source is AnimeHttpSource
         val resolveNow = StreamWalkPolicy.resolveNowIndices(
             orderedVids.map { video ->
@@ -5476,25 +5704,81 @@ object ExtensionBridge {
                 System.currentTimeMillis(),
                 startedAt + budgetMs
             )
-        return HosterOutcome(
-            hoster.hosterName,
+        Diagnostics.noteAttemptStage(
+            "resolve",
+            serverLabel = hosterDisplayName(hoster)
+        )
+        // Post-processing playlist fetches leave the
+        // play road where first playback loses nothing
+        // it needs (representative already subtitled,
+        // or hard/dub, and no separate-audio playlist
+        // to strip-verify): the hoster stays pending
+        // deferred-only and the drain — which expands
+        // masters anyway — does the fetch behind
+        // playback and parks the enriched rows. A
+        // soft/unstated representative with no
+        // subtitles keeps recovery here; subtitles
+        // are that server's whole point.
+        val representative = out.firstOrNull {
+            it.preferred
+        } ?: out.firstOrNull()
+        val deferPostProcess = !expandAuto &&
+            out.isNotEmpty() &&
+            // Only when post-processing would actually
+            // fetch: a complete row defers nothing and
+            // must not earn a drain re-extraction.
+            out.any {
+                it.audioTracks.isEmpty() ||
+                    it.subtitleTracks.isEmpty()
+            } &&
+            StreamWalkPolicy.postProcessDeferrable(
+                statedType = statedTypeOf(hoster),
+                representativeHasSubtitles =
+                    representative?.subtitleTracks
+                        ?.isNotEmpty() == true,
+                hasSeparateAudioPlaylist = out.any {
+                    video ->
+                    video.audioTracks.any { track ->
+                        StreamWalkPolicy
+                            .isPlaylistLike(track.url)
+                    }
+                },
+                drainRoad = false
+            )
+        val expansion = if (expandAuto) {
+            expandAutoRenditions(
+                hoster.hosterName, out, postDeadline
+            )
+        } else {
+            ExpansionOutcome(out, rateLimited = false)
+        }
+        val processed = if (deferPostProcess) {
+            expansion.videos
+        } else {
             stripVerifiedInStreamAudio(
                 recoverMissingTracks(
-                    if (expandAuto) {
-                        expandAutoRenditions(
-                            hoster.hosterName, out, postDeadline
-                        )
-                    } else {
-                        out
-                    },
-                    postDeadline
+                    expansion.videos, postDeadline
                 ),
                 postDeadline
-            ),
-            dropped, errors,
+            )
+        }
+        Diagnostics.noteAttemptStage("post")
+        // A 429 met while parsing a master is a real
+        // rate limit on this outcome: the drain stops
+        // launching, no Unlock door is earned, and
+        // nothing retries behind it.
+        val allErrors = if (expansion.rateLimited) {
+            errors + HttpException(429)
+        } else {
+            errors
+        }
+        return HosterOutcome(
+            hoster.hosterName,
+            processed,
+            dropped, allErrors,
             displayName = hosterDisplayName(hoster),
-            deferredVariants = deferredVariants &&
-                out.isNotEmpty(),
+            deferredVariants = (deferredVariants ||
+                deferPostProcess) && out.isNotEmpty(),
             identity = hosterIdentityOf(hoster)
         )
     }
@@ -5593,29 +5877,48 @@ object ExtensionBridge {
         fullUrl, playlistHeaderIdentity(video)
     )
 
+    /** One playlist fetch as data: the text (null on
+     *  any failure) and the HTTP status when the
+     *  server answered one. The status matters: a 429
+     *  met here must stop launching and never earn
+     *  Unlock — swallowing it as a plain null let the
+     *  drain keep asking behind a rate limit. */
+    private data class PlaylistFetch(
+        val text: String?,
+        val httpStatus: Int? = null
+    )
+
     private fun fetchPlaylistText(
         url: okhttp3.HttpUrl,
         video: Video,
         timeoutMs: Long
-    ): String? {
+    ): String? = fetchPlaylistOutcome(
+        url, video, timeoutMs
+    ).text
+
+    private fun fetchPlaylistOutcome(
+        url: okhttp3.HttpUrl,
+        video: Video,
+        timeoutMs: Long
+    ): PlaylistFetch {
         val cacheKey = playlistIdentity(url.toString(), video)
         playlistTextCache[cacheKey]?.let { (atMs, text) ->
             if (System.currentTimeMillis() - atMs <
                 120_000L
             ) {
-                return text
+                return PlaylistFetch(text, 200)
             }
             playlistTextCache.remove(cacheKey)
         }
         val fetched = fetchPlaylistTextUncached(
             url, video, timeoutMs
         )
-        if (fetched != null) {
+        if (fetched.text != null) {
             if (playlistTextCache.size > 64) {
                 playlistTextCache.clear()
             }
             playlistTextCache[cacheKey] =
-                System.currentTimeMillis() to fetched
+                System.currentTimeMillis() to fetched.text
         }
         return fetched
     }
@@ -5624,7 +5927,7 @@ object ExtensionBridge {
         url: okhttp3.HttpUrl,
         video: Video,
         timeoutMs: Long
-    ): String? = try {
+    ): PlaylistFetch = try {
         val client = eu.kanade.tachiyomi.network.NetworkHelper.get()
             .client.newBuilder()
             .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
@@ -5641,17 +5944,24 @@ object ExtensionBridge {
             }
         }.build()
         client.newCall(request).execute().use { res ->
-            if (!res.isSuccessful) return@use null
-            val stream = res.body?.byteStream() ?: return@use null
+            if (!res.isSuccessful) {
+                return@use PlaylistFetch(null, res.code)
+            }
+            val stream = res.body?.byteStream()
+                ?: return@use PlaylistFetch(null, res.code)
             val buf = ByteArray(262_144); var read = 0
             while (read < buf.size) {
                 val n = stream.read(buf, read, buf.size - read)
                 if (n < 0) break; read += n
             }
-            String(buf, 0, read, Charsets.UTF_8).takeIf { it.isNotBlank() }
+            PlaylistFetch(
+                String(buf, 0, read, Charsets.UTF_8)
+                    .takeIf { it.isNotBlank() },
+                res.code
+            )
         }
     } catch (t: Throwable) {
-        null
+        PlaylistFetch(null)
     }
 
     /** Verified in-stream audio cache: handed master
@@ -6001,146 +6311,301 @@ object ExtensionBridge {
     }
 
     /**
-     * Honest Quality for an "Auto" HLS master (WatchAnimeWorld
-     * shape): the source hands back ONE video titled Auto (or
-     * untitled) pointing at a master playlist, so Quality
-     * showed a single blurry-by-default Auto row and no real
-     * choice. When that master actually lists renditions,
-     * they become real rows — best first and preferred, so
-     * playback starts at the best rendition instead of ABR's
-     * low first segment — with the Auto master kept last as
-     * its own honest row.
-     *
-     * Deliberately narrow, to protect working flows (AnimeX):
-     * only a video with NO stated resolution whose title is
-     * blank or says Auto and whose URL is an .m3u8 is even
-     * looked at; a titled/resolution-stated video (AnimeX's
-     * soft-sub rows) passes through untouched, with no extra
-     * fetch. A master declaring separate audio/subtitle
-     * renditions (EXT-X-MEDIA) is NOT expanded — playing a
-     * variant directly would lose those tracks. Any failure
-     * (fetch, parse, no variants) returns the video as-is:
-     * Auto stays, never a dead row.
+     * One master+pin quality choice as data for the
+     * player/UI: play [masterUrl] (never a bare variant
+     * URL) with the video track pinned to [height];
+     * [height] null is Auto (adaptive, no pin). The
+     * Video row itself also carries the master URL and
+     * its height as `resolution`, so a row plays
+     * correctly even before the pin is applied — the
+     * pin only stops ABR drifting off the chosen
+     * height. [bandwidth] is the master's declared
+     * rate for that height (0 = unstated/Auto).
+     */
+    data class MasterPin(
+        val masterUrl: String,
+        val height: Int?,
+        val bandwidth: Long = 0L
+    ) {
+        val isAuto: Boolean get() = height == null
+    }
+
+    /** Expansion result: the rows (expanded where a
+     *  master declared real heights, the stated row
+     *  untouched everywhere else) and whether a 429
+     *  stopped the pass — the caller stops launching,
+     *  never retries, never offers Unlock for it. */
+    data class ExpansionOutcome(
+        val videos: List<Video>,
+        val rateLimited: Boolean = false
+    )
+
+    // Master+pin registry, beside the identity registry
+    // and for the same reason: the extension Video shape
+    // must not gain fields, and internalData is the
+    // extension's opaque data — never overwritten with
+    // ours. Exact instance answers first; the dedupe key
+    // (height included) is the fallback for rewritten
+    // copies, answering only when every live entry
+    // agrees. Bounded + TTL-pruned like identity.
+    private val masterPinByInstance =
+        java.util.Collections.synchronizedMap(
+            java.util.IdentityHashMap<
+                Video, Pair<MasterPin, Long>>()
+        )
+    private val masterPinsByKey =
+        ConcurrentHashMap<
+            String, List<Pair<MasterPin, Long>>>()
+
+    internal fun registerMasterPin(
+        video: Video, pin: MasterPin
+    ) {
+        val now = System.currentTimeMillis()
+        synchronized(masterPinByInstance) {
+            if (masterPinByInstance.size > 512) {
+                masterPinByInstance.entries
+                    .sortedBy { it.value.second }
+                    .take(
+                        masterPinByInstance.size - 512
+                    )
+                    .map { it.key }
+                    .forEach {
+                        masterPinByInstance.remove(it)
+                    }
+            }
+            masterPinByInstance[video] = pin to now
+        }
+        masterPinsByKey.compute(
+            videoDedupeKey(video)
+        ) { _, old ->
+            val live = old.orEmpty().filter {
+                now - it.second <= 30 * 60_000L &&
+                    it.first != pin
+            }
+            live + (pin to now)
+        }
+        if (masterPinsByKey.size > 512) {
+            masterPinsByKey.entries
+                .filter { entry ->
+                    entry.value.all {
+                        now - it.second > 30 * 60_000L
+                    }
+                }
+                .forEach {
+                    masterPinsByKey.remove(it.key)
+                }
+        }
+    }
+
+    /** The master+pin choice this row is, or null when
+     *  it is a plain stated row (separate-Video quality
+     *  or an unexpanded master). The player pins
+     *  [MasterPin.height] on the master stream; Auto
+     *  (height null) clears any pin. */
+    fun masterPinFor(video: Video): MasterPin? {
+        val now = System.currentTimeMillis()
+        synchronized(masterPinByInstance) {
+            masterPinByInstance[video]
+                ?.takeIf { now - it.second <= 30 * 60_000L }
+                ?.let { return it.first }
+        }
+        val live = masterPinsByKey[videoDedupeKey(video)]
+            .orEmpty()
+            .filter { now - it.second <= 30 * 60_000L }
+        val distinct = live.map { it.first }.distinct()
+        return if (distinct.size == 1) {
+            distinct.first()
+        } else {
+            null
+        }
+    }
+
+    // Parsed-master cache: playlist identity (full URL
+    // + exact headers) -> (at, renditions). Same 2-min
+    // life as the playlist text cache — signed variant
+    // URIs rotate, this dedupes nearby opens, it is not
+    // a long-lived copy. A 429 is remembered for 60s
+    // per identity so reopening the tab cannot hammer
+    // a rate-limited master; other failures are not
+    // cached (a later explicit open may succeed).
+    private val masterRenditionCache =
+        ConcurrentHashMap<
+            String,
+            Pair<Long, List<
+                StreamWalkPolicy.MasterRendition>>>()
+    private val masterRateLimitedAt =
+        ConcurrentHashMap<String, Long>()
+
+    /**
+     * Expand known links' masters into every declared
+     * height — the playing server and hand-known rows
+     * included, not only drain-pending ones. The
+     * Server tab calls this on open with the rows it
+     * already holds (playing first), off the main
+     * thread; parsing is SERIAL, one master at a time,
+     * inside [budgetMs] total, and any 429 stops the
+     * pass at once (rows already expanded stand, the
+     * rest return stated, [ExpansionOutcome.rateLimited]
+     * tells the caller to stop launching and offer no
+     * Unlock/retry for it). Headers ride exactly as
+     * stated; opaque IDs are never touched — only
+     * playlist-like http(s) links are even fetched, and
+     * only a verified master (EXT-X-STREAM-INF with
+     * heights) makes rows. Every expanded row plays
+     * the MASTER with its height pinned
+     * ([masterPinFor]); no bare variant URL is ever
+     * handed out, so separate audio/subtitle
+     * renditions stay in-stream.
+     */
+    fun expandKnownMasters(
+        hosterName: String,
+        videos: List<Video>,
+        budgetMs: Long = 6_000L
+    ): ExpansionOutcome = expandAutoRenditions(
+        hosterName, videos,
+        System.currentTimeMillis() + budgetMs
+    )
+
+    /**
+     * All qualities of every master in [videos]: a
+     * stated resolution or a "1080p" title no longer
+     * refuses expansion (the AniSnatch shape — one
+     * 1080p-labelled master hiding 720/360). The label
+     * is not evidence about the playlist; the playlist
+     * is. A link that is not a master, declares fewer
+     * than two heights, or fails to fetch returns its
+     * stated row untouched — never a dead row, never
+     * an invented height. AnimeX's road is protected
+     * by shape, not label: separate-Video qualities
+     * that are variant playlists parse to no heights
+     * and pass through exactly as stated.
      */
     private fun expandAutoRenditions(
         hosterName: String,
         videos: List<Video>,
         deadlineMs: Long = Long.MAX_VALUE
-    ): List<Video> {
-        if (videos.isEmpty()) return videos
+    ): ExpansionOutcome {
+        if (videos.isEmpty()) {
+            return ExpansionOutcome(videos)
+        }
         val out = mutableListOf<Video>()
+        var rateLimited = false
+        // Serial, in the caller's order (playing first
+        // on the tab-open road): one master parse at a
+        // time, never a fan-out against one host.
         for (video in videos) {
+            if (rateLimited ||
+                System.currentTimeMillis() >
+                deadlineMs - 400L
+            ) {
+                out += video
+                continue
+            }
             val expanded = try {
-                if (System.currentTimeMillis() >
-                    deadlineMs - 400L
-                ) {
-                    null
-                } else {
-                    expandAutoMaster(
-                        hosterName, video, deadlineMs
-                    )
-                }
+                expandAutoMaster(
+                    hosterName, video, deadlineMs
+                )
             } catch (t: Throwable) {
                 null
             }
-            if (expanded.isNullOrEmpty()) out += video
-            else out += expanded
+            if (expanded == null) {
+                out += video
+            } else {
+                out += expanded.videos
+                if (expanded.rateLimited) {
+                    // ANY 429 stops launching: later
+                    // masters in this pass are not
+                    // asked, nothing retries, and the
+                    // outcome carries the stop upward.
+                    rateLimited = true
+                }
+            }
         }
-        return out
+        return ExpansionOutcome(out, rateLimited)
     }
 
     private fun expandAutoMaster(
         hosterName: String,
         video: Video,
         deadlineMs: Long = Long.MAX_VALUE
-    ): List<Video>? {
-        if (video.resolution != null) return null
-        val title = video.videoTitle.trim()
-        // 1.22.54: any master with NO stated resolution
-        // expands in the drain (Gotaku's single 360p /
-        // unstated master shape), not only "Auto"-titled
-        // ones. Drain-only road: playback never waits
-        // for this fetch, and a master carrying separate
-        // audio/subtitle renditions still never expands
-        // (below).
-        if (Regex("""\d{3,4}\s?p\b""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(title)
-        ) {
-            return null
-        }
-        val masterUrl = video.videoUrl.trim().toHttpUrlOrNull()
-            ?: return null
-        // Disguised masters (.txt playlist, extension-
-        // less master/variant) expand too; the fetch
-        // below verifies #EXT-X-STREAM-INF text before
-        // any row is made, so a non-playlist .txt
-        // simply returns the video as-is.
+    ): ExpansionOutcome? {
+        val masterUrl = video.videoUrl.trim()
+            .toHttpUrlOrNull() ?: return null
+        // Only playlist-like links are fetched at all;
+        // an opaque ID or a plain media file is never
+        // asked to be a playlist. Disguised masters
+        // (.txt playlist, extension-less) still expand:
+        // the fetch verifies EXT-X-STREAM-INF heights
+        // before any row is made.
         if (!StreamWalkPolicy.isPlaylistLike(video.videoUrl)) {
             return null
         }
-        // Patch B: the shared playlist cache/fetch —
-        // the same master recovery/strip read, fetched
-        // once, inside the shared post-processing
-        // deadline. DoH client inside fetchPlaylistText
-        // (same resolver as extension HTTP), never a
-        // bare system-DNS client.
-        val expandTimeoutMs = (
-            deadlineMs - System.currentTimeMillis()
-            ).coerceAtLeast(400L)
-        val text = fetchPlaylistText(
-            masterUrl, video, expandTimeoutMs
-        ) ?: return null
-        if ("#EXT-X-STREAM-INF" !in text) return null
-        // Separate audio/subtitle renditions live only in
-        // the master; a bare variant would lose them.
-        if (Regex(
-                """#EXT-X-MEDIA:[^\n]*TYPE=(AUDIO|SUBTITLES)""",
-                RegexOption.IGNORE_CASE
-            ).containsMatchIn(text)
-        ) {
-            return null
-        }
-        data class Rendition(
-            val height: Int,
-            val bandwidth: Long,
-            val url: String
+        val identity = playlistIdentity(
+            masterUrl.toString(), video
         )
-        val renditions = mutableListOf<Rendition>()
-        val lines = text.lineSequence().map { it.trim() }.toList()
-        for (i in lines.indices) {
-            val line = lines[i]
-            if (!line.startsWith("#EXT-X-STREAM-INF")) continue
-            val height = Regex(
-                """RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE
-            ).find(line)?.groupValues?.get(1)?.toIntOrNull()
-                ?: continue
-            val bandwidth = Regex(
-                """BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE
-            ).find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val uri = lines.drop(i + 1)
-                .firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                ?: continue
-            var resolved = masterUrl.resolve(uri) ?: continue
-            // Signed masters: carry the master's query onto a
-            // query-less variant (the common token shape);
-            // a variant with its own query keeps it.
-            if (resolved.query == null && masterUrl.query != null) {
-                resolved = resolved.newBuilder()
-                    .query(masterUrl.query).build()
+        val now = System.currentTimeMillis()
+        masterRateLimitedAt[identity]?.let { atMs ->
+            if (now - atMs < 60_000L) {
+                return ExpansionOutcome(
+                    listOf(video), rateLimited = true
+                )
             }
-            renditions += Rendition(height, bandwidth, resolved.toString())
+            masterRateLimitedAt.remove(identity)
         }
-        if (renditions.isEmpty()) return null
-        // One row per height (highest bandwidth wins), best
-        // first; the best is preferred so it is the default,
-        // not blurry Auto.
-        val byHeight = renditions
-            .groupBy { it.height }
-            .mapValues { (_, same) -> same.maxByOrNull { it.bandwidth }!! }
-            .values.sortedByDescending { it.height }
-        val cleanTitle = title.replace(
-            Regex("""\bauto\b""", RegexOption.IGNORE_CASE), " "
-        ).replace(Regex("""\s+"""), " ").trim()
+        val cached = masterRenditionCache[identity]
+            ?.takeIf { now - it.first < 120_000L }
+            ?.second
+        val renditions = cached ?: run {
+            val timeoutMs = (
+                deadlineMs - System.currentTimeMillis()
+                ).coerceAtLeast(400L)
+            // Headers exact inside the fetch; the shared
+            // playlist cache means recovery/strip/expand
+            // never fetch one master twice nearby.
+            val fetched = fetchPlaylistOutcome(
+                masterUrl, video, timeoutMs
+            )
+            if (fetched.httpStatus == 429) {
+                if (masterRateLimitedAt.size > 64) {
+                    masterRateLimitedAt.clear()
+                }
+                masterRateLimitedAt[identity] =
+                    System.currentTimeMillis()
+                return ExpansionOutcome(
+                    listOf(video), rateLimited = true
+                )
+            }
+            val text = fetched.text ?: return null
+            val parsed = StreamWalkPolicy
+                .parseMasterRenditions(text)
+            if (parsed.isNotEmpty()) {
+                if (masterRenditionCache.size > 64) {
+                    masterRenditionCache.clear()
+                }
+                masterRenditionCache[identity] =
+                    System.currentTimeMillis() to parsed
+            }
+            parsed
+        }
+        val qualityRows = StreamWalkPolicy
+            .masterQualityRows(renditions)
+        if (qualityRows.isEmpty()) return null
+        // Row naming: server + height, stated type /
+        // language words kept, the old height/Auto word
+        // replaced by this row's own. The stated title
+        // is never trusted as the height list.
+        val cleanTitle = video.videoTitle.trim()
+            .replace(
+                Regex(
+                    """\b\d{3,4}\s?p\b""",
+                    RegexOption.IGNORE_CASE
+                ), " "
+            )
+            .replace(
+                Regex("""\bauto\b""", RegexOption.IGNORE_CASE),
+                " "
+            )
+            .replace(Regex("""\s+"""), " ").trim()
         val hosterPart = hosterName.trim()
             .takeIf {
                 it.isNotBlank() &&
@@ -6151,24 +6616,53 @@ object ExtensionBridge {
             .distinctBy { it.lowercase() }
             .joinToString(" ")
             .ifBlank { "Server" }
-        val best = byHeight.first().height
-        val rows = byHeight.map { rendition ->
-            VideoAbiCompat.carryVideoState(video, video.copy(
-                videoUrl = rendition.url,
-                videoTitle = listOf(baseName, "${rendition.height}p")
-                    .filter { it.isNotBlank() }.joinToString(" "),
-                resolution = rendition.height,
-                bitrate = rendition.bandwidth
-                    .takeIf { it > 0 }?.toInt(),
-                preferred = rendition.height == best
-            ))
+        val best = renditions.first().height
+        val rows = qualityRows.map { row ->
+            val label = if (row.isAuto) {
+                "Auto"
+            } else {
+                "${row.height}p"
+            }
+            // Master URL verbatim, height pinned beside
+            // it — never the bare variant. Headers,
+            // tracks, internalData and every other
+            // stated fact ride exactly as given.
+            val expanded = VideoAbiCompat.carryVideoState(
+                video, video.copy(
+                    videoTitle = listOf(baseName, label)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" "),
+                    resolution = row.height,
+                    bitrate = row.bandwidth
+                        .takeIf { it > 0 }?.toInt()
+                        ?: video.bitrate,
+                    preferred = !row.isAuto &&
+                        row.height == best &&
+                        video.preferred
+                )
+            )
+            registerMasterPin(
+                expanded,
+                MasterPin(
+                    masterUrl = video.videoUrl,
+                    height = row.height,
+                    bandwidth = row.bandwidth
+                )
+            )
+            expanded
         }
-        val auto = VideoAbiCompat.carryVideoState(video, video.copy(
-            videoTitle = listOf(baseName, "Auto")
-                .filter { it.isNotBlank() }.joinToString(" "),
-            preferred = false
-        ))
-        return rows + auto
+        Diagnostics.noteWalkRecord(
+            "master-expand server=" +
+                hosterPart.ifBlank { "-" } +
+                " shape=" +
+                Diagnostics.linkShapeClass(video.videoUrl) +
+                " heights=" +
+                renditions.joinToString(",") {
+                    it.height.toString()
+                } +
+                " decision=master+pin"
+        )
+        return ExpansionOutcome(rows)
     }
 
 }

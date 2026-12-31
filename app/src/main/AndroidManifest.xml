@@ -21,6 +21,12 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Volume boost above 100% (1.23.22): LoudnessEnhancer
+         on the player's audio session needs this normal
+         (install-time, never prompted) permission. Without
+         it the effect silently refused and boost was dead. -->
+    <uses-permission
+        android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Update sheet Download & Install: lets the viewer
          allow Xanyme to hand a downloaded update APK to
          Android's installer. Only ever asked from the

@@ -354,14 +354,19 @@ class Fix12318ContractTest {
 
     @Test
     fun settingsAndHeaderPins() {
-        // Six tabs incl. Player; the gear (null /
-        // unknown door) lands on Player, its own home.
+        // Five tabs (1.23.22 merge: Quality lives
+        // inside Server); the gear (null / unknown
+        // door) lands on Player, its own home, and
+        // the old Quality door lands on Server.
         assertEquals(
             listOf(
-                "Audio", "Subs", "Quality", "Speed",
-                "Server", "Player"
+                "Audio", "Subs", "Server", "Speed",
+                "Player"
             ),
             PLAYER_SHEET_TABS.map { it.second }
+        )
+        assertEquals(
+            "server", normalizePlayerSheetDoor("quality")
         )
         assertEquals(
             "player", normalizePlayerSheetDoor(null)
@@ -373,7 +378,7 @@ class Fix12318ContractTest {
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
         // Equal tabs, no blank reserved slots.
-        assertTrue(panels.contains("Six EQUAL tabs"))
+        assertTrue(panels.contains("Five EQUAL tabs"))
         assertFalse(panels.contains("height(34.dp)"))
         assertFalse(panels.contains("height(16.dp)\n                                        )"))
         // Compact rows: phone 64, TV 56, headers 32.
@@ -392,9 +397,9 @@ class Fix12318ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        assertTrue(gradle.contains("versionCode = 152"))
+        assertTrue(gradle.contains("versionCode = 153"))
         assertTrue(
-            gradle.contains("versionName = \"1.23.21\"")
+            gradle.contains("versionName = \"1.23.22\"")
         )
     }
 

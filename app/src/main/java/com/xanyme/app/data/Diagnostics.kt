@@ -81,6 +81,112 @@ object Diagnostics {
         }
     }
 
+    // One play-attempt record (1.23.21 slow-loading
+    // proof): tap -> server list -> extract -> resolve
+    // -> post-process -> grace -> prepare -> first
+    // frame, each leg's offset from the tap, so a slow
+    // load names its slow leg from the report alone.
+    // The bridge marks list/extract/resolve/post/grace;
+    // the player marks tap/prepare/first-frame through
+    // [noteAttemptStage]. Bounded words only: stage,
+    // offset, server label, height, drain flag — never
+    // a URL, path, query or header value.
+    val ATTEMPT_STAGES = listOf(
+        "tap", "list", "extract", "resolve", "post",
+        "grace", "prepare", "first-frame"
+    )
+
+    /** Pure attempt record: stage -> offset ms from
+     *  the tap (first mark of a stage wins; a stage
+     *  never reached reads "-"). */
+    class AttemptRecord(
+        val attemptId: Long,
+        val startedAtMs: Long
+    ) {
+        private val offsets = linkedMapOf<String, Long>()
+        var serverLabel: String = ""
+        var height: Int? = null
+        var fromDrain: Boolean = false
+
+        @Synchronized
+        fun mark(stage: String, atMs: Long) {
+            if (stage !in ATTEMPT_STAGES) return
+            offsets.putIfAbsent(
+                stage,
+                (atMs - startedAtMs).coerceAtLeast(0L)
+            )
+        }
+
+        @Synchronized
+        fun offsetOf(stage: String): Long? = offsets[stage]
+
+        @Synchronized
+        fun line(): String {
+            val legs = ATTEMPT_STAGES.joinToString(" ") {
+                stage ->
+                val at = offsets[stage]
+                if (at == null) "$stage=-"
+                else "$stage=${at}ms"
+            }
+            val server = serverLabel
+                .replace(Regex("[|\\r\\n]+"), " ")
+                .trim().take(60).ifBlank { "-" }
+            return "attempt #$attemptId $legs " +
+                "server=$server " +
+                "height=${height?.toString() ?: "-"} " +
+                "drain=$fromDrain"
+        }
+    }
+
+    private val attemptSeq =
+        java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var currentAttempt: AttemptRecord? = null
+
+    /** Begin (or restart) the live attempt record.
+     *  The player's Play/switch tap calls this; the
+     *  bridge also begins one when a manual resolve
+     *  starts without a tap mark, so the session road
+     *  keeps its timings too. */
+    fun beginAttempt(
+        atMs: Long = System.currentTimeMillis()
+    ): AttemptRecord {
+        val record = AttemptRecord(
+            attemptSeq.incrementAndGet(), atMs
+        )
+        record.mark("tap", atMs)
+        currentAttempt = record
+        return record
+    }
+
+    /** Mark one leg of the live attempt; a mark with
+     *  no live attempt begins one at that leg (the
+     *  earlier legs honestly read "-"). The finished
+     *  line rides the walk-record buffer at
+     *  first-frame, so it persists with the record. */
+    fun noteAttemptStage(
+        stage: String,
+        atMs: Long = System.currentTimeMillis(),
+        serverLabel: String = "",
+        height: Int? = null,
+        fromDrain: Boolean = false
+    ) {
+        val record = currentAttempt ?: beginAttempt(atMs)
+        if (serverLabel.isNotBlank()) {
+            record.serverLabel = serverLabel
+        }
+        if (height != null) record.height = height
+        if (fromDrain) record.fromDrain = true
+        record.mark(stage, atMs)
+        if (stage == "first-frame") {
+            noteWalkRecord(record.line())
+        }
+    }
+
+    fun currentAttemptLine(): String? =
+        currentAttempt?.line()
+
     /** Live peek (Diagnostics screen / copy report
      *  during loading); does not consume. */
     fun peekWalkRecords(): List<String> =

@@ -1,0 +1,337 @@
+package com.xanyme.app.ui.screens
+
+import com.xanyme.app.data.StreamEngine
+import kotlin.math.roundToInt
+
+// ============================================================
+// Pure logic for the merged player sheet (1.23.22):
+// five tabs Audio | Subs | Server | Speed | Player, one
+// Server tab (section -> server -> qualities inside it),
+// one 0-200% volume, source-default subtitles first.
+// No Compose here — every rule is unit-testable off-device.
+// ============================================================
+
+/**
+ * Plain words for a failed server, shown at its row:
+ * at most five words, and it says plainly whether the
+ * server side or our side failed. Technical link-shape
+ * wording is our side ("Our link handling failed"),
+ * never dressed up as the server not answering; a
+ * server we never asked says so ("We didn't try yet").
+ * The row itself always offers Retry.
+ */
+internal fun plainServerFailureReason(reason: String?): String {
+    val r = reason?.trim().orEmpty()
+    if (r.isBlank()) return "Server didn't answer"
+    val low = r.lowercase()
+    return when {
+        // Never asked: our caps / skips / pending state.
+        "not tried" in low || "pending" in low ||
+            "skipped" in low || "lazy" in low ||
+            "abandon" in low || "domain" in low ||
+            "never asked" in low || "still checking" in low ->
+            "We didn't try yet"
+        // Asked badly / could not use what came back: ours.
+        "recognised" in low || "recognized" in low ||
+            "format" in low || "can't use" in low ||
+            "cannot use" in low || "unsupported" in low ||
+            "parse" in low || "extractor" in low ||
+            "link" in low || "header" in low ||
+            "null" in low ->
+            "Our link handling failed"
+        "429" in low || "rate limit" in low ||
+            "too many requests" in low ->
+            "Server asked us to wait"
+        "403" in low || "blocked" in low ||
+            "forbidden" in low ->
+            "Server blocked us"
+        "timed out" in low || "timeout" in low ->
+            "Server took too long"
+        "404" in low || "410" in low ||
+            "not found" in low || "no stream" in low ||
+            "no video" in low || "no videos" in low ||
+            "empty" in low ->
+            "Server has no episode"
+        "500" in low || "502" in low || "503" in low ||
+            "504" in low || "server error" in low ->
+            "Server error, try again"
+        "exception" in low || "http" in low ->
+            "Server didn't answer"
+        else -> "Couldn't play this server"
+    }
+}
+
+/** Sub/Dub pill, verbatim: exactly "Sub" or "Dub",
+ *  or no pill when the type truly is not stated. */
+internal fun subDubPill(group: String): String? {
+    val g = group.lowercase()
+    return when {
+        "dub" in g -> "Dub"
+        "sub" in g -> "Sub"
+        else -> null
+    }
+}
+
+/**
+ * One volume, 0-200%: up to 100% is the player volume,
+ * above 100% is loudness boost (+6 dB at 200%, i.e.
+ * 600 mB). The panel wires this onto the existing
+ * volumeLevel/onVolume + boostMb/onBoost state; a
+ * legacy boost above +6 dB reads as 200% and the first
+ * slider/stepper touch normalises it onto this ladder.
+ */
+internal fun volumePercent(
+    volumeLevel: Float,
+    boostMb: Int
+): Int = if (boostMb > 0) {
+    (100 + boostMb / 6).coerceIn(0, 200)
+} else {
+    (volumeLevel * 100f).roundToInt().coerceIn(0, 200)
+}
+
+internal fun volumeLevelForPercent(percent: Int): Float =
+    percent.coerceIn(0, 100) / 100f
+
+internal fun boostMbForPercent(percent: Int): Int =
+    (percent.coerceIn(100, 200) - 100) * 6
+
+/** Source-default subtitle row label, ticked first:
+ *  "Auto · English (source default)". The language is
+ *  named only when it is honestly known (Auto playing
+ *  it); otherwise no language is promised. */
+internal fun autoSubtitleLabel(language: String?): String {
+    val lang = language?.trim().orEmpty()
+    return if (lang.isBlank()) {
+        "Auto (source default)"
+    } else {
+        "Auto \u00b7 $lang (source default)"
+    }
+}
+
+/**
+ * One row per language: [items] grouped by canonical
+ * language, the best track of each language kept
+ * (selected first, then [rank] ascending — plain
+ * in-stream before SDH/Forced/external), languages
+ * A-Z. Unknown-language items are the caller's to
+ * group separately; they never merge into a language.
+ */
+internal fun <T> oneRowPerLanguage(
+    items: List<T>,
+    languageOf: (T) -> String?,
+    selectedOf: (T) -> Boolean,
+    rankOf: (T) -> Int
+): List<Pair<String, T>> =
+    items.mapNotNull { item ->
+        languageOf(item)?.trim()?.takeIf { it.isNotBlank() }
+            ?.let { it to item }
+    }.groupBy { it.first.lowercase() }
+        .values.map { group ->
+            val best = group.minWithOrNull(
+                compareBy<Pair<String, T>> {
+                    if (selectedOf(it.second)) 0 else 1
+                }.thenBy { rankOf(it.second) }
+            )!!
+            best.first to best.second
+        }.sortedBy { it.first.lowercase() }
+
+/** One server choice in the merged Server tab: a
+ *  section header above it, the server named once,
+ *  its quality rows inside it. */
+internal data class ServerTabBlock(
+    val key: String,
+    val sectionHeader: String,
+    val group: String,
+    val server: String,
+    val language: String,
+    val rows: List<IndexedValue<StreamEngine.QualityPanelRow>>
+)
+
+/**
+ * Server blocks in the frozen entry order: section
+ * headers from the entries, rows grouped by server
+ * identity (group + server + language — the same
+ * server in Japanese and English stays two choices),
+ * first occurrence wins the position, later arrivals
+ * of the same server join its block instead of
+ * repeating the name. Rows no entry carries append
+ * at the end, grouped the same way.
+ */
+internal fun buildServerTabBlocks(
+    entries: List<StreamEngine.QualityEntry>,
+    rows: List<StreamEngine.QualityPanelRow>
+): List<ServerTabBlock> {
+    val blocks = LinkedHashMap<String, ServerTabBlock>()
+    fun add(section: String, pos: Int) {
+        val row = rows.getOrNull(pos) ?: return
+        val key = qualityServerKey(
+            row.group, row.server, row.language
+        )
+        val existing = blocks[key]
+        blocks[key] = if (existing == null) {
+            ServerTabBlock(
+                key = key,
+                sectionHeader = section,
+                group = row.group,
+                server = row.server,
+                language = row.language,
+                rows = listOf(IndexedValue(pos, row))
+            )
+        } else {
+            existing.copy(
+                rows = existing.rows + IndexedValue(pos, row)
+            )
+        }
+    }
+    var section = ""
+    val carried = mutableSetOf<Int>()
+    for (entry in entries) {
+        when (entry.contentType) {
+            "q-group" -> section = entry.headerText
+            "q-row" -> {
+                carried += entry.rowIndex
+                add(section, entry.rowIndex)
+            }
+        }
+    }
+    rows.indices.filter { it !in carried }
+        .forEach { add(section, it) }
+    return blocks.values.toList()
+}
+
+/** A separate-Video quality of one server. */
+internal data class ServerLinkQuality(
+    val height: Int?,
+    val linkIndex: Int,
+    val isCurrent: Boolean,
+    val detail: String? = null,
+    // Expanded master's Auto row (1.23.22): plans
+    // as the Auto row itself, never as a
+    // height-less link row beside a synthetic Auto.
+    val isMasterAuto: Boolean = false
+)
+
+/** A master-variant quality of the playing stream. */
+internal data class ServerVariantQuality(
+    val height: Int,
+    val selected: Boolean,
+    val playingNow: Boolean,
+    val detail: String? = null
+)
+
+internal enum class ServerQualityAction {
+    AUTO_VARIANT, VARIANT, AUTO_LINK, LINK
+}
+
+/** One quality row inside an expanded server. */
+internal data class PlannedServerQuality(
+    val key: String,
+    val label: String,
+    val height: Int?,
+    val action: ServerQualityAction,
+    val linkIndex: Int,
+    val selected: Boolean,
+    val playing: Boolean,
+    val detail: String? = null
+)
+
+/**
+ * Quality rows inside one server: Auto first, then
+ * heights descending. Variant heights (playing server
+ * only) pin inside the master; separate-Video heights
+ * the master does not carry stay as link rows, so no
+ * choice is hidden by the merge. A single resulting
+ * row means single-quality: the server row itself
+ * plays directly and never expands.
+ */
+internal fun planServerQualities(
+    links: List<ServerLinkQuality>,
+    variants: List<ServerVariantQuality>
+): List<PlannedServerQuality> {
+    val variantHeights = variants.map { it.height }.toSet()
+    // The expanded master's own Auto row, when the
+    // server carries one and no playing-master
+    // variants already own the Auto choice.
+    val masterAuto = links.firstOrNull {
+        it.isMasterAuto
+    }?.takeIf { variants.isEmpty() }
+    val heightRows = mutableListOf<PlannedServerQuality>()
+    for (variant in variants
+        .distinctBy { it.height }
+        .sortedByDescending { it.height }
+    ) {
+        heightRows += PlannedServerQuality(
+            key = "variant:" + variant.height,
+            label = if (variant.height > 0) {
+                "${variant.height}p"
+            } else {
+                "Not stated"
+            },
+            height = variant.height,
+            action = ServerQualityAction.VARIANT,
+            linkIndex = -1,
+            selected = variant.selected,
+            playing = variant.playingNow,
+            detail = variant.detail
+        )
+    }
+    for (link in links
+        .filter { !it.isMasterAuto }
+        .filter { it.height == null || it.height !in variantHeights }
+        .sortedByDescending { it.height ?: 0 }
+    ) {
+        heightRows += PlannedServerQuality(
+            key = "link:" + link.linkIndex,
+            label = link.height?.let { "${it}p" } ?: "Not stated",
+            height = link.height,
+            action = ServerQualityAction.LINK,
+            linkIndex = link.linkIndex,
+            selected = link.isCurrent,
+            playing = link.isCurrent,
+            detail = link.detail
+        )
+    }
+    val sorted = heightRows.sortedByDescending {
+        it.height ?: 0
+    }
+    if (sorted.size <= 1 && masterAuto == null) {
+        return sorted
+    }
+    val bestLink = links.maxWithOrNull(
+        compareBy<ServerLinkQuality> { it.height ?: 0 }
+            .thenBy { if (it.isCurrent) 1 else 0 }
+    )
+    val auto = if (masterAuto != null) {
+        PlannedServerQuality(
+            key = "auto",
+            label = "Auto",
+            height = null,
+            action = ServerQualityAction.AUTO_LINK,
+            linkIndex = masterAuto.linkIndex,
+            selected = masterAuto.isCurrent,
+            playing = masterAuto.isCurrent,
+            detail = masterAuto.detail
+        )
+    } else if (variants.isNotEmpty()) {
+        PlannedServerQuality(
+            key = "auto",
+            label = "Auto",
+            height = null,
+            action = ServerQualityAction.AUTO_VARIANT,
+            linkIndex = -1,
+            selected = variants.none { it.selected },
+            playing = false
+        )
+    } else {
+        PlannedServerQuality(
+            key = "auto",
+            label = "Auto",
+            height = bestLink?.height,
+            action = ServerQualityAction.AUTO_LINK,
+            linkIndex = bestLink?.linkIndex ?: -1,
+            selected = false,
+            playing = false
+        )
+    }
+    return listOf(auto) + sorted
+}

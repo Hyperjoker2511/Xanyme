@@ -38,21 +38,26 @@ class SettingsSheetUiContractTest {
         assertEquals("player", normalizePlayerSheetDoor(""))
         assertEquals("player", normalizePlayerSheetDoor("gear"))
         for (door in listOf(
-            "audio", "subs", "quality", "speed", "server", "player"
+            "audio", "subs", "server", "speed", "player"
         )) {
             assertEquals(door, normalizePlayerSheetDoor(door))
         }
+        // No Quality tab (1.23.22 merge): the old
+        // door lands on Server, qualities inside it.
+        assertEquals(
+            "server", normalizePlayerSheetDoor("quality")
+        )
     }
 
     @Test
     fun everyOldSectionLivesInExactlyOneTab() {
         val all = listOf(
-            "audio", "subs", "quality", "speed", "server", "player"
+            "audio", "subs", "server", "speed", "player"
         ).flatMap { playerSheetSectionsForDoor(it) }
         assertEquals(
             listOf(
                 "audio", "audiolook", "episode", "more",
-                "playback", "quality", "server",
+                "playback", "server",
                 "skipnext", "speed", "sublook", "subs"
             ),
             all.sorted()
@@ -67,33 +72,46 @@ class SettingsSheetUiContractTest {
 
     @Test
     fun failureReasonsArePlainNeverLinkShapeDeadEnds() {
+        // Five words or fewer, and whose side failed
+        // is plain (1.23.22): link-shape wording is
+        // our side, never the server not answering.
         assertEquals(
-            "Didn't answer",
+            "Server didn't answer",
             plainServerFailureReason(null)
         )
         assertEquals(
-            "Didn't answer this time",
+            "Our link handling failed",
             plainServerFailureReason(
                 "Link format not recognised"
             )
         )
         assertEquals(
-            "Didn't answer this time",
+            "Our link handling failed",
             plainServerFailureReason(
                 "Link the player can't use"
             )
         )
         assertEquals(
-            "This server took too long to answer",
+            "Server took too long",
             plainServerFailureReason("Timed out")
         )
         assertEquals(
-            "This server blocked the request",
+            "Server blocked us",
             plainServerFailureReason("HTTP 403")
         )
         assertEquals(
-            "No stream",
+            "Server has no episode",
             plainServerFailureReason("No stream.")
+        )
+        assertEquals(
+            "Server asked us to wait",
+            plainServerFailureReason("HTTP 429")
+        )
+        assertEquals(
+            "We didn't try yet",
+            plainServerFailureReason(
+                "pending, not tried yet"
+            )
         )
     }
 
@@ -107,9 +125,10 @@ class SettingsSheetUiContractTest {
         // Resolution chip + Playing pill.
         assertTrue(panels.contains("trailingChip ="))
         assertTrue(panels.contains("\"Playing\""))
-        // Failed/pending collapsed plain below working,
-        // retrying that same server always.
-        assertTrue(panels.contains("q:other-servers"))
+        // Failed/pending collapsed plain below working
+        // in the merged Server tab (no Quality-tab
+        // copy left), retrying that same server always.
+        assertFalse(panels.contains("q:other-servers"))
         assertTrue(panels.contains("server:other-servers"))
         assertTrue(
             panels.contains("pickLabel\n                                                        ?: droppedName") ||
@@ -124,7 +143,12 @@ class SettingsSheetUiContractTest {
         // No classification gate hiding choices.
         assertFalse(panels.contains("hardServer"))
         assertTrue(panels.contains("label = \"Off\""))
-        assertTrue(panels.contains("label = \"Auto\""))
+        // Merged Server tab (1.23.22): the Auto quality
+        // row is planned in PlayerPanelLogic and the
+        // panel renders the planned label.
+        val panelLogic = src("PlayerPanelLogic.kt")
+        assertTrue(panelLogic.contains("label = \"Auto\""))
+        assertTrue(panels.contains("label = quality.label"))
     }
 
     @Test
