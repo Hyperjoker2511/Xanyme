@@ -4255,7 +4255,7 @@ internal fun PlayerCore(
                 // Unified volume's player leg only (<=100%);
                 // the boost leg rides the LoudnessEnhancer
                 // effect below, re-attached per session.
-                volume = volumeLevel.coerceIn(0f, 1f)
+                volume = 1f // system media volume is the leg; no double attenuation on rebuild
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -4506,6 +4506,11 @@ internal fun PlayerCore(
             } else {
                 volumeLevel = 1f
             }
+        }.onFailure {
+            // Fixed-volume TV / audio service failure:
+            // fall back to player leg so display and
+            // sound still agree.
+            exoPlayer.volume = leg
         }
         val live = volumeEnhancerRef[0]
         if (live != null &&
@@ -4521,7 +4526,7 @@ internal fun PlayerCore(
         }
         if (persist) {
             prefs.edit()
-                .putFloat(PlayerPrefs.KEY_VOLUME, leg)
+                .putFloat(PlayerPrefs.KEY_VOLUME, volumeLevel)
                 .putInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, gain)
                 .apply()
         }
