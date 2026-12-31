@@ -92,8 +92,7 @@ class UnifiedVolumeSeekTest {
         assertTrue(text.contains("attachVolumeBoost("))
         assertTrue(
             text.contains(
-                "android.media.audiofx.LoudnessEnhancer(\n" +
-                    "                0, sessionId"
+                "android.media.audiofx.LoudnessEnhancer(sessionId)"
             )
         )
         // Failure is surfaced, not swallowed.

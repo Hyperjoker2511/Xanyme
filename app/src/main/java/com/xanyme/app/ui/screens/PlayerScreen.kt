@@ -4442,9 +4442,7 @@ internal fun PlayerCore(
         releaseVolumeEnhancer()
         if (gainMb <= 0) return
         runCatching {
-            android.media.audiofx.LoudnessEnhancer(
-                0, sessionId
-            ).apply {
+            android.media.audiofx.LoudnessEnhancer(sessionId).apply {
                 setTargetGain(gainMb)
                 enabled = true
             }
