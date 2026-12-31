@@ -23,6 +23,18 @@ import okhttp3.HttpUrl
  * host of that site — not only the exact host that set it.
  * Entries written by older builds (keyed by response host)
  * are still found: the walk starts at the exact host.
+ *
+ * Browse isolation (AnimeX diagnosis): cookies earned
+ * in the Unlock WebView carry provenance
+ * ([IMPORTED_KEY]) and never inject into an API
+ * subdomain (graphql./api. — see NetworkIsolation.kt);
+ * a stale home-host session riding into the catalog
+ * API was poisoning Browse while Details/play worked.
+ * Cookies a server sets over HTTP are unmarked and
+ * ride exactly as before, explicit Cookie headers are
+ * never touched here, and clearing a home host sweeps
+ * its whole host family so no subdomain copy survives
+ * to resurrect the stale session.
  */
 class AndroidCookieJar(context: Context) : CookieJar {
 
@@ -30,9 +42,34 @@ class AndroidCookieJar(context: Context) : CookieJar {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        saveInternal(url, cookies, webViewImported = false)
+    }
+
+    /** [webViewImported] marks provenance: true only
+     *  for cookies captured from the Unlock WebView
+     *  ([importCookieHeader]). A server setting the
+     *  same cookie over HTTP clears the mark — from
+     *  then on it is the server's own cookie. */
+    private fun saveInternal(
+        url: HttpUrl,
+        cookies: List<Cookie>,
+        webViewImported: Boolean
+    ) {
         if (cookies.isEmpty()) return
         val now = System.currentTimeMillis()
         synchronized(prefs) {
+            val imported = loadImportedIdentities()
+                .toMutableSet()
+            for (cookie in cookies) {
+                if (webViewImported &&
+                    cookie.expiresAt > now
+                ) {
+                    imported += cookie.identityKey()
+                } else {
+                    imported -= cookie.identityKey()
+                }
+            }
+            persistImportedIdentities(imported)
             // Group by the cookie's own domain: a Domain=
             // parent cookie must be findable from every
             // subdomain, and a host-only cookie only its host
@@ -64,14 +101,36 @@ class AndroidCookieJar(context: Context) : CookieJar {
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
+        val imported = loadImportedIdentities()
         val byIdentity = LinkedHashMap<String, Cookie>()
         for (key in domainKeysFor(url.host)) {
             val stored = loadStored(key)
             val alive = stored.filter { it.expiresAt > now }
             if (alive.size != stored.size) {
-                synchronized(prefs) { persist(key, alive) }
+                synchronized(prefs) {
+                    persist(key, alive)
+                    // Expired imports lose provenance too.
+                    val dead = stored.filter {
+                        it.expiresAt <= now
+                    }.map { it.identityKey() }.toSet()
+                    if (dead.isNotEmpty()) {
+                        persistImportedIdentities(
+                            loadImportedIdentities() - dead
+                        )
+                    }
+                }
             }
             for (cookie in alive) {
+                // Browse isolation: no WebView session
+                // into an API subdomain (see header).
+                if (dropCookieForApiHost(
+                        cookie.name, cookie.domain,
+                        url.host,
+                        cookie.identityKey() in imported
+                    )
+                ) {
+                    continue
+                }
                 // First key wins: exact host before parents,
                 // so a host-specific cookie shadows a parent
                 // one of the same name/path.
@@ -83,6 +142,12 @@ class AndroidCookieJar(context: Context) : CookieJar {
         // to CookieManager. Read any missing cookies from
         // there (never overwriting jar entries; safely
         // no-ops on JVM unit tests where CookieManager is stubbed).
+        // Browse isolation: never bridge a WebView
+        // session into an API subdomain — the catalog
+        // API gets only cookies it earned over HTTP.
+        if (isApiSubdomainHost(url.host)) {
+            return byIdentity.values.filter { it.matches(url) }
+        }
         val presentNames = byIdentity.values.mapTo(mutableSetOf()) {
             it.name.lowercase()
         }
@@ -129,6 +194,10 @@ class AndroidCookieJar(context: Context) : CookieJar {
      * cookies were stored.
      */
     fun importCookieHeader(url: HttpUrl, header: String?): Int {
+        // Browse isolation: an API subdomain is never
+        // an Unlock home host — a WebView session is
+        // not imported into it at all.
+        if (isApiSubdomainHost(url.host)) return 0
         val pairs = parseCookieHeader(header)
         if (pairs.isEmpty()) return 0
         val domain = importDomainFor(url.host)
@@ -146,7 +215,7 @@ class AndroidCookieJar(context: Context) : CookieJar {
             }.getOrNull()
         }
         if (cookies.isEmpty()) return 0
-        saveFromResponse(url, cookies)
+        saveInternal(url, cookies, webViewImported = true)
         return cookies.size
     }
 
@@ -157,9 +226,10 @@ class AndroidCookieJar(context: Context) : CookieJar {
 
     /**
      * Remove cookies named in [names] (case-insensitive)
-     * stored for [host] under every key they could live
-     * under (host, parents, www/bare twin — see
-     * [removalKeysFor]). The WebView unlock clears a host's
+     * stored for [host]'s family under every key they
+     * could live under (host, parents, www/bare twin
+     * and subdomain keys — see [removalKeysFor] and
+     * hostFamilyKeys). The WebView unlock clears a host's
      * stale clearance this way before a fresh earn: a dead
      * clearance left in the jar would be replayed into the
      * next 403 and, seeded into the WebView, would make
@@ -172,67 +242,103 @@ class AndroidCookieJar(context: Context) : CookieJar {
         val wanted = names.map { it.lowercase() }.toSet()
         var removed = 0
         synchronized(prefs) {
-            for (key in removalKeysFor(host)) {
+            // Host family, not only the exact host: a
+            // stale clearance filed under an API
+            // subdomain must not survive a home-host
+            // clear and resurrect into Browse.
+            val keys = (removalKeysFor(host) +
+                hostFamilyKeys(prefs.all.keys, host))
+                .distinct()
+            val imported = loadImportedIdentities()
+                .toMutableSet()
+            for (key in keys) {
                 val stored = loadStored(key)
                 val kept = stored.filter {
                     it.name.lowercase() !in wanted
                 }
                 if (kept.size != stored.size) {
                     removed += stored.size - kept.size
+                    stored.filter {
+                        it.name.lowercase() in wanted
+                    }.forEach {
+                        imported -= it.identityKey()
+                    }
                     persist(key, kept)
                 }
             }
+            persistImportedIdentities(imported)
         }
         return removed
     }
 
-    /** Remove EVERY cookie stored for [host] (Patch 2
-     *  domain/mirror change or reset): a clearance or
-     *  session earned on the old domain must never ride
-     *  to the mirror, and resetting must not leave stale
-     *  cookies behind. Parent-domain keys are swept only
-     *  for cookies whose own domain matches this site —
-     *  a sibling subdomain's cookies stay. Returns how
-     *  many were removed. */
+    /** Remove EVERY cookie stored for [host]'s whole
+     *  family (Patch 2 domain/mirror change or reset;
+     *  browse isolation): home, www twin and every
+     *  subdomain key (graphql./api. included) clear
+     *  whole, and parent-domain keys lose every cookie
+     *  scoped to this family or riding into it from a
+     *  parent. A sibling site's cookies stay — family
+     *  is exact suffix membership, never a string
+     *  prefix. WebView CookieManager is expired for
+     *  the same family hosts so the bridge cannot
+     *  resurrect a cleared session. Returns how many
+     *  jar cookies were removed. */
     fun clearForHost(host: String): Int {
         val clean = host.trim().trim('.').lowercase()
         if (clean.isEmpty()) return 0
-        val bare = clean.removePrefix("www.")
+        val bare = hostFamilyRoot(clean)
         var removed = 0
+        val familyHosts = mutableSetOf(clean, bare, "www.$bare")
         synchronized(prefs) {
-            for (key in removalKeysFor(clean)) {
+            val keys = (removalKeysFor(clean) +
+                hostFamilyKeys(prefs.all.keys, clean))
+                .distinct()
+            val imported = loadImportedIdentities()
+                .toMutableSet()
+            for (key in keys) {
+                if (isHostInFamily(key, bare)) {
+                    familyHosts += key
+                }
                 val stored = loadStored(key)
                 if (stored.isEmpty()) continue
-                val kept = stored.filter { cookie ->
-                    val d = cookie.domain.lowercase()
-                        .removePrefix("www.")
-                    d != bare && !bare.endsWith(".$d")
-                }
-                // Exact-host keys clear whole; parent keys
-                // keep cookies scoped to other subdomains.
-                val finalKept = if (key == clean ||
-                    key == bare || key == "www.$bare"
-                ) {
-                    kept.filter {
-                        it.domain.lowercase()
-                            .removePrefix("www.") != bare
-                    }
+                val kept = if (isHostInFamily(key, bare)) {
+                    // Family keys clear whole: every
+                    // cookie filed under a family host
+                    // belongs to that host.
+                    emptyList()
                 } else {
-                    kept
+                    // Parent key: drop cookies scoped
+                    // to this family and parent-domain
+                    // cookies that ride into it; a
+                    // sibling subdomain's own cookies
+                    // stay.
+                    stored.filter { cookie ->
+                        val d = cookie.domain.lowercase()
+                        !isHostInFamily(d, bare) &&
+                            !bare.endsWith(".$d")
+                    }
                 }
-                if (finalKept.size != stored.size) {
-                    removed += stored.size - finalKept.size
-                    persist(key, finalKept)
+                if (kept.size != stored.size) {
+                    removed += stored.size - kept.size
+                    val keptIds = kept.map {
+                        it.identityKey()
+                    }.toSet()
+                    stored.filter {
+                        it.identityKey() !in keptIds
+                    }.forEach {
+                        imported -= it.identityKey()
+                    }
+                    persist(key, kept)
                 }
             }
+            persistImportedIdentities(imported)
         }
         // Keep WebView CookieManager in sync so cleared
-        // old-domain cookies are not resurrected by the
-        // WebView bridge on the next request.
+        // cookies are not resurrected by the WebView
+        // bridge on the next request — same family.
         runCatching {
             val manager = android.webkit.CookieManager.getInstance()
-            val twin = if (clean.startsWith("www.")) bare else "www.$bare"
-            for (h in listOf(clean, twin).distinct()) {
+            for (h in familyHosts) {
                 val target = "https://$h/"
                 val header = manager.getCookie(target) ?: continue
                 for ((name, _) in parseCookieHeader(header)) {
@@ -245,6 +351,23 @@ class AndroidCookieJar(context: Context) : CookieJar {
             manager.flush()
         }
         return removed
+    }
+
+    /** Identities of WebView-imported cookies. */
+    private fun loadImportedIdentities(): Set<String> =
+        prefs.getStringSet(IMPORTED_KEY, emptySet())
+            .orEmpty().toSet()
+
+    private fun persistImportedIdentities(
+        identities: Set<String>
+    ) {
+        val editor = prefs.edit()
+        if (identities.isEmpty()) {
+            editor.remove(IMPORTED_KEY)
+        } else {
+            editor.putStringSet(IMPORTED_KEY, identities)
+        }
+        editor.apply()
     }
 
     private fun loadStored(key: String): List<Cookie> {
@@ -271,6 +394,11 @@ class AndroidCookieJar(context: Context) : CookieJar {
 
     companion object {
         private const val PREFS_NAME = "network_cookies"
+
+        /** Bookkeeping key (never a cookie domain):
+         *  identities imported from the WebView. */
+        private const val IMPORTED_KEY =
+            "__xanyme_webview_imported__"
 
         /** How long a WebView-captured cookie is remembered. */
         const val IMPORT_TTL_MS = 30L * 24 * 60 * 60 * 1000

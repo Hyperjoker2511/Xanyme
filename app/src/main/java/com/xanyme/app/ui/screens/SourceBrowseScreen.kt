@@ -27,12 +27,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -640,7 +642,15 @@ fun SourceBrowseScreen(
         }
     }
 
+    var browseGeneration by remember { mutableStateOf(0) }
     suspend fun loadPage(p: Int, reset: Boolean) {
+        // Generation guard: a slow Popular must never
+        // overwrite Latest/search the viewer moved to.
+        val generation = if (reset) ++browseGeneration else browseGeneration
+        val queryAtStart = activeQuery
+        val tabAtStart = tab
+        fun stale() = generation != browseGeneration ||
+            queryAtStart != activeQuery || tabAtStart != tab
         if (isSeanime && activeQuery.isBlank()) {
             items = emptyList()
             hasNext = false
@@ -678,9 +688,10 @@ fun SourceBrowseScreen(
             val result = com.xanyme.app.data.ExtensionBridge.browsePage(
                 source = source,
                 page = p,
-                query = activeQuery.ifBlank { null },
-                latest = tab != 0
+                query = queryAtStart.ifBlank { null },
+                latest = tabAtStart != 0
             )
+            if (stale()) return
             if (reset) {
                 // Blank-title / blank-url rows never
                 // collapse into one ghost card and
@@ -750,6 +761,7 @@ fun SourceBrowseScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            if (stale()) return
             com.xanyme.app.data.Diagnostics.record(
                 db, source.name,
                 source.id.toString(),
@@ -775,10 +787,12 @@ fun SourceBrowseScreen(
                 moreError = t.userReason()
             }
         } finally {
+            if (!stale()) {
             com.xanyme.app.data.CallLedger.disarm(
                 source.id
             )
-            if (reset &&
+            }
+            if (!stale() && reset &&
                 (loadError != null || items.isEmpty())
             ) {
                 ledgerReport =
@@ -1178,6 +1192,88 @@ fun SourceBrowseScreen(
  * conviction was the TV's fixed 540dp height taxing a
  * height-sized grid, not the phone's taller scrolling page.
  */
+/** Source avatar: the source's initial in an accent
+ *  ring — compact identity beside the name, both
+ *  faces, no artwork fetch. */
+@Composable
+internal fun SourceHeaderAvatar(
+    sourceName: String,
+    isTv: Boolean
+) {
+    Box(
+        modifier = Modifier
+            .size(if (isTv) 40.dp else 36.dp)
+            .clip(CircleShape)
+            .background(
+                MaterialTheme.colorScheme.primary
+                    .copy(alpha = 0.16f)
+            )
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.primary
+                    .copy(alpha = 0.45f),
+                CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            sourceName.trim().firstOrNull()
+                ?.uppercase() ?: "S",
+            color = MaterialTheme.colorScheme.primary,
+            fontSize = if (isTv) 17.sp else 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
+        )
+    }
+}
+
+/** Status chip: dot + plain words in one pill —
+ *  Working / Checking / Check failed / the action
+ *  note — compact, ellipsised, never a banner. */
+@Composable
+internal fun SourceStatusChip(
+    text: String,
+    health: SourceStatus,
+    modifier: Modifier = Modifier
+) {
+    val dotColor = when (health) {
+        is SourceStatus.Working ->
+            MaterialTheme.colorScheme.primary
+        is SourceStatus.Failed ->
+            MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant
+                    .copy(alpha = 0.65f)
+            )
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text,
+            color = if (health is SourceStatus.Failed) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            fontSize = 12.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 internal fun SourceBrowseHeader(
     sourceName: String,
@@ -1208,11 +1304,6 @@ internal fun SourceBrowseHeader(
         SourceStatus.Testing -> "Checking…"
         SourceStatus.Unknown -> "Not checked yet"
     }
-    val statusColor = if (health is SourceStatus.Failed) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
     // The count + end state, always on screen (investigation
     // #4): the grid's own end line sits below the last focusable
     // card, where D-pad scrolling can never reveal it — the
@@ -1231,6 +1322,7 @@ internal fun SourceBrowseHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                SourceHeaderAvatar(sourceName, isTv = true)
                 Column(modifier = Modifier.width(190.dp)) {
                     Text(
                         sourceName,
@@ -1240,13 +1332,10 @@ internal fun SourceBrowseHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        statusText,
-                        color = statusColor,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
+                    SourceStatusChip(
+                        text = statusText,
+                        health = health,
+                        modifier = Modifier.padding(top = 3.dp)
                     )
                 }
                 if (!searching && showTabs) {
@@ -1344,6 +1433,8 @@ internal fun SourceBrowseHeader(
                         contentDescription = "Back"
                     )
                 }
+                SourceHeaderAvatar(sourceName, isTv = false)
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     sourceName,
                     color = MaterialTheme.colorScheme
@@ -1354,14 +1445,11 @@ internal fun SourceBrowseHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Text(
+                SourceStatusChip(
                     text = actionNote ?: statusText,
-                    color = statusColor,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    health = health,
                     modifier = Modifier
-                        .width(92.dp)
+                        .width(112.dp)
                         .padding(start = 8.dp)
                 )
                 Text(

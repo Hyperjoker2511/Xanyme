@@ -226,7 +226,7 @@ class PhonePlayerSheets1234Test {
         )
         assertTrue(
             panels.contains(
-                "min = if (isTv) du(54f) else 60.dp"
+                "min = if (isTv) du(56f) else 56.dp"
             )
         )
         assertTrue(panels.contains(".fillMaxHeight(0.85f)"))
@@ -245,7 +245,7 @@ class PhonePlayerSheets1234Test {
         // Five EQUAL tabs (row 692): no scrolling
         // switcher row, nothing cut at 360dp.
         assertTrue(
-            panels.contains("Five EQUAL tabs (1.23.18)")
+            panels.contains("Five EQUAL tabs")
         )
         assertFalse(panels.contains("animateScrollTo("))
         assertFalse(panels.contains("selectedPillX"))

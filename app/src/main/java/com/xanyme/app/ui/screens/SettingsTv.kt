@@ -148,6 +148,11 @@ import com.xanyme.app.ui.theme.AppearanceStore
 // Settings screen (TV)
 // Owns: TV hub pages, cards, rows, switches and option picker
 // Must never break: TV focus order, no forced purple, comfortable TV size not small
+// Sections in this file: hub + pages | account cards |
+// grouped-card rows | page scaffold + option picker.
+// Deferred split (named, not done here): hub pages into
+// SettingsTvPages.kt after TV proof — focus links stay
+// in one file until then.
 // Split out of the original big file in the 1.22.55 code-cleaning
 // update. Behaviour-preserving move only — same package, same
 // names, no logic change. See CODEMAP.md at the repo root.
@@ -2787,16 +2792,30 @@ internal fun TvAccountCard(
         modifier = Modifier
             .padding(start = du(28f), end = du(20f))
             .fillMaxWidth()
-            .clip(RoundedCornerShape(du(16f)))
+            .clip(RoundedCornerShape(du(20f)))
             .background(TvColors.Card)
+            .border(
+                1.dp,
+                TvColors.Text.copy(alpha = 0.09f),
+                RoundedCornerShape(du(20f))
+            )
             .padding(horizontal = du(15f), vertical = du(12f))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(du(42f))
+                    .size(du(44f))
                     .clip(CircleShape)
-                    .background(TvColors.Surface2),
+                    .background(
+                        AccentStore.current.color
+                            .copy(alpha = 0.16f)
+                    )
+                    .border(
+                        1.dp,
+                        AccentStore.current.color
+                            .copy(alpha = 0.45f),
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (signedIn && username.isNotBlank()) {
@@ -2858,6 +2877,29 @@ internal fun TvAccountCard(
                         )
                     }
                 }
+            }
+            // Status chip: signed-in state at a glance.
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(TvColors.Surface2)
+                    .padding(
+                        horizontal = du(10f),
+                        vertical = du(5f)
+                    )
+            ) {
+                Text(
+                    when {
+                        brokenToken || expired ->
+                            "Sign in again"
+                        signedIn -> "Signed in"
+                        else -> "Not signed in"
+                    },
+                    color = TvColors.Text,
+                    fontSize = su(12.8f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
             }
         }
         Row(
@@ -3046,8 +3088,13 @@ internal fun TvPrimaryTrackerSegmented(
         modifier = Modifier
             .padding(start = du(28f), end = du(20f))
             .fillMaxWidth()
-            .clip(RoundedCornerShape(du(16f)))
+            .clip(RoundedCornerShape(du(20f)))
             .background(TvColors.Card)
+            .border(
+                1.dp,
+                TvColors.Text.copy(alpha = 0.09f),
+                RoundedCornerShape(du(20f))
+            )
             .padding(horizontal = du(15f), vertical = du(12f))
     ) {
         Text(
@@ -3147,19 +3194,32 @@ internal fun TvPrimaryTrackerSegmented(
     }
 }
 
-/** The §3.8 group label: uppercase, accent, at the card's edge. */
+/** Grouped-card header: accent bar + uppercase label
+ *  at the card's edge. */
 @Composable
 internal fun TvGroupLabel(text: String) {
-    Text(
-        text.uppercase(),
-        color = AccentStore.current.color,
-        fontSize = su(12f),
-        fontWeight = FontWeight.Bold,
-        letterSpacing = su(0.6f),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.padding(
             start = du(28f), top = du(20f), bottom = du(8f)
         )
-    )
+    ) {
+        Box(
+            modifier = Modifier
+                .width(du(3f))
+                .height(du(16f))
+                .clip(RoundedCornerShape(du(2f)))
+                .background(AccentStore.current.color)
+        )
+        Spacer(modifier = Modifier.width(du(8f)))
+        Text(
+            text.uppercase(),
+            color = AccentStore.current.color,
+            fontSize = su(12f),
+            fontWeight = FontWeight.Bold,
+            letterSpacing = su(0.6f)
+        )
+    }
 }
 
 /** The §3.8 card: L28/R20 margins, radius 16, the frame's card
@@ -3170,8 +3230,13 @@ internal fun TvSettingsCard(content: @Composable ColumnScope.() -> Unit) {
         modifier = Modifier
             .padding(start = du(28f), end = du(20f))
             .fillMaxWidth()
-            .clip(RoundedCornerShape(du(16f)))
+            .clip(RoundedCornerShape(du(20f)))
             .background(TvColors.Card)
+            .border(
+                1.dp,
+                TvColors.Text.copy(alpha = 0.09f),
+                RoundedCornerShape(du(20f))
+            )
             .padding(vertical = du(4f)),
         content = content
     )
@@ -3247,16 +3312,19 @@ internal fun TvSettingRow(
     ) {
         Box(
             modifier = Modifier
-                .size(du(34f))
-                .clip(RoundedCornerShape(du(10f)))
-                .background(TvColors.Surface2),
+                .size(du(38f))
+                .clip(RoundedCornerShape(du(12f)))
+                .background(
+                    AccentStore.current.color
+                        .copy(alpha = 0.14f)
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = TvColors.Text,
-                modifier = Modifier.size(du(19f))
+                tint = AccentStore.current.color,
+                modifier = Modifier.size(du(20f))
             )
         }
         Column(
@@ -3283,13 +3351,25 @@ internal fun TvSettingRow(
             }
         }
         if (value != null) {
-            Text(
-                value,
-                color = TvColors.Secondary,
-                fontSize = su(12.8f),
-                maxLines = 1,
-                modifier = Modifier.padding(start = du(12f))
-            )
+            Box(
+                modifier = Modifier
+                    .padding(start = du(12f))
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(TvColors.Surface2)
+                    .padding(
+                        horizontal = du(10f),
+                        vertical = du(5f)
+                    )
+            ) {
+                Text(
+                    value,
+                    color = TvColors.Text,
+                    fontSize = su(12.8f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         if (showChevron) {
             Icon(
@@ -3322,16 +3402,19 @@ internal fun TvInfoRow(
     ) {
         Box(
             modifier = Modifier
-                .size(du(34f))
-                .clip(RoundedCornerShape(du(10f)))
-                .background(TvColors.Surface2),
+                .size(du(38f))
+                .clip(RoundedCornerShape(du(12f)))
+                .background(
+                    AccentStore.current.color
+                        .copy(alpha = 0.14f)
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = TvColors.Text,
-                modifier = Modifier.size(du(19f))
+                tint = AccentStore.current.color,
+                modifier = Modifier.size(du(20f))
             )
         }
         Column(
@@ -3358,13 +3441,25 @@ internal fun TvInfoRow(
             }
         }
         if (value != null) {
-            Text(
-                value,
-                color = TvColors.Secondary,
-                fontSize = su(12.8f),
-                maxLines = 1,
-                modifier = Modifier.padding(start = du(12f))
-            )
+            Box(
+                modifier = Modifier
+                    .padding(start = du(12f))
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(TvColors.Surface2)
+                    .padding(
+                        horizontal = du(10f),
+                        vertical = du(5f)
+                    )
+            ) {
+                Text(
+                    value,
+                    color = TvColors.Text,
+                    fontSize = su(12.8f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -3419,16 +3514,19 @@ internal fun TvSettingSwitchRow(
     ) {
         Box(
             modifier = Modifier
-                .size(du(34f))
-                .clip(RoundedCornerShape(du(10f)))
-                .background(TvColors.Surface2),
+                .size(du(38f))
+                .clip(RoundedCornerShape(du(12f)))
+                .background(
+                    AccentStore.current.color
+                        .copy(alpha = 0.14f)
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = TvColors.Text,
-                modifier = Modifier.size(du(19f))
+                tint = AccentStore.current.color,
+                modifier = Modifier.size(du(20f))
             )
         }
         Column(

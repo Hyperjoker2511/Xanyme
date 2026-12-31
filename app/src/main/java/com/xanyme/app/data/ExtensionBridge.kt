@@ -245,10 +245,93 @@ object ExtensionBridge {
                 .attemptTimingLine(
                     sourceName, stage, elapsedMs, outcome
                 )
-            while (attemptTimingNotes.size > 48) {
+            while (attemptTimingNotes.size > 96) {
                 attemptTimingNotes.removeAt(0)
             }
         }
+    }
+
+    /**
+     * Incremental Diagnostics walk record: one line
+     * per launch / outcome / abandon / hedge / stop,
+     * noted AS it happens into both the attempt-timing
+     * notes (drained into the persisted Diagnostics
+     * record for this source) and the live
+     * Diagnostics walk buffer. Host/root/family/
+     * serial lane/budget/caps/breaker/health/plain
+     * outcome — no path, query or secret rides it.
+     */
+    private fun noteWalkEvent(
+        source: AnimeCatalogueSource,
+        hoster: Hoster?,
+        event: String,
+        budgetMs: Long = 0L,
+        elapsedMs: Long = 0L,
+        parallelCap: Int = 0,
+        perRootCap: Int = 0,
+        outcome: String = ""
+    ) {
+        val host = hoster?.let {
+            StreamWalkPolicy.urlHost(it.hosterUrl)
+                .ifBlank {
+                    it.videoList.orEmpty()
+                        .firstNotNullOfOrNull { v ->
+                            StreamWalkPolicy
+                                .urlHost(v.videoUrl)
+                                .takeIf { h ->
+                                    h.isNotBlank()
+                                }
+                        }.orEmpty()
+                }
+        }.orEmpty()
+        val line = StreamWalkPolicy.walkRecordLine(
+            sourceName = source.name,
+            serverLabel = hoster?.let {
+                hosterDisplayName(it)
+            }.orEmpty(),
+            host = host,
+            root = StreamWalkPolicy.hostRoot(host)
+                .ifBlank {
+                    hoster?.let {
+                        StreamWalkPolicy.sourceRootOf(
+                            sourceBaseOf(source),
+                            it.hosterUrl,
+                            it.videoList.orEmpty()
+                                .map { v -> v.videoUrl }
+                        )
+                    }.orEmpty()
+                },
+            family = hoster?.let {
+                StreamWalkPolicy.serverFamily(it.hosterName)
+            }.orEmpty(),
+            serialKey = hoster?.let {
+                hostSerialKeyOf(source, it)
+            }.orEmpty(),
+            event = event,
+            budgetMs = budgetMs,
+            elapsedMs = elapsedMs,
+            parallelCap = parallelCap,
+            perRootCap = perRootCap,
+            breakerWaitSeconds = runCatching {
+                SourceRateGate
+                    .breakerRemainingSeconds(source)
+            }.getOrDefault(0L),
+            healthRank = hoster?.let {
+                runCatching {
+                    SourceHealth.serverHealthRank(
+                        source.id, serverHealthKeyOf(it)
+                    )
+                }.getOrDefault(1)
+            } ?: 1,
+            outcome = outcome
+        )
+        synchronized(attemptTimingNotes) {
+            attemptTimingNotes += line
+            while (attemptTimingNotes.size > 96) {
+                attemptTimingNotes.removeAt(0)
+            }
+        }
+        Diagnostics.noteWalkRecord(line)
     }
 
     fun drainAttemptTimingNotes(): List<String> =
@@ -414,13 +497,24 @@ object ExtensionBridge {
         backgroundMs: Long = 45_000L,
         sourceId: Long = 0L,
         onAbandon: () -> Unit = {},
+        // The outer videos() stage wraps the whole
+        // walk: counting it in the abandon cap
+        // double-counted every candidate inside it
+        // and let lingering calls refuse the viewer's
+        // first manual Play before any server was
+        // asked. Outer stage: countInCap = false; the
+        // candidates inside still count, and the
+        // first manual candidate is exempt from
+        // refusal (AbandonCap).
+        countInCap: Boolean = true,
         block: suspend () -> T
     ): T = abandonable(
         sourceId,
         if (manual) manualMs else backgroundMs,
         "source stage",
         onAbandon,
-        manual = manual
+        manual = manual,
+        countInCap = countInCap
     ) { block() }
 
     /** Patch 4: observe the real website host from
@@ -1300,6 +1394,49 @@ object ExtensionBridge {
     private val pendingByKey =
         ConcurrentHashMap<String, PendingHosters>()
 
+    /**
+     * One tappable pending/failed server row, as data:
+     * plain unique label + whether it already failed
+     * (plain retry) or is still untried. The player
+     * shows these DURING loading (black screen) so a
+     * slow walk never hides the servers; a tap calls
+     * [fetchPendingManual] with [name].
+     */
+    data class PendingServerRow(
+        val name: String,
+        val failed: Boolean
+    )
+
+    // Live pending rows keyed "sourceId|episodeUrl",
+    // published incrementally as the walk stores /
+    // answers / fails servers — the loading screen
+    // collects this instead of polling after the
+    // resolve ends. Empty list = nothing pending.
+    private val _pendingServersFlow =
+        MutableStateFlow<Map<String, List<PendingServerRow>>>(
+            emptyMap()
+        )
+    val pendingServersFlow:
+        StateFlow<Map<String, List<PendingServerRow>>> =
+        _pendingServersFlow.asStateFlow()
+
+    /** Publish the current rows for one
+     *  source+episode (called on every store /
+     *  outcome / pick, never on a timer). */
+    private fun publishPendingServers(key: String) {
+        val parts = key.split("|", limit = 2)
+        if (parts.size != 2) return
+        val sourceId = parts[0].toLongOrNull() ?: return
+        val rows = pendingServerRows(sourceId, parts[1])
+        _pendingServersFlow.update { current ->
+            if (rows.isEmpty()) {
+                current - key
+            } else {
+                current + (key to rows)
+            }
+        }
+    }
+
     // One extraction per server identity (gate P1-5):
     // pending is published DURING the walk, so a hand
     // pick (or the drain, or a second pick) could start
@@ -1393,9 +1530,18 @@ object ExtensionBridge {
             .map { hosterKey(it) }.toSet()
         val failedKeys = failedStored.map { hosterKey(it) }
             .toSet() - remainingKeys
+        // Answered servers leave pending/failed for
+        // good (unless this same store re-adds one as
+        // deferred-variant remaining): the union merge
+        // must not resurrect them from the during-walk
+        // snapshot beside their own working row.
+        val answeredKeys = answered.map { hosterKey(it) }
+            .toSet() - remainingKeys
         val mergedPending = LinkedHashMap<String, Hoster>()
         existing?.snapshot()?.forEach {
-            if (hosterKey(it) !in failedKeys) {
+            if (hosterKey(it) !in failedKeys &&
+                hosterKey(it) !in answeredKeys
+            ) {
                 mergedPending[hosterKey(it)] = it
             }
         }
@@ -1404,7 +1550,9 @@ object ExtensionBridge {
         }
         val mergedFailed = LinkedHashMap<String, Hoster>()
         existing?.failedSnapshot()?.forEach {
-            if (hosterKey(it) !in mergedPending) {
+            if (hosterKey(it) !in mergedPending &&
+                hosterKey(it) !in answeredKeys
+            ) {
                 mergedFailed[hosterKey(it)] = it
             }
         }
@@ -1422,6 +1570,7 @@ object ExtensionBridge {
                     pendingByKey.remove(key, existing)
                 }
             }
+            publishPendingServers(key)
             return
         }
         if (pendingByKey.size > 32) {
@@ -1448,6 +1597,7 @@ object ExtensionBridge {
             mergedFailed.values.forEach {
                 existing.markFailed(it)
             }
+            publishPendingServers(key)
             return
         }
         val stored = PendingHosters(
@@ -1462,6 +1612,7 @@ object ExtensionBridge {
             deferredOnly.map { hosterKey(it) }
         mergedFailed.values.forEach { stored.markFailed(it) }
         pendingByKey[key] = stored
+        publishPendingServers(key)
     }
 
     private fun livePending(key: String): PendingHosters? {
@@ -1486,11 +1637,15 @@ object ExtensionBridge {
         expandAuto: Boolean = false,
         manual: Boolean = false,
         abandonManual: Boolean = manual,
-        resolveAllVariants: Boolean = false
+        resolveAllVariants: Boolean = false,
+        // Walk deadline (epoch ms) the resolve share
+        // may draw from; 0 = candidate budget only.
+        walkDeadlineAtMs: Long = 0L
     ): HosterOutcome = try {
         val outcome = fetchHoster(
             source, hoster, budgetMs, expandAuto, manual,
-            abandonManual, resolveAllVariants
+            abandonManual, resolveAllVariants,
+            walkDeadlineAtMs
         )
         // Health memory (1.23.16, row 634): a playable
         // answer is remembered-working; a failure is a
@@ -1713,8 +1868,12 @@ object ExtensionBridge {
                             retainedDomains, elapsed, extracted
                         ) == StreamWalkPolicy.DrainDecision.TRY
                     }
-                    // Bounded parallel drain (cap 2, same
-                    // HOST serial): fixed batch slots,
+                    // Bounded parallel drain (auto weak1/
+                    // strong2/powerful3; Quality-open
+                    // manual caps weak2/strong3/
+                    // powerful4; per-root cap binds;
+                    // source-root distinct lanes, external
+                    // family serial): fixed batch slots,
                     // answers published in batch order —
                     // no live re-sort of Quality rows.
                     // The batch counts against the round
@@ -1740,9 +1899,9 @@ object ExtensionBridge {
                             ),
                         cap = minOf(
                             StreamWalkPolicy
-                                .parallelHosterCap(
-                                    manual = false,
-                                    drain = true,
+                                .drainHosterCap(
+                                    manualOpen = pending
+                                        .drainManualOpen,
                                     weak = com.xanyme.app
                                         .ui.theme.DeviceTier.weak,
                                     powerful = com.xanyme.app
@@ -1884,7 +2043,11 @@ object ExtensionBridge {
                                                                         budget,
                                                                         expandAuto = true,
                                                                         manual = true,
-                                                                        abandonManual = false
+                                                                        abandonManual = false,
+                                                                        walkDeadlineAtMs =
+                                                                            roundStartedAt +
+                                                                            StreamWalkPolicy
+                                                                                .DRAIN_TOTAL_MS
                                                                     )
                                                                 }
                                                         registerExtraction(
@@ -1938,12 +2101,55 @@ object ExtensionBridge {
                             "no videos"
                         }
                     )
+                    noteWalkEvent(
+                        pending.source, next,
+                        "drain-outcome",
+                        budgetMs = budget,
+                        elapsedMs = System
+                            .currentTimeMillis() -
+                            drainAttemptStartedAt,
+                        parallelCap = StreamWalkPolicy
+                            .drainHosterCap(
+                                pending.drainManualOpen,
+                                com.xanyme.app.ui.theme
+                                    .DeviceTier.weak,
+                                com.xanyme.app.ui.theme
+                                    .DeviceTier.powerful
+                            ),
+                        perRootCap = StreamWalkPolicy
+                            .perRootCap(
+                                com.xanyme.app.ui.theme
+                                    .DeviceTier.weak,
+                                com.xanyme.app.ui.theme
+                                    .DeviceTier.powerful
+                            ),
+                        outcome = if (
+                            outcome.videos.isNotEmpty()
+                        ) {
+                            "ok ${outcome.videos.size} videos"
+                        } else {
+                            outcome.errors.firstOrNull()
+                                ?.let { plainReason(it) }
+                                ?: "no videos"
+                        }
+                    )
                     if (outcome.videos.isNotEmpty()) {
                         // Success beside a 429 video never
                         // strikes and never retains siblings.
                         SourceRateGate.noteStreamSuccess(
                             pending.source
                         ) { live() }
+                    } else if (
+                        isAbandonRefusalOutcome(
+                            outcome.errors
+                        )
+                    ) {
+                        // Never tried: back to pending,
+                        // drain stops this round instead
+                        // of refusing every sibling into
+                        // the failed list.
+                        pending.restoreFront(next)
+                        gateRefused.set(true)
                     } else {
                         // Failed pending is retained as a
                         // tappable row, never consumed.
@@ -2018,10 +2224,12 @@ object ExtensionBridge {
                                 )
                             )
                     }
+                    publishPendingServers(key)
                     }
                     if (breakerStop || gateRefused.get()) break
                 }
             } finally {
+                publishPendingServers(key)
                 pending.draining.set(false)
                 pending.drainJob = null
                 if (pending.isEmpty()) {
@@ -2100,7 +2308,19 @@ object ExtensionBridge {
      *  remembered language leads inside each group. */
     fun pendingServerNames(
         sourceId: Long, episodeUrl: String
-    ): List<String> {
+    ): List<String> =
+        pendingServerRows(sourceId, episodeUrl)
+            .map { it.name }
+
+    /** Tappable pending/failed rows for this
+     *  source+episode, untried first then failed,
+     *  preferred language leading, known-dead last
+     *  but visible. Same order as
+     *  [pendingServerNames]; [pendingServersFlow]
+     *  publishes this incrementally during loading. */
+    fun pendingServerRows(
+        sourceId: Long, episodeUrl: String
+    ): List<PendingServerRow> {
         val pending = livePending("$sourceId|$episodeUrl")
             ?: return emptyList()
         val failedKeys = pending.failedSnapshot()
@@ -2128,7 +2348,13 @@ object ExtensionBridge {
                     )
                 }.thenBy { it.index }
             )
-            .map { it.value.second }
+            .map {
+                PendingServerRow(
+                    name = it.value.second,
+                    failed = hosterKey(it.value.first) in
+                        failedKeys
+                )
+            }
     }
 
     /**
@@ -2261,7 +2487,17 @@ object ExtensionBridge {
                                             // variant now
                                             // (1.23.16).
                                             resolveAllVariants =
-                                                true
+                                                true,
+                                            // Hand pick gets
+                                            // its fresh manual
+                                            // budget as the
+                                            // resolve-share
+                                            // deadline too.
+                                            walkDeadlineAtMs =
+                                                System
+                                                    .currentTimeMillis() +
+                                                StreamWalkPolicy
+                                                    .MANUAL_PENDING_MS
                                         )
                                     }
                                 registerExtraction(
@@ -2291,8 +2527,31 @@ object ExtensionBridge {
                 throw t
             } ?: return null
         }
+        noteWalkEvent(
+            pending.source, taken, "manual-pick",
+            budgetMs = StreamWalkPolicy.MANUAL_PENDING_MS,
+            outcome = if (outcome.videos.isNotEmpty()) {
+                "ok ${outcome.videos.size} videos audio=" +
+                    outcome.videos.sumOf {
+                        it.audioTracks.size
+                    } + " subs=" +
+                    outcome.videos.sumOf {
+                        it.subtitleTracks.size
+                    }
+            } else {
+                outcome.errors.firstOrNull()
+                    ?.let { plainReason(it) }
+                    ?: "no videos"
+            }
+        )
         if (outcome.videos.isEmpty()) {
-            taken?.let { pending.markFailed(it) }
+            // Abandon refusal = never tried: restore
+            // pending for a plain retry, never failed.
+            if (isAbandonRefusalOutcome(outcome.errors)) {
+                taken?.let { pending.restoreFront(it) }
+            } else {
+                taken?.let { pending.markFailed(it) }
+            }
             SourceRateGate.notePossibleRateLimit(
                 pending.source, outcome.errors,
                 manualOrigin = true
@@ -2354,8 +2613,10 @@ object ExtensionBridge {
             (video, _) ->
             registerHosterIdentity(video, outcome.identity)
         }
+        publishPendingServers(key)
         if (pending.isEmpty()) {
             pendingByKey.remove(key, pending)
+            publishPendingServers(key)
         } else if (drainWasActive) {
             fetchRemaining(
                 sourceId, episodeUrl,
@@ -2452,11 +2713,20 @@ object ExtensionBridge {
             taken?.let { pending.restoreFront(it) }
             throw t
         } ?: run {
-            pendingByKey.remove(key, pending)
+            // Untried empty != nothing retained:
+            // failed-retryable servers stay.
+            if (pending.isEmpty()) {
+                pendingByKey.remove(key, pending)
+                publishPendingServers(key)
+            }
             return null
         }
         if (outcome.videos.isEmpty()) {
-            taken?.let { pending.markFailed(it) }
+            if (isAbandonRefusalOutcome(outcome.errors)) {
+                taken?.let { pending.restoreFront(it) }
+            } else {
+                taken?.let { pending.markFailed(it) }
+            }
             // Self-test road: background-origin strike,
             // never blocks the first manual Play.
             SourceRateGate.notePossibleRateLimit(
@@ -2491,29 +2761,35 @@ object ExtensionBridge {
         rewritten.forEach {
             registerHosterIdentity(it, outcome.identity)
         }
-        if (pending.isEmpty()) pendingByKey.remove(key, pending)
+        publishPendingServers(key)
+        if (pending.isEmpty()) {
+            pendingByKey.remove(key, pending)
+            publishPendingServers(key)
+        }
         return rewritten
     }
 
     /**
-     * Resolve an episode to playable videos — SERIAL, lazy
-     * on-demand server extraction. Servers are tried ONE at
-     * a time, preferred/first first (a carried preferred
-     * video, then the viewer's preferred type/language,
-     * non-lazy ahead of lazy, source order otherwise); the
-     * first server that answers playable videos ends the
-     * resolve and playback starts. The servers behind it
-     * are NOT extracted upfront or in parallel — they wait
-     * pending ([PendingHosters]) until the viewer opens
-     * Quality ([fetchRemaining] merges them live) or the
-     * self-test walks to the next one ([fetchNextPending]).
-     * A failed server is named in [takeDropped] and the
-     * walk moves to the next; only when every tried server
-     * failed (or the deadline cut the walk) does this throw
-     * [AllHostersFailedException] naming each tried server
-     * and its plain reason. This is the AnimeX-proven shape:
-     * one extraction at a time never hammers a source into
-     * rate-limiting or a challenge page.
+     * Resolve an episode to playable videos — bounded
+     * parallel server extraction. Servers launch in
+     * stable order under tier caps (manual weak 2 /
+     * strong 3 / powerful 4, per-root weak 2 /
+     * strong 2 / powerful 3; source-root generic/
+     * same-family distinct lanes, external family
+     * serial, opaque AnimeX ids unchanged); the
+     * first playable answer stops launching and
+     * playback starts, in-flight successes collect
+     * briefly, and the rest wait pending
+     * ([PendingHosters], published live for the
+     * loading screen) until Quality drain
+     * ([fetchRemaining] merges them live, rounds
+     * until empty) or a hand pick. A failed server
+     * stays named + tappable with a plain reason;
+     * timeout/abandon-refusal never poison siblings.
+     * Only when every tried server failed (or the
+     * deadline cut the walk) does this throw
+     * [AllHostersFailedException] naming each tried
+     * server and its plain reason.
      */
     suspend fun videos(
         source: AnimeCatalogueSource,
@@ -2585,7 +2861,8 @@ object ExtensionBridge {
             backgroundMs = probeBudgetMs?.plus(3_000L)
                 ?: StreamWalkPolicy.BRIDGE_BACKGROUND_MS,
             sourceId = source.id,
-            onAbandon = { resolveEpochs.invalidate(epochKey) }
+            onAbandon = { resolveEpochs.invalidate(epochKey) },
+            countInCap = false
         ) {
         try {
         // Stage words only when this road is actually
@@ -3092,9 +3369,13 @@ object ExtensionBridge {
                 System.identityHashCode(hoster)
     )
 
-    /** Parallel-launch serial key: host level when a
-     *  host is known, the domain key when it is not
-     *  (opaque AnimeX-style ids keep their road). */
+    /** Parallel-launch serial key: source-root
+     *  hosters (generic/same-family on the source's
+     *  own domain) get distinct identity per server
+     *  and run parallel under the per-root cap;
+     *  external hosters serialise by family lane;
+     *  opaque AnimeX-style ids keep their domain key
+     *  exactly. See StreamWalkPolicy.hostSerialKey. */
     private fun hostSerialKeyOf(
         source: AnimeCatalogueSource,
         hoster: Hoster
@@ -3104,7 +3385,20 @@ object ExtensionBridge {
         hoster.videoList.orEmpty().map { it.videoUrl },
         hoster.hosterName,
         hoster.videoList.orEmpty().map { it.videoTitle },
-        hoster.internalData
+        hoster.internalData,
+        sourceBaseUrl = sourceBaseOf(source),
+        distinctId = hosterKey(hoster)
+    )
+
+    /** This hoster sits on the source's own root
+     *  (distinct embed, parallel road + hedge lane). */
+    private fun isSourceRootHosterOf(
+        source: AnimeCatalogueSource,
+        hoster: Hoster
+    ): Boolean = StreamWalkPolicy.isSourceRootHoster(
+        sourceBaseOf(source),
+        hoster.hosterUrl,
+        hoster.videoList.orEmpty().map { it.videoUrl }
     )
 
     private fun errorTriples(
@@ -3119,10 +3413,21 @@ object ExtensionBridge {
             )
         }
 
+    /** Walk-gate kind: timeout-only never skips
+     *  distinct siblings (StreamWalkPolicy). */
     private fun failureKindOf(
         errors: List<Throwable>
     ): StreamWalkPolicy.FailureKind =
-        StreamWalkPolicy.classifyOutcome(errorTriples(errors))
+        StreamWalkPolicy.walkFailureKind(
+            errorTriples(errors)
+        )
+
+    /** Whole outcome is our abandon-cap refusal:
+     *  never tried — stays pending, never failed. */
+    private fun isAbandonRefusalOutcome(
+        errors: List<Throwable>
+    ): Boolean = StreamWalkPolicy
+        .isAbandonRefusalOutcome(errorTriples(errors))
 
     /** Drain retention: challenge/429 siblings only. */
     private fun drainRetainsOf(
@@ -3572,6 +3877,21 @@ object ExtensionBridge {
             ) == 0 || hoster.videoList.orEmpty()
                 .any { it.preferred }
         }
+        // ---- Stream walk scheduler (code map) ----
+        // Policy (pure, StreamWalkPolicy): serial lanes
+        // (source-root distinct / external family /
+        // opaque domain), caps, hedge, failure kind,
+        // budgets, link kind, walk record lines.
+        // Bridge (here): launch batch -> collect fixed
+        // slots -> first success stops launching ->
+        // in-flight collect (preferred grace) ->
+        // pending/failed store + live publish.
+        // Drain/manual below reuse the same lanes and
+        // caps. Deferred split (named, not done here):
+        // scheduler, pending store and fetchHoster
+        // into own files — behaviour-preserving move
+        // for a later hygiene build, not this fix.
+        val walkDeadlineAtMs = startedAt + deadlineMs
         kotlinx.coroutines.coroutineScope {
             val walkScope = this
             val inFlight =
@@ -3627,8 +3947,59 @@ object ExtensionBridge {
                             )
                         )
                     }
+                    // Abandon-cap refusal: never tried.
+                    // No slot, no failed row, no gate
+                    // poison — the server stays pending
+                    // and tappable (startedAt keeps the
+                    // walk from relaunching it in a loop).
+                    if (outcome.videos.isEmpty() &&
+                        isAbandonRefusalOutcome(
+                            outcome.errors
+                        )
+                    ) {
+                        anyNew = true
+                        noteWalkEvent(
+                            source, ordered[index],
+                            "abandon-refusal",
+                            budgetMs = budgetFor(
+                                index, ordered[index]
+                            ),
+                            elapsedMs = System
+                                .currentTimeMillis() -
+                                (startedAt[index]
+                                    ?: System
+                                        .currentTimeMillis()),
+                            parallelCap = parallelCap,
+                            perRootCap = StreamWalkPolicy
+                                .perRootCap(
+                                    weak = com.xanyme.app
+                                        .ui.theme
+                                        .DeviceTier.weak,
+                                    powerful = com.xanyme
+                                        .app.ui.theme
+                                        .DeviceTier.powerful
+                                ),
+                            outcome = "not tried — " +
+                                "earlier calls still " +
+                                "running; stays pending"
+                        )
+                        continue
+                    }
                     slots[index] = outcome
                     anyNew = true
+                    // First success stops launching AT
+                    // ONCE: in-flight work still
+                    // collects (preferred grace), but
+                    // no new server is asked once a
+                    // playable answer exists — the rest
+                    // drain behind playback / Quality.
+                    if (outcome.videos.isNotEmpty() &&
+                        firstSuccessAtMs == 0L
+                    ) {
+                        firstSuccessAtMs = System
+                            .currentTimeMillis()
+                        stopLaunching = true
+                    }
                     // ANY 429 stops launching at once
                     // (second-review P1) — even beside a
                     // success, even inside a partially
@@ -3700,6 +4071,98 @@ object ExtensionBridge {
                                 ?: "no videos"
                         }
                     )
+                    noteWalkEvent(
+                        source, ordered[index], "outcome",
+                        budgetMs = budgetFor(
+                            index, ordered[index]
+                        ),
+                        elapsedMs = System
+                            .currentTimeMillis() -
+                            (startedAt[index]
+                                ?: System
+                                    .currentTimeMillis()),
+                        parallelCap = parallelCap,
+                        perRootCap = StreamWalkPolicy
+                            .perRootCap(
+                                weak = com.xanyme.app
+                                    .ui.theme.DeviceTier.weak,
+                                powerful = com.xanyme.app
+                                    .ui.theme.DeviceTier
+                                    .powerful
+                            ),
+                        outcome = if (
+                            outcome.videos.isNotEmpty()
+                        ) {
+                            "ok ${outcome.videos.size} " +
+                                "videos audio=" +
+                                outcome.videos.sumOf {
+                                    it.audioTracks.size
+                                } + " subs=" +
+                                outcome.videos.sumOf {
+                                    it.subtitleTracks.size
+                                }
+                        } else {
+                            outcome.errors
+                                .firstOrNull()
+                                ?.let { plainReason(it) }
+                                ?: "no videos"
+                        }
+                    )
+                    // Live pending rows during loading:
+                    // answered leaves, failed stays
+                    // tappable — publish as it happens.
+                    if (manual && probeBudgetMs == null &&
+                        live()
+                    ) {
+                        if (outcome.videos.isEmpty()) {
+                            storePending(
+                                source, episode,
+                                emptyList(),
+                                failed = listOf(
+                                    ordered[index]
+                                )
+                            )
+                        } else {
+                            storePending(
+                                source, episode,
+                                emptyList(),
+                                // Dropped variants stay
+                                // failed-retryable, never a
+                                // dead retry row.
+                                failed = if (
+                                    outcome.dropped.isNotEmpty()
+                                ) {
+                                    listOf(ordered[index])
+                                } else {
+                                    emptyList()
+                                },
+                                answered = if (
+                                    outcome.dropped.isEmpty()
+                                ) {
+                                    listOf(ordered[index])
+                                } else {
+                                    emptyList()
+                                },
+                                deferredOnly = if (
+                                    outcome
+                                        .deferredVariants
+                                ) {
+                                    listOf(ordered[index])
+                                } else {
+                                    emptyList()
+                                }
+                            )
+                            if (outcome.deferredVariants) {
+                                storePending(
+                                    source, episode,
+                                    listOf(ordered[index]),
+                                    deferredOnly = listOf(
+                                        ordered[index]
+                                    )
+                                )
+                            }
+                        }
+                    }
                     if (outcome.videos.isEmpty()) {
                         gate.recordFailure(
                             domainKeyOf(
@@ -3824,12 +4287,41 @@ object ExtensionBridge {
                                 },
                                 rateLimited =
                                     rateLimitedSeen,
-                                alreadyHedged = hedged
+                                alreadyHedged = hedged,
+                                sourceRootIndices =
+                                    launchable.filter {
+                                        isSourceRootHosterOf(
+                                            source,
+                                            ordered[it]
+                                        )
+                                    }.toSet()
                             )
                     } else {
                         null
                     }
-                    if (hedgeIndex != null) hedged = true
+                    if (hedgeIndex != null) {
+                        hedged = true
+                        noteWalkEvent(
+                            source, ordered[hedgeIndex],
+                            "hedge-launch",
+                            budgetMs = budgetFor(
+                                hedgeIndex,
+                                ordered[hedgeIndex]
+                            ),
+                            parallelCap = parallelCap,
+                            perRootCap = StreamWalkPolicy
+                                .perRootCap(
+                                    weak = com.xanyme.app
+                                        .ui.theme
+                                        .DeviceTier.weak,
+                                    powerful = com.xanyme
+                                        .app.ui.theme
+                                        .DeviceTier.powerful
+                                ),
+                            outcome = "one extra after " +
+                                "~7s, no success yet"
+                        )
+                    }
                     for (index in
                         batch + listOfNotNull(hedgeIndex)
                     ) {
@@ -3875,7 +4367,9 @@ object ExtensionBridge {
                                             ),
                                             manual = manual &&
                                                 probeBudgetMs ==
-                                                null
+                                                null,
+                                            walkDeadlineAtMs =
+                                                walkDeadlineAtMs
                                         )
                                     }
                                     registerExtraction(
@@ -3889,6 +4383,36 @@ object ExtensionBridge {
                         if (!owned) {
                             sharedIndices += index
                         }
+                        noteWalkEvent(
+                            source, hoster,
+                            if (owned) {
+                                "launch"
+                            } else {
+                                "launch-join"
+                            },
+                            budgetMs = budgetFor(
+                                index, hoster
+                            ),
+                            parallelCap = parallelCap,
+                            perRootCap = StreamWalkPolicy
+                                .perRootCap(
+                                    weak = com.xanyme.app
+                                        .ui.theme
+                                        .DeviceTier.weak,
+                                    powerful = com.xanyme.app
+                                        .ui.theme.DeviceTier
+                                        .powerful
+                                ),
+                            outcome = if (
+                                isSourceRootHosterOf(
+                                    source, hoster
+                                )
+                            ) {
+                                "source-root distinct lane"
+                            } else {
+                                "external/opaque lane"
+                            }
+                        )
                         inFlight[index] = deferred
                     }
                 }
@@ -4029,7 +4553,10 @@ object ExtensionBridge {
             // tappable (failed set), untried stay
             // pending — union with any earlier store.
             val failedTried = triedHosters.zip(outcomes)
-                .filter { it.second.videos.isEmpty() }
+                .filter {
+                    it.second.videos.isEmpty() ||
+                        it.second.dropped.isNotEmpty()
+                }
                 .map { it.first }
             storePending(
                 source, episode,
@@ -4039,7 +4566,8 @@ object ExtensionBridge {
                 preferredLanguage = preferredLanguage,
                 deferredOnly = deferredOnlyHosters,
                 answered = ordered.filterIndexed { i, _ ->
-                    slots[i]?.videos?.isNotEmpty() == true
+                    slots[i]?.videos?.isNotEmpty() == true &&
+                        slots[i]?.dropped.isNullOrEmpty()
                 }
             )
         }
@@ -4147,11 +4675,23 @@ object ExtensionBridge {
         // background lane so it can never starve a
         // hand pick.
         abandonManual: Boolean = manual,
-        resolveAllVariants: Boolean = false
+        resolveAllVariants: Boolean = false,
+        walkDeadlineAtMs: Long = 0L
     ): HosterOutcome {
         val startedAt = System.currentTimeMillis()
         fun remainingMs(): Long =
             budgetMs - (System.currentTimeMillis() - startedAt)
+        // Resolve share may draw on the walk deadline
+        // (starvation fix): extraction eating the
+        // candidate leg no longer leaves resolve 0ms
+        // while the walk still holds room.
+        fun walkRemainingMs(): Long =
+            if (walkDeadlineAtMs > 0L) {
+                walkDeadlineAtMs -
+                    System.currentTimeMillis()
+            } else {
+                remainingMs()
+            }
         // Context base only: the hoster handed to
         // getVideoList below is the ORIGINAL object
         // (opaque hosterUrl IDs parse in the extension).
@@ -4229,6 +4769,17 @@ object ExtensionBridge {
                     remainingMs(), expandAuto
                 ),
                 "server ${hoster.hosterName}",
+                onAbandon = {
+                    noteWalkEvent(
+                        source, hoster, "abandon-extract",
+                        budgetMs = budgetMs,
+                        elapsedMs = System
+                            .currentTimeMillis() - startedAt,
+                        outcome = "extraction abandoned; " +
+                            "late answer discarded, " +
+                            "siblings unaffected"
+                    )
+                },
                 manual = abandonManual
             ) {
                 withSourceBase(source) {
@@ -4273,19 +4824,38 @@ object ExtensionBridge {
         // dropped, never invented, and an unusable video
         // address drops that video with its shape named.
         fun normalizedVideo(video: Video): Video? {
+            // Universal sanitizing, no shape dead end:
+            // scheme-less / blob-wrapped / escaped /
+            // relative / protocol-relative addresses
+            // normalize against the hoster base, then
+            // the source base. Only a truly address-
+            // less shape (blob:uuid, placeholder)
+            // returns null and earns a plain reason.
             val url = normalizeUrlForPlayback(
                 video.videoUrl, hosterBase
+            ) ?: normalizeUrlForPlayback(
+                video.videoUrl, sourceBaseOf(source)
             ) ?: return null
             fun tracks(
                 list: List<eu.kanade.tachiyomi
                     .animesource.model.Track>
             ) = list.mapNotNull { track ->
+                // Separate audio/subtitle tracks are
+                // unconditional: every stated track is
+                // sanitized against the video, then the
+                // hoster, then the source base — a
+                // relative track beside an absolute
+                // video (or the reverse) still lands.
                 // Non-HTTP track addresses (content://,
                 // file://, data:, rtsp) are preserved —
-                // Media3 plays them; dropping them here
-                // silently lost stated subtitles/audio.
-                normalizeUrlForPlayback(track.url, url)
-                    ?.let { track.copy(url = it) }
+                // Media3 plays them.
+                (normalizeUrlForPlayback(track.url, url)
+                    ?: normalizeUrlForPlayback(
+                        track.url, hosterBase
+                    )
+                    ?: normalizeUrlForPlayback(
+                        track.url, sourceBaseOf(source)
+                    ))?.let { track.copy(url = it) }
             }
             return video.copy(
                 videoUrl = url,
@@ -4357,7 +4927,10 @@ object ExtensionBridge {
                         out.none { it.videoUrl == stated.videoUrl }
                     ) {
                         out += stated
-                    } else if (stated == null) {
+                    } else {
+                        // Same-URL variant may differ in
+                        // language/audio/subtitles: keep
+                        // it deferred, never silently drop.
                         deferredVariants = true
                     }
                     continue
@@ -4389,17 +4962,22 @@ object ExtensionBridge {
                 }
                 continue
             }
-            // Resolve share: what is left of this hoster's
-            // budget, at most 8s per video on the manual
-            // road (5s background/self-test). A resolve
-            // that cannot answer in its share keeps the
-            // original link below instead of dying. The
-            // share leaves the post-processing reserve.
-            val share = minOf(
-                StreamWalkPolicy.resolveShareMs(manual),
-                remainingMs() -
-                    StreamWalkPolicy.POST_PROCESS_RESERVE_MS
-            ).coerceAtLeast(0L)
+            // Resolve share from the WALK deadline
+            // (starvation fix): at most 8s per video on
+            // the manual road (5s background), bounded
+            // by the larger of candidate-remaining and
+            // walk-remaining minus the post-processing
+            // reserve — a slow extraction no longer
+            // leaves resolve 0ms while the walk holds
+            // room. A resolve that cannot answer in
+            // its share keeps the original link below.
+            val share = StreamWalkPolicy
+                .resolveShareFromWalkMs(
+                    manual, remainingMs(),
+                    walkRemainingMs()
+                )
+            val resolveStartedAt =
+                System.currentTimeMillis()
             var resolveError: Throwable? = null
             val resolved: Video? = try {
                 if (share <= 0L) {
@@ -4410,6 +4988,18 @@ object ExtensionBridge {
                 abandonable(
                     source.id, share,
                     "resolving ${v.videoTitle}",
+                    onAbandon = {
+                        noteWalkEvent(
+                            source, hoster,
+                            "abandon-resolve",
+                            budgetMs = share,
+                            elapsedMs = System
+                                .currentTimeMillis() -
+                                resolveStartedAt,
+                            outcome = "resolve abandoned; " +
+                                "original link kept if usable"
+                        )
+                    },
                     manual = abandonManual,
                     countInCap = false
                 ) {
@@ -4434,11 +5024,137 @@ object ExtensionBridge {
             val originalNormalized = normalizedVideo(v)
             val resolvedNormalized = resolved
                 ?.let { normalizedVideo(it) }
+                ?.let { resolvedVideo ->
+                    // Tracks/headers unconditional across
+                    // resolve: a bare resolved link must
+                    // not erase the separate audio /
+                    // subtitle files or the exact headers
+                    // extraction carried. Resolved facts
+                    // win where stated; original facts
+                    // fill every silence. No hard/soft/
+                    // dub classification gates a track.
+                    val original = originalNormalized
+                    if (original == null) {
+                        resolvedVideo
+                    } else {
+                        fun mergeTracks(
+                            resolvedTracks: List<
+                                eu.kanade.tachiyomi
+                                    .animesource.model.Track>,
+                            originalTracks: List<
+                                eu.kanade.tachiyomi
+                                    .animesource.model.Track>
+                        ): List<eu.kanade.tachiyomi
+                            .animesource.model.Track> {
+                            val pairs = StreamWalkPolicy
+                                .mergeTrackPairs(
+                                    resolvedTracks.map {
+                                        it.lang to it.url
+                                    },
+                                    originalTracks.map {
+                                        it.lang to it.url
+                                    }
+                                )
+                            val byPair = (
+                                resolvedTracks +
+                                    originalTracks
+                                ).associateBy {
+                                    it.lang.trim()
+                                        .lowercase() to it.url
+                                }
+                            return pairs.mapNotNull {
+                                byPair[
+                                    it.first.trim()
+                                        .lowercase() to
+                                        it.second
+                                ]
+                            }
+                        }
+                        val headers = run {
+                            val originalPairs = original
+                                .headers?.toList().orEmpty()
+                            val resolvedPairs =
+                                resolvedVideo.headers
+                                    ?.toList().orEmpty()
+                            if (originalPairs.isEmpty()) {
+                                resolvedVideo.headers
+                            } else if (
+                                resolvedPairs.isEmpty()
+                            ) {
+                                original.headers
+                            } else {
+                                val builder =
+                                    okhttp3.Headers
+                                        .Builder()
+                                originalPairs.forEach {
+                                    builder.set(
+                                        it.first, it.second
+                                    )
+                                }
+                                resolvedPairs.forEach {
+                                    builder.set(
+                                        it.first, it.second
+                                    )
+                                }
+                                builder.build()
+                            }
+                        }
+                        resolvedVideo.copy(
+                            videoTitle = resolvedVideo
+                                .videoTitle.ifBlank {
+                                    original.videoTitle
+                                },
+                            resolution = resolvedVideo
+                                .resolution
+                                ?: original.resolution,
+                            headers = headers,
+                            preferred = resolvedVideo
+                                .preferred ||
+                                original.preferred,
+                            subtitleTracks = mergeTracks(
+                                resolvedVideo
+                                    .subtitleTracks,
+                                original.subtitleTracks
+                            ),
+                            audioTracks = mergeTracks(
+                                resolvedVideo.audioTracks,
+                                original.audioTracks
+                            ),
+                            timestamps = resolvedVideo
+                                .timestamps.ifEmpty {
+                                    original.timestamps
+                                }
+                        )
+                    }
+                }
+            noteWalkEvent(
+                source, hoster, "resolve",
+                budgetMs = share,
+                elapsedMs = System.currentTimeMillis() -
+                    resolveStartedAt,
+                outcome = when {
+                    resolvedNormalized != null ->
+                        "resolved; audio=" +
+                            resolvedNormalized
+                                .audioTracks.size +
+                            " subs=" +
+                            resolvedNormalized
+                                .subtitleTracks.size
+                    originalNormalized != null ->
+                        "original link kept; audio=" +
+                            originalNormalized
+                                .audioTracks.size +
+                            " subs=" +
+                            originalNormalized
+                                .subtitleTracks.size
+                    else -> resolveError?.let {
+                        plainReason(it)
+                    } ?: "no usable link"
+                }
+            )
             val originalUsable = originalNormalized != null
             val resolvedUsable = resolvedNormalized != null
             when {
-                !resolvedUsable && originalUsable ->
-                    out += originalNormalized!!
                 resolved == null && resolveError == null -> {
                     // resolveVideo answered null: the source
                     // itself says this video is not playable.
@@ -4449,6 +5165,8 @@ object ExtensionBridge {
                     resolveFailures +=
                         "${v.videoTitle.ifBlank { "(untitled video)" }}: resolveVideo returned nothing"
                 }
+                !resolvedUsable && originalUsable ->
+                    out += originalNormalized!!
                 resolved != null && !resolvedUsable -> {
                     val err = IllegalStateException(
                         "Server ${hoster.hosterName} resolved ${v.videoTitle} to no address"
@@ -4708,7 +5426,7 @@ object ExtensionBridge {
         fun playlistish(url: String): Boolean {
             val path = url.trim().toHttpUrlOrNull()
                 ?.encodedPath?.lowercase() ?: return false
-            return path.endsWith(".m3u8") ||
+            return StreamWalkPolicy.isPlaylistLike(url) ||
                 !path.substringAfterLast('/').contains('.')
         }
         val candidates = videos.filter { v ->
@@ -4807,7 +5525,12 @@ object ExtensionBridge {
         videos: List<Video>,
         deadlineMs: Long = Long.MAX_VALUE
     ): List<Video> {
-        fun isHard(v: Video) = v.videoTitle.contains("hard", true)
+        // No classification gate drops a track: a
+        // hard-labelled server whose master declares
+        // separate subtitle/audio renditions keeps
+        // them selectable (viewer can turn them off);
+        // hard/soft/dub labels still describe the
+        // server, they never erase source facts.
         val needy = videos.filter { v ->
             val path = v.videoUrl.trim().toHttpUrlOrNull()
                 ?.encodedPath?.lowercase().orEmpty()
@@ -4823,7 +5546,7 @@ object ExtensionBridge {
                 path.endsWith(".3gp") || path.endsWith(".m4v")) &&
                 v.videoUrl.startsWith("http", true) &&
                 (v.audioTracks.isEmpty() ||
-                    (v.subtitleTracks.isEmpty() && !isHard(v)))
+                    v.subtitleTracks.isEmpty())
         }
         if (needy.isEmpty()) return videos
         // Up to 3 needy server groups (host + directory):
@@ -4988,7 +5711,7 @@ object ExtensionBridge {
                             video.audioTracks
                         },
                         subtitleTracks = if (
-                            video.subtitleTracks.isEmpty() && !isHard(video)
+                            video.subtitleTracks.isEmpty()
                         ) {
                             tracks.subs
                         } else {
@@ -5074,7 +5797,12 @@ object ExtensionBridge {
         }
         val masterUrl = video.videoUrl.trim().toHttpUrlOrNull()
             ?: return null
-        if (!masterUrl.encodedPath.endsWith(".m3u8", ignoreCase = true)) {
+        // Disguised masters (.txt playlist, extension-
+        // less master/variant) expand too; the fetch
+        // below verifies #EXT-X-STREAM-INF text before
+        // any row is made, so a non-playlist .txt
+        // simply returns the video as-is.
+        if (!StreamWalkPolicy.isPlaylistLike(video.videoUrl)) {
             return null
         }
         // Patch B: the shared playlist cache/fetch —

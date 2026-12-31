@@ -684,6 +684,13 @@ class NetworkHelper(context: Context) {
     /** Record the UA an Unlock session earned its
      *  clearance under, for [host] and its twin. */
     fun rememberUnlockUserAgent(host: String, userAgent: String) {
+        // Browse isolation: lockstep belongs to the
+        // Unlock HOME host only. An API subdomain
+        // (graphql./api.) the WebView happened to visit
+        // never earns a lockstep entry — replaying a
+        // WebView UA there overrode the source's own
+        // exact headers on the catalog API.
+        if (isApiSubdomainHost(host)) return
         val key = com.xanyme.app.data.UnlockReplay
             .userAgentHostKey(host) ?: return
         val ua = userAgent.trim()
@@ -717,6 +724,10 @@ class NetworkHelper(context: Context) {
     /** The lockstep UA for [host], or null when
      *  none stands or it has expired. */
     fun unlockUserAgentFor(host: String): String? {
+        // Stale API-subdomain entries from older
+        // builds are inert: lockstep never applies
+        // to an API door, the source's own UA stands.
+        if (isApiSubdomainHost(host)) return null
         val key = com.xanyme.app.data.UnlockReplay
             .userAgentHostKey(host) ?: return null
         val at = unlockUserAgentAt[key] ?: return null
@@ -730,17 +741,31 @@ class NetworkHelper(context: Context) {
         return unlockUserAgents[key]
     }
 
-    /** Forget any stored Unlock UA lockstep entry for [host]
-     *  and its www/bare twin (domain change / cookie reset). */
+    /** Forget stored Unlock UA lockstep entries for
+     *  [host]'s whole family (home, www twin and any
+     *  subdomain entry, API doors included) — clearing
+     *  a home host must not leave a stale subdomain
+     *  lockstep behind to poison Browse again. */
     fun clearUnlockUserAgentFor(host: String) {
-        val key = com.xanyme.app.data.UnlockReplay
-            .userAgentHostKey(host) ?: return
-        unlockUserAgents.remove(key)
-        unlockUserAgentAt.remove(key)
+        val root = hostFamilyRoot(host)
+        if (root.isEmpty()) return
+        val doomed = (unlockUserAgents.keys +
+            unlockUserAgentAt.keys)
+            .filter { isHostInFamily(it, root) }
+            .toSet()
+        doomed.forEach {
+            unlockUserAgents.remove(it)
+            unlockUserAgentAt.remove(it)
+        }
         runCatching {
-            appContext.getSharedPreferences(
+            val prefs = appContext.getSharedPreferences(
                 "unlock_ua_lockstep", Context.MODE_PRIVATE
-            ).edit().remove(key).apply()
+            )
+            val edit = prefs.edit()
+            (prefs.all.keys + doomed)
+                .filter { isHostInFamily(it, root) }
+                .forEach { edit.remove(it) }
+            edit.apply()
         }
     }
 
@@ -1072,23 +1097,129 @@ class NetworkHelper(context: Context) {
             .build()
     }
 
+    /**
+     * Replay rule for the ONE fresh-socket retry.
+     * GET/HEAD as before, plus exactly one POST shape:
+     * a proven read-only catalog query (GraphQL query
+     * at a GraphQL door — the AnimeX Popular shape —
+     * or a source-marked read-only catalog POST; see
+     * NetworkIsolation.kt). Every other POST is never
+     * replayed, however replayable its body looks —
+     * the first attempt may have reached the server.
+     * This runs only after a socket/EOF failure with
+     * NO response: a 403/429 (or any status) is an
+     * answer, never retried here. Body must be small,
+     * known-length and re-readable; headers ride
+     * byte-exact on the retry (only Connection: close
+     * is added, to force the fresh socket).
+     */
     private fun canReplayForSocketRetry(
         request: okhttp3.Request,
         call: okhttp3.Call,
         deadlineEntry: RequestDeadline.Entry?
     ): Boolean {
         if (call.isCanceled()) return false
-        // GET/HEAD only (1.23.18): a POST is never
-        // replayed, however replayable its body looks —
-        // the first attempt may have reached the server.
-        if (request.method !in setOf("GET", "HEAD")) {
-            return false
-        }
         if (deadlineEntry?.cancelled?.get() == true) return false
         val remaining = deadlineEntry?.let { it.deadlineAtMs - System.currentTimeMillis() }
         if (remaining != null && remaining < 2_000L) return false
         val body = request.body
-        return body == null || (!body.isOneShot() && !body.isDuplex())
+        if (body != null && (body.isOneShot() || body.isDuplex())) {
+            return false
+        }
+        if (request.method in setOf("GET", "HEAD")) {
+            return true
+        }
+        if (request.method != "POST" || body == null) {
+            return false
+        }
+        val length = runCatching { body.contentLength() }
+            .getOrDefault(-1L)
+        if (length !in 1..MAX_CATALOG_POST_BYTES) {
+            return false
+        }
+        val bodyText = runCatching {
+            val buffer = okio.Buffer()
+            body.writeTo(buffer)
+            buffer.readUtf8()
+        }.getOrNull() ?: return false
+        return isReadOnlyCatalogPost(
+            method = request.method,
+            host = request.url.host,
+            pathSegments = request.url.pathSegments,
+            contentType = body.contentType()?.toString()
+                ?: request.header("Content-Type"),
+            bodyText = bodyText,
+            marked = request.isReadOnlyCatalogMarked()
+        )
+    }
+
+    /** Outcome of [proceedWithFreshSocketRetry]:
+     *  the response and whether the fresh-socket
+     *  retry produced it (ledger-visible). */
+    private class SocketRetryOutcome(
+        val response: okhttp3.Response,
+        val retried: Boolean
+    )
+
+    /**
+     * One logical request, one fresh-socket retry:
+     * [proceed] runs the first attempt; on a transient
+     * socket/EOF failure with a replayable request
+     * (see [canReplayForSocketRetry]) the SAME request
+     * — same URL/server, same exact headers — runs
+     * once more on the dedicated HTTP/1.1 retry pool
+     * with Connection: close. Any HTTP status (403,
+     * 429, …) is returned as-is, never retried. The
+     * first failure and the retry outcome are both
+     * ledger-visible through the callbacks; a final
+     * failure is reported exactly once, then thrown.
+     * No classification here drops or re-types a
+     * request: video/audio/subtitle GETs keep their
+     * existing retry, catalog POSTs gain theirs.
+     */
+    private fun proceedWithFreshSocketRetry(
+        sentRequest: okhttp3.Request,
+        call: okhttp3.Call,
+        deadlineEntry: RequestDeadline.Entry?,
+        onFirstFailure: (java.io.IOException) -> Unit,
+        onFinalFailure: (
+            okhttp3.Request, java.io.IOException, Boolean
+        ) -> Unit,
+        proceed: () -> okhttp3.Response
+    ): SocketRetryOutcome {
+        try {
+            return SocketRetryOutcome(proceed(), false)
+        } catch (e: java.io.IOException) {
+            if (!isTransientSocketFailure(e) ||
+                !canReplayForSocketRetry(
+                    sentRequest, call, deadlineEntry
+                )
+            ) {
+                onFinalFailure(sentRequest, e, false)
+                throw e
+            }
+            onFirstFailure(e)
+            val retryReq = sentRequest.newBuilder()
+                .header("Connection", "close")
+                .build()
+            val retryCall = retryClientFor(deadlineEntry)
+                .newCall(retryReq)
+            RequestDeadline.registerCall(
+                deadlineEntry, retryCall
+            )
+            try {
+                return SocketRetryOutcome(
+                    retryCall.execute(), true
+                )
+            } catch (retryErr: java.io.IOException) {
+                onFinalFailure(retryReq, retryErr, true)
+                throw retryErr
+            } finally {
+                RequestDeadline.unregisterCall(
+                    deadlineEntry, retryCall
+                )
+            }
+        }
     }
 
     // Domain-changer redirect guard: a request the
@@ -1235,54 +1366,73 @@ class NetworkHelper(context: Context) {
             deadlineEntry, chain.call()
         )
         val sentRequest = builder.build()
-        val response = try {
-            RequestDeadline.applyToChain(chain, deadlineEntry)
-                .proceed(sentRequest)
-        } catch (e: java.io.IOException) {
-            if (!appRoad &&
-                isTransientSocketFailure(e) &&
-                canReplayForSocketRetry(sentRequest, chain.call(), deadlineEntry)
-            ) {
-                val retryReq = sentRequest.newBuilder()
-                    .header("Connection", "close")
-                    .build()
-                val retryCall = retryClientFor(deadlineEntry)
-                    .newCall(retryReq)
-                RequestDeadline.registerCall(deadlineEntry, retryCall)
-                try {
-                    retryCall.execute()
-                } catch (retryErr: java.io.IOException) {
-                    ledgerRecord(
-                        0L, originalRequest.url.host,
-                        retryReq, null, retryErr,
-                        stageSuffix = " (global road, h1 retry)"
-                    )
-                    throw retryErr
-                } finally {
-                    RequestDeadline.unregisterCall(deadlineEntry, retryCall)
-                }
+        // Exact ledger attribution on the global road:
+        // this thread's OWN candidate entry names the
+        // source; no entry, no guess — the honest
+        // global ring (0) keeps the line.
+        val ledgerSourceId = if (appRoad) {
+            0L
+        } else {
+            RequestDeadline.currentEntry()?.sourceId ?: 0L
+        }
+        val outcome = try {
+            if (appRoad) {
+                // App road (playback/download/app
+                // services): no socket retry here —
+                // the player owns its own recovery and
+                // a replayed stream GET helps nobody.
+                SocketRetryOutcome(
+                    RequestDeadline
+                        .applyToChain(chain, deadlineEntry)
+                        .proceed(sentRequest),
+                    false
+                )
             } else {
-                // Global road ledger: armed sessions only,
-                // never app-service traffic (Patch 3).
-                if (!appRoad) {
-                    ledgerRecord(
-                        0L, originalRequest.url.host,
-                        sentRequest, null, e,
-                        stageSuffix = " (global road)"
-                    )
+                proceedWithFreshSocketRetry(
+                    sentRequest, chain.call(),
+                    deadlineEntry,
+                    onFirstFailure = { e ->
+                        ledgerRecord(
+                            ledgerSourceId, originalRequest.url.host,
+                            sentRequest, null, e,
+                            stageSuffix = " (global road, " +
+                                "socket close — retrying)"
+                        )
+                    },
+                    onFinalFailure = { req, e, retried ->
+                        // Global road ledger: armed
+                        // sessions only (Patch 3).
+                        ledgerRecord(
+                            ledgerSourceId, originalRequest.url.host,
+                            req, null, e,
+                            stageSuffix = if (retried) {
+                                " (global road, h1 retry)"
+                            } else {
+                                " (global road)"
+                            }
+                        )
+                    }
+                ) {
+                    RequestDeadline
+                        .applyToChain(chain, deadlineEntry)
+                        .proceed(sentRequest)
                 }
-                throw e
             }
         } finally {
             RequestDeadline.unregisterCall(
                 deadlineEntry, chain.call()
             )
         }
+        val response = outcome.response
         if (!appRoad) {
             ledgerRecord(
-                0L, originalRequest.url.host,
+                ledgerSourceId, originalRequest.url.host,
                 sentRequest, response, null,
-                stageSuffix = " (global road)"
+                stageSuffix = if (outcome.retried) {
+                    " (global road, fresh-socket retry)"
+                } else {
+                    " (global road)"
+                }
             )
         }
         // Proven check only, GET only, never 429.
@@ -1525,53 +1675,51 @@ class NetworkHelper(context: Context) {
                     entry, chain.call()
                 )
                 val sentFast = rb.build()
-                val resp = try {
-                    RequestDeadline
-                        .applyToChain(chain, entry)
-                        .proceed(sentFast)
-                } catch (e: java.io.IOException) {
-                    if (isTransientSocketFailure(e) &&
-                        canReplayForSocketRetry(sentFast, chain.call(), entry)
-                    ) {
-                        val retryReq = sentFast.newBuilder()
-                            .header("Connection", "close")
-                            .build()
-                        val retryCall = retryClientFor(entry)
-                            .newCall(retryReq)
-                        RequestDeadline.registerCall(entry, retryCall)
-                        try {
-                            retryCall.execute()
-                        } catch (retryErr: java.io.IOException) {
+                val outcome = try {
+                    proceedWithFreshSocketRetry(
+                        sentFast, chain.call(), entry,
+                        onFirstFailure = { e ->
                             ledgerRecord(
                                 sourceId, original.url.host,
-                                retryReq, null, retryErr,
-                                stageSuffix = " (h1 retry)"
+                                sentFast, null, e,
+                                stageSuffix =
+                                    " (socket close — retrying)"
                             )
-                            throw retryErr
-                        } finally {
-                            RequestDeadline.unregisterCall(entry, retryCall)
+                        },
+                        onFinalFailure = { req, e, retried ->
+                            // Armed browse/Test records
+                            // even on the no-profile fast
+                            // path; unarmed failures
+                            // record too (gate inside).
+                            ledgerRecord(
+                                sourceId, original.url.host,
+                                req, null, e,
+                                stageSuffix = if (retried) {
+                                    " (h1 retry)"
+                                } else {
+                                    ""
+                                }
+                            )
                         }
-                    } else {
-                        // Armed browse/Test records even on
-                        // the no-profile fast path (an empty
-                        // catalog with no domain change is
-                        // exactly the report case); unarmed
-                        // failures record too. Success
-                        // unarmed: gate inside, no record.
-                        ledgerRecord(
-                            sourceId, original.url.host,
-                            sentFast, null, e
-                        )
-                        throw e
+                    ) {
+                        RequestDeadline
+                            .applyToChain(chain, entry)
+                            .proceed(sentFast)
                     }
                 } finally {
                     RequestDeadline.unregisterCall(
                         entry, chain.call()
                     )
                 }
+                val resp = outcome.response
                 ledgerRecord(
                     sourceId, original.url.host,
-                    sentFast, resp, null
+                    sentFast, resp, null,
+                    stageSuffix = if (outcome.retried) {
+                        " (fresh-socket retry)"
+                    } else {
+                        ""
+                    }
                 )
                 recordChallengedIfProven(
                     original.method,
@@ -1692,16 +1840,58 @@ class NetworkHelper(context: Context) {
                 )
                 val sentCandidate = rb.build()
                 try {
-                    val resp = RequestDeadline
-                        .applyToChain(chain, deadlineEntry)
-                        .proceed(sentCandidate)
+                    // Fresh-socket retry lives on this
+                    // road too (browse isolation): a
+                    // socket close on a read-only
+                    // catalog POST retries the SAME
+                    // candidate once before any mirror
+                    // logic — a POST is still never
+                    // replayed TO a mirror below.
+                    val outcome =
+                        proceedWithFreshSocketRetry(
+                            sentCandidate, chain.call(),
+                            deadlineEntry,
+                            onFirstFailure = { e ->
+                                ledgerRecord(
+                                    sourceId,
+                                    original.url.host,
+                                    sentCandidate, null, e,
+                                    stageSuffix = " (socket " +
+                                        "close — retrying)"
+                                )
+                            },
+                            onFinalFailure = { req, e, retried ->
+                                ledgerRecord(
+                                    sourceId,
+                                    original.url.host,
+                                    req, null, e,
+                                    stageSuffix = if (retried) {
+                                        " (h1 retry)"
+                                    } else {
+                                        ""
+                                    }
+                                )
+                            }
+                        ) {
+                            RequestDeadline
+                                .applyToChain(
+                                    chain, deadlineEntry
+                                )
+                                .proceed(sentCandidate)
+                        }
+                    val resp = outcome.response
                     // Every candidate attempt is ledger
                     // evidence while armed (fallback
                     // attempts included); unarmed only
                     // failures pass the gate inside.
                     ledgerRecord(
                         sourceId, original.url.host,
-                        sentCandidate, resp, null
+                        sentCandidate, resp, null,
+                        stageSuffix = if (outcome.retried) {
+                            " (fresh-socket retry)"
+                        } else {
+                            ""
+                        }
                     )
                     // Fallback where appropriate
                     // (re-review P1): a 403 from the OLD
@@ -1817,10 +2007,9 @@ class NetworkHelper(context: Context) {
                     response = resp
                     break
                 } catch (e: java.io.IOException) {
-                    ledgerRecord(
-                        sourceId, original.url.host,
-                        sentCandidate, null, e
-                    )
+                    // Failure already ledger-recorded
+                    // exactly once by onFinalFailure
+                    // above (retry-aware suffix).
                     RequestDeadline.unregisterCall(
                         deadlineEntry, chain.call()
                     )
@@ -1953,6 +2142,11 @@ class NetworkHelper(context: Context) {
         private const val UNLOCK_UA_TTL_MS =
             30L * 24 * 60 * 60 * 1000
         private const val DNS_CACHE_SIZE_BYTES = 1L * 1024 * 1024
+
+        /** Largest catalog POST body the socket-retry
+         *  rule will read to prove it read-only. */
+        private const val MAX_CATALOG_POST_BYTES =
+            128L * 1024
 
         @Volatile
         private var instance: NetworkHelper? = null

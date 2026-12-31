@@ -41,6 +41,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
@@ -67,6 +69,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -930,11 +933,38 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         // the Primary tracker choice with them. Same doors,
         // same stores — only the position changed.
         item {
+            // Search remembers its place with the
+            // section + scroll (place memory below):
+            // leaving and returning inside the window
+            // lands back on this query; the clear
+            // button is the explicit way out.
             androidx.compose.material3.OutlinedTextField(
                 value = settingsQuery,
                 onValueChange = { settingsQuery = it },
                 placeholder = { Text("Search settings") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Filled.Search,
+                        contentDescription = null
+                    )
+                },
+                trailingIcon = if (settingsQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { settingsQuery = "" }
+                        ) {
+                            Icon(
+                                Icons.Filled.Clear,
+                                contentDescription =
+                                    "Clear search"
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
                     .heightIn(min = ad.dp(56f))
             )

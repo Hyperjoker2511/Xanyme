@@ -2806,7 +2806,14 @@ internal fun Video.toLink(
         // type guess does not erase source fact.
         subtitleUrls = run {
             subtitleTracks.mapNotNull { t ->
-                eu.kanade.tachiyomi.network.normalizeUrlForPlayback(t.url, baseUrl)
+                // Separate tracks unconditional: sanitize
+                // against source base, then the video's
+                // own address — relative/scheme-less/
+                // escaped track shapes never drop here.
+                (eu.kanade.tachiyomi.network
+                    .normalizeUrlForPlayback(t.url, baseUrl)
+                    ?: eu.kanade.tachiyomi.network
+                        .normalizeUrlForPlayback(t.url, url))
                     ?.let { t.lang to it }
             }.distinctBy { (lang, u) ->
                 (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
@@ -2816,7 +2823,10 @@ internal fun Video.toLink(
         // along too — up to 1.1.5 they were dropped here, so a source
         // could offer a dub the viewer could never hear.
         audioUrls = audioTracks.mapNotNull { t ->
-            eu.kanade.tachiyomi.network.normalizeUrlForPlayback(t.url, baseUrl)
+            (eu.kanade.tachiyomi.network
+                .normalizeUrlForPlayback(t.url, baseUrl)
+                ?: eu.kanade.tachiyomi.network
+                    .normalizeUrlForPlayback(t.url, url))
                 ?.let { t.lang to it }
         }.distinctBy { (lang, u) ->
             (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
@@ -3061,7 +3071,10 @@ internal fun List<Video>.toLinks(
                 siblings.flatMap { it.audioUrls }
                     .distinctBy { it.first.lowercase() + "|" + it.second }
             } else link.audioUrls,
-            subtitleUrls = if (link.subtitleUrls.isEmpty() && !link.hardSubbed) {
+            // Same-server variant tracks are the
+            // server's own facts: inherit unconditional
+            // (hard label never erases selectable files).
+            subtitleUrls = if (link.subtitleUrls.isEmpty()) {
                 siblings.flatMap { it.subtitleUrls }
                     .distinctBy { it.first.lowercase() + "|" + it.second }
             } else link.subtitleUrls,
@@ -4426,7 +4439,29 @@ internal fun buildVideoMediaItem(
     val builder = MediaItem.Builder()
         .setUri(link.url)
         .setSubtitleConfigurations(subtitles)
-    com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)?.let { builder.setMimeType(it) }
+    // Universal typing: declared format first, then
+    // disguised-playlist shapes (.txt playlist,
+    // extension-less master/variant) type as HLS/
+    // DASH up front; truly unknown links keep the
+    // sniff + same-server typed retry, never a
+    // format dead end. A stated progressive file is
+    // never retyped.
+    (com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)
+        ?: when (
+            com.xanyme.app.data.StreamWalkPolicy
+                .linkKind(link.url)
+        ) {
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.HLS ->
+                MimeTypes.APPLICATION_M3U8
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.DASH ->
+                MimeTypes.APPLICATION_MPD
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.SS ->
+                MimeTypes.APPLICATION_SS
+            else -> null
+        })?.let { builder.setMimeType(it) }
     return builder.build()
 }
 
@@ -4445,8 +4480,22 @@ internal fun buildAudioMediaItem(
         override
     }
     val builder = MediaItem.Builder().setUri(url)
-    com.xanyme.app.data.StreamTyping.mimeFor(url, effectiveOverride)
-        ?.let { builder.setMimeType(it) }
+    (com.xanyme.app.data.StreamTyping.mimeFor(url, effectiveOverride)
+        ?: when (
+            com.xanyme.app.data.StreamWalkPolicy
+                .linkKind(url)
+        ) {
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.HLS ->
+                MimeTypes.APPLICATION_M3U8
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.DASH ->
+                MimeTypes.APPLICATION_MPD
+            com.xanyme.app.data.StreamWalkPolicy
+                .LinkKind.SS ->
+                MimeTypes.APPLICATION_SS
+            else -> null
+        })?.let { builder.setMimeType(it) }
     return builder.build()
 }
 

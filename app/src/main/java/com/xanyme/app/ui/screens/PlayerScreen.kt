@@ -4397,12 +4397,23 @@ internal fun PlayerCore(
         // never plays borrowed subtitle files over its
         // burned-in text, whatever borrowing attached
         // before the memory was read.
+        // Classification never drops provided files:
+        // borrowed files come off a hard server only
+        // when it provided no subtitle files of its
+        // own; own files always stay selectable.
         val playLink = if (
             link.borrowedSubtitlesFrom.isNotBlank() &&
-            effectiveTypeForLink(link) == "hard"
+            effectiveTypeForLink(link) == "hard" &&
+            link.subtitleUrls.all {
+                it.second in link.borrowedSubtitleHeaders.keys ||
+                    link.borrowedSubtitleHeaders.isEmpty()
+            } && link.subtitleUrls.isNotEmpty() &&
+            link.borrowedSubtitleHeaders.isNotEmpty()
         ) {
             link.copy(
-                subtitleUrls = emptyList(),
+                subtitleUrls = link.subtitleUrls.filter {
+                    it.second !in link.borrowedSubtitleHeaders.keys
+                },
                 borrowedSubtitlesFrom = "",
                 borrowedSubtitleHeaders = emptyMap()
             )
@@ -4522,7 +4533,8 @@ internal fun PlayerCore(
                 }.toMap(),
             preferredSubLang = when {
                 subPref == "off" || subtitleIntentOff() ||
-                    effectiveTypeForLink(playLink) == "hard" ->
+                    (effectiveTypeForLink(playLink) == "hard" &&
+                        playLink.subtitleUrls.isEmpty()) ->
                     "off"
                 subPref.startsWith("track:") -> subPref
                     .removePrefix("track:")
@@ -4605,7 +4617,8 @@ internal fun PlayerCore(
         // the NEW stream's real track list in onTracksChanged.
         val subOffNow = subPref == "off" ||
             subtitleIntentOff() ||
-            effectiveTypeForLink(playLink) == "hard"
+            (effectiveTypeForLink(playLink) == "hard" &&
+                playLink.subtitleUrls.isEmpty())
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(
@@ -10387,15 +10400,31 @@ internal fun PlayerCore(
     // tapped pending/failed server and play it here;
     // failure keeps the error surface and the row.
     fun pickPendingFromError(name: String) {
+        pickPendingFromError(servingSourceId, servingEpisodeUrl, name)
+    }
+    fun pickPendingFromError(sid: Long, epUrl: String, name: String) {
         if (pendingPickBusy != null) return
-        val sid = servingSourceId
-        val epUrl = servingEpisodeUrl
         if (sid == 0L || epUrl.isBlank()) return
         pendingPickBusy = name
+        // Hand pick supersedes the running resolve:
+        // new generation + cancel, so the walk landing
+        // later can never overwrite the viewer's pick.
+        val pickGeneration = ++sourceGeneration
+        currentResolveGeneration = pickGeneration
+        resolveJob?.cancel()
+        resolveJob = null
+        resolveJobKind = ""
+        externalPrepareToken++
+        externalPreparing = false
+        servingSourceId = sid
+        servingEpisodeUrl = epUrl
         scope.launch {
             try {
                 val fetched = ExtensionBridge
                     .fetchPendingManual(sid, epUrl, name, mediaId)
+                if (pickGeneration != sourceGeneration) {
+                    return@launch
+                }
                 if (!fetched.isNullOrEmpty()) {
                     val baseUrl = (LoadedExtensions.byId(sid)
                         as? eu.kanade.tachiyomi.animesource
@@ -10421,13 +10450,48 @@ internal fun PlayerCore(
                         videos = incoming
                         currentIndex = target
                         loadError = null
+                        loading = false
+                        sourceSwitching = false
+                        applyServerAudioIntent(
+                            incoming[target], null
+                        )
                         prepare(incoming[target], 0L, true)
+                    } else {
+                        playerNote =
+                            "$name gave no usable link — tap another server"
+                        if (videos.isEmpty()) {
+                            loading = false
+                            loadError = StageException(
+                                "Loading videos",
+                                "$name didn't answer. Tap another server or Retry."
+                            )
+                        }
+                    }
+                } else {
+                    playerNote =
+                        "$name didn't answer — tap another server or Retry"
+                    if (videos.isEmpty()) {
+                        loading = false
+                        loadError = StageException(
+                            "Loading videos",
+                            "$name didn't answer. Tap another server or Retry."
+                        )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                // Row stays; Retry/Back unchanged.
+                if (pickGeneration == sourceGeneration) {
+                    playerNote =
+                        "$name didn't answer — tap another server or Retry"
+                    if (videos.isEmpty()) {
+                        loading = false
+                        loadError = StageException(
+                            "Loading videos",
+                            "$name didn't answer. Tap another server or Retry."
+                        )
+                    }
+                }
             } finally {
                 pendingPickBusy = null
                 pendingServerNames = unionPendingNames(
@@ -10750,6 +10814,20 @@ internal fun PlayerCore(
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
+                }
+                if (stillLoading) {
+                    val pendingMap by ExtensionBridge
+                        .pendingServersFlow.collectAsState()
+                    LoadingPendingServers(
+                        pending = pendingMap,
+                        servingKey = "$servingSourceId|$servingEpisodeUrl",
+                        identityEpisodeUrl = identityEpisodeUrl,
+                        busyName = pendingPickBusy,
+                        isTv = isTv,
+                        onPick = { sid, epUrl, name ->
+                            pickPendingFromError(sid, epUrl, name)
+                        }
+                    )
                 }
             }
         } else if (streamError != null) {
@@ -12660,8 +12738,8 @@ internal fun PlayerCore(
                         )
                     when {
                         fetched == null -> playerNote =
-                            "$name is already loaded — " +
-                                "pick it in Quality above"
+                            "$name couldn't be retried here — " +
+                                "tap another server or Retry"
                         fetched.isEmpty() -> playerNote =
                             "$name didn't answer — the " +
                                 "servers below still play"

@@ -126,6 +126,33 @@ object StreamWalkPolicy {
         if (manual) RESOLVE_SHARE_MS
         else RESOLVE_SHARE_BACKGROUND_MS
 
+    /**
+     * Resolve share drawn from the WALK deadline, not
+     * only from what one candidate's extraction left
+     * behind (resolve-share starvation): a slow
+     * extraction that ate its whole candidate leg used
+     * to leave resolveVideo 0ms, so a server whose
+     * stated link needs resolving died although the
+     * walk still held room. The share is the usual cap
+     * (8s manual / 5s background), bounded by the
+     * larger of candidate-remaining and walk-remaining
+     * minus the post-processing reserve. It never
+     * exceeds the cap and never crosses the walk
+     * deadline, so siblings already launched keep
+     * their road and first play stays bounded. Pure.
+     */
+    fun resolveShareFromWalkMs(
+        manual: Boolean,
+        candidateRemainingMs: Long,
+        walkRemainingMs: Long
+    ): Long {
+        val room = maxOf(
+            candidateRemainingMs, walkRemainingMs
+        ) - POST_PROCESS_RESERVE_MS
+        return minOf(resolveShareMs(manual), room)
+            .coerceAtLeast(0L)
+    }
+
     /** Extraction leg inside a candidate budget:
      *  the reserve is subtracted only when post-
      *  processing will run (see above). */
@@ -248,6 +275,166 @@ object StreamWalkPolicy {
         elapsedMs < 10_000L
     } else {
         remainingMs >= 3_000L && elapsedMs <= remainingMs
+    }
+
+    // ---- Universal link typing (no format dead ends) ----
+    /** What a handed link declares itself to be.
+     *  UNKNOWN keeps the player's sniff / same-server
+     *  typed retry; it is never a dead end by itself. */
+    enum class LinkKind { HLS, DASH, SS, PROGRESSIVE, UNKNOWN }
+
+    /**
+     * Link kind from the address's own evidence —
+     * path AND query, whole tokens: .m3u8/.mpd/.ism
+     * anywhere declared, type/format/mime hints,
+     * /hls/ /dash/ segments, and the disguised
+     * playlist shapes sources really hand over: a
+     * .txt/.text playlist, an extension-less
+     * master/variant/playlist/manifest/index path.
+     * A stated progressive file (.mp4/.mkv/…) always
+     * wins over playlist hints in its query. Scheme-
+     * less / blob / escaped / relative shapes are
+     * sanitized before this reads them; the tokens
+     * are read the same either way. Pure.
+     */
+    fun linkKind(url: String): LinkKind {
+        val u = url.trim().lowercase()
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+        if (u.startsWith("rtsp://") ||
+            u.startsWith("rtsps://")
+        ) {
+            return LinkKind.UNKNOWN
+        }
+        val path = u.substringBefore('?')
+            .substringBefore('#')
+        val progressive = listOf(
+            ".mp4", ".mkv", ".webm", ".avi", ".mov",
+            ".m4v", ".flv", ".wmv", ".3gp", ".ts",
+            ".mp3", ".m4a", ".aac", ".opus", ".ogg",
+            ".flac", ".wav"
+        )
+        if (progressive.any { path.endsWith(it) }) {
+            return LinkKind.PROGRESSIVE
+        }
+        val query = u.substringAfter('?', "")
+        fun hint(vararg words: String): Boolean =
+            words.any { word ->
+                Regex(
+                    "(?:^|[?&/._-])" + Regex.escape(word) +
+                        "(?:$|[=&/._-])"
+                ).containsMatchIn(query) ||
+                    path.split('/').any { it == word }
+            }
+        return when {
+            path.endsWith(".m3u8") ||
+                u.contains(".m3u8") ||
+                hint("hls", "m3u8", "mpegurl") ->
+                LinkKind.HLS
+            path.endsWith(".mpd") ||
+                u.contains(".mpd") ||
+                hint("dash", "mpd") -> LinkKind.DASH
+            path.endsWith(".ism") ||
+                path.endsWith(".isml") ||
+                path.contains(".ism/manifest") ||
+                path.contains(".isml/manifest") ||
+                hint("smoothstreaming") -> LinkKind.SS
+            // Disguised playlist: .txt/.text video link
+            // is playlist text, never a container.
+            path.endsWith(".txt") ||
+                path.endsWith(".text") ||
+                path.endsWith(".playlist") ->
+                LinkKind.HLS
+            // Extension-less master/variant shape.
+            path.substringAfterLast('/')
+                .let { last ->
+                    !last.contains('.') && last in setOf(
+                        "master", "variant", "playlist",
+                        "manifest", "index", "stream",
+                        "live", "hls", "dash"
+                    )
+                } -> LinkKind.HLS
+            else -> LinkKind.UNKNOWN
+        }
+    }
+
+    /** Playlist-like address (master/variant/.txt/
+     *  extension-less declared HLS/DASH): expansion
+     *  and track recovery may read it; the fetch
+     *  itself verifies playlist text before acting. */
+    fun isPlaylistLike(url: String): Boolean =
+        linkKind(url) in setOf(
+            LinkKind.HLS, LinkKind.DASH, LinkKind.SS
+        )
+
+    /**
+     * Union of separate audio/subtitle tracks across
+     * extraction and resolve (owner gate: no
+     * classification drops a track): resolved tracks
+     * first, then every original track the resolve
+     * did not restate — a resolveVideo answer that
+     * returns a bare link must not erase the dub
+     * audio / subtitle files extraction carried.
+     * Identity is language + address; same-language
+     * alternates at different addresses both stay.
+     * Pure, on (lang, url) pairs.
+     */
+    fun mergeTrackPairs(
+        resolved: List<Pair<String, String>>,
+        original: List<Pair<String, String>>
+    ): List<Pair<String, String>> {
+        val seen = mutableSetOf<String>()
+        return (resolved + original).filter { (lang, url) ->
+            url.isNotBlank() &&
+                seen.add(lang.trim().lowercase() + "|" + url)
+        }
+    }
+
+    /**
+     * One incremental walk record line for
+     * Diagnostics, written AS the event happens
+     * (launch / outcome / abandon / hedge / stop),
+     * so a black-load kill still leaves evidence:
+     * source, server label, host, root, family,
+     * serial lane (hashed — raw lanes can carry
+     * addresses), event, budget, elapsed, caps,
+     * breaker wait, health rank, plain outcome.
+     * Bounded words, no path/query/secret. Pure.
+     */
+    fun walkRecordLine(
+        sourceName: String,
+        serverLabel: String,
+        host: String,
+        root: String,
+        family: String,
+        serialKey: String,
+        event: String,
+        budgetMs: Long,
+        elapsedMs: Long,
+        parallelCap: Int,
+        perRootCap: Int,
+        breakerWaitSeconds: Long,
+        healthRank: Int,
+        outcome: String
+    ): String {
+        val serialMark = (serialKey.hashCode().toLong()
+            and 0x7fffffffL).toString(16)
+        fun clean(v: String, max: Int): String =
+            v.replace(Regex("[|\r\n]+"), " ")
+                .trim().take(max).ifBlank { "-" }
+        return "${clean(sourceName, 60)} | walk | " +
+            "server=${clean(serverLabel, 60)} " +
+            "host=${clean(host, 60)} " +
+            "root=${clean(root, 60)} " +
+            "family=${clean(family, 40)} " +
+            "serial=#$serialMark " +
+            "event=${clean(event, 32)} " +
+            "budget=${budgetMs.coerceAtLeast(0L)}ms " +
+            "elapsed=${elapsedMs.coerceAtLeast(0L)}ms " +
+            "caps=$parallelCap/$perRootCap " +
+            "breaker=${breakerWaitSeconds.coerceAtLeast(0L)}s " +
+            "health=$healthRank " +
+            "outcome=${clean(outcome, 100)}"
     }
 
     /** Per-attempt Diagnostics line (source/stage/ms/
@@ -722,26 +909,149 @@ object StreamWalkPolicy {
         else -> PARALLEL_HOSTERS_MANUAL
     }
 
-    /** Parallel-launch serial key (1.23.18 tiers): a
-     *  known host root serialises only the SAME family +
-     *  language + Sub/Dub side — AniDB Japanese and
-     *  English (or two families on one embed host) may
-     *  extract in parallel under the per-root cap, while
-     *  same family+language+side stays serial (one road,
-     *  no hammering). Generic / language-only names state
-     *  no family to tell apart, so they share one serial
-     *  lane per host. An opaque hoster id (AnimeX's
-     *  slug|ep|type|provider shape, no host stated) keeps
-     *  its domain key exactly — its working parallel road
-     *  is untouched. Pure. */
+    /**
+     * Drain concurrency: the behind-playback auto
+     * drain stays gentle (weak 1 / strong 2 /
+     * powerful 3) so first playback is never starved;
+     * a Quality-open drain is the viewer's own hand
+     * and gets the manual caps (weak 2 / strong 3 /
+     * powerful 4), still bounded per root by
+     * [perRootCap]. Either way rounds continue until
+     * pending is empty — complete drain, no server
+     * hidden behind a round cap. Pure.
+     */
+    fun drainHosterCap(
+        manualOpen: Boolean,
+        weak: Boolean,
+        powerful: Boolean
+    ): Int = if (manualOpen) {
+        parallelHosterCap(
+            manual = true, drain = false,
+            weak = weak, powerful = powerful
+        )
+    } else {
+        parallelHosterCap(
+            manual = false, drain = true,
+            weak = weak, powerful = powerful
+        )
+    }
+
+    /**
+     * Is this hoster on the SOURCE's own root?
+     * AniSnatch-shape sources name every server on
+     * their own site (hosterUrl on the source domain,
+     * or a relative path that resolves there): those
+     * servers are distinct embeds behind one site,
+     * not one extraction road, and serialising them
+     * by generic/same-family lane collapsed the walk
+     * past 35-50s. Evidence, in order: the hoster
+     * host root equals the source base root; a
+     * root-relative / relative-path hosterUrl (it
+     * resolves against the source base); a carried
+     * video on the source root when the hosterUrl
+     * states no host. An opaque id (AnimeX's
+     * slug|ep|type|provider — no slash, or a pipe
+     * shape) is NOT source-root evidence: its road
+     * stays exactly as it was. Pure.
+     */
+    fun isSourceRootHoster(
+        sourceBaseUrl: String?,
+        hosterUrl: String,
+        carriedVideoUrls: List<String> = emptyList()
+    ): Boolean {
+        val sourceRoot = hostRoot(
+            urlHost(sourceBaseUrl.orEmpty())
+        )
+        if (sourceRoot.isBlank()) return false
+        val hosterRoot = hostRoot(urlHost(hosterUrl))
+        if (hosterRoot.isNotBlank()) {
+            return hosterRoot == sourceRoot
+        }
+        val raw = hosterUrl.trim()
+        // Relative address: resolves on the source
+        // site itself. Pipe-shaped / bare-token ids
+        // are opaque extension data, never a path.
+        if (raw.startsWith("/") ||
+            raw.startsWith("./") ||
+            raw.startsWith("../") ||
+            (raw.contains('/') && '|' !in raw &&
+                "://" !in raw)
+        ) {
+            return true
+        }
+        if (raw.isBlank() || raw == "no_hoster_list") {
+            return carriedVideoUrls.any {
+                hostRoot(urlHost(it)) == sourceRoot
+            }
+        }
+        return false
+    }
+
+    /** Source-root segment for a serial key: the
+     *  source base root, or the hoster/carried root
+     *  when the base states none. Pure. */
+    fun sourceRootOf(
+        sourceBaseUrl: String?,
+        hosterUrl: String,
+        carriedVideoUrls: List<String> = emptyList()
+    ): String = hostRoot(urlHost(sourceBaseUrl.orEmpty()))
+        .ifBlank {
+            hostRoot(urlHost(hosterUrl)).ifBlank {
+                carriedVideoUrls.firstNotNullOfOrNull {
+                    hostRoot(urlHost(it))
+                        .takeIf { r -> r.isNotBlank() }
+                }.orEmpty()
+            }
+        }
+
+    /** Parallel-launch serial key. Three roads:
+     *  1. SOURCE-ROOT hosters (generic or same-family
+     *     on the source's own domain): distinct
+     *     identity per server, parallel under the
+     *     per-root cap (weak 2 / strong 2 /
+     *     powerful 3) — never one serial lane.
+     *  2. EXTERNAL hosters: same family + language +
+     *     Sub/Dub side serialises (one embed road, no
+     *     hammering; AniDB Japanese and English are
+     *     different lanes and may run together under
+     *     the per-root cap); generic/language-only
+     *     external names share one serial lane per
+     *     host — no family evidence to tell apart.
+     *  3. Opaque hoster ids (AnimeX slug|ep|type|
+     *     provider, no host stated) keep their domain
+     *     key exactly — the working parallel road is
+     *     untouched. Pure. */
     fun hostSerialKey(
         domainKey: String,
         hosterUrl: String,
         carriedVideoUrls: List<String> = emptyList(),
         hosterName: String = "",
         videoTitles: List<String> = emptyList(),
-        internalData: String = ""
+        internalData: String = "",
+        sourceBaseUrl: String? = null,
+        distinctId: String = ""
     ): String {
+        if (isSourceRootHoster(
+                sourceBaseUrl, hosterUrl, carriedVideoUrls
+            )
+        ) {
+            val root = sourceRootOf(
+                sourceBaseUrl, hosterUrl, carriedVideoUrls
+            )
+            if (root.isNotBlank()) {
+                // Distinct identity, hashed: the raw
+                // identity carries addresses/internal
+                // data that must never ride a
+                // Diagnostics line.
+                val identity = distinctId.ifBlank {
+                    domainKey + "|" + hosterUrl.trim() +
+                        "|" + internalData
+                }
+                val mark = (identity.hashCode().toLong()
+                    and 0x7fffffffL).toString(16)
+                return "host:$root|src|id:$mark"
+            }
+        }
         val host = urlHost(hosterUrl).ifBlank {
             carriedVideoUrls.firstNotNullOfOrNull {
                 urlHost(it).takeIf { h -> h.isNotBlank() }
@@ -751,8 +1061,9 @@ object StreamWalkPolicy {
         if (root.isBlank()) return domainKey
         val family = serverFamily(hosterName)
         if (family.isBlank()) {
-            // Generic / language-only: one serial lane
-            // per host, never parallel guesses.
+            // External generic / language-only: one
+            // serial lane per host, never parallel
+            // guesses against an embed host.
             return "host:$root|generic"
         }
         val language = languageSegment(
@@ -815,7 +1126,16 @@ object StreamWalkPolicy {
      * launched a breath ago after a slow server list is
      * not "stuck for 7 s". Strong/powerful manual only
      * ([hedgeAllowed]: never weak, never background,
-     * never after a 429, once). Pure.
+     * never after a 429, once).
+     *
+     * SOURCE-ROOT exception (AniSnatch collapse): a
+     * candidate in [sourceRootIndices] is a distinct
+     * embed behind the source's own site, so after
+     * ~7s it may hedge even into the same family/
+     * generic lane and one past the per-root cap —
+     * exactly one extra, still bounded, still never
+     * weak/429/background. External embed lanes keep
+     * every serial rule above. Pure.
      */
     fun hedgeCandidateIndex(
         candidateIndices: List<Int>,
@@ -828,7 +1148,8 @@ object StreamWalkPolicy {
         weak: Boolean,
         hasSuccess: Boolean,
         rateLimited: Boolean,
-        alreadyHedged: Boolean
+        alreadyHedged: Boolean,
+        sourceRootIndices: Set<Int> = emptySet()
     ): Int? {
         if (inFlightSerialKeys.isEmpty()) return null
         val inFlightKeys = inFlightSerialKeys.values.toSet()
@@ -836,14 +1157,21 @@ object StreamWalkPolicy {
             .groupingBy { serialRootOf(it) }.eachCount()
         for (index in candidateIndices) {
             val serialKey = serialKeyOf(index)
-            if (serialKey.isBlank() ||
-                serialKey in inFlightKeys
-            ) {
+            if (serialKey.isBlank()) continue
+            val sourceRoot = index in sourceRootIndices
+            if (serialKey in inFlightKeys && !sourceRoot) {
                 continue
             }
             val root = serialRootOf(serialKey)
             val rootCount = rootCounts[root] ?: 0
-            if (rootCount == 0 || rootCount >= perRootCap) {
+            // External: per-root cap binds the hedge.
+            // Source-root: one past the cap, no more.
+            val cap = if (sourceRoot) {
+                perRootCap + 1
+            } else {
+                perRootCap
+            }
+            if (rootCount == 0 || rootCount >= cap) {
                 continue
             }
             val oldestStart = inFlightSerialKeys.entries
@@ -1751,6 +2079,69 @@ object StreamWalkPolicy {
         }
     }
 
+    /** Timeout-shaped error triple (slow, not dead):
+     *  a timeout name/message with no HTTP domain
+     *  code and no challenge/429 evidence beside it. */
+    fun isTimeoutTriple(
+        errorName: String, message: String, httpCode: Int?
+    ): Boolean {
+        if (httpCode != null) return false
+        if (isChallengeEvidence(message) ||
+            isRateLimitEvidence(errorName, message, httpCode)
+        ) {
+            return false
+        }
+        val name = errorName.lowercase()
+        val msg = message.lowercase()
+        return name.contains("timeout") ||
+            msg.contains("timed out") ||
+            msg.contains("took too long")
+    }
+
+    /** Every real error is a timeout: slow road, not
+     *  a dead one. Abandon refusals are not evidence
+     *  and do not dilute the judgement. Pure. */
+    fun isTimeoutOnlyOutcome(
+        errors: List<Triple<String, String, Int?>>
+    ): Boolean {
+        val real = errors.filterNot {
+            isAbandonRefusal(it.first, it.second)
+        }
+        return real.isNotEmpty() && real.all {
+            isTimeoutTriple(it.first, it.second, it.third)
+        }
+    }
+
+    /** Our own abandon-cap refusal as a whole outcome:
+     *  the server was never tried, so it stays
+     *  pending/tappable — never a failed row, never
+     *  a health strike, never sibling poison. Pure. */
+    fun isAbandonRefusalOutcome(
+        errors: List<Triple<String, String, Int?>>
+    ): Boolean = errors.isNotEmpty() && errors.all {
+        isAbandonRefusal(it.first, it.second)
+    }
+
+    /**
+     * Failure kind FOR THE WALK GATE: a timeout-only
+     * outcome never domain-skips its siblings —
+     * distinct servers behind one root (generic /
+     * same-family source-root embeds included) each
+     * keep their try, bounded by the parallel and
+     * per-root caps. Proven dead-road evidence
+     * (connect/DNS/TLS, 403/419/429/5xx, challenge)
+     * still classifies DOMAIN and skips the group;
+     * those siblings stay pending for a hand pick.
+     * Pure.
+     */
+    fun walkFailureKind(
+        errors: List<Triple<String, String, Int?>>
+    ): FailureKind = if (isTimeoutOnlyOutcome(errors)) {
+        FailureKind.ITEM
+    } else {
+        classifyOutcome(errors)
+    }
+
     /** Quality-drain retention: only challenge/429
      *  siblings stay retained untried behind the panel
      *  (hammering a challenged/rate-limited road helps
@@ -2100,6 +2491,18 @@ object StreamWalkPolicy {
         @Synchronized
         fun tryReserve(manual: Boolean = false): Boolean {
             if (manual) {
+                // First manual exempt: when no manual
+                // call is in flight, the viewer's own
+                // Play / hand pick is never refused by
+                // lingering abandoned calls — abandon
+                // must not self-poison the next tap.
+                // Later parallel manual calls stay
+                // bounded by the tier caps below.
+                if (manualInFlight == 0) {
+                    inFlight++
+                    manualInFlight++
+                    return true
+                }
                 if (manualAbandoned >= manualMaxAbandoned) {
                     return false
                 }

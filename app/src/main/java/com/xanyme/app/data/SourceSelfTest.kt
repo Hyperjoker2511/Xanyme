@@ -223,6 +223,19 @@ object SourceSelfTest {
      *  joins the run already going. */
     private val inFlight =
         java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Deferred<SourceTestResult>>()
+
+    /** Which in-flight run is the viewer's own manual
+     *  tap, by source: a manual tap SUPERSEDES a
+     *  background run (cancels it and takes its place)
+     *  instead of running beside it — two four-leg
+     *  probes hammering one source was rate-limit and
+     *  socket-close fuel, and the background verdict
+     *  was generation-discarded anyway. A second
+     *  manual tap joins the manual run; a background
+     *  caller joins whatever run stands. */
+    private val inFlightManual =
+        java.util.concurrent.ConcurrentHashMap<Long, kotlinx.coroutines.Deferred<SourceTestResult>>()
+    private val inFlightLock = Any()
     private val generationCounter =
         java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -263,40 +276,34 @@ object SourceSelfTest {
     }
 
     /**
-     * The fairness fallback's evidence: the source's first non-empty
-     * catalogue page — Popular, then Latest when the source offers
-     * it — as (shows, page name). Returns an empty list when every
-     * page answered empty; throws the last failure when a page
-     * failed to answer at all, so the caller can report the most
-     * informative error it has.
+     * The fairness fallback's evidence: the source's
+     * Popular page as (shows, page name) — ONE page
+     * only, so a check never spends search + Popular
+     * + Latest (a triple catalog POST for GraphQL
+     * sources) against one host. Returns an empty
+     * list when Popular answered empty; throws its
+     * failure when it could not answer at all.
      */
     private suspend fun catalogueEvidence(
         source: AnimeCatalogueSource,
         manual: Boolean = false
     ): Pair<List<SAnime>, String> {
-        var lastError: Throwable? = null
-        val popular = try {
-            ExtensionBridge.popular(source, manual)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            lastError = t
-            emptyList()
+        // ONE fallback page, never two (browse
+        // isolation): search already spent one catalog
+        // request — for a GraphQL source that is one
+        // POST to its API host — and Popular+Latest
+        // behind it made a triple POST against a host
+        // that had just socket-closed. Popular is the
+        // canonical catalogue door; if it answers
+        // empty or fails, that IS the evidence, and
+        // the search failure (when there was one)
+        // stays the named verdict in the caller.
+        val popular = ExtensionBridge.popular(source, manual)
+        return if (popular.isNotEmpty()) {
+            popular to "Popular"
+        } else {
+            emptyList<SAnime>() to ""
         }
-        if (popular.isNotEmpty()) return popular to "Popular"
-        if (source.supportsLatest) {
-            val latest = try {
-                ExtensionBridge.latest(source, manual)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                lastError = t
-                emptyList()
-            }
-            if (latest.isNotEmpty()) return latest to "Latest"
-        }
-        lastError?.let { throw it }
-        return emptyList<SAnime>() to ""
     }
 
     /**
@@ -321,26 +328,97 @@ object SourceSelfTest {
         // stay background.
         manual: Boolean = false
     ): SourceTestResult {
-        // A manual tap never joins (and waits behind) a
-        // background run; it starts its own.
-        if (!manual) inFlight[source.id]?.let { return it.await() }
-        // LAZY: the loser of putIfAbsent must never have run
-        // (an eager async started both runs, and the loser's
-        // cancel could discard the winner's verdict).
-        val deferred = checkScope.async(
-            start = kotlinx.coroutines.CoroutineStart.LAZY
-        ) { runOnce(source, db, manual) }
-        if (manual) {
-            inFlight[source.id] = deferred
-        } else {
-            val existing = inFlight.putIfAbsent(source.id, deferred)
-            if (existing != null) return existing.await()
+        while (true) {
+            var joinTarget:
+                kotlinx.coroutines.Deferred<SourceTestResult>? =
+                null
+            var own:
+                kotlinx.coroutines.Deferred<SourceTestResult>? =
+                null
+            var superseded:
+                kotlinx.coroutines.Deferred<SourceTestResult>? =
+                null
+            synchronized(inFlightLock) {
+                // Not-completed, not isActive: a LAZY
+                // run stands from the moment it is
+                // registered, before start() lands.
+                val existing = inFlight[source.id]
+                    ?.takeIf { !it.isCompleted }
+                val existingManual = existing != null &&
+                    inFlightManual[source.id] === existing
+                if (existing != null &&
+                    (!manual || existingManual)
+                ) {
+                    // Background joins any run; a manual
+                    // tap joins a manual run. One probe
+                    // per source, ever.
+                    joinTarget = existing
+                } else {
+                    // LAZY: a run that loses its place
+                    // must never have started.
+                    val deferred = checkScope.async(
+                        start = kotlinx.coroutines
+                            .CoroutineStart.LAZY
+                    ) { runOnce(source, db, manual) }
+                    inFlight[source.id] = deferred
+                    if (manual) {
+                        inFlightManual[source.id] = deferred
+                    } else {
+                        inFlightManual.remove(source.id)
+                    }
+                    deferred.invokeOnCompletion {
+                        inFlight.remove(source.id, deferred)
+                        inFlightManual.remove(
+                            source.id, deferred
+                        )
+                    }
+                    own = deferred
+                    // Manual supersedes background: the
+                    // background run is cancelled once
+                    // the manual one stands (below), so
+                    // "Testing…" always has a live owner
+                    // and its caller joins the manual
+                    // verdict instead of dying cancelled.
+                    superseded = existing
+                }
+            }
+            val join = joinTarget
+            if (join != null) {
+                try {
+                    return join.await()
+                } catch (e: CancellationException) {
+                    // Superseded under us: join the run
+                    // that replaced it. A caller whose
+                    // own scope cancelled rethrows on
+                    // the next await / check.
+                    val current = inFlight[source.id]
+                    if (current != null &&
+                        current !== join && !current.isCompleted
+                    ) {
+                        continue
+                    }
+                    throw e
+                }
+            }
+            val deferred = own!!
+            deferred.start()
+            superseded?.cancel()
+            try {
+                return deferred.await()
+            } catch (e: CancellationException) {
+                // Our own run was superseded by a
+                // manual tap: join its verdict rather
+                // than failing the background batch.
+                val current = inFlight[source.id]
+                if (current != null &&
+                    current !== deferred &&
+                    !current.isCompleted
+                ) {
+                    continue
+                }
+                throw e
+            }
         }
-        deferred.invokeOnCompletion {
-            inFlight.remove(source.id, deferred)
-        }
-        deferred.start()
-        return deferred.await()
     }
 
     private suspend fun runOnce(
@@ -501,7 +579,7 @@ object SourceSelfTest {
                     // nine language doors answered empty/timeout for
                     // "Naruto" on the owner's box while the site
                     // itself was alive). The source's own Popular
-                    // page (then Latest) is the reachability
+                    // page is the reachability
                     // evidence: if it lists shows, the source works,
                     // its first show becomes the probe for the
                     // deeper legs, and the note keeps the distinction

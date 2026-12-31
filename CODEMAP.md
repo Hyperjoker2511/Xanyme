@@ -37,7 +37,9 @@ All app code is under `app/src/main/java/com/xanyme/app/`.
 | `LoadedExtensions.kt` | Registry of loaded copies, twin active-copy state |
 | `TwinSwitch.kt` | Parking/restoring a source's own settings when the active twin changes |
 | `SourceRateGate.kt` | HTTP 429 breaker + plain failure types (rate limit, Cloudflare challenge) |
-| `ExtensionBridge.kt` | The one choke point every source call passes through (dispatcher, deadlines) |
+| `ExtensionBridge.kt` | The one choke point every source call passes through (dispatcher, deadlines); walk scheduler + pending-server store + live pending rows for the loading screen |
+| `StreamWalkPolicy.kt` | Pure server-walk policy: parallel lanes/caps, hedge, timeout/abandon rules, budgets (no Android, unit-tested) |
+| `NetworkIsolation.kt` (extension host) | Pure network-isolation rules: API-subdomain, read-only catalog POST, cookie-drop, host-family clear |
 | `Sources.kt` | Source identity, provenance labels, twin grouping |
 | `CacheCare.kt` / `Diagnostics.kt` | Automatic daily cache clean (cache dirs only, never during playback, never library/history/downloads/logins/sources) + recent-only diagnosis retention (latest report always kept) |
 | `SourceDomain.kt` | Beta domain profile: test/save mirror/set main/clone/remove/restore |

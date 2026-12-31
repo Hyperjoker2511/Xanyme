@@ -60,6 +60,39 @@ object Diagnostics {
 
     val FILTERS = listOf("All", "Playback", "Sources", "System")
 
+    // Incremental walk records: the stream walk notes
+    // each launch / outcome / abandon / hedge AS it
+    // happens (StreamWalkPolicy.walkRecordLine), so
+    // evidence exists during a black load, not only
+    // in the record written after the resolve ends.
+    // Bounded ring, newest kept; the resolver drains
+    // its source's lines into the persisted record.
+    private val walkRecords =
+        java.util.Collections.synchronizedList(
+            mutableListOf<String>()
+        )
+
+    fun noteWalkRecord(line: String) {
+        synchronized(walkRecords) {
+            walkRecords += line.take(400)
+            while (walkRecords.size > 96) {
+                walkRecords.removeAt(0)
+            }
+        }
+    }
+
+    /** Live peek (Diagnostics screen / copy report
+     *  during loading); does not consume. */
+    fun peekWalkRecords(): List<String> =
+        synchronized(walkRecords) { walkRecords.toList() }
+
+    fun drainWalkRecords(): List<String> =
+        synchronized(walkRecords) {
+            val out = walkRecords.toList()
+            walkRecords.clear()
+            out
+        }
+
     /** Summary counts line, e.g. "12 reports · 5
      *  playback · 4 sources · 3 system". Pure. */
     fun summaryCounts(stages: List<String>): String {

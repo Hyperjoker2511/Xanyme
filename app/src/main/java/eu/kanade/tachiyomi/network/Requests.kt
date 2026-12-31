@@ -59,6 +59,46 @@ fun POST(
         .build()
 }
 
+/**
+ * Explicit read-only catalog marker: the source
+ * declares this POST only READS a catalog (search /
+ * Popular / Latest GraphQL-style query), so one
+ * fresh-socket retry after a socket close may replay
+ * it (NetworkHelper). The tag is never sent on the
+ * wire, headers/body stay byte-exact, and a body
+ * that still reads as a GraphQL mutation is never
+ * replayed despite the marker. Unmarked POSTs keep
+ * the old rule: never replayed, except a proven
+ * read-only GraphQL query at a GraphQL door.
+ */
+class ReadOnlyCatalogTag
+
+/** Mark this request a read-only catalog POST. */
+fun Request.Builder.markReadOnlyCatalog(): Request.Builder =
+    tag(ReadOnlyCatalogTag::class.java, ReadOnlyCatalogTag())
+
+/** True when [markReadOnlyCatalog] was applied. */
+fun Request.isReadOnlyCatalogMarked(): Boolean =
+    tag(ReadOnlyCatalogTag::class.java) != null
+
+/** POST declared read-only catalog by the source —
+ *  see [ReadOnlyCatalogTag]. Same URL sanitizing
+ *  and exact headers as [POST]. */
+fun POSTReadOnlyCatalog(
+    url: String,
+    headers: Headers = DEFAULT_HEADERS,
+    body: RequestBody = DEFAULT_BODY,
+    cache: CacheControl = DEFAULT_CACHE_CONTROL,
+): Request {
+    return Request.Builder()
+        .url(requireHttpUrl(url))
+        .post(body)
+        .headers(headers)
+        .cacheControl(cache)
+        .markReadOnlyCatalog()
+        .build()
+}
+
 fun PUT(
     url: String,
     headers: Headers = DEFAULT_HEADERS,
