@@ -133,7 +133,7 @@ class MasterQualityFailurePolicyTest {
             "", asked = false
         )
         assertEquals(
-            p.ServerFault.OURS, pending.fault
+            StreamWalkPolicy.ServerFault.OURS, pending.fault
         )
         assertTrue(pending.neverAsked)
         assertTrue(pending.retryable)
@@ -146,7 +146,7 @@ class MasterQualityFailurePolicyTest {
             "3 more servers not tried in time"
         ).forEach { detail ->
             val verdict = p.classifyFailedServer(detail)
-            assertEquals(detail, p.ServerFault.OURS,
+            assertEquals(detail, StreamWalkPolicy.ServerFault.OURS,
                 verdict.fault)
             assertTrue(detail, verdict.neverAsked)
         }
@@ -159,55 +159,55 @@ class MasterQualityFailurePolicyTest {
 
     @Test fun serverFaultsReadServer() {
         val gone = p.classifyFailedServer("HTTP error 404")
-        assertEquals(p.ServerFault.SERVER, gone.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, gone.fault)
         assertEquals(404, gone.httpStatus)
         assertFalse(gone.retryable)
         val gone410 = p.classifyFailedServer(
             "", httpStatus = 410
         )
-        assertEquals(p.ServerFault.SERVER, gone410.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, gone410.fault)
         val five = p.classifyFailedServer("HTTP 503")
-        assertEquals(p.ServerFault.SERVER, five.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, five.fault)
         assertTrue(five.retryable)
         val noVideos = p.classifyFailedServer(
             "Server Megaplay gave no videos"
         )
-        assertEquals(p.ServerFault.SERVER, noVideos.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, noVideos.fault)
         assertEquals(
             "No videos from server", noVideos.shortReason
         )
         val manifest = p.classifyFailedServer(
             "manifest error: invalid playlist"
         )
-        assertEquals(p.ServerFault.SERVER, manifest.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, manifest.fault)
     }
 
     @Test fun oursFaultsReadOurs() {
         val shape = p.classifyFailedServer(
             "unusable link shape (blob)"
         )
-        assertEquals(p.ServerFault.OURS, shape.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.OURS, shape.fault)
         assertFalse(shape.retryable)
         // 403 without proven headers: ours-ish.
         val refused = p.classifyFailedServer(
             "HTTP error 403", headersStated = false
         )
-        assertEquals(p.ServerFault.OURS, refused.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.OURS, refused.fault)
         assertFalse(refused.unlockAllowed)
         val unknown = p.classifyFailedServer(
             "HTTP error 403"
         )
-        assertEquals(p.ServerFault.OURS, unknown.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.OURS, unknown.fault)
         // 403 with correct headers: the server refused.
         val correct = p.classifyFailedServer(
             "HTTP error 403", headersStated = true
         )
-        assertEquals(p.ServerFault.SERVER, correct.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, correct.fault)
         assertTrue(correct.unlockAllowed)
         val check = p.classifyFailedServer(
             "HTTP 403 cf-mitigated: challenge"
         )
-        assertEquals(p.ServerFault.SERVER, check.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, check.fault)
         assertTrue(check.unlockAllowed)
     }
 
@@ -219,7 +219,7 @@ class MasterQualityFailurePolicyTest {
             "HTTP 429 cf-mitigated: challenge"
         ).forEach { detail ->
             val verdict = p.classifyFailedServer(detail)
-            assertEquals(detail, p.ServerFault.SERVER,
+            assertEquals(detail, StreamWalkPolicy.ServerFault.SERVER,
                 verdict.fault)
             assertEquals(
                 detail, "Rate-limited — wait",
@@ -236,7 +236,7 @@ class MasterQualityFailurePolicyTest {
             hosterName = "Megaplay",
             detail = "HTTP error 404"
         )
-        assertEquals(p.ServerFault.SERVER, dropped.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, dropped.fault)
         assertEquals(404, dropped.httpStatus)
         assertFalse(dropped.retryable)
         assertTrue(

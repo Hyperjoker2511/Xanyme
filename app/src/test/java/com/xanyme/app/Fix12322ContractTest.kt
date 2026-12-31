@@ -317,7 +317,7 @@ class Fix12322ContractTest {
         val limited = p.classifyFailedServer(
             "HTTP error 429"
         )
-        assertEquals(p.ServerFault.SERVER, limited.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, limited.fault)
         assertEquals(429, limited.httpStatus)
         assertFalse(limited.retryable)
         assertFalse(limited.neverAsked)
@@ -326,7 +326,7 @@ class Fix12322ContractTest {
         val neverAsked = p.classifyFailedServer(
             "", asked = false
         )
-        assertEquals(p.ServerFault.OURS, neverAsked.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.OURS, neverAsked.fault)
         assertTrue(neverAsked.neverAsked)
         assertTrue(neverAsked.retryable)
         assertFalse(neverAsked.unlockAllowed)
@@ -335,12 +335,12 @@ class Fix12322ContractTest {
         val refused = p.classifyFailedServer(
             "HTTP error 403", headersStated = true
         )
-        assertEquals(p.ServerFault.SERVER, refused.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.SERVER, refused.fault)
         assertTrue(refused.unlockAllowed)
         val ours = p.classifyFailedServer(
             "HTTP error 403", headersStated = false
         )
-        assertEquals(p.ServerFault.OURS, ours.fault)
+        assertEquals(StreamWalkPolicy.ServerFault.OURS, ours.fault)
         assertFalse(ours.unlockAllowed)
     }
 
