@@ -7,11 +7,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.room.Room
 import com.xanyme.app.data.AniListAuth
+import com.xanyme.app.data.AniListSync
+import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.SoftwareAniListKeyProvider
 import com.xanyme.app.ui.screens.AniListDoor
 import com.xanyme.app.ui.theme.XanymeTheme
 import java.util.Base64
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -37,6 +41,7 @@ class AniListDoorTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var context: Context
+    private lateinit var db: AppDatabase
 
     private fun fixtureJwt(expSeconds: Long): String {
         val encoder = Base64.getUrlEncoder().withoutPadding()
@@ -55,6 +60,28 @@ class AniListDoorTest {
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         AniListAuth.keyProvider = SoftwareAniListKeyProvider()
+        AniListAuth.signOut(context)
+        // The signed-in/expired door reads the pending
+        // count in a LaunchedEffect. Give it the sync
+        // engine's in-memory test database (the seam
+        // AniListSyncEngineTest uses) instead of the
+        // production file-database singleton: Room's IO
+        // threads for that singleton outlive
+        // waitForIdle and race Robolectric sandbox
+        // teardown / the next test class, which is the
+        // thread-error flake shape. Assertions unchanged.
+        db = Room.inMemoryDatabaseBuilder(
+            context, AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        AniListSync.resetStateForTest()
+        AniListSync.dbOverride = db
+    }
+
+    @After
+    fun tearDown() {
+        AniListSync.resetStateForTest()
+        AniListSync.dbOverride = null
+        if (::db.isInitialized) db.close()
         AniListAuth.signOut(context)
     }
 

@@ -3,7 +3,7 @@ package com.xanyme.app
 import com.xanyme.app.data.detailsSourcesStillChecking
 import com.xanyme.app.data.phoneDetailsEpisodesHeader
 import com.xanyme.app.data.phoneEpisodeUnavailableLabel
-import com.xanyme.app.ui.screens.PLAYER_SHEET_PHONE_LABELS
+import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
 import com.xanyme.app.ui.screens.cleanPhoneServerName
 import com.xanyme.app.ui.screens.plainPhoneAudioLabel
 import com.xanyme.app.ui.screens.plainPhoneQualityDetail
@@ -25,12 +25,12 @@ class PhonePlayerSheets1234Test {
     fun phoneTabsFullLabelsNeverClipped() {
         assertEquals(
             listOf(
-                // 1.23.18 row 692: five EQUAL tabs fit
-                // 360dp, icon + label, nothing cut.
+                // Six EQUAL tabs, gear included: the
+                // Player tab is the gear's own home.
                 "Audio", "Subs", "Quality",
-                "Speed", "Server"
+                "Speed", "Server", "Player"
             ),
-            PLAYER_SHEET_PHONE_LABELS.map { it.second }
+            PLAYER_SHEET_TABS.map { it.second }
         )
     }
 
@@ -242,28 +242,35 @@ class PhonePlayerSheets1234Test {
                 "if (isTv) 42.dp else 48.dp"
             ).size - 1
         )
-        // Five EQUAL tabs (row 692): no scrolling
-        // switcher row, nothing cut at 360dp.
+        // Six EQUAL tabs (Player included, gear lands
+        // there): no scrolling switcher row.
         assertTrue(
-            panels.contains("Five EQUAL tabs")
+            panels.contains("Six EQUAL tabs")
         )
         assertFalse(panels.contains("animateScrollTo("))
         assertFalse(panels.contains("selectedPillX"))
-        // Technical clutter out of phone quick sheets;
-        // stats feature kept in gear More, plain words.
+        // Technical clutter out of phone quick sheets:
+        // the stream-info pill stays TV-only, and the
+        // stats feature lives in Player (both faces),
+        // plain words — Quality is servers only.
         assertTrue(
             panels.contains("val showStreamInfoSlot = isTv &&")
         )
         assertTrue(
             panels.contains(
-                "if (isTv) item(key = \"q:stats-hud\")"
+                "if (showStreamInfoSlot) " +
+                    "item(key = \"q:stream-info\""
             )
+        )
+        assertFalse(panels.contains("\"q:stats-hud\""))
+        assertTrue(
+            panels.contains("item(key = \"more:stats-hud\")")
         )
         assertTrue(
             panels.contains("label = \"Playback numbers\"")
         )
         // TV exact: heights, one-line detail/header,
-        // stats row text, drawer width.
+        // drawer width.
         assertTrue(panels.contains("du(420f)"))
         // TV drawer rows 56, headers 32 (row 692).
         assertTrue(
@@ -277,10 +284,12 @@ class PhonePlayerSheets1234Test {
         assertTrue(
             panels.contains("maxLines = if (truncate) 1")
         )
+        // Stats row wording is plain on both faces now.
         assertTrue(
-            panels.contains(
-                "label = \"Stats for nerds overlay\""
-            )
+            panels.contains("\"Show speed and buffer \"")
+        )
+        assertFalse(
+            panels.contains("Stats for nerds overlay")
         )
         assertTrue(
             panels.contains("Modifier.height(du(56f))")

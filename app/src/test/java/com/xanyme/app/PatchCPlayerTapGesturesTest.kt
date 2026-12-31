@@ -291,15 +291,19 @@ class PatchCPlayerTapGesturesTest {
         assertTrue(core.contains("onSeekSwipe = {"))
     }
 
-    // TV untouched: gesture layer phone-gated, TV chrome
-    // and D-pad seek paths still present as before.
+    // TV untouched: gesture layer phone-gated and
+    // loading-excluded (the loading layer's pending-
+    // server buttons own the touch; a full-screen
+    // gesture layer ate their taps), TV chrome and
+    // D-pad seek paths still present as before.
     @Test
     fun tvPathsUntouched() {
         val text = player()
         assertTrue(
             text.contains(
-                "if (!isTv && streamError == null && " +
-                    "!screenLocked &&"
+                "if (!isTv && !loading && " +
+                    "streamError == null &&\n" +
+                    "            !screenLocked &&"
             )
         )
         assertTrue(text.contains("TvChromeTopBar("))

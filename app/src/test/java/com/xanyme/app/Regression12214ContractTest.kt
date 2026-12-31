@@ -63,7 +63,21 @@ class Regression12214ContractTest {
         val player = source(
             "com/xanyme/app/ui/screens/PlayerScreen.kt"
         )
-        assertTrue(player.contains("prefSubLang.ifBlank { \"English\" }"))
+        // Blank pref never forces English: the source
+        // default wins (sentinel matches no language, so
+        // no file is flagged DEFAULT by us).
+        assertTrue(
+            player.contains(
+                "else -> prefSubLang.ifBlank {\n" +
+                    "                    \"source-default\"\n" +
+                    "                }"
+            )
+        )
+        assertFalse(
+            player.contains(
+                "prefSubLang.ifBlank { \"English\" }"
+            )
+        )
         assertTrue(player.contains("val representatives = textTracks"))
     }
 }

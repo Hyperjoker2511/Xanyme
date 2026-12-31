@@ -5,7 +5,8 @@ import com.xanyme.app.data.HosterIdentity
 import com.xanyme.app.data.StreamEngine
 import com.xanyme.app.data.StreamWalkPolicy
 import com.xanyme.app.data.VideoLink
-import com.xanyme.app.ui.screens.PLAYER_SHEET_PHONE_LABELS
+import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
 import com.xanyme.app.ui.screens.borrowSiblingSubtitles
 import com.xanyme.app.ui.screens.manualPendingTargetIndex
 import com.xanyme.app.ui.screens.mergeIncomingLinks
@@ -351,18 +352,26 @@ class Fix12318ContractTest {
 
     @Test
     fun settingsAndHeaderPins() {
+        // Six tabs incl. Player; the gear (null /
+        // unknown door) lands on Player, its own home.
         assertEquals(
             listOf(
                 "Audio", "Subs", "Quality", "Speed",
-                "Server"
+                "Server", "Player"
             ),
-            PLAYER_SHEET_PHONE_LABELS.map { it.second }
+            PLAYER_SHEET_TABS.map { it.second }
+        )
+        assertEquals(
+            "player", normalizePlayerSheetDoor(null)
+        )
+        assertEquals(
+            "player", normalizePlayerSheetDoor("gear")
         )
         val panels = src(
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
         // Equal tabs, no blank reserved slots.
-        assertTrue(panels.contains("Five EQUAL tabs"))
+        assertTrue(panels.contains("Six EQUAL tabs"))
         assertFalse(panels.contains("height(34.dp)"))
         assertFalse(panels.contains("height(16.dp)\n                                        )"))
         // Compact rows: phone 64, TV 56, headers 32.
@@ -381,9 +390,9 @@ class Fix12318ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        assertTrue(gradle.contains("versionCode = 150"))
+        assertTrue(gradle.contains("versionCode = 151"))
         assertTrue(
-            gradle.contains("versionName = \"1.23.19\"")
+            gradle.contains("versionName = \"1.23.20\"")
         )
     }
 

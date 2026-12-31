@@ -383,10 +383,11 @@ class PatchAContractTest {
         )
     }
 
-    // Phone boost discoverability + keep-screen-on:
+    // Boost discoverability + keep-screen-on:
     // shared boost ladder (no +9 dB hand-written pill),
-    // phone pills before the audio tracks, TV position
-    // kept, active pill's TV ring in the on-accent ink
+    // boost/night mode in the Player tab beside Volume
+    // on both faces (Audio tab stays tracks only),
+    // active pill's TV ring in the on-accent ink
     // (accent-filled rule); screen held awake only
     // while playing, or buffering WITH play intent,
     // outside PiP — paused mid-buffer clears it.
@@ -401,19 +402,39 @@ class PatchAContractTest {
             panels.contains("volumeBoostLabel(gainMb)")
         )
         assertFalse(panels.contains("900 to"))
-        val phoneBoost = panels.indexOf(
-            "if (!isTv) {\n" +
-                "                            item(key = \"aud:boost-head\")"
+        // One boost home, both faces: inside the Player
+        // tab's audiolook section (only the Player door
+        // carries that section), after Volume and before
+        // Speed — never back in the Audio tracks list,
+        // and not split phone/TV any more.
+        val playerSection = panels.indexOf(
+            "// ---------- PLAYER (volume + boost) ----------"
+        )
+        val audiolook = panels.indexOf(
+            "if (\"audiolook\" in sections) {"
+        )
+        val boostHead = panels.indexOf(
+            "item(key = \"aud:boost-head\")"
+        )
+        val boostRowItem = panels.indexOf(
+            "item(key = \"aud:boost-row\")"
+        )
+        val speedSection = panels.indexOf(
+            "if (\"speed\" in sections) {"
         )
         val audioHead = panels.indexOf(
             "item(key = \"aud:head\")"
         )
-        val tvBoost = panels.indexOf(
-            "if (isTv) {\n" +
-                "                            item(key = \"aud:boost-head\")"
+        assertTrue(playerSection in 0 until audiolook)
+        assertTrue(audiolook in 0 until boostHead)
+        assertTrue(boostHead in 0 until boostRowItem)
+        assertTrue(boostRowItem in 0 until speedSection)
+        assertTrue(audioHead in 0 until playerSection)
+        assertEquals(
+            1,
+            panels.split("item(key = \"aud:boost-head\")")
+                .size - 1
         )
-        assertTrue(phoneBoost in 0 until audioHead)
-        assertTrue(tvBoost > audioHead)
         // Active boost pill is accent-filled, so its TV
         // focus ring rides the on-accent ink; inactive
         // pills keep the default ring (null).
