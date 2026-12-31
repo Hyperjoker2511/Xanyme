@@ -780,16 +780,18 @@ class NetworkHelper(context: Context) {
         builder: okhttp3.Request.Builder,
         request: okhttp3.Request
     ): okhttp3.Request.Builder {
-        val lockstep = unlockUserAgentFor(request.url.host)
-        return when {
-            lockstep != null ->
-                builder.header("User-Agent", lockstep)
-            request.header("User-Agent") == null ->
-                builder.header(
-                    "User-Agent", defaultUserAgentProvider()
-                )
-            else -> builder
+        // Headers exact: a User-Agent the request
+        // itself states is never overridden — not by
+        // the default, not by Unlock lockstep. Lockstep
+        // and the default only fill an unstated UA.
+        if (request.header("User-Agent") != null) {
+            return builder
         }
+        val lockstep = unlockUserAgentFor(request.url.host)
+        return builder.header(
+            "User-Agent",
+            lockstep ?: defaultUserAgentProvider()
+        )
     }
 
     // Post-Unlock force-network (1.22.37, universal):
@@ -1062,26 +1064,31 @@ class NetworkHelper(context: Context) {
     // the one fresh-socket retry; permission,
     // cancellation and certificate failures never do.
 
-    /** Deadline-shrunk retry client (1.23.18): the
-     *  dedicated HTTP/1.1 retry pool only — the shared
-     *  and source pools are NEVER evicted for one
-     *  failed connection (OkHttp has no per-host
-     *  eviction; evicting the small dedicated retry
-     *  pool + Connection: close is the failed-host
-     *  road). Timeouts shrink to the governing
-     *  deadline; UA/cookie ride the sent request and
-     *  shared jar exactly as first sent. */
+    /** Deadline-shrunk retry client: a FRESH
+     *  connection pool per retry — never evictAll on
+     *  any shared pool. Evicting per retry killed
+     *  every other host's pooled retry connection
+     *  (and concurrent retries' sockets) for one
+     *  failed connection; a throwaway pool plus
+     *  Connection: close guarantees the fresh socket
+     *  and touches nobody else. Timeouts cap at the
+     *  governing deadline's remaining budget
+     *  (freshSocketRetryCapMs — a stall retry never
+     *  outlives the budget); UA/cookie ride the sent
+     *  request and shared jar exactly as first sent. */
     private fun retryClientFor(
         deadlineEntry: RequestDeadline.Entry?
     ): OkHttpClient {
-        runCatching {
-            http1RetryClient.connectionPool.evictAll()
-        }
         val remaining = deadlineEntry?.let {
             it.deadlineAtMs - System.currentTimeMillis()
-        } ?: return http1RetryClient
-        val cap = remaining.coerceIn(1_000L, 30_000L)
+        }
+        val cap = freshSocketRetryCapMs(remaining)
         return http1RetryClient.newBuilder()
+            .connectionPool(
+                okhttp3.ConnectionPool(
+                    0, 1, TimeUnit.SECONDS
+                )
+            )
             .callTimeout(cap, TimeUnit.MILLISECONDS)
             .connectTimeout(
                 minOf(cap, 15_000L), TimeUnit.MILLISECONDS

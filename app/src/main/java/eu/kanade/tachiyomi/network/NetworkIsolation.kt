@@ -104,41 +104,60 @@ internal fun hostFamilyKeys(
     }.distinct()
 }
 
-/** Clearance cookie names a WebView check earns.
- *  A parent-domain copy of one of these riding into
- *  an API subdomain is stale-session injection (the
- *  AnimeX shape), even when it predates provenance
- *  tracking in the jar. */
-private val WEBVIEW_CLEARANCE_NAMES = setOf(
-    "cf_clearance", "__ddg1_", "__ddg2_", "__ddg10_"
-)
-
 /**
  * True when a stored cookie must NOT ride a request
  * to API host [requestHost]:
  *  - any cookie imported from the WebView session
  *    ([webViewImported] provenance), whatever domain
  *    it was scoped to; or
- *  - a legacy parent-domain clearance cookie (earned
- *    before provenance existed, scoped wider than the
- *    API host itself).
- * Cookies the API host set over HTTP, scoped to
- * itself or its parent by the server, still ride —
- * only the WebView session is kept out. Non-API
- * hosts are never filtered here.
+ *  - ANY parent-domain cookie (scoped wider than the
+ *    API host itself), whatever its name — legacy
+ *    cookies earned before provenance tracking, and
+ *    home-host session/clearance cookies alike, are
+ *    swept out of API subdomains. The one exception:
+ *    a cookie the API host itself set over HTTP
+ *    ([apiSet] provenance, recorded by the jar from
+ *    the response host) rides even when the API
+ *    scoped it to its parent domain, and a cookie
+ *    scoped to the API host exactly always rides.
+ * Non-API hosts are never filtered here, and explicit
+ * Cookie headers are never touched by this rule.
  */
 internal fun dropCookieForApiHost(
     cookieName: String,
     cookieDomain: String,
     requestHost: String,
-    webViewImported: Boolean
+    webViewImported: Boolean,
+    apiSet: Boolean = false
 ): Boolean {
     if (!isApiSubdomainHost(requestHost)) return false
     if (webViewImported) return true
     val domain = cookieDomain.trim().trim('.').lowercase()
     val host = requestHost.trim().trim('.').lowercase()
-    return domain != host &&
-        cookieName.lowercase() in WEBVIEW_CLEARANCE_NAMES
+    if (domain == host) return false
+    if (apiSet) return false
+    // Parent-domain scope: rides into the API host
+    // only by domain matching, never set by it.
+    return domain.isNotEmpty() &&
+        host.endsWith(".$domain")
+}
+
+/**
+ * Fresh-socket retry timeout cap: never more than
+ * the governing deadline's remaining budget (a stall
+ * retry must not outlive the budget the first attempt
+ * already burned into), never more than the retry
+ * client's own 30s ceiling, and no floor that could
+ * push it past the remaining budget. Null remaining
+ * (no governing deadline) keeps the 30s ceiling.
+ * Pure.
+ */
+internal fun freshSocketRetryCapMs(
+    remainingMs: Long?
+): Long = when {
+    remainingMs == null -> 30_000L
+    remainingMs <= 0L -> 1L
+    else -> minOf(remainingMs, 30_000L)
 }
 
 /**

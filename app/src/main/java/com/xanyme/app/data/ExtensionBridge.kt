@@ -5067,12 +5067,12 @@ object ExtensionBridge {
                 ?: runCatching {
                     (source as? AnimeHttpSource)?.headers
                 }.getOrNull()?.takeIf { it.size > 0 }
-            return video.copy(
+            return VideoAbiCompat.carryVideoState(video, video.copy(
                 videoUrl = url,
                 headers = headers,
                 subtitleTracks = tracks(video.subtitleTracks),
                 audioTracks = tracks(video.audioTracks)
-            )
+            ))
         }
         val out = mutableListOf<Video>()
         val resolveFailures = mutableListOf<String>()
@@ -5299,62 +5299,39 @@ object ExtensionBridge {
                             }
                         }
                         val headers = run {
+                            // Headers exact, never merged.
                             // Judged on what each side
                             // actually stated, before the
-                            // source-headers fallback: a
-                            // resolved video stating its
-                            // own headers gets exactly
-                            // those, never source headers
-                            // merged underneath; only when
-                            // neither states any does the
-                            // fallback ride (already on
-                            // the original above).
-                            val originalStated =
-                                v.headers?.size?.let {
-                                    it > 0
-                                } == true
+                            // source-headers fallback:
+                            // when the resolved video
+                            // states headers they ride
+                            // exactly as stated (the
+                            // reference road uses the
+                            // resolved video as-is) —
+                            // even when the original also
+                            // stated some, the two sets
+                            // are never merged, because a
+                            // merged Referer/Cookie/UA
+                            // set is a set neither side
+                            // sent and signed CDNs refuse
+                            // it. Only a resolved video
+                            // stating none keeps the
+                            // original's exact set; when
+                            // neither stated any, the
+                            // source-headers fallback
+                            // already on both rides.
                             val resolvedStated =
                                 resolved?.headers?.size?.let {
                                     it > 0
                                 } == true
-                            val originalPairs = original
-                                .headers?.toList().orEmpty()
-                            val resolvedPairs =
+                            if (resolvedStated) {
                                 resolvedVideo.headers
-                                    ?.toList().orEmpty()
-                            if (!originalStated &&
-                                resolvedStated
-                            ) {
-                                resolvedVideo.headers
-                            } else if (
-                                originalStated &&
-                                !resolvedStated
-                            ) {
-                                original.headers
-                            } else if (originalPairs.isEmpty()) {
-                                resolvedVideo.headers
-                            } else if (
-                                resolvedPairs.isEmpty()
-                            ) {
-                                original.headers
                             } else {
-                                val builder =
-                                    okhttp3.Headers
-                                        .Builder()
-                                originalPairs.forEach {
-                                    builder.set(
-                                        it.first, it.second
-                                    )
-                                }
-                                resolvedPairs.forEach {
-                                    builder.set(
-                                        it.first, it.second
-                                    )
-                                }
-                                builder.build()
+                                original.headers
+                                    ?: resolvedVideo.headers
                             }
                         }
-                        resolvedVideo.copy(
+                        VideoAbiCompat.carryVideoState(resolvedVideo, resolvedVideo.copy(
                             videoTitle = resolvedVideo
                                 .videoTitle.ifBlank {
                                     original.videoTitle
@@ -5378,8 +5355,31 @@ object ExtensionBridge {
                             timestamps = resolvedVideo
                                 .timestamps.ifEmpty {
                                     original.timestamps
-                                }
-                        )
+                                },
+                            // Memo: resolved stated
+                            // wins, original fills a
+                            // silent resolved memo.
+                            memo = resolvedVideo.memo
+                                .takeIf { it.isNotEmpty() }
+                                ?: original.memo
+                        )).also { merged ->
+                            // Type/mime: same fill-
+                            // silence rule (carry above
+                            // brought the resolved
+                            // values; unstated ones
+                            // inherit the original's).
+                            if (merged.type ==
+                                eu.kanade.tachiyomi
+                                    .animesource.model
+                                    .VideoType.VIDEO
+                            ) {
+                                merged.type = original.type
+                            }
+                            if (merged.mimeType.isNullOrBlank()) {
+                                merged.mimeType =
+                                    original.mimeType
+                            }
+                        }
                     }
                 }
             noteWalkEvent(
@@ -5570,22 +5570,19 @@ object ExtensionBridge {
             "Chrome/135.0.0.0 Mobile Safari/537.36"
 
     /** The header identity a playlist fetch for [video]
-     *  actually sends: the video's own headers, plus
-     *  the default User-Agent fetchPlaylistTextUncached
-     *  adds when the video states none — so a video
-     *  stating that same UA and one stating none share
-     *  one identity, and any other UA does not. */
+     *  actually sends: the video's own headers EXACTLY
+     *  as stated; the default User-Agent is added only
+     *  when the video states no headers at all — a
+     *  stated set without a UA is never completed with
+     *  ours (headers exact). */
     private fun playlistHeaderIdentity(
         video: Video
     ): List<Pair<String, String>> {
         val headers = video.headers?.toList().orEmpty()
-        return if (headers.any {
-                it.first.equals("User-Agent", true)
-            }
-        ) {
-            headers
+        return if (headers.isEmpty()) {
+            listOf("User-Agent" to PLAYLIST_DEFAULT_UA)
         } else {
-            headers + ("User-Agent" to PLAYLIST_DEFAULT_UA)
+            headers
         }
     }
 
@@ -5635,12 +5632,13 @@ object ExtensionBridge {
             .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build()
         val request = Request.Builder().url(url).apply {
-            var hasUa = false
-            video.headers?.forEach { (n, v) ->
-                header(n, v)
-                if (n.equals("User-Agent", true)) hasUa = true
+            // Headers exact (see playlistHeaderIdentity).
+            val stated = video.headers
+            if (stated == null || stated.size == 0) {
+                header("User-Agent", PLAYLIST_DEFAULT_UA)
+            } else {
+                stated.forEach { (n, v) -> header(n, v) }
             }
-            if (!hasUa) header("User-Agent", PLAYLIST_DEFAULT_UA)
         }.build()
         client.newCall(request).execute().use { res ->
             if (!res.isSuccessful) return@use null
@@ -5758,7 +5756,7 @@ object ExtensionBridge {
                         if (kept.size == video.audioTracks.size) {
                             video
                         } else {
-                            video.copy(audioTracks = kept)
+                            VideoAbiCompat.carryVideoState(video, video.copy(audioTracks = kept))
                         }
                     }
                 }
@@ -5985,14 +5983,14 @@ object ExtensionBridge {
                         it.lang.trim().lowercase() +
                             "|" + it.url
                     }
-                    video.copy(
+                    VideoAbiCompat.carryVideoState(video, video.copy(
                         audioTracks = union(
                             video.audioTracks, tracks.audio
                         ),
                         subtitleTracks = union(
                             video.subtitleTracks, tracks.subs
                         )
-                    )
+                    ))
                 }
             }
           } catch (t: Throwable) {
@@ -6155,7 +6153,7 @@ object ExtensionBridge {
             .ifBlank { "Server" }
         val best = byHeight.first().height
         val rows = byHeight.map { rendition ->
-            video.copy(
+            VideoAbiCompat.carryVideoState(video, video.copy(
                 videoUrl = rendition.url,
                 videoTitle = listOf(baseName, "${rendition.height}p")
                     .filter { it.isNotBlank() }.joinToString(" "),
@@ -6163,13 +6161,13 @@ object ExtensionBridge {
                 bitrate = rendition.bandwidth
                     .takeIf { it > 0 }?.toInt(),
                 preferred = rendition.height == best
-            )
+            ))
         }
-        val auto = video.copy(
+        val auto = VideoAbiCompat.carryVideoState(video, video.copy(
             videoTitle = listOf(baseName, "Auto")
                 .filter { it.isNotBlank() }.joinToString(" "),
             preferred = false
-        )
+        ))
         return rows + auto
     }
 

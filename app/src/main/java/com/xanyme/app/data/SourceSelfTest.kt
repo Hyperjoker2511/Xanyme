@@ -831,7 +831,8 @@ object SourceSelfTest {
                 ?: return@withContext Leg(false, "The link's address couldn't be used")
             val headers = mutableMapOf<String, String>()
             video.headers?.forEach { (name, value) -> headers[name] = value }
-            if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            // Headers exact: UA only when none stated.
+            if (headers.isEmpty()) {
                 headers["User-Agent"] = DEFAULT_UA
             }
             val client = NetworkHelper.get().client.newBuilder()

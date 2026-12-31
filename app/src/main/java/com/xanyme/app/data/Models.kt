@@ -300,7 +300,53 @@ data class VideoLink(
     // Typed hoster identity (1.23.18, see HosterIdentity):
     // default empty keeps every older constructor compiling;
     // links built from a hoster carry its stated facts.
-    val hoster: HosterIdentity = HosterIdentity()
+    val hoster: HosterIdentity = HosterIdentity(),
+    // Newer extension-ABI facts carried through toLink
+    // (reflective safe access, VideoAbiCompat): stated
+    // MIME/container kind, memo JSON and load status.
+    // Defaults are the unstated values, so links built
+    // anywhere else behave exactly as before. A stated
+    // mimeType outranks URL-shape typing in the player.
+    val statedMimeType: String? = null,
+    val statedVideoType: String = "VIDEO",
+    val memoJson: String = "",
+    val statusName: String = "",
+    // Tracks the source stated that could not ride this
+    // link (blank address): named here verbatim, never
+    // silently dropped in conversion.
+    val droppedTracks: List<DroppedTrack> = emptyList()
+)
+
+/**
+ * A source-stated track that could not ride its link.
+ * [lang] and [url] are verbatim as stated; [kind] is
+ * "subtitle" or "audio"; [reason] is a plain shape
+ * class, never a guess about the server.
+ */
+data class DroppedTrack(
+    val kind: String,
+    val lang: String,
+    val url: String,
+    val reason: String
+)
+
+/**
+ * A source-stated video that could not become a link.
+ * [title] and [url] are verbatim as stated; [reason]
+ * names why (unusable shape class / conversion error
+ * class). Conversion returns these beside the links —
+ * a stated video is never silently dropped.
+ */
+data class DroppedVideo(
+    val title: String,
+    val url: String,
+    val reason: String
+)
+
+/** Result of converting stated videos to links. */
+data class LinkConversion(
+    val links: List<VideoLink>,
+    val dropped: List<DroppedVideo> = emptyList()
 )
 
 /** Source-stated chapter timestamp (extension TimeStamp). */

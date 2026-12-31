@@ -316,11 +316,22 @@ private fun normalizeUrlForHttp(
         isBareHostShape(u) -> "https://$u"
         else -> base?.let { resolveRelative(it, u) }
     } ?: return null
-    val cleaned = if (resolved.contains(' ')) {
-        resolved.replace(" ", "%20")
-    } else {
-        resolved
-    }
+    // Illegal-in-a-path characters from opaque ids /
+    // relative shapes (slug|ep|type|provider) encode
+    // to a stable path instead of failing the gate:
+    // the shape stays distinct and fetchable, never a
+    // throw. Absolute signed URLs returned above are
+    // untouched (byte-identical rule).
+    val cleaned = resolved
+        .replace(" ", "%20")
+        .replace("|", "%7C")
+        .replace("^", "%5E")
+        .replace("`", "%60")
+        .replace("{", "%7B")
+        .replace("}", "%7D")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+        .replace("\"", "%22")
     // Final gate: only a URL OkHttp itself accepts leaves
     // this door. The string stays byte-identical when it
     // already parsed (working sources feel nothing).
@@ -337,9 +348,21 @@ private fun originOf(base: String): String {
 private fun resolveRelative(base: String, relative: String): String? =
     runCatching {
         // URI.resolve throws on a raw space ("my file.vtt"
-        // is a real relative shape from embed pages).
+        // is a real relative shape from embed pages) and
+        // on opaque-id pipes; encode both to the stable
+        // path form.
         java.net.URI(base)
-            .resolve(relative.replace(" ", "%20"))
+            .resolve(
+                relative.replace(" ", "%20")
+                    .replace("|", "%7C")
+                    .replace("^", "%5E")
+                    .replace("`", "%60")
+                    .replace("{", "%7B")
+                    .replace("}", "%7D")
+                    .replace("<", "%3C")
+                    .replace(">", "%3E")
+                    .replace("\"", "%22")
+            )
             .toString()
     }.getOrNull()?.takeIf {
         it.startsWith("http://", true) ||

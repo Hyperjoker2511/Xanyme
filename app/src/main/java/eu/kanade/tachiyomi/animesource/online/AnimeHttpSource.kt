@@ -12,7 +12,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.normalizeUrlForHttp
-import eu.kanade.tachiyomi.network.requireHttpUrl
 import keiyoushi.annotation.AnikkuOnly
 import keiyoushi.annotation.AnimiruOnly
 import okhttp3.Headers
@@ -279,19 +278,26 @@ abstract class AnimeHttpSource : AnimeCatalogueSource {
     /**
      * The URL a host request builder uses for a source-supplied
      * string: normalized against this source's [baseUrl] with the
-     * shared sanitizer (1.1.7), falling back to the raw string —
-     * which then throws the strict OkHttp error it always threw —
-     * when nothing resolvable remains. Absolute URLs pass through
+     * shared sanitizer (1.1.7). Absolute URLs pass through
      * byte-identical, so well-formed sources feel nothing. Every
      * raw Request.Builder().url(...) default in this class routes
      * through here since 1.1.8: the builders the sanitizer missed
      * in 1.1.7 were exactly the ones that kept 123Anime broken.
+     *
+     * Never throws, for any stable shape: an opaque hoster id
+     * (slug|ep|type|provider) resolves as an encoded relative
+     * path under the base, and a shape with no address at all
+     * (blank / placeholder / blob:uuid / other scheme) falls
+     * back to the source base itself — the default fetch then
+     * answers with the home page and parses to no videos,
+     * naming that hoster empty instead of killing the walk
+     * with a throw. Extensions overriding the fetch with
+     * their own opaque-id handling never reach this door.
      */
     protected fun httpUrlOrRaw(raw: String): String =
-        // 1.23.16: never raw scheme-less to OkHttp — a
-        // shape that cannot be made usable is a typed
-        // plain failure (shape class only).
-        requireHttpUrl(raw, baseUrl)
+        normalizeUrlForHttp(raw, baseUrl)
+            ?: normalizeUrlForHttp(baseUrl)
+            ?: "https://localhost/"
 
     open fun getAnimeUrl(anime: SAnime): String =
         // Normalized vs base (1.23.16): bare-host /

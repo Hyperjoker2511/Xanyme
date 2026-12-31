@@ -234,12 +234,36 @@ class AnimeXBrowseIsolationContractTest {
                 "graphql.animex.one", webViewImported = false
             )
         )
-        // Server-set parent session (not imported, not
-        // clearance): rides exactly as before.
-        assertFalse(
+        // Legacy parent-domain session (any name, no
+        // provenance): swept out of the API host.
+        assertTrue(
             dropCookieForApiHost(
                 "session", "animex.one",
                 "graphql.animex.one", webViewImported = false
+            )
+        )
+        // Unless the API host itself set it (parent-
+        // scoped by the API): then it rides.
+        assertFalse(
+            dropCookieForApiHost(
+                "session", "animex.one",
+                "graphql.animex.one",
+                webViewImported = false, apiSet = true
+            )
+        )
+        // WebView-imported never rides, API-set or not.
+        assertTrue(
+            dropCookieForApiHost(
+                "session", "animex.one",
+                "graphql.animex.one",
+                webViewImported = true, apiSet = true
+            )
+        )
+        // Parent cookie still rides the home host.
+        assertFalse(
+            dropCookieForApiHost(
+                "session", "animex.one",
+                "www.animex.one", webViewImported = false
             )
         )
     }

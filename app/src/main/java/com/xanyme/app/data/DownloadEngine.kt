@@ -1049,7 +1049,8 @@ object DownloadEngine {
         )
         val headers = mutableListOf<Pair<String, String>>()
         video.headers?.forEach { (name, value) -> headers += name to value }
-        if (headers.none { it.first.equals("User-Agent", ignoreCase = true) }) {
+        // Headers exact: UA only when none stated.
+        if (headers.isEmpty()) {
             headers += "User-Agent" to DEFAULT_UA
         }
         val url = eu.kanade.tachiyomi.network.normalizeUrlForHttp(video.videoUrl, baseUrl)

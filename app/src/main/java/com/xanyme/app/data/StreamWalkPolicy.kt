@@ -1097,6 +1097,31 @@ object StreamWalkPolicy {
             }
         }
 
+    /**
+     * True when [hosterUrl] is an opaque extension id
+     * (AnimeX slug|ep|type|provider, or a bare token):
+     * non-blank, no host, not a relative path, not the
+     * carried-videos placeholder. Opaque ids are data
+     * for the extension's own fetch, never an address
+     * the host may resolve, serialise by host, or
+     * print raw. Pure.
+     */
+    fun isOpaqueHosterId(hosterUrl: String): Boolean {
+        val raw = hosterUrl.trim()
+        if (raw.isBlank() || raw == "no_hoster_list") {
+            return false
+        }
+        if (urlHost(raw).isNotBlank()) return false
+        if (raw.startsWith("/") || raw.startsWith("./") ||
+            raw.startsWith("../")
+        ) {
+            return false
+        }
+        // Pipe shape, or a bare token with no path:
+        // a relative path (watch/1) is an address.
+        return '|' in raw || '/' !in raw
+    }
+
     /** Parallel-launch serial key. Three roads:
      *  1. SOURCE-ROOT hosters (generic or same-family
      *     on the source's own domain): distinct
@@ -1111,9 +1136,15 @@ object StreamWalkPolicy {
      *     external names share one serial lane per
      *     host — no family evidence to tell apart.
      *  3. Opaque hoster ids (AnimeX slug|ep|type|
-     *     provider, no host stated) keep their domain
-     *     key exactly — the working parallel road is
-     *     untouched. Pure. */
+     *     provider, no host stated) keep a STABLE
+     *     serial shape — root|family|language|side,
+     *     the domain-key shape — whether or not
+     *     carried videos state a host and whether or
+     *     not the name is generic. The raw opaque id
+     *     (pipes and all) never rides the key, and
+     *     the lane never flips shape between the
+     *     lazy and carried states of one hoster.
+     *     Pure. */
     fun hostSerialKey(
         domainKey: String,
         hosterUrl: String,
@@ -1124,6 +1155,35 @@ object StreamWalkPolicy {
         sourceBaseUrl: String? = null,
         distinctId: String = ""
     ): String {
+        if (isOpaqueHosterId(hosterUrl)) {
+            // Already-stable domain key stands exactly
+            // (named and generic opaque hosters alike);
+            // only an unstable shape is rebuilt below.
+            if (domainKey.count { it == '|' } == 3) {
+                return domainKey
+            }
+            val root = domainKey.substringBefore('|')
+                .takeIf { it.isNotBlank() } ?: "opaque"
+            val family = serverFamily(hosterName)
+            val familySegment = if (family.isNotBlank()) {
+                family
+            } else {
+                val identity = distinctId.ifBlank {
+                    hosterUrl.trim()
+                }
+                val mark = (identity.hashCode().toLong()
+                    and 0x7fffffffL).toString(16)
+                "generic:" + genericKey(hosterName) +
+                    ":id:$mark"
+            }
+            val language = languageSegment(
+                hosterName, videoTitles
+            )
+            val side = sideOf(
+                statedTypeOf(hosterName, videoTitles)
+            ).ifBlank { "-" }
+            return "$root|$familySegment|$language|$side"
+        }
         if (isSourceRootHoster(
                 sourceBaseUrl, hosterUrl, carriedVideoUrls
             )
@@ -1972,10 +2032,19 @@ object StreamWalkPolicy {
         } else {
             // Generic/unnamed: never one shared group.
             // Identical name + identical URL is the same
-            // road; anything else is its own group.
+            // road; anything else is its own group. A
+            // pipe-shaped unique (opaque id) is hashed:
+            // raw pipes would break the key's segment
+            // shape and print the id into Diagnostics.
             val unique = uniqueId.ifBlank { hosterUrl.trim() }
-            "generic:" + genericKey(hosterName) +
-                if (unique.isNotBlank()) ":$unique" else ""
+            val uniqueSegment = when {
+                unique.isBlank() -> ""
+                '|' in unique -> ":id:" +
+                    (unique.hashCode().toLong()
+                        and 0x7fffffffL).toString(16)
+                else -> ":$unique"
+            }
+            "generic:" + genericKey(hosterName) + uniqueSegment
         }
         return "$root|$familySegment|$language|$side"
     }

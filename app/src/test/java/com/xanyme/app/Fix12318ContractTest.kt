@@ -310,12 +310,14 @@ class Fix12318ContractTest {
                 "sourceClient.connectionPool.evictAll()"
             )
         )
-        // Only the dedicated retry pool is evicted.
-        assertTrue(
+        // No pool is evicted per retry at all: a
+        // fresh throwaway pool per retry instead.
+        assertFalse(
             net.contains(
                 "http1RetryClient.connectionPool.evictAll()"
             )
         )
+        assertTrue(net.contains("freshSocketRetryCapMs"))
         assertTrue(net.contains("retryClientFor"))
     }
 

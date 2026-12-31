@@ -82,7 +82,7 @@ object LocalProxyServers {
             if (!video.hasPlaceholder()) {
                 video
             } else {
-                video.copy(
+                VideoAbiCompat.carryVideoState(video, video.copy(
                     videoUrl = video.videoUrl.replace(
                         HttpServer.PLACEHOLDER_URL, url
                     ),
@@ -100,7 +100,7 @@ object LocalProxyServers {
                             )
                         )
                     }
-                )
+                ))
             }
         }
     }

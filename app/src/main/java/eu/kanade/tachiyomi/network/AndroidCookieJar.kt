@@ -30,11 +30,14 @@ import okhttp3.HttpUrl
  * subdomain (graphql./api. — see NetworkIsolation.kt);
  * a stale home-host session riding into the catalog
  * API was poisoning Browse while Details/play worked.
- * Cookies a server sets over HTTP are unmarked and
- * ride exactly as before, explicit Cookie headers are
- * never touched here, and clearing a home host sweeps
- * its whole host family so no subdomain copy survives
- * to resurrect the stale session.
+ * Legacy sweep: EVERY parent-domain cookie is kept
+ * out of API subdomains unless the API host itself
+ * set it ([API_SET_KEY] provenance from the response
+ * host) — cookies predating provenance have no mark
+ * and are swept by that rule. Explicit Cookie
+ * headers are never touched here, and clearing a
+ * home host sweeps its whole host family so no
+ * subdomain copy survives to resurrect the session.
  */
 class AndroidCookieJar(context: Context) : CookieJar {
 
@@ -60,6 +63,10 @@ class AndroidCookieJar(context: Context) : CookieJar {
         synchronized(prefs) {
             val imported = loadImportedIdentities()
                 .toMutableSet()
+            val apiSet = loadApiSetIdentities()
+                .toMutableSet()
+            val setterIsApi = !webViewImported &&
+                isApiSubdomainHost(url.host)
             for (cookie in cookies) {
                 if (webViewImported &&
                     cookie.expiresAt > now
@@ -68,8 +75,20 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 } else {
                     imported -= cookie.identityKey()
                 }
+                // Latest setter wins: a cookie the API
+                // host set rides back into it even
+                // parent-scoped; the same identity
+                // re-set by a home host loses that.
+                if (setterIsApi &&
+                    cookie.expiresAt > now
+                ) {
+                    apiSet += cookie.identityKey()
+                } else {
+                    apiSet -= cookie.identityKey()
+                }
             }
             persistImportedIdentities(imported)
+            persistApiSetIdentities(apiSet)
             // Group by the cookie's own domain: a Domain=
             // parent cookie must be findable from every
             // subdomain, and a host-only cookie only its host
@@ -102,6 +121,7 @@ class AndroidCookieJar(context: Context) : CookieJar {
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val now = System.currentTimeMillis()
         val imported = loadImportedIdentities()
+        val apiSet = loadApiSetIdentities()
         val byIdentity = LinkedHashMap<String, Cookie>()
         for (key in domainKeysFor(url.host)) {
             val stored = loadStored(key)
@@ -117,6 +137,9 @@ class AndroidCookieJar(context: Context) : CookieJar {
                         persistImportedIdentities(
                             loadImportedIdentities() - dead
                         )
+                        persistApiSetIdentities(
+                            loadApiSetIdentities() - dead
+                        )
                     }
                 }
             }
@@ -126,7 +149,8 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 if (dropCookieForApiHost(
                         cookie.name, cookie.domain,
                         url.host,
-                        cookie.identityKey() in imported
+                        cookie.identityKey() in imported,
+                        cookie.identityKey() in apiSet
                     )
                 ) {
                     continue
@@ -154,15 +178,19 @@ class AndroidCookieJar(context: Context) : CookieJar {
         runCatching {
             val manager = android.webkit.CookieManager.getInstance()
             val header = manager.getCookie(url.toString())
-            val domain = importDomainFor(url.host)
             val expiresAt = now + IMPORT_TTL_MS
             for ((name, value) in parseCookieHeader(header)) {
                 if (name.lowercase() in presentNames) continue
+                // Bridge exact host only: a bridged
+                // cookie is host-only for the exact
+                // request host — never folded to the
+                // parent domain, so a www session
+                // cannot widen into sibling/API hosts.
                 val bridged = runCatching {
                     Cookie.Builder()
                         .name(name)
                         .value(value)
-                        .domain(domain)
+                        .hostOnlyDomain(url.host)
                         .path("/")
                         .expiresAt(expiresAt)
                         .apply { if (url.isHttps) secure() }
@@ -251,6 +279,8 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 .distinct()
             val imported = loadImportedIdentities()
                 .toMutableSet()
+            val apiSet = loadApiSetIdentities()
+                .toMutableSet()
             for (key in keys) {
                 val stored = loadStored(key)
                 val kept = stored.filter {
@@ -262,11 +292,13 @@ class AndroidCookieJar(context: Context) : CookieJar {
                         it.name.lowercase() in wanted
                     }.forEach {
                         imported -= it.identityKey()
+                        apiSet -= it.identityKey()
                     }
                     persist(key, kept)
                 }
             }
             persistImportedIdentities(imported)
+            persistApiSetIdentities(apiSet)
         }
         return removed
     }
@@ -294,6 +326,8 @@ class AndroidCookieJar(context: Context) : CookieJar {
                 hostFamilyKeys(prefs.all.keys, clean))
                 .distinct()
             val imported = loadImportedIdentities()
+                .toMutableSet()
+            val apiSet = loadApiSetIdentities()
                 .toMutableSet()
             for (key in keys) {
                 if (isHostInFamily(key, bare)) {
@@ -327,11 +361,13 @@ class AndroidCookieJar(context: Context) : CookieJar {
                         it.identityKey() !in keptIds
                     }.forEach {
                         imported -= it.identityKey()
+                        apiSet -= it.identityKey()
                     }
                     persist(key, kept)
                 }
             }
             persistImportedIdentities(imported)
+            persistApiSetIdentities(apiSet)
         }
         // Keep WebView CookieManager in sync so cleared
         // cookies are not resurrected by the WebView
@@ -370,6 +406,23 @@ class AndroidCookieJar(context: Context) : CookieJar {
         editor.apply()
     }
 
+    /** Identities of cookies an API host itself set. */
+    private fun loadApiSetIdentities(): Set<String> =
+        prefs.getStringSet(API_SET_KEY, emptySet())
+            .orEmpty().toSet()
+
+    private fun persistApiSetIdentities(
+        identities: Set<String>
+    ) {
+        val editor = prefs.edit()
+        if (identities.isEmpty()) {
+            editor.remove(API_SET_KEY)
+        } else {
+            editor.putStringSet(API_SET_KEY, identities)
+        }
+        editor.apply()
+    }
+
     private fun loadStored(key: String): List<Cookie> {
         val raw = prefs.getStringSet(key, emptySet()).orEmpty()
         if (raw.isEmpty()) return emptyList()
@@ -399,6 +452,11 @@ class AndroidCookieJar(context: Context) : CookieJar {
          *  identities imported from the WebView. */
         private const val IMPORTED_KEY =
             "__xanyme_webview_imported__"
+
+        /** Bookkeeping key (never a cookie domain):
+         *  identities set by an API host itself. */
+        private const val API_SET_KEY =
+            "__xanyme_api_set__"
 
         /** How long a WebView-captured cookie is remembered. */
         const val IMPORT_TTL_MS = 30L * 24 * 60 * 60 * 1000

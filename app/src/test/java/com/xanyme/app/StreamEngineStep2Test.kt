@@ -116,7 +116,7 @@ class StreamEngineStep2Test {
             ),
             timestamps = listOf(TimeStamp(0.0, 90.0, "Opening"))
         )
-        val link = listOf(video).toLinks(null, "hard").single()
+        val link = listOf(video).toLinks(null, "hard").links.single()
         assertTrue(link.preferred)
         assertEquals(5_000_000, link.bitrate)
         assertEquals(1, link.timestamps.size)

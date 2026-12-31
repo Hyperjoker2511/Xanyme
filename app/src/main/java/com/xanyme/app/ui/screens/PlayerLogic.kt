@@ -2759,10 +2759,17 @@ internal fun Video.toLink(
 ): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
+    // Headers exact: a stated set rides untouched — no
+    // User-Agent is injected into it (a stated set without
+    // a UA is the source's own choice; adding ours makes
+    // a set neither side sent, and UA-bound tokens refuse
+    // it). Only a video stating NO headers at all gets
+    // the app default UA alone, so a bare link is not
+    // asked with an empty identity.
     val headers = com.xanyme.app.data.StreamEngine.dedupeHeaders(
         this.headers?.toList().orEmpty()
     ).toMutableMap()
-    if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+    if (headers.isEmpty()) {
         headers["User-Agent"] = DEFAULT_UA
     }
     // Every URL is normalized by the one shared sanitizer
@@ -2796,41 +2803,58 @@ internal fun Video.toLink(
             it in setOf("hard", "soft", "dub")
         }.orEmpty()
     }
+    // Separate tracks unconditional, never silently
+    // dropped: sanitize against source base, then the
+    // video's own address; a stated track no door can
+    // rewrite rides VERBATIM for the player to try,
+    // exactly as the extension stated it. Only a blank/
+    // placeholder address (no track there at all) cannot
+    // ride — it is named in droppedTracks, verbatim,
+    // instead of vanishing. Step 2: real subtitle files
+    // are never discarded because the title says hard
+    // sub; they stay selectable. The source's separate
+    // audio files (usually the dub) ride along too.
+    val droppedTracks =
+        mutableListOf<com.xanyme.app.data.DroppedTrack>()
+    fun convertTracks(
+        kind: String,
+        tracks: List<eu.kanade.tachiyomi
+            .animesource.model.Track>
+    ): List<Pair<String, String>> =
+        tracks.mapNotNull { t ->
+            if (com.xanyme.app.data.StreamWalkPolicy
+                    .isBlankPlaceholderUrl(t.url)
+            ) {
+                droppedTracks +=
+                    com.xanyme.app.data.DroppedTrack(
+                        kind = kind,
+                        lang = t.lang,
+                        url = t.url,
+                        reason = "blank track address (" +
+                            eu.kanade.tachiyomi.network
+                                .urlShapeClass(t.url) + ")"
+                    )
+                null
+            } else {
+                val cleaned =
+                    eu.kanade.tachiyomi.network
+                        .normalizeUrlForPlayback(t.url, baseUrl)
+                        ?: eu.kanade.tachiyomi.network
+                            .normalizeUrlForPlayback(t.url, url)
+                        ?: t.url
+                t.lang to cleaned
+            }
+        }.distinctBy { (lang, u) ->
+            (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+        }
+    val subtitleUrls = convertTracks("subtitle", subtitleTracks)
+    val audioUrls = convertTracks("audio", audioTracks)
     return VideoLink(
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
         headers = headers,
-        // Step 2: real subtitle files are never discarded
-        // because the title says hard sub. They stay
-        // selectable (viewer can turn them off); the hard
-        // type guess does not erase source fact.
-        subtitleUrls = run {
-            subtitleTracks.mapNotNull { t ->
-                // Separate tracks unconditional: sanitize
-                // against source base, then the video's
-                // own address — relative/scheme-less/
-                // escaped track shapes never drop here.
-                (eu.kanade.tachiyomi.network
-                    .normalizeUrlForPlayback(t.url, baseUrl)
-                    ?: eu.kanade.tachiyomi.network
-                        .normalizeUrlForPlayback(t.url, url))
-                    ?.let { t.lang to it }
-            }.distinctBy { (lang, u) ->
-                (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
-            }
-        },
-        // The source's separate audio files (usually the dub) ride
-        // along too — up to 1.1.5 they were dropped here, so a source
-        // could offer a dub the viewer could never hear.
-        audioUrls = audioTracks.mapNotNull { t ->
-            (eu.kanade.tachiyomi.network
-                .normalizeUrlForPlayback(t.url, baseUrl)
-                ?: eu.kanade.tachiyomi.network
-                    .normalizeUrlForPlayback(t.url, url))
-                ?.let { t.lang to it }
-        }.distinctBy { (lang, u) ->
-            (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
-        },
+        subtitleUrls = subtitleUrls,
+        audioUrls = audioUrls,
         hardSubbed = subType == "hard",
         subType = subType,
         resolution = resolution,
@@ -2850,7 +2874,20 @@ internal fun Video.toLink(
                 com.xanyme.app.data.StreamEngine.EvidenceKind.APP_GUESS,
                 subType
             ),
-        hoster = identity
+        hoster = identity,
+        // Newer-ABI facts, reflective safe access: an
+        // extension compiled against a newer model than
+        // the object in hand degrades to unstated here,
+        // never a crash; stated values ride verbatim.
+        statedMimeType = com.xanyme.app.data
+            .VideoAbiCompat.mimeTypeOf(this),
+        statedVideoType = com.xanyme.app.data
+            .VideoAbiCompat.typeNameOf(this),
+        memoJson = com.xanyme.app.data
+            .VideoAbiCompat.memoJsonOf(this),
+        statusName = com.xanyme.app.data
+            .VideoAbiCompat.statusNameOf(this),
+        droppedTracks = droppedTracks.toList()
     )
 }
 
@@ -3027,21 +3064,48 @@ internal fun borrowSiblingSubtitles(
     }
 }
 
+/**
+ * Convert stated videos to playable links. A video
+ * that cannot become a link is NEVER silently
+ * dropped: it returns in [LinkConversion.dropped]
+ * named verbatim (title + stated address + plain
+ * reason), beside the links that converted. One
+ * malformed item still never fails the whole list.
+ */
 internal fun List<Video>.toLinks(
     baseUrl: String?,
     preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE,
     // One hoster's identity for the whole list when
     // the caller holds it (late arrival, hand pick).
     hoster: com.xanyme.app.data.HosterIdentity? = null
-): List<VideoLink> {
+): com.xanyme.app.data.LinkConversion {
     // Validated declared base (Patch 4): a
     // placeholder baseUrl must never resolve
     // relative video/subtitle URLs onto a CDN.
     val siteBase = com.xanyme.app.data.SourceDomain
         .validatedSiteBase(baseUrl)
+    val dropped =
+        mutableListOf<com.xanyme.app.data.DroppedVideo>()
     val rawLinks = mapNotNull { v ->
-        runCatching { v.toLink(siteBase, hoster) }
-            .getOrNull()
+        val converted = runCatching {
+            v.toLink(siteBase, hoster)
+        }
+        val link = converted.getOrNull()
+        if (link == null) {
+            dropped += com.xanyme.app.data.DroppedVideo(
+                title = v.videoTitle,
+                url = v.videoUrl,
+                reason = converted.exceptionOrNull()
+                    ?.let {
+                        "conversion failed (" +
+                            it::class.simpleName + ")"
+                    }
+                    ?: "unusable link shape (" +
+                        eu.kanade.tachiyomi.network
+                            .urlShapeClass(v.videoUrl) + ")"
+            )
+        }
+        link
     }
     // Sibling inheritance (1.22.36): quality variants of one
     // server often carry tracks on only one row; variants on
@@ -3099,8 +3163,12 @@ internal fun List<Video>.toLinks(
     // the raw parsed word alone ignored the preference for
     // those), resolution descending inside each type. The
     // player re-ranks by the show's intent when it has one.
-    return rankLinkIndices(withBorrowed, null, preferredSubType)
-        .map { withBorrowed[it] }
+    return com.xanyme.app.data.LinkConversion(
+        links = rankLinkIndices(
+            withBorrowed, null, preferredSubType
+        ).map { withBorrowed[it] },
+        dropped = dropped.toList()
+    )
 }
 
 /** Plain name for one link in a note: its EFFECTIVE type
@@ -3396,7 +3464,7 @@ object VideoResolver {
                 (source as? eu.kanade.tachiyomi.animesource
                     .online.AnimeHttpSource)?.baseUrl,
                 preferredSubType
-            )
+            ).links
             if (links.isEmpty()) {
                 LocalProxyServers.releaseForVideos(videos)
                 return null
@@ -3890,7 +3958,7 @@ object VideoResolver {
                 val links = videos.toLinks(
                     (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                     preferredSubType
-                )
+                ).links
                 if (links.isEmpty()) {
                     // These links never reach a session, so a
                     // local-proxy lease started for them ends
@@ -4382,6 +4450,30 @@ internal fun subtitleFormatName(mime: String): String = when (mime) {
  * through the very code prepare() runs and assert the typing +
  * the media-source routing it produces.
  */
+/**
+ * Which external subtitle file starts DEFAULT.
+ * Blank / "source-default" preference = the source's
+ * own first file in source order — blank is not
+ * English, and a blank-language first track stays
+ * the source default without being relabelled.
+ * A stated preference flags its first match only;
+ * no match flags none (never a forced English or
+ * first-file substitute for a stated choice).
+ * "off" flags none. Pure.
+ */
+internal fun defaultSubtitleIndex(
+    langs: List<String>,
+    preferredSubLang: String
+): Int = when {
+    langs.isEmpty() -> -1
+    preferredSubLang.equals("off", true) -> -1
+    preferredSubLang.isBlank() ||
+        preferredSubLang.equals("source-default", true) -> 0
+    else -> langs.indexOfFirst {
+        languageMatches(preferredSubLang, it)
+    }
+}
+
 internal fun buildVideoMediaItem(
     link: VideoLink,
     override: com.xanyme.app.data.StreamTyping.MimeOverride =
@@ -4389,8 +4481,10 @@ internal fun buildVideoMediaItem(
     // Sniffed/corrected subtitle formats by subtitle index:
     // the file's own content outranks its URL extension.
     subtitleMimeOverrides: Map<Int, String> = emptyMap(),
-    // The viewer's subtitle language ("" = English
-    // first; "off" = none): exactly that one file is
+    // The viewer's subtitle language ("" or
+    // "source-default" = the source's own first file,
+    // in source order — blank is NEVER English;
+    // "off" = none): exactly that one file is
     // flagged DEFAULT so the selector itself starts
     // on it (1.22.42 soft-sub auto-select — the
     // override in applySubtitlePref then confirms
@@ -4398,6 +4492,10 @@ internal fun buildVideoMediaItem(
     // left the pick to tie-breaking/manual).
     preferredSubLang: String = ""
 ): MediaItem {
+    val defaultSubIdx = defaultSubtitleIndex(
+        link.subtitleUrls.map { it.first },
+        preferredSubLang
+    )
     // One external file per language (1.22.7): same-language
     // twins were half the duplicate-English rows; the embedded
     // twin is dropped in dedupeSubtitleOptions.
@@ -4417,18 +4515,7 @@ internal fun buildVideoMediaItem(
             // an unrecognised key displays as itself.
             .setLabel(cleanSubtitleLabel(lang))
             .setSelectionFlags(
-                if (!preferredSubLang.equals("off", true) &&
-                    languageMatches(
-                        preferredSubLang.ifBlank { "English" },
-                        lang
-                    ) &&
-                    externalSubs.indexOfFirst {
-                        languageMatches(
-                            preferredSubLang.ifBlank { "English" },
-                            it.first
-                        )
-                    } == idx
-                ) {
+                if (idx == defaultSubIdx) {
                     C.SELECTION_FLAG_DEFAULT
                 } else {
                     0
@@ -4439,14 +4526,33 @@ internal fun buildVideoMediaItem(
     val builder = MediaItem.Builder()
         .setUri(link.url)
         .setSubtitleConfigurations(subtitles)
-    // Universal typing: declared format first, then
-    // disguised-playlist shapes (.txt playlist,
-    // extension-less master/variant) type as HLS/
-    // DASH up front; truly unknown links keep the
-    // sniff + same-server typed retry, never a
-    // format dead end. A stated progressive file is
-    // never retyped.
-    (com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)
+    // Universal typing: a MIME/container kind the
+    // source itself stated (newer ABI) first under
+    // AUTO, then declared format, then disguised-
+    // playlist shapes (.txt playlist, extension-less
+    // master/variant) type as HLS/DASH up front;
+    // truly unknown links keep the sniff + same-
+    // server typed retry, never a format dead end.
+    // A stated progressive file is never retyped,
+    // and an explicit override still wins over the
+    // stated value (sniff/viewer correction road).
+    val statedMime = if (
+        override ==
+            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+    ) {
+        link.statedMimeType
+            ?.substringBefore(';')?.trim()
+            ?.takeIf { '/' in it }
+            ?: when (link.statedVideoType.uppercase()) {
+                "HLS" -> MimeTypes.APPLICATION_M3U8
+                "DASH" -> MimeTypes.APPLICATION_MPD
+                else -> null
+            }
+    } else {
+        null
+    }
+    (statedMime
+        ?: com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)
         ?: if (
             override ==
                 com.xanyme.app.data.StreamTyping

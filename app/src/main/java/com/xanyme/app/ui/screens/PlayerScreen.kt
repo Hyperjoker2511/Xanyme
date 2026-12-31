@@ -837,7 +837,7 @@ fun SessionPlayerScreen(
         val links = videos.toLinks(
             (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
             preferredType
-        )
+        ).links
         if (links.isEmpty()) {
             LocalProxyServers.releaseForVideos(videos)
             return fail("No usable video links came back")
@@ -1116,7 +1116,7 @@ fun SessionPlayerScreen(
             val links = videos.toLinks(
                 (req.source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                 PlaybackSettings.preferredSubType(context)
-            )
+            ).links
             if (links.isEmpty()) throw StageException(stage, "No usable video links came back")
             LoadedLinks(
                 links, dropped, req.source.name, req.source.id,
@@ -1195,7 +1195,7 @@ fun SessionPlayerScreen(
                         videos.toLinks(
                             (navSource as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                             PlaybackSettings.preferredSubType(context)
-                        ),
+                        ).links,
                         dropped, navSource.name, navSource.id,
                         episodeUrl = nObj.url,
                         animeUrl = activeReq.anime.url,
@@ -2896,7 +2896,7 @@ internal fun PlayerCore(
                     // never discard which server (and
                     // stated language) arrived.
                     hoster = arrival.identity
-                )
+                ).links
                 // Same URL+quality returning with more
                 // track evidence merges in place — never
                 // a duplicate Quality row (stable identity
@@ -4591,12 +4591,11 @@ internal fun PlayerCore(
                     ?.takeIf { it.isNotBlank() } != null ->
                     playbackIntent?.subtitleLang ?: ""
                 // Explicit user pref only. No pref:
-                // source default wins — a sentinel
-                // matching no language flags no file
-                // DEFAULT (blank would force English
-                // in buildVideoMediaItem); the
-                // stream's DEFAULT flag / source
-                // order is picked in applySubtitlePref.
+                // source default wins — blank and
+                // "source-default" both flag the
+                // source's first file in source
+                // order in buildVideoMediaItem,
+                // never a forced English.
                 else -> prefSubLang.ifBlank {
                     "source-default"
                 }
@@ -12877,7 +12876,7 @@ internal fun PlayerCore(
                                 baseUrl,
                                 PlaybackSettings
                                     .preferredSubType(context)
-                            )
+                            ).links
                             if (incoming.isEmpty()) {
                                 pickFailed()
                             } else {
