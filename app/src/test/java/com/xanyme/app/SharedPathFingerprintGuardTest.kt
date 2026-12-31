@@ -90,7 +90,7 @@ class SharedPathFingerprintGuardTest {
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt",
             "effectiveCurrentQuality",
-            "Tap to try this "
+            "tap to try this server again"
         )
     }
 

@@ -4447,7 +4447,13 @@ internal fun buildVideoMediaItem(
     // format dead end. A stated progressive file is
     // never retyped.
     (com.xanyme.app.data.StreamTyping.mimeFor(link.url, override)
-        ?: when (
+        ?: if (
+            override ==
+                com.xanyme.app.data.StreamTyping
+                    .MimeOverride.FORCE_UNTYPED
+        ) {
+            null
+        } else when (
             com.xanyme.app.data.StreamWalkPolicy
                 .linkKind(link.url)
         ) {
@@ -4481,7 +4487,13 @@ internal fun buildAudioMediaItem(
     }
     val builder = MediaItem.Builder().setUri(url)
     (com.xanyme.app.data.StreamTyping.mimeFor(url, effectiveOverride)
-        ?: when (
+        ?: if (
+            effectiveOverride ==
+                com.xanyme.app.data.StreamTyping
+                    .MimeOverride.FORCE_UNTYPED
+        ) {
+            null
+        } else when (
             com.xanyme.app.data.StreamWalkPolicy
                 .linkKind(url)
         ) {

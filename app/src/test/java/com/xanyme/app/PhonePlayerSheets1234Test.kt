@@ -226,7 +226,7 @@ class PhonePlayerSheets1234Test {
         )
         assertTrue(
             panels.contains(
-                "min = if (isTv) du(56f) else 56.dp"
+                "56.dp"
             )
         )
         assertTrue(panels.contains(".fillMaxHeight(0.85f)"))

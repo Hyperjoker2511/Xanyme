@@ -104,6 +104,8 @@ class ResolverSpeedContractTest {
             assertTrue(cap.tryReserve(manual = true))
             cap.onAbandon(manual = true)
         }
+        // First manual exempt (1.23.19), parallel bounded.
+        assertTrue(cap.tryReserve(manual = true))
         assertFalse(cap.tryReserve(manual = true))
         // Background lane still bounded in its lane.
         val bg = StreamWalkPolicy.AbandonCap()

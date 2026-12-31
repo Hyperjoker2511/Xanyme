@@ -138,11 +138,11 @@ class SettingsFocusClipContractTest {
     @Test
     fun rowText_insetInsideTheRing_neverAtTheClipEdge() {
         setProductionColumn()
-        val expectedLeftPx = with(composeRule.density) { 64.dp.roundToPx() }.toFloat()
+        val expectedLeftPx = with(composeRule.density) { 118.dp.roundToPx() }.toFloat()
         val labelBounds = composeRule.onNodeWithText("Default quality", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(
-            "label left edge must be margin(48) + inset(16) = 64dp",
+            "label left edge must be margin(48) + inset(16) + icon tile/gap = 118dp",
             expectedLeftPx, labelBounds.left, 2f
         )
         // The switch row shares the same text edge — one straight
@@ -150,7 +150,7 @@ class SettingsFocusClipContractTest {
         val switchLabelBounds = composeRule.onNodeWithText("Autoplay next episode", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         assertEquals(
-            "switch-row label must share the same 64dp text edge",
+            "switch-row label must share the same 118dp text edge",
             expectedLeftPx, switchLabelBounds.left, 2f
         )
         // The value ends at the row's real right edge minus the
@@ -170,7 +170,7 @@ class SettingsFocusClipContractTest {
         val labelBounds = composeRule.onNodeWithText("Default quality", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         val bmp = capture()
-        val insetPx = with(composeRule.density) { 64.dp.roundToPx() }
+        val insetPx = with(composeRule.density) { 118.dp.roundToPx() }
         val marginPx = with(composeRule.density) { 48.dp.roundToPx() }
         val top = labelBounds.top.toInt().coerceIn(0, bmp.height - 1)
         val bottom = labelBounds.bottom.toInt().coerceIn(top + 1, bmp.height)

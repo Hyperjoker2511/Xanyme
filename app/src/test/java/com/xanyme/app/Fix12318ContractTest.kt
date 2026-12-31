@@ -237,6 +237,9 @@ class Fix12318ContractTest {
             assertTrue(weak.tryReserve(manual = true))
             weak.onAbandon(manual = true)
         }
+        // First manual exempt (1.23.19): Play never
+        // refused by lingering; parallel stays bounded.
+        assertTrue(weak.tryReserve(manual = true))
         assertFalse(weak.tryReserve(manual = true))
         // Powerful: abandoned 6.
         val powerful = StreamWalkPolicy.AbandonCap(
@@ -246,6 +249,7 @@ class Fix12318ContractTest {
             assertTrue(powerful.tryReserve(manual = true))
             powerful.onAbandon(manual = true)
         }
+        assertTrue(powerful.tryReserve(manual = true))
         assertFalse(powerful.tryReserve(manual = true))
         // Background in flight never blocks manual.
         val mixed = StreamWalkPolicy.AbandonCap()
@@ -293,11 +297,10 @@ class Fix12318ContractTest {
         val net = src(
             "eu/kanade/tachiyomi/network/NetworkHelper.kt"
         )
-        assertTrue(
-            net.contains(
-                "request.method !in setOf(\"GET\", \"HEAD\")"
-            )
-        )
+        // 1.23.19: GET/HEAD + proven read-only catalog
+        // GraphQL query POST only; writes never replay.
+        assertTrue(net.contains("isReadOnlyCatalogPost"))
+        assertTrue(net.contains("GraphQlOperation.READ"))
         assertFalse(
             net.contains("client.connectionPool.evictAll()")
         )
@@ -378,9 +381,9 @@ class Fix12318ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        assertTrue(gradle.contains("versionCode = 149"))
+        assertTrue(gradle.contains("versionCode = 150"))
         assertTrue(
-            gradle.contains("versionName = \"1.23.18\"")
+            gradle.contains("versionName = \"1.23.19\"")
         )
     }
 

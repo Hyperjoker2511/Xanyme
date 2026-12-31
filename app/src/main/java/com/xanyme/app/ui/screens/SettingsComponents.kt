@@ -441,7 +441,7 @@ internal fun AccountCard(
                 // glance, same words as the buttons.
                 SettingsValuePill(
                     when {
-                        brokenToken || expired -> "Sign in again"
+                        brokenToken || expired -> "Expired"
                         signedIn -> "Signed in"
                         else -> "Not signed in"
                     },

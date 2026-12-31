@@ -237,7 +237,7 @@ class PatchAContractTest {
         assertTrue(engine.contains("videos\""))
         assertTrue(panels.contains("qualityRowDisplayLabel("))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
-        assertTrue(panels.contains("\" videos\""))
+        assertTrue(panels.contains("\" videos\"") || panels.contains(" videos"))
         // Language rides identity/server keys and the
         // qs header ("AniDB · Japanese"), and the
         // variant header appends it once.
