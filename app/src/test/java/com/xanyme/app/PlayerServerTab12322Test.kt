@@ -62,7 +62,7 @@ class PlayerServerTab12322Test {
                 "Our link handling failed",
             "Link the player can't use" to
                 "Our link handling failed",
-            "pending, not tried yet" to "We didn't try yet",
+            "pending, not tried yet" to "Tap to load",
             "something odd" to "Couldn't play this server"
         )
         for ((raw, expected) in cases) {

@@ -3266,7 +3266,7 @@ internal fun PlayerSettingsPanel(
                     ) {
                         item(key = "server:pending-head") {
                             PlayerSettingsGroupHeader(
-                                "STILL CHECKING", isTv
+                                "TAP TO LOAD", isTv
                             )
                         }
                         items(
@@ -3374,19 +3374,24 @@ internal fun PlayerSettingsPanel(
                                     serverClaimantKey ==
                                     droppedRowKey,
                                 onClick = {
-                                    focusRestore
-                                        .onRowSelected(
-                                            droppedRowKey
+                                    // 429: no retry tap —
+                                    // wait plainly, never
+                                    // hammer the server.
+                                    if (plainServerFailureReason(
+                                            droppedReasonFor(
+                                                droppedName
+                                            )
+                                        ) != "Server asked us to wait"
+                                    ) {
+                                        focusRestore
+                                            .onRowSelected(
+                                                droppedRowKey
+                                            )
+                                        onPendingServer(
+                                            pickLabel
+                                                ?: droppedName
                                         )
-                                    // Retry THIS server,
-                                    // always: its exact
-                                    // pending label when
-                                    // known, else its own
-                                    // name — never a
-                                    // dead end.
-                                    onPendingServer(
-                                        pickLabel ?: droppedName
-                                    )
+                                    }
                                 },
                                 focusKey = droppedRowKey,
                                 focusRestore = focusRestore,

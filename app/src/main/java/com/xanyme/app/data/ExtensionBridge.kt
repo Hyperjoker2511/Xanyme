@@ -1859,9 +1859,14 @@ object ExtensionBridge {
         // session and earn a 403/ban. Pending rows stay
         // listed as "Tap to load"; only the viewer's tap
         // (fetchPendingManual) extracts that one server.
-        return
+        // Sole exception: deferred variants of the
+        // SELECTED/playing server itself (same hoster,
+        // representative already playing) may finish
+        // serially so its qualities arrive. No other
+        // pending server is ever touched here.
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return
+        if (pending.deferredOnlyKeys.isEmpty()) return
         if (!preferredLanguage.isNullOrBlank()) {
             pending.preferredLanguage = preferredLanguage
         }
@@ -1961,6 +1966,10 @@ object ExtensionBridge {
                         System.currentTimeMillis() -
                             roundStartedAt
                     val ordered = pending.snapshot()
+                        .filter {
+                            hosterKey(it) in
+                                pending.deferredOnlyKeys
+                        }
                         .withIndex()
                         .sortedWith(
                             compareBy<IndexedValue<Hoster>> {
@@ -2055,6 +2064,7 @@ object ExtensionBridge {
                                     .powerful
                             ),
                         cap = minOf(
+                            1,
                             StreamWalkPolicy
                                 .drainHosterCap(
                                     manualOpen = pending

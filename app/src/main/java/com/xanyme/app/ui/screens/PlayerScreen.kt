@@ -3187,7 +3187,7 @@ internal fun PlayerCore(
     LaunchedEffect(
         settingsOpen, settingsSection, sheetDoor,
         servingSourceId, servingEpisodeUrl,
-        firstFrameRendered
+        firstFrameRendered, currentIndex, videos.size
     ) {
         if (!settingsOpen || localMode || loading ||
             sourceSwitching || !firstFrameRendered ||

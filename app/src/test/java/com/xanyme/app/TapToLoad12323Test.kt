@@ -45,7 +45,11 @@ class TapToLoad12323Test {
     }
 
     @Test fun tapOnlyAndAtomicVolumePins() {
-        fun src(path: String) = File(path).readText()
+        fun src(path: String): String {
+            val f = File(path)
+            return if (f.exists()) f.readText()
+            else File(path.removePrefix("app/")).readText()
+        }
         val bridge = src(
             "app/src/main/java/com/xanyme/app/data/ExtensionBridge.kt"
         )

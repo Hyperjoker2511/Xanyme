@@ -108,7 +108,7 @@ class SettingsSheetUiContractTest {
             plainServerFailureReason("HTTP 429")
         )
         assertEquals(
-            "We didn't try yet",
+            "Tap to load",
             plainServerFailureReason(
                 "pending, not tried yet"
             )

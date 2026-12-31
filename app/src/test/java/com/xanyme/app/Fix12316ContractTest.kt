@@ -1406,7 +1406,7 @@ class Fix12316ContractTest {
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
         // Superseded by 1.23.21/code152.
-        assertTrue(gradle.contains("versionCode = 153"))
-        assertTrue(gradle.contains("versionName = \"1.23.22\""))
+        assertTrue(gradle.contains("versionCode = 154"))
+        assertTrue(gradle.contains("versionName = \"1.23.23\""))
     }
 }
