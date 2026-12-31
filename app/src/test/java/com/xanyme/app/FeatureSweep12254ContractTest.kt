@@ -86,7 +86,11 @@ class FeatureSweep12254ContractTest {
         // (dropped-server Quality row) is gone; the
         // tap answers at the row.
         assertFalse(player.contains("onClick = {},"))
-        assertTrue(player.contains("droppedTapName"))
+        // 1.23.22 merged Server tab: failed rows answer
+        // with a plain reason + Retry in the panels.
+        val panels = screen("PlayerPanels.kt")
+        assertFalse(panels.contains("onClick = {},"))
+        assertTrue(panels.contains("\"Retry\""))
         // Dropped external headers reach Diagnostics.
         assertTrue(
             player.contains("droppedHeaders=true")
