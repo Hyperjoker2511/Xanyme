@@ -85,23 +85,26 @@ class ResolverSpeedContractTest {
     fun drainRoundsContinuePastEight() {
         assertEquals(8, p.DRAIN_MAX_HOSTERS)
         assertEquals(60_000L, p.DRAIN_TOTAL_MS)
-        assertTrue(p.DRAIN_MAX_ROUNDS >= 3)
-        assertTrue(
-            p.DRAIN_MAX_ROUNDS * p.DRAIN_MAX_HOSTERS >= 24
+        // No round cap (1.23.18): rounds continue
+        // until pending empty; pacing bounds stay.
+        val bridge = sourceText(
+            "src/main/java/com/xanyme/app/data/" +
+                "ExtensionBridge.kt"
         )
+        assertFalse(bridge.contains("DRAIN_MAX_ROUNDS"))
     }
 
     @Test
     fun manualAbandonLaneNeverRefusedByLingering() {
+        // Finite manual abandoned cap (1.23.18):
+        // strong tolerates 4 lingering, then refuses —
+        // never unlimited pile-up.
         val cap = StreamWalkPolicy.AbandonCap()
-        // Many lingering manual calls: sibling/manual
-        // pick still admitted (bounded only by the
-        // high total cap).
-        repeat(6) {
+        repeat(4) {
             assertTrue(cap.tryReserve(manual = true))
             cap.onAbandon(manual = true)
         }
-        assertTrue(cap.tryReserve(manual = true))
+        assertFalse(cap.tryReserve(manual = true))
         // Background lane still bounded in its lane.
         val bg = StreamWalkPolicy.AbandonCap()
         assertTrue(bg.tryReserve(manual = false))
@@ -198,7 +201,7 @@ class ResolverSpeedContractTest {
                 "ExtensionLoader.kt"
         )
         assertTrue(loader.contains("DRAIN_AUTO_DELAY_MS"))
-        assertTrue(loader.contains("DRAIN_MAX_ROUNDS"))
+        assertFalse(loader.contains("DRAIN_MAX_ROUNDS"))
         assertTrue(loader.contains("breakerManualTry"))
     }
     // 1.22.55 code-cleaning splits: a contract that read the

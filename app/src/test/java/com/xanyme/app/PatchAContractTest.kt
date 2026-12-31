@@ -6,7 +6,10 @@ import com.xanyme.app.data.StreamWalkPolicy
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.ui.screens.SETTINGS_SEARCH_KEYS
 import com.xanyme.app.ui.screens.browseReportCopyText
+import com.xanyme.app.ui.screens.intentServerName
 import com.xanyme.app.ui.screens.qualityAudioLanguage
+import com.xanyme.app.ui.screens.qualityGroupLabel
+import com.xanyme.app.ui.screens.videoLinkServerName
 import com.xanyme.app.ui.screens.qualityRowDisplayLabel
 import com.xanyme.app.ui.screens.qualityRowLanguage
 import com.xanyme.app.ui.screens.qualityServerKey
@@ -178,12 +181,12 @@ class PatchAContractTest {
             "Nero",
             qualityRowDisplayLabel("Nero", null, 3)
         )
-        // Known language: multi-row states it before the
-        // resolution; single-row names server too; a
-        // server already carrying the language/code
-        // never states it twice.
+        // Known language (1.23.18): the server block
+        // header states language once, multi-row rows
+        // are the quality itself; single-row names
+        // server too, never stated twice.
         assertEquals(
-            "Japanese · 1080p",
+            "1080p",
             qualityRowDisplayLabel(
                 "AniDB · 1080p", 1080, 2,
                 language = "Japanese", server = "AniDB"
@@ -228,10 +231,10 @@ class PatchAContractTest {
         // multi-row blocks only) and rendered in the
         // panel as the plain q-server note.
         val engine = src("data/StreamEngine.kt")
-        assertTrue(engine.contains("\"qs:\" + section"))
+        assertTrue(engine.contains("\"qs:\" + blockKey"))
         assertTrue(engine.contains("blockTotal > 1"))
         assertTrue(panels.contains("\"q-server\""))
-        assertTrue(panels.contains("resolutions\""))
+        assertTrue(engine.contains("videos\""))
         assertTrue(panels.contains("qualityRowDisplayLabel("))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
         assertTrue(panels.contains("\" videos\""))
@@ -244,21 +247,51 @@ class PatchAContractTest {
         assertTrue(panels.contains("variantLanguage"))
     }
 
-    // AniDB shape: jpn/eng on the SAME server are two
-    // choices — language extracted from the bare codes,
-    // server keys/counts split by language, rows tell
-    // apart without reading the group header.
+    // AniDB REAL shape (1.23.18): the HOSTER states
+    // Japanese/English, videos are titled bare "1080p".
+    // Typed hoster identity keeps them two choices —
+    // the old test put language in the video title,
+    // which is not the shape that broke.
     @Test
     fun aniDbSameServerLanguagesStaySeparate() {
         val jpn = VideoLink(
             url = "https://cdn.example.com/jpn/index.m3u8",
-            quality = "AniDB jpn 1080p",
-            subType = "soft"
+            quality = "1080p",
+            subType = "soft",
+            hoster = com.xanyme.app.data.HosterIdentity(
+                name = "AniDB Japanese",
+                displayLabel = "AniDB · Japanese",
+                statedLanguage = "Japanese",
+                statedType = "soft"
+            )
         )
         val eng = VideoLink(
             url = "https://cdn.example.com/eng/index.m3u8",
-            quality = "AniDB eng 1080p",
-            subType = "dub"
+            quality = "1080p",
+            subType = "dub",
+            hoster = com.xanyme.app.data.HosterIdentity(
+                name = "AniDB English",
+                displayLabel = "AniDB · English",
+                statedLanguage = "English",
+                statedType = "dub"
+            )
+        )
+        // Server name from hoster, never generic Server.
+        assertEquals("AniDB", videoLinkServerName(jpn))
+        assertEquals("AniDB", videoLinkServerName(eng))
+        assertEquals(
+            "AniDB Japanese", intentServerName(jpn)
+        )
+        assertEquals(
+            "AniDB English", intentServerName(eng)
+        )
+        assertEquals(
+            "Japanese · Soft sub",
+            qualityGroupLabel(jpn, "soft")
+        )
+        assertEquals(
+            "English · Dub",
+            qualityGroupLabel(eng, "dub")
         )
         assertEquals(
             "Japanese", qualityAudioLanguage(jpn, "soft")
@@ -319,7 +352,7 @@ class PatchAContractTest {
             )
         )
         assertEquals(
-            "Japanese · 1080p",
+            "1080p",
             qualityRowDisplayLabel(
                 rows[0].label, rows[0].resolution, 2,
                 language = rows[0].language,
@@ -327,7 +360,7 @@ class PatchAContractTest {
             )
         )
         assertEquals(
-            "English · 1080p",
+            "1080p",
             qualityRowDisplayLabel(
                 rows[2].label, rows[2].resolution, 2,
                 language = rows[2].language,

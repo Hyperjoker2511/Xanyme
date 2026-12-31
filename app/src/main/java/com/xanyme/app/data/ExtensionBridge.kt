@@ -291,14 +291,25 @@ object ExtensionBridge {
         what: String,
         onAbandon: () -> Unit = {},
         // Manual road tolerates more lingering calls
-        // (3/6) than background (2/4).
+        // (tier finite cap) than background (2/4).
         manual: Boolean = false,
+        // Nested legs of one candidate (resolveVideo
+        // inside its hoster extraction, the server list
+        // inside the bounded stage) do not double-count
+        // against the abandon cap (1.23.18): the cap
+        // bounds candidates, not call nesting.
+        countInCap: Boolean = true,
         block: suspend () -> T
     ): T {
         val cap = abandonCaps.computeIfAbsent(sourceId) {
-            StreamWalkPolicy.AbandonCap()
+            StreamWalkPolicy.AbandonCap(
+                weak = com.xanyme.app.ui.theme
+                    .DeviceTier.weak,
+                powerful = com.xanyme.app.ui.theme
+                    .DeviceTier.powerful
+            )
         }
-        if (!cap.tryReserve(manual)) {
+        if (countInCap && !cap.tryReserve(manual)) {
             throw AbandonCapRefusalException(what)
         }
         // One deadline road (1.22.54): register the
@@ -330,7 +341,9 @@ object ExtensionBridge {
                     .element(deadlineEntry)
         ).async { block() }
         child.invokeOnCompletion {
-            cap.onComplete(abandoned.get(), manual)
+            if (countInCap) {
+                cap.onComplete(abandoned.get(), manual)
+            }
             eu.kanade.tachiyomi.network.RequestDeadline
                 .end(deadlineEntry)
             if (manual) {
@@ -353,7 +366,7 @@ object ExtensionBridge {
             // store / health / breaker side-effects
             // then fail their epoch checks.
             onAbandon()
-            cap.onAbandon(manual)
+            if (countInCap) cap.onAbandon(manual)
             child.cancel()
         }
         try {
@@ -611,6 +624,56 @@ object ExtensionBridge {
             hoster.internalData
         )
 
+    /** Typed identity of one hoster (1.23.18), derived
+     *  ONE way for outcome, late arrival and VideoLink. */
+    private fun hosterIdentityOf(hoster: Hoster): HosterIdentity =
+        StreamWalkPolicy.hosterIdentity(
+            hoster.hosterName,
+            hoster.videoList.orEmpty().map { it.videoTitle },
+            hoster.internalData
+        )
+
+    // Video -> hoster identity registry (1.23.18): the
+    // extension Video shape carries no hoster field and
+    // must not gain one (binary shape), so identity rides
+    // beside it, keyed by the bridge dedupe identity and
+    // re-registered after every URL rewrite (local proxy).
+    // Bounded + TTL-pruned; a miss reads unstated, never
+    // another server's facts.
+    private val identityByVideoKey =
+        ConcurrentHashMap<String, Pair<HosterIdentity, Long>>()
+
+    internal fun registerHosterIdentity(
+        video: Video, identity: HosterIdentity
+    ) {
+        if (!identity.isStated) return
+        val now = System.currentTimeMillis()
+        if (identityByVideoKey.size > 512) {
+            identityByVideoKey.entries
+                .filter { now - it.value.second > 30 * 60_000L }
+                .forEach { identityByVideoKey.remove(it.key) }
+            if (identityByVideoKey.size > 512) {
+                identityByVideoKey.entries
+                    .sortedBy { it.value.second }
+                    .take(identityByVideoKey.size - 512)
+                    .forEach {
+                        identityByVideoKey.remove(it.key)
+                    }
+            }
+        }
+        identityByVideoKey[videoDedupeKey(video)] =
+            identity to now
+    }
+
+    /** Identity the source stated for this video's
+     *  server, or null when none was threaded. */
+    fun hosterIdentityFor(video: Video): HosterIdentity? =
+        identityByVideoKey[videoDedupeKey(video)]
+            ?.takeIf {
+                System.currentTimeMillis() - it.second <=
+                    30 * 60_000L
+            }?.first
+
     /** One dropped hoster with its plain label/reason
      *  filled from the hoster itself (carried titles /
      *  explicit internal data state its language). */
@@ -754,7 +817,8 @@ object ExtensionBridge {
     private class Parked(
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
-        val atMs: Long
+        val atMs: Long,
+        val identity: HosterIdentity = HosterIdentity()
     )
 
     private val lateByKey = ConcurrentHashMap<String, Parked>()
@@ -787,7 +851,10 @@ object ExtensionBridge {
         // videos only; the other variants defer to the
         // Quality drain (1.23.16, row 635), so the walk
         // keeps this hoster pending for that drain.
-        val deferredVariants: Boolean = false
+        val deferredVariants: Boolean = false,
+        // Typed hoster identity (1.23.18): the merge
+        // consumes THIS, never arrival.hosterName alone.
+        val identity: HosterIdentity = HosterIdentity()
     )
 
     private val lateSeq = java.util.concurrent.atomic.AtomicLong(0L)
@@ -867,7 +934,11 @@ object ExtensionBridge {
             .filter { videoDedupeKey(it) !in returned }
         if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
             lateByKey.merge(
-                key, Parked(fresh, outcome.dropped, now)
+                key,
+                Parked(
+                    fresh, outcome.dropped, now,
+                    outcome.identity
+                )
             ) { old, add ->
                 Parked(
                     (old.videos + add.videos)
@@ -875,9 +946,13 @@ object ExtensionBridge {
                     (old.dropped + add.dropped).distinctBy {
                         droppedHosterDedupeKey(it)
                     },
-                    add.atMs
+                    add.atMs,
+                    add.identity
                 )
             }
+        }
+        fresh.forEach {
+            registerHosterIdentity(it, outcome.identity)
         }
         if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
             _lateArrivals.tryEmit(
@@ -890,7 +965,8 @@ object ExtensionBridge {
                     videos = fresh,
                     dropped = outcome.dropped,
                     atMs = now,
-                    displayName = outcome.displayName
+                    displayName = outcome.displayName,
+                    identity = outcome.identity
                 )
             )
         }
@@ -949,6 +1025,14 @@ object ExtensionBridge {
         // drain was still in its start delay: expedite.
         @Volatile var drainExpedite: Boolean = false
         @Volatile var drainManualOpen: Boolean = false
+        // Challenge/429-retained drain domains (1.23.18):
+        // held on the pending set so opening Quality can
+        // clear them for one fresh retained-domain retry
+        // instead of the drain forgetting them at exit.
+        val retainedDomains: MutableSet<String> =
+            java.util.Collections.synchronizedSet(
+                mutableSetOf<String>()
+            )
 
         fun pop(): Hoster? = queue.pop()
 
@@ -1054,6 +1138,20 @@ object ExtensionBridge {
 
         fun snapshot(): List<Hoster> = queue.snapshot()
 
+        /** Remove servers that ANSWERED (pending was
+         *  published during the walk, 1.23.18): a working
+         *  server leaves pending/failed; deferred-variant
+         *  hosters are re-added by the caller. */
+        fun removeHosters(hosters: List<Hoster>) {
+            val keys = hosters.map { hosterKey(it) }.toSet()
+            queue.snapshot().filter {
+                hosterKey(it) in keys
+            }.forEach { queue.remove(it) }
+            failedQueue.snapshot().filter {
+                hosterKey(it) in keys
+            }.forEach { failedQueue.remove(it) }
+        }
+
         fun isEmpty(): Boolean =
             queue.isEmpty() && failedQueue.isEmpty()
     }
@@ -1086,7 +1184,10 @@ object ExtensionBridge {
         primaryType: String = "",
         failed: List<Hoster> = emptyList(),
         preferredLanguage: String? = null,
-        deferredOnly: List<Hoster> = emptyList()
+        deferredOnly: List<Hoster> = emptyList(),
+        // Servers that answered during the walk leave
+        // the published pending set (1.23.18).
+        answered: List<Hoster> = emptyList()
     ) {
         val key = droppedKey(source, episode)
         // Union only (vanish fix): a later resolve /
@@ -1115,7 +1216,14 @@ object ExtensionBridge {
             }
         }
         if (mergedPending.isEmpty() && mergedFailed.isEmpty()) {
-            if (existing == null) pendingByKey.remove(key)
+            if (existing == null) {
+                pendingByKey.remove(key)
+            } else if (answered.isNotEmpty()) {
+                existing.removeHosters(answered)
+                if (existing.isEmpty()) {
+                    pendingByKey.remove(key, existing)
+                }
+            }
             return
         }
         if (pendingByKey.size > 32) {
@@ -1126,6 +1234,9 @@ object ExtensionBridge {
                 .forEach { pendingByKey.remove(it.key, it.value) }
         }
         if (existing != null) {
+            if (answered.isNotEmpty()) {
+                existing.removeHosters(answered)
+            }
             if (!preferredLanguage.isNullOrBlank()) {
                 existing.preferredLanguage =
                     preferredLanguage
@@ -1222,7 +1333,8 @@ object ExtensionBridge {
                 droppedHoster(hoster, t.stackTraceToString(), t)
             ),
             listOf(t),
-            displayName = hosterDisplayName(hoster)
+            displayName = hosterDisplayName(hoster),
+            identity = hosterIdentityOf(hoster)
         )
     }
 
@@ -1264,6 +1376,11 @@ object ExtensionBridge {
         if (manualOpen) {
             pending.drainExpedite = true
             pending.drainManualOpen = true
+            // Quality-open upgrades a running auto drain
+            // (1.23.18): retained challenge/429 domains
+            // get one fresh retry under the viewer's hand;
+            // caps/budgets stay the drain tier's.
+            pending.retainedDomains.clear()
         }
         if (!pending.draining.compareAndSet(false, true)) return
         pending.drainJob = fillScope.launch {
@@ -1326,7 +1443,7 @@ object ExtensionBridge {
                 val wantSide = StreamWalkPolicy.sideOf(
                     preferredType ?: pending.primaryType
                 )
-                val retainedDomains = mutableSetOf<String>()
+                val retainedDomains = pending.retainedDomains
                 var extracted = 0
                 while (true) {
                     if (!live()) break
@@ -1396,7 +1513,8 @@ object ExtensionBridge {
                     // cap as a batch (second-review P2):
                     // at 7 extracted a 3-wide batch may
                     // launch only the 1 the cap allows.
-                    val batch = StreamWalkPolicy.parallelBatch(
+                    val batch =
+                        StreamWalkPolicy.parallelBatchTiered(
                         tryable.indices.toList(),
                         domainOf = { i ->
                             hostSerialKeyOf(
@@ -1404,6 +1522,14 @@ object ExtensionBridge {
                             )
                         },
                         inFlightDomains = emptySet(),
+                        perRootCap = StreamWalkPolicy
+                            .perRootCap(
+                                weak = com.xanyme.app
+                                    .ui.theme.DeviceTier.weak,
+                                powerful = com.xanyme.app
+                                    .ui.theme.DeviceTier
+                                    .powerful
+                            ),
                         cap = minOf(
                             StreamWalkPolicy
                                 .parallelHosterCap(
@@ -1425,9 +1551,10 @@ object ExtensionBridge {
                             StreamWalkPolicy.DRAIN_MAX_HOSTERS ||
                             elapsed >=
                             StreamWalkPolicy.DRAIN_TOTAL_MS
+                        // Rounds continue until pending is
+                        // empty (1.23.18, no round cap);
+                        // pacing bounds per round stay.
                         if (capHit && ordered.isNotEmpty() &&
-                            drainRound <
-                            StreamWalkPolicy.DRAIN_MAX_ROUNDS &&
                             ordered.any { hoster ->
                                 domainKeyOf(
                                     pending.source, hoster
@@ -1465,10 +1592,28 @@ object ExtensionBridge {
                     val gateRefused =
                         java.util.concurrent.atomic
                             .AtomicBoolean(false)
+                    // 429 same-host stop (1.23.18): a batch
+                    // member that has not started extraction
+                    // yet never starts behind a same-root
+                    // rate limit; it returns to pending.
+                    val rateLimitedRoots =
+                        java.util.Collections
+                            .synchronizedSet(mutableSetOf<String>())
                     val batchOutcomes =
                         kotlinx.coroutines.coroutineScope {
                             batch.map { hoster ->
                                 async {
+                                    val root = StreamWalkPolicy
+                                        .serialRootOf(
+                                            hostSerialKeyOf(
+                                                pending.source,
+                                                hoster
+                                            )
+                                        )
+                                    if (root in rateLimitedRoots) {
+                                        pending.restoreFront(hoster)
+                                        return@async null
+                                    }
                                     try {
                                         SourceRateGate.run(
                                             pending.source,
@@ -1599,6 +1744,12 @@ object ExtensionBridge {
                                 ) > 0)
                     ) {
                         breakerStop = true
+                        rateLimitedRoots += StreamWalkPolicy
+                            .serialRootOf(
+                                hostSerialKeyOf(
+                                    pending.source, next
+                                )
+                            )
                     }
                     }
                     if (breakerStop || gateRefused.get()) break
@@ -1633,8 +1784,38 @@ object ExtensionBridge {
      *  restored pending by its cancel path — nothing is
      *  lost, and reopening Quality drains again. */
     fun yieldDrainsToManualTap() {
-        for (pending in pendingByKey.values) {
-            pending.drainJob?.cancel()
+        // Pause, never cancel away (1.23.18): the manual
+        // resolve goes first; paused drains resume on
+        // their own after the manual walk's longest road
+        // (list 12s + walk 60s + margin) if their pending
+        // set is still live and non-empty. A Quality open
+        // or hand pick resumes sooner through its own
+        // fetchRemaining call (CAS-guarded, no double).
+        val paused = pendingByKey.entries.filter {
+            it.value.draining.get()
+        }
+        paused.forEach { it.value.drainJob?.cancel() }
+        if (paused.isEmpty()) return
+        bridgeScope.launch {
+            delay(90_000L)
+            paused.forEach { (key, pending) ->
+                if (livePending(key) === pending &&
+                    !pending.isEmpty() &&
+                    !pending.draining.get()
+                ) {
+                    val parts = key.split("|", limit = 2)
+                    if (parts.size == 2) {
+                        fetchRemaining(
+                            parts[0].toLongOrNull() ?: 0L,
+                            parts[1],
+                            manualOpen =
+                                pending.drainManualOpen,
+                            needsSubtitleDonor =
+                                pending.needsSubtitleDonor
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1708,9 +1889,14 @@ object ExtensionBridge {
     ): List<Video>? {
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return null
-        // Drain yields: serial extraction, hand pick
-        // first. The drain's in-flight server is
-        // restored pending by its cancel path.
+        // Drain PAUSES for the hand pick (1.23.18), it is
+        // not cancelled away: serial extraction, hand
+        // pick first, the drain's in-flight server is
+        // restored pending by its cancel path, and the
+        // drain resumes below when the pick finishes —
+        // success or failure (a 429 pick resumes into the
+        // breaker check, which stops it plainly).
+        val drainWasActive = pending.draining.get()
         pending.drainJob?.let { job ->
             job.cancel()
             withTimeoutOrNull(5_000L) { job.join() }
@@ -1801,12 +1987,25 @@ object ExtensionBridge {
                 HosterOutcome(
                     outcome.hosterName, rewritten,
                     outcome.dropped, outcome.errors,
-                    displayName = outcome.displayName
+                    displayName = outcome.displayName,
+                    identity = outcome.identity
                 )
             )
         }
+        rewritten.zip(outcome.videos).forEach {
+            (video, _) ->
+            registerHosterIdentity(video, outcome.identity)
+        }
         if (pending.isEmpty()) {
             pendingByKey.remove(key, pending)
+        } else if (drainWasActive) {
+            fetchRemaining(
+                sourceId, episodeUrl,
+                mediaId = mediaId,
+                manualOpen = pending.drainManualOpen,
+                needsSubtitleDonor =
+                    pending.needsSubtitleDonor
+            )
         }
         return rewritten
     }
@@ -1901,9 +2100,13 @@ object ExtensionBridge {
                 HosterOutcome(
                     outcome.hosterName, rewritten,
                     outcome.dropped, outcome.errors,
-                    displayName = outcome.displayName
+                    displayName = outcome.displayName,
+                    identity = outcome.identity
                 )
             )
+        }
+        rewritten.forEach {
+            registerHosterIdentity(it, outcome.identity)
         }
         if (pending.isEmpty()) pendingByKey.remove(key, pending)
         return rewritten
@@ -2270,6 +2473,33 @@ object ExtensionBridge {
                 },
                 videos = allVideos
             )
+            // Hoster identity registration (1.23.18):
+            // aligned walk identities + parked identity,
+            // re-keyed onto the rewritten videos so the
+            // player's toLink reads the stated server/
+            // language, never a bare-title guess.
+            run {
+                val byKey = HashMap<String, HosterIdentity>()
+                result.videos.zip(result.identities)
+                    .forEach { (video, identity) ->
+                        byKey[videoDedupeKey(video)] =
+                            identity
+                    }
+                parked?.let { park ->
+                    park.videos.forEach { video ->
+                        byKey.putIfAbsent(
+                            videoDedupeKey(video),
+                            park.identity
+                        )
+                    }
+                }
+                allVideos.zip(rewritten)
+                    .forEach { (before, after) ->
+                        byKey[videoDedupeKey(before)]?.let {
+                            registerHosterIdentity(after, it)
+                        }
+                    }
+            }
             // What this resolve handed out: a hoster landing
             // a breath later must not park/publish a copy of
             // it as if it were new (reviewer P1).
@@ -2336,7 +2566,11 @@ object ExtensionBridge {
         // challenge evidence, plus that exact target
         // page when one validated. Null = no door.
         val doorHost: String? = null,
-        val doorTargetUrl: String? = null
+        val doorTargetUrl: String? = null,
+        // Hoster identity aligned with [videos] (1.23.18):
+        // the flatMap must not drop which server each
+        // video came from.
+        val identities: List<HosterIdentity> = emptyList()
     )
 
     private class HosterOutcome(
@@ -2353,7 +2587,10 @@ object ExtensionBridge {
         // address defer to the Quality drain (1.23.16,
         // row 635), so the walk keeps this hoster
         // pending for that drain.
-        val deferredVariants: Boolean = false
+        val deferredVariants: Boolean = false,
+        // Typed hoster identity (1.23.18): threaded to
+        // every video this outcome carries.
+        val identity: HosterIdentity = HosterIdentity()
     )
 
     /** Crude type read of a server/video name — ordering
@@ -2457,7 +2694,10 @@ object ExtensionBridge {
     ): String = StreamWalkPolicy.hostSerialKey(
         domainKeyOf(source, hoster),
         hoster.hosterUrl,
-        hoster.videoList.orEmpty().map { it.videoUrl }
+        hoster.videoList.orEmpty().map { it.videoUrl },
+        hoster.hosterName,
+        hoster.videoList.orEmpty().map { it.videoTitle },
+        hoster.internalData
     )
 
     private fun errorTriples(
@@ -2695,7 +2935,8 @@ object ExtensionBridge {
                     remainingMs()
                 ).coerceAtLeast(1_000L),
                 "server list",
-                manual = manual && probeBudgetMs == null
+                manual = manual && probeBudgetMs == null,
+                countInCap = false
             ) {
                 withSourceBase(source) {
                     source.getHosterList(episode)
@@ -2765,6 +3006,25 @@ object ExtensionBridge {
             preferredLanguage, preferredServer,
             sourceId = source.id
         )
+        // Pending published DURING the walk (1.23.18):
+        // Quality opened mid-walk already names every
+        // server, tappable with a fresh 18s manual
+        // budget, deduped by hoster key. Answered
+        // servers leave the set at walk end below.
+        // Manual road only — background/prefetch/probe
+        // never publish into the player's Quality.
+        if (manual && probeBudgetMs == null && live()) {
+            storePending(
+                source, episode, ordered,
+                StreamWalkPolicy.primaryTypeOf(
+                    preferredType,
+                    ordered.firstOrNull()
+                        ?.let { statedTypeOf(it) }
+                        .orEmpty()
+                ),
+                preferredLanguage = preferredLanguage
+            )
+        }
         // Pre-extraction failover type gate (1.22.46
         // P1-C): type known from HOSTER NAMES (not
         // only extracted video titles) — an auto
@@ -2911,6 +3171,13 @@ object ExtensionBridge {
             val startedAt = mutableMapOf<Int, Long>()
             var stopLaunching = false
             var firstSuccessAtMs = 0L
+            // Guarded hedge (1.23.18): one extra
+            // same-domain candidate after ~7s with no
+            // success, strong/powerful manual only,
+            // never weak, never after a 429.
+            var hedged = false
+            var rateLimitedSeen = false
+            val walkStartedAt = System.currentTimeMillis()
             suspend fun collectCompleted(): Boolean {
                 var anyNew = false
                 val done = inFlight.entries
@@ -2919,9 +3186,34 @@ object ExtensionBridge {
                 for (index in done) {
                     val deferred = inFlight.remove(index)
                         ?: continue
-                    val outcome = runCatching {
+                    // Per-server Throwable becomes a NAMED
+                    // failed outcome (1.23.18), never a
+                    // silent hole; a cancel (429 same-host,
+                    // deadline) is not a failure and its
+                    // slot stays open/pending.
+                    val outcome = try {
                         deferred.await()
-                    }.getOrNull() ?: continue
+                    } catch (e: CancellationException) {
+                        continue
+                    } catch (t: Throwable) {
+                        HosterOutcome(
+                            ordered[index].hosterName,
+                            emptyList(),
+                            listOf(
+                                droppedHoster(
+                                    ordered[index],
+                                    t.stackTraceToString(), t
+                                )
+                            ),
+                            listOf(t),
+                            displayName = hosterDisplayName(
+                                ordered[index]
+                            ),
+                            identity = hosterIdentityOf(
+                                ordered[index]
+                            )
+                        )
+                    }
                     slots[index] = outcome
                     anyNew = true
                     // ANY 429 stops launching at once
@@ -2940,6 +3232,30 @@ object ExtensionBridge {
                         }
                     ) {
                         stopLaunching = true
+                        rateLimitedSeen = true
+                        // 429 (1.23.18): cancel SAME-HOST
+                        // in-flight at once; successes
+                        // already landed are kept, other
+                        // hosts finish their collect.
+                        val limitedRoot = StreamWalkPolicy
+                            .serialRootOf(
+                                hostSerialKeyOf(
+                                    source, ordered[index]
+                                )
+                            )
+                        inFlight.entries
+                            .filter { (i, _) ->
+                                StreamWalkPolicy
+                                    .serialRootOf(
+                                        hostSerialKeyOf(
+                                            source, ordered[i]
+                                        )
+                                    ) == limitedRoot
+                            }
+                            .forEach { (i, deferred) ->
+                                deferred.cancel()
+                                inFlight.remove(i)
+                            }
                     }
                     noteAttemptTiming(
                         source.name,
@@ -3007,7 +3323,8 @@ object ExtensionBridge {
                                 true
                             }
                         }
-                    val batch = StreamWalkPolicy.parallelBatch(
+                    val batch =
+                        StreamWalkPolicy.parallelBatchTiered(
                         launchable,
                         domainOf = { index ->
                             hostSerialKeyOf(
@@ -3020,9 +3337,59 @@ object ExtensionBridge {
                                     source, ordered[it]
                                 )
                             }.toSet(),
-                        cap = parallelCap - inFlight.size
+                        cap = parallelCap - inFlight.size,
+                        perRootCap = StreamWalkPolicy
+                            .perRootCap(
+                                weak = com.xanyme.app
+                                    .ui.theme.DeviceTier.weak,
+                                powerful = com.xanyme.app
+                                    .ui.theme.DeviceTier
+                                    .powerful
+                            )
                     )
-                    for (index in batch) {
+                    // Hedge +1 same-domain past the cap
+                    // (guarded, see hedgeAllowed).
+                    val hedgeIndex = if (
+                        batch.isEmpty() &&
+                        StreamWalkPolicy.hedgeAllowed(
+                            manual = manual &&
+                                probeBudgetMs == null,
+                            weak = com.xanyme.app.ui.theme
+                                .DeviceTier.weak,
+                            elapsedMs =
+                                System.currentTimeMillis() -
+                                    walkStartedAt,
+                            hasSuccess = slots.any {
+                                it?.videos
+                                    ?.isNotEmpty() == true
+                            },
+                            rateLimited = rateLimitedSeen,
+                            alreadyHedged = hedged
+                        )
+                    ) {
+                        val inFlightRoots = inFlight.keys
+                            .map {
+                                StreamWalkPolicy
+                                    .serialRootOf(
+                                        hostSerialKeyOf(
+                                            source, ordered[it]
+                                        )
+                                    )
+                            }.toSet()
+                        launchable.firstOrNull { index ->
+                            StreamWalkPolicy.serialRootOf(
+                                hostSerialKeyOf(
+                                    source, ordered[index]
+                                )
+                            ) in inFlightRoots
+                        }
+                    } else {
+                        null
+                    }
+                    if (hedgeIndex != null) hedged = true
+                    for (index in
+                        batch + listOfNotNull(hedgeIndex)
+                    ) {
                         // A sibling that already answered
                         // 429 while this batch was
                         // launching stops the rest of the
@@ -3079,21 +3446,16 @@ object ExtensionBridge {
                         }
                 }
                 if (rateLimited) {
-                    // 429 hard stop: no new launches,
-                    // whatever already landed. With no
-                    // success, in-flight siblings are
-                    // cancelled too (no hammering behind
-                    // it; they stay pending). With a
-                    // success, it plays and only the
-                    // already-launched collect window
-                    // finishes — AnimeX's working road
-                    // keeps its answer.
+                    // 429 hard stop (1.23.18): no new
+                    // launches; same-host in-flight were
+                    // cancelled in collectCompleted;
+                    // successes are kept and other hosts
+                    // finish their collect window — plain
+                    // rate-limited wait, never Unlock.
                     stopLaunching = true
-                    if (successes.isEmpty()) {
-                        inFlight.values.forEach {
-                            it.cancel()
-                        }
-                        inFlight.clear()
+                    if (successes.isEmpty() &&
+                        inFlight.isEmpty()
+                    ) {
                         break
                     }
                 }
@@ -3190,11 +3552,20 @@ object ExtensionBridge {
                 gate.primaryType,
                 failed = failedTried,
                 preferredLanguage = preferredLanguage,
-                deferredOnly = deferredOnlyHosters
+                deferredOnly = deferredOnlyHosters,
+                answered = ordered.filterIndexed { i, _ ->
+                    slots[i]?.videos?.isNotEmpty() == true
+                }
             )
         }
 
         val videos = outcomes.flatMap { it.videos }
+        // Identity aligned with videos (1.23.18): the
+        // flatMap no longer drops which server (and
+        // stated language) each video came from.
+        val identities = outcomes.flatMap { outcome ->
+            outcome.videos.map { outcome.identity }
+        }
         val dropped = outcomes.flatMap { it.dropped }
         val errors = outcomes.flatMap { it.errors }
         val failure = if (videos.isEmpty()) {
@@ -3267,7 +3638,8 @@ object ExtensionBridge {
             doorHosterLanguage = doorFacts?.second.orEmpty(),
             doorResolution = doorFacts?.third,
             doorHost = doorCandidate?.second,
-            doorTargetUrl = doorCandidate?.third
+            doorTargetUrl = doorCandidate?.third,
+            identities = identities
         )
     }
 
@@ -3331,7 +3703,8 @@ object ExtensionBridge {
                     )
                 ),
                 listOf(err),
-                displayName = hosterDisplayName(hoster)
+                displayName = hosterDisplayName(hoster),
+                identity = hosterIdentityOf(hoster)
             )
         }
         val vids = carried ?: try {
@@ -3386,7 +3759,8 @@ object ExtensionBridge {
                     droppedHoster(hoster, t.stackTraceToString(), t)
                 ),
                 listOf(t),
-                displayName = hosterDisplayName(hoster)
+                displayName = hosterDisplayName(hoster),
+                identity = hosterIdentityOf(hoster)
             )
         }
         if (vids.isEmpty()) {
@@ -3399,7 +3773,8 @@ object ExtensionBridge {
                     droppedHoster(hoster, err.stackTraceToString(), err)
                 ),
                 listOf(err),
-                displayName = hosterDisplayName(hoster)
+                displayName = hosterDisplayName(hoster),
+                identity = hosterIdentityOf(hoster)
             )
         }
         // Extension's own sortVideos honoured before resolve.
@@ -3550,7 +3925,8 @@ object ExtensionBridge {
                 abandonable(
                     source.id, share,
                     "resolving ${v.videoTitle}",
-                    manual = abandonManual
+                    manual = abandonManual,
+                    countInCap = false
                 ) {
                     withSourceBase(source) {
                         source.resolveVideo(v)
@@ -3652,7 +4028,8 @@ object ExtensionBridge {
             dropped, errors,
             displayName = hosterDisplayName(hoster),
             deferredVariants = deferredVariants &&
-                out.isNotEmpty()
+                out.isNotEmpty(),
+            identity = hosterIdentityOf(hoster)
         )
     }
 

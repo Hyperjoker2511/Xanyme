@@ -995,34 +995,76 @@ class Fix12316ContractTest {
     // ---- Second review P2: host-level serial ----
 
     @Test fun sameHostSerialAcrossLanguageAndFamily() {
+        // Serial tiers (1.23.18): same root, different
+        // family/language/side may run parallel under
+        // the per-root cap; same family+language+side
+        // serial; generic same-host serial; opaque
+        // AnimeX domain key unchanged.
         val jp = StreamWalkPolicy.hostSerialKey(
-            "embed.example|anidb|japanese|dub",
-            "https://embed.example/watch/jp"
+            "embed.example|anidb|japanese|sub",
+            "https://embed.example/watch/jp",
+            hosterName = "AniDB Japanese Sub"
         )
         val en = StreamWalkPolicy.hostSerialKey(
-            "embed.example|other|english|dub",
-            "https://cdn.embed.example/watch/en"
+            "embed.example|anidb|english|dub",
+            "https://cdn.embed.example/watch/en",
+            hosterName = "AniDB English Dub"
         )
-        // Same root host: one serial lane whatever the
-        // family/language segments say.
-        assertEquals(jp, en)
+        assertTrue(jp != en)
         assertEquals(
-            listOf(0),
-            StreamWalkPolicy.parallelBatch(
+            listOf(0, 1),
+            StreamWalkPolicy.parallelBatchTiered(
                 listOf(0, 1),
                 domainOf = { listOf(jp, en)[it] },
                 inFlightDomains = emptySet(),
-                cap = 2
+                cap = 3,
+                perRootCap = StreamWalkPolicy.perRootCap(
+                    weak = false, powerful = false
+                )
             )
         )
-        // In-flight same host blocks the next launch.
-        assertTrue(
-            StreamWalkPolicy.parallelBatch(
-                listOf(1),
-                domainOf = { en },
-                inFlightDomains = setOf(jp),
-                cap = 2
-            ).isEmpty()
+        // Same family+language+side: serial.
+        val jp2 = StreamWalkPolicy.hostSerialKey(
+            "embed.example|anidb|japanese|sub",
+            "https://embed.example/watch/jp2",
+            hosterName = "AniDB Japanese Sub"
+        )
+        assertEquals(jp, jp2)
+        // Generic/language-only same host: serial.
+        val generic1 = StreamWalkPolicy.hostSerialKey(
+            "embed.example|-|-|-",
+            "https://embed.example/a",
+            hosterName = "Japanese"
+        )
+        val generic2 = StreamWalkPolicy.hostSerialKey(
+            "embed.example|-|-|-",
+            "https://embed.example/b",
+            hosterName = "English"
+        )
+        assertEquals(generic1, generic2)
+        // Opaque (no host stated): domain key exact.
+        assertEquals(
+            "slug|ep|sub|provider",
+            StreamWalkPolicy.hostSerialKey(
+                "slug|ep|sub|provider", ""
+            )
+        )
+        // Per-root cap: strong 2 — third same-root
+        // lane waits however free its serial key is.
+        val third = StreamWalkPolicy.hostSerialKey(
+            "embed.example|other|hindi|dub",
+            "https://embed.example/watch/hi",
+            hosterName = "Other Hindi Dub"
+        )
+        assertEquals(
+            listOf(0, 1),
+            StreamWalkPolicy.parallelBatchTiered(
+                listOf(0, 1, 2),
+                domainOf = { listOf(jp, en, third)[it] },
+                inFlightDomains = emptySet(),
+                cap = 4,
+                perRootCap = 2
+            )
         )
     }
 
@@ -1312,8 +1354,8 @@ class Fix12316ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        // Superseded by 1.23.17/code148 (crash+History fix).
-        assertTrue(gradle.contains("versionCode = 148"))
-        assertTrue(gradle.contains("versionName = \"1.23.17\""))
+        // Superseded by 1.23.18/code149.
+        assertTrue(gradle.contains("versionCode = 149"))
+        assertTrue(gradle.contains("versionName = \"1.23.18\""))
     }
 }

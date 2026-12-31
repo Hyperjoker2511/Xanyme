@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -1312,100 +1313,181 @@ internal fun SourceBrowseHeader(
                 )
             }
         } else {
-            // Phone: the shipped stacked shape, verbatim.
+            // Phone compact header (1.23.18): Row 1
+            // 48dp Back + title + Working/status +
+            // count; Row 2 search 52dp flexible +
+            // Popular/Latest segmented 48dp. Same
+            // height while searching (segmented stays,
+            // disabled), long names ellipsise, every
+            // target ≥48dp, first poster ~136dp.
+            // TV branch above is byte-untouched.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = sidePad, end = sidePad, top = ad.dp(16f)),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        sourceName,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = ad.sp(28f),
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = statusText,
-                        color = statusColor,
-                        fontSize = ad.sp(12.5f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-                OutlinedButton(shape = RoundedCornerShape(12.dp), 
-                    onClick = onBack,
-                    modifier = Modifier.tvFocus(false, RoundedCornerShape(12.dp))
-                ) { Text("Back") }
-            }
-
-            actionNote?.let { note ->
-                Text(
-                    note,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(start = sidePad, end = sidePad, top = 8.dp)
-                )
-            }
-
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search in $sourceName…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchText.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Clear")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = sidePad, vertical = ad.dp(12f))
-                    .height(ad.dp(64f))
-                    .then(searchModifier)
-            )
-
-            // Tabs (hidden while searching) — TvChips since
-            // 1.2.0: the Material FilterChips were pointer-sized
-            // with no visible focus state, which is why "Latest"
-            // felt unselectable by remote (owner, hygiene item 4).
-            if (!searching && showTabs) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = sidePad, vertical = ad.dp(4f)),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .height(48.dp)
+                    .padding(
+                        start = sidePad, end = sidePad,
+                        top = 8.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .width(48.dp).height(48.dp)
                 ) {
-                    com.xanyme.app.ui.components.TvChip(
-                        label = "Popular",
-                        selected = tab == 0,
-                        isTv = false,
-                        onClick = { onTabChange(0) }
-                    )
-                    com.xanyme.app.ui.components.TvChip(
-                        label = "Latest",
-                        selected = tab == 1,
-                        isTv = false,
-                        onClick = { onTabChange(1) }
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = "$itemCount anime$endMarker",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "Back"
                     )
                 }
-            } else if (activeQuery.isNotBlank()) {
                 Text(
-                    "Results for '$activeQuery'  ·  $itemCount anime$endMarker",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(start = sidePad, top = 4.dp, bottom = 4.dp)
+                    sourceName,
+                    color = MaterialTheme.colorScheme
+                        .onBackground,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Text(
+                    text = actionNote ?: statusText,
+                    color = statusColor,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .width(92.dp)
+                        .padding(start = 8.dp)
+                )
+                Text(
+                    text = "$itemCount" +
+                        if (endMarker.isNotBlank()) {
+                            " · End"
+                        } else {
+                            ""
+                        },
+                    color = MaterialTheme.colorScheme
+                        .onSurfaceVariant,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = sidePad, end = sidePad,
+                        top = 8.dp, bottom = 4.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement =
+                    Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = onSearchChange,
+                    placeholder = {
+                        Text(
+                            "Search in $sourceName…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.Search,
+                            contentDescription = null
+                        )
+                    },
+                    trailingIcon = {
+                        if (searchText.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    onSearchChange("")
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Filled.Clear,
+                                    contentDescription = "Clear"
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .then(searchModifier)
+                )
+                if (showTabs) {
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                MaterialTheme.colorScheme
+                                    .surfaceVariant
+                            )
+                            .padding(0.dp),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(0.dp)
+                    ) {
+                        for ((index, label) in
+                            listOf("Popular", "Latest")
+                                .withIndex()
+                        ) {
+                            val selected = tab == index &&
+                                !searching
+                            Box(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(
+                                        RoundedCornerShape(9.dp)
+                                    )
+                                    .background(
+                                        if (selected) {
+                                            MaterialTheme
+                                                .colorScheme
+                                                .primary
+                                        } else {
+                                            androidx.compose.ui
+                                                .graphics.Color
+                                                .Transparent
+                                        }
+                                    )
+                                    .clickable(
+                                        enabled = !searching
+                                    ) {
+                                        onTabChange(index)
+                                    }
+                                    .padding(
+                                        horizontal = 14.dp
+                                    ),
+                                contentAlignment =
+                                    Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    color = if (selected) {
+                                        MaterialTheme
+                                            .colorScheme
+                                            .onPrimary
+                                    } else {
+                                        MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

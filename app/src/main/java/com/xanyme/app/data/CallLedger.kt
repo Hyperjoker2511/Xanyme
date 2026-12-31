@@ -50,6 +50,10 @@ object CallLedger {
         val sizeBytes: Long? = null,
         /** Request UA == app/Unlock UA. */
         val uaAligned: Boolean? = null,
+        /** Deadline attribution (1.23.18): exact /
+         *  single-live / unattributed / other-source.
+         *  Mismatch shows in the line, never silent. */
+        val attribution: String? = null,
         /** Jar cookies for the host (count only). */
         val cookiesSent: Int? = null,
         /** Plain annotation: old host not rewritten,
@@ -264,6 +268,12 @@ object CallLedger {
                 null -> "?"
             }
         )
+        entry.attribution?.takeIf {
+            it != "exact" && it != "single-live"
+        }?.let {
+            append(" [attribution: ").append(it)
+                .append(']')
+        }
         append(" cookies ")
         append(entry.cookiesSent?.toString() ?: "?")
         entry.originalHost?.let {

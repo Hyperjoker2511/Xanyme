@@ -464,14 +464,11 @@ internal fun ExternalPlayerPickerDialog(
 
 
 /**
- * Phone sheet switcher (1.23.4 redesign): a scrollable
- * row of big icon + full-label pills — Audio /
- * Subtitles / Quality / Speed / Server. The old
- * five-way segmented row squeezed into the 360dp
- * drawer and clipped to "Qualit / Spee / Serve" in
- * the owner's proof video; a scrolling row can never
- * clip a label. Phone only: TV never composes this
- * switcher (its D-pad walk is unchanged).
+ * Phone sheet switcher (1.23.18): five EQUAL tabs —
+ * Audio / Subs / Quality / Speed / Server — icon +
+ * label stacked, fitting 360dp with nothing cut.
+ * Phone only: TV never composes this switcher (its
+ * D-pad walk is unchanged).
  */
 @Composable
 internal fun PlayerSheetSwitcher(
@@ -487,29 +484,16 @@ internal fun PlayerSheetSwitcher(
         "speed" to Icons.Filled.Speed,
         "server" to Icons.Filled.SwapHoriz
     )
-    // Selected tab always in view: opening Server (the
-    // last pill) used to leave it scrolled off the edge,
-    // so the sheet looked unlabelled. The pill reports
-    // its place and the row glides to it.
-    val switcherScroll = rememberScrollState()
-    var selectedPillX by remember(door) {
-        mutableStateOf<Int?>(null)
-    }
-    LaunchedEffect(selectedPillX) {
-        selectedPillX?.let { x ->
-            switcherScroll.animateScrollTo(
-                (x - 16).coerceAtLeast(0)
-            )
-        }
-    }
+    // Five EQUAL tabs (1.23.18): Audio / Subs /
+    // Quality / Speed / Server fit 360dp with icon +
+    // label stacked, nothing cut, no scrolling row.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(switcherScroll)
             .padding(vertical = 2.dp),
         horizontalArrangement =
             androidx.compose.foundation.layout.Arrangement
-                .spacedBy(8.dp),
+                .spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         for ((key, label) in PLAYER_SHEET_PHONE_LABELS) {
@@ -532,39 +516,32 @@ internal fun PlayerSheetSwitcher(
             } else {
                 Color.White
             }
-            Row(
+            Column(
                 modifier = Modifier
-                    .then(
-                        if (selected) {
-                            Modifier.onGloballyPositioned {
-                                selectedPillX =
-                                    it.positionInParent().x
-                                        .toInt()
-                            }
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .clip(RoundedCornerShape(999.dp))
+                    .weight(1f)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(pillFill)
-                    .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
+                    .border(1.dp, pillBorder, RoundedCornerShape(16.dp))
                     .clickable { onDoor(key) }
-                    .padding(
-                        horizontal = 16.dp, vertical = 14.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(vertical = 7.dp),
+                horizontalAlignment =
+                    Alignment.CenterHorizontally,
+                verticalArrangement =
+                    androidx.compose.foundation.layout
+                        .Arrangement.Center
             ) {
                 Icon(
                     icons[key] ?: Icons.Filled.Settings,
                     contentDescription = null,
                     tint = pillContent,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     label,
                     color = pillContent,
-                    fontSize = 15.sp,
+                    fontSize = 13.sp,
                     fontWeight =
                         androidx.compose.ui.text.font
                             .FontWeight.SemiBold,
@@ -1358,25 +1335,6 @@ internal fun PlayerSettingsPanel(
                     }
                 )
         ) {
-            Text(
-                title,
-                color = Color.White,
-                fontSize = if (isTv) su(24f) else 24.sp,
-                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-            )
-            Text(
-                if (isTv) {
-                    "$episodeLabel · Use ↑ ↓ and OK · Back closes"
-                } else {
-                    episodeLabel
-                },
-                color = com.xanyme.app.ui.theme.PlayerOverlayColors.Muted,
-                fontSize = if (isTv) su(14f) else 14.sp,
-                maxLines = if (isTv) Int.MAX_VALUE else 2,
-                overflow = androidx.compose.ui.text.style
-                    .TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
-            )
             if (bottomSheet) {
                 Box(
                     modifier = Modifier
@@ -1387,6 +1345,42 @@ internal fun PlayerSettingsPanel(
                         .background(Color.White.copy(alpha = 0.28f))
                 )
                 Spacer(Modifier.height(10.dp))
+            }
+            // Header ONE row (1.23.18): title left,
+            // episode/status right, ellipsised — the
+            // settings list starts right below it.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    color = Color.White,
+                    fontSize = if (isTv) su(24f) else 22.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    if (isTv) {
+                        "$episodeLabel · Use ↑ ↓ and OK · Back closes"
+                    } else {
+                        episodeLabel
+                    },
+                    color = com.xanyme.app.ui.theme.PlayerOverlayColors.Muted,
+                    fontSize = if (isTv) su(14f) else 14.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis,
+                    textAlign =
+                        androidx.compose.ui.text.style
+                            .TextAlign.End,
+                    modifier = Modifier.weight(1f)
+                )
             }
             if (quick && !isTv) {
                 PlayerSheetSwitcher(
@@ -1416,34 +1410,18 @@ internal fun PlayerSettingsPanel(
             var qualityScrolledFor by remember(door, expanded) {
                 mutableStateOf<String?>(null)
             }
-            // Blank pill slots reserve ONLY when needed
-            // (fresh-review P2): decided once at panel
-            // open and stable for that opening — a pill
-            // that was never coming leaves no blank gap,
-            // a pill still loading keeps its slot so
-            // rows never jump when it lands.
-            val pillExpectation = remember(
-                episodeLabel, initialExpanded, qualityUnionKey
-            ) {
-                booleanArrayOf(
-                    streamInfoSummary.isNotBlank() ||
-                        !tracksReady,
-                    serverStatusSummary.isNotBlank() ||
-                        qualityPendingBusy != null ||
-                        untriedPendingServers.isNotEmpty(),
-                    !tracksReady || qualityPendingBusy != null
-                )
-            }
             // Phone Quality is a choice sheet, not a
             // diagnostics readout: the codec/fps/bitrate
             // pill stays TV-only. Resolution + languages
             // on the rows are what the viewer picks by.
+            // No blank reserved space (1.23.18): a
+            // pill/progress row exists only when it has
+            // something to say.
             val showStreamInfoSlot = isTv &&
-                (pillExpectation[0] ||
-                    streamInfoSummary.isNotBlank())
-            val showServerStatusSlot = pillExpectation[1] ||
+                streamInfoSummary.isNotBlank()
+            val showServerStatusSlot =
                 serverStatusSummary.isNotBlank()
-            val showWavySlot = pillExpectation[2] ||
+            val showWavySlot =
                 !tracksReady || qualityPendingBusy != null
             val qualityPillSlotCount =
                 (if (showStreamInfoSlot) 1 else 0) +
@@ -1609,16 +1587,11 @@ internal fun PlayerSettingsPanel(
                             }
                         }
                         if (expanded == "quality") {
-                            // Reserved pill slots (1.23.16,
-                            // row 632): both slots always
-                            // occupy their height, so a pill
-                            // landing late never shifts rows.
+                            // Pills only with content
+                            // (1.23.18): no blank reserved
+                            // space above the rows.
                             if (showStreamInfoSlot) item(key = "q:stream-info", contentType = "q-pill") {
-                                if (streamInfoSummary.isBlank()) {
-                                    androidx.compose.foundation.layout.Box(
-                                        modifier = Modifier.height(34.dp)
-                                    )
-                                } else {
+                                run {
                                     com.xanyme.app.ui.components.XanymeBadgePill(
                                         label = streamInfoSummary,
                                         isTv = isTv,
@@ -1630,11 +1603,7 @@ internal fun PlayerSettingsPanel(
                                 }
                             }
                             if (showServerStatusSlot) item(key = "q:server-status", contentType = "q-pill") {
-                                if (serverStatusSummary.isBlank()) {
-                                    androidx.compose.foundation.layout.Box(
-                                        modifier = Modifier.height(34.dp)
-                                    )
-                                } else {
+                                run {
                                     com.xanyme.app.ui.components.XanymeBadgePill(
                                         label = serverStatusSummary,
                                         isTv = isTv,
@@ -1655,13 +1624,7 @@ internal fun PlayerSettingsPanel(
                             }
                             if (!isTv && showWavySlot) {
                                 item(key = "q:wavy", contentType = "q-wavy") {
-                                    if (tracksReady &&
-                                        qualityPendingBusy == null
-                                    ) {
-                                        androidx.compose.foundation.layout.Box(
-                                            modifier = Modifier.height(16.dp)
-                                        )
-                                    } else {
+                                    run {
                                         LinearWavyProgressIndicator(
                                             color =
                                                 AccentStore.current.color,
@@ -1937,41 +1900,19 @@ internal fun PlayerSettingsPanel(
                                             isTv
                                         )
                                     "q-server" -> {
-                                        val plainServer =
-                                            com.xanyme.app.data
-                                                .StreamWalkPolicy
-                                                .hosterDisplayLabel(
-                                                    entry.headerText
-                                                )
+                                        // Header once
+                                        // (1.23.18): server ·
+                                        // language · type ·
+                                        // N videos; phone
+                                        // reads Sub for
+                                        // Hard/Soft.
                                         PlayerSettingsNote(
                                             if (isTv) {
-                                                "$plainServer — " +
-                                                    entry.blockRowCount +
-                                                    " resolutions"
+                                                entry.headerText
                                             } else {
-                                                val suffix =
-                                                    plainServer
-                                                        .substringAfterLast(
-                                                            " · ", ""
-                                                        )
-                                                val languageSuffix =
-                                                    com.xanyme.app.data
-                                                        .StreamWalkPolicy
-                                                        .statedLanguages(
-                                                            suffix
-                                                        ).isNotEmpty()
-                                                if (languageSuffix) {
-                                                    cleanPhoneServerName(
-                                                        plainServer
-                                                            .substringBeforeLast(
-                                                                " · "
-                                                            )
-                                                    ) + " · " + suffix
-                                                } else {
-                                                    cleanPhoneServerName(
-                                                        plainServer
-                                                    )
-                                                }
+                                                plainPhoneQualityGroup(
+                                                    entry.headerText
+                                                )
                                             },
                                             isTv,
                                             truncate = true
@@ -4131,7 +4072,11 @@ internal fun PlayerSettingsPanel(
                 }
                 // ---------- MORE ----------
                 if ("more" in sections) {
-                    item { PlayerSettingsGroupHeader("MORE", isTv) }
+                    item {
+                        PlayerSettingsGroupHeader(
+                            "EPISODE & SCREEN", isTv
+                        )
+                    }
                     if (onEpisodeList != null) {
                         item {
                             PlayerSettingsRow(
@@ -4303,11 +4248,7 @@ internal fun PlayerSettingsNote(
         // inside a reserved height instead of
         // ellipsising the language away; TV keeps
         // its one-line header exact.
-        maxLines = when {
-            truncate && isTv -> 1
-            truncate -> 2
-            else -> Int.MAX_VALUE
-        },
+        maxLines = if (truncate) 1 else Int.MAX_VALUE,
         overflow = if (truncate) {
             androidx.compose.ui.text.style
                 .TextOverflow.Ellipsis
@@ -4318,14 +4259,14 @@ internal fun PlayerSettingsNote(
         modifier = Modifier
             .heightIn(
                 min = if (truncate) {
-                    if (isTv) du(31f) else 56.dp
+                    if (isTv) du(32f) else 40.dp
                 } else {
                     0.dp
                 }
             )
             .padding(
                 horizontal = 14.dp,
-                vertical = if (isTv) 6.dp else 8.dp
+                vertical = if (isTv) 4.dp else 6.dp
             )
     )
 }
@@ -4368,7 +4309,7 @@ internal fun PlayerSettingsSummaryRow(
                     // Phone summary grows instead of
                     // truncating its value beside the
                     // label (long source/language).
-                    Modifier.heightIn(min = 66.dp)
+                    Modifier.heightIn(min = 60.dp)
                 }
             )
             .then(
@@ -4415,7 +4356,7 @@ internal fun PlayerSettingsSummaryRow(
             color = main,
             fontSize = if (isTv) su(18f) else 18.sp,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-            maxLines = if (isTv) 1 else 2,
+            maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -4423,7 +4364,7 @@ internal fun PlayerSettingsSummaryRow(
             value,
             color = sub,
             fontSize = if (isTv) su(16f) else 16.sp,
-            maxLines = if (isTv) 1 else 2,
+            maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             textAlign = androidx.compose.ui.text.style.TextAlign.End,
             modifier = Modifier.weight(1f)
@@ -4452,11 +4393,11 @@ internal fun PlayerSettingsGroupHeader(text: String, isTv: Boolean) {
         overflow = androidx.compose.ui.text.style
             .TextOverflow.Ellipsis,
         modifier = Modifier
-            .heightIn(min = if (isTv) du(38f) else 44.dp)
+            .heightIn(min = if (isTv) du(32f) else 36.dp)
             .padding(
                 start = if (isTv) du(12f) else 14.dp,
-                top = if (isTv) du(16f) else 20.dp,
-                bottom = if (isTv) du(4f) else 6.dp
+                top = if (isTv) du(10f) else 14.dp,
+                bottom = if (isTv) du(2f) else 4.dp
             )
     )
 }
@@ -4490,7 +4431,7 @@ internal fun PlayerSettingsToggleRow(
                 if (isTv) {
                     Modifier.height(du(56f))
                 } else {
-                    Modifier.heightIn(min = 64.dp)
+                    Modifier.heightIn(min = 60.dp)
                 }
             )
             .then(
@@ -4595,24 +4536,17 @@ internal fun PlayerSettingsRow(
             .fillMaxWidth()
             .then(
                 if (reserveDetailHeight) {
-                    // Fixed height: detail landing late
-                    // can never move rows below (no
-                    // overlap/ghosting in Quality).
+                    // Compact fixed height (1.23.18):
+                    // phone ≤64dp, TV 56 — detail is
+                    // ONE line and only where it
+                    // differs; no blank reserved space,
+                    // rows never move when detail lands.
                     Modifier.height(
-                        // Phone reserves two detail
-                        // lines: subtitle languages
-                        // wrap inside the row instead
-                        // of ellipsising away, and a
-                        // late detail still cannot
-                        // move rows below. TV height
-                        // exact.
-                        if (isTv) du(66f) else 96.dp
+                        if (isTv) du(56f) else 64.dp
                     )
                 } else {
                     Modifier.heightIn(
-                        min = if (detail != null) {
-                            if (isTv) du(66f) else 80.dp
-                        } else if (isTv) du(52f) else 64.dp
+                        min = if (isTv) du(54f) else 60.dp
                     )
                 }
             )
@@ -4686,9 +4620,9 @@ internal fun PlayerSettingsRow(
                 overflow = androidx.compose.ui.text.style
                     .TextOverflow.Ellipsis
             )
-            if (detail != null || reserveDetailHeight) {
+            if (detail != null) {
                 Text(
-                    detail ?: " ",
+                    detail,
                     color = if (isTv && focused) {
                         AccentStore.onColor.copy(alpha = 0.75f)
                     } else {
@@ -4696,11 +4630,7 @@ internal fun PlayerSettingsRow(
                     },
                     fontSize = if (isTv) su(13f) else 14.sp,
                     lineHeight = if (isTv) su(17f) else 19.sp,
-                    maxLines = when {
-                        reserveDetailHeight && isTv -> 1
-                        reserveDetailHeight -> 2
-                        else -> 3
-                    },
+                    maxLines = 1,
                     overflow = androidx.compose.ui.text.style
                         .TextOverflow.Ellipsis,
                     modifier = if (isTv) {

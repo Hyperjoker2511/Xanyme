@@ -366,38 +366,34 @@ object RequestDeadline {
         }
     }
 
-    /** Unattributed fallback: the unique deepest
-     *  live candidate, or null when parallel
-     *  siblings at that depth make attribution a
-     *  guess. A guess here cancels a sibling's HTTP
-     *  on abandon — no attribution (the call keeps
-     *  the client's own timeouts, the walk still
-     *  moves on at its deadline) is the honest
-     *  answer. The serial nested shape (stage >
-     *  hoster leg, AnimeX's road) has exactly one
-     *  deepest candidate and keeps governing. */
-    private fun uniqueDeepest(
+    /** Exact attribution or none (1.23.18): this
+     *  thread's own entry, else the SINGLE live entry
+     *  in scope. Depth-guessing is gone — with nested
+     *  stage > hoster entries live, the deepest is a
+     *  guess about whose HTTP this is, and a guess
+     *  here cancels a sibling's calls on abandon.
+     *  No attribution keeps the client's own
+     *  timeouts; the walk still moves on at its
+     *  deadline. AnimeX's road carries its entry in
+     *  the coroutine element, so exact attribution
+     *  governs it unchanged. */
+    private fun singleLive(
         live: List<Entry>
-    ): Entry? {
-        if (live.isEmpty()) return null
-        val deepest = live.maxOf { it.depth }
-        val atDeepest = live.filter {
-            it.depth == deepest
-        }
-        return atDeepest.singleOrNull()
-    }
+    ): Entry? = live.singleOrNull()
 
     /** The governing entry for a source: this
      *  candidate's own entry when the context names
      *  one for the source (even cancelled/expired —
      *  its late HTTP dies with it, never rides a
-     *  sibling's budget), else the unique-deepest
-     *  fallback above. */
+     *  sibling's budget), else the single live entry
+     *  for that source, else none. Cross-source
+     *  entries never govern. */
     fun governing(sourceId: Long): Entry? {
         local.get()?.takeIf {
             it.sourceId == sourceId
         }?.let { return it }
-        return uniqueDeepest(
+        if (local.get() != null) return null
+        return singleLive(
             liveEntries().filter {
                 it.sourceId == sourceId
             }
@@ -407,31 +403,48 @@ object RequestDeadline {
     /** Governing entry when the client shape does not
      *  know its source (network.client /
      *  cloudflareClient): this candidate's own entry
-     *  from the context, else the unique-deepest
-     *  live candidate. Parallel siblings are never
-     *  attributed to each other. Playback/download
-     *  app-road calls carry a marker and are never
-     *  attributed. */
+     *  from the context, else the single live entry
+     *  overall, else none. Playback/download app-road
+     *  calls carry a marker and are never attributed. */
     fun governingUnknownSource(): Entry? =
-        local.get() ?: uniqueDeepest(liveEntries())
+        local.get() ?: singleLive(liveEntries())
+
+    /** Attribution label for the call ledger
+     *  (1.23.18): mismatch is VISIBLE, never silent —
+     *  "exact", "single-live", "unattributed" or
+     *  "other-source". Hosts/counts only, no secrets. */
+    fun attributionOf(sourceId: Long): String {
+        val own = local.get()
+        return when {
+            own != null && own.sourceId == sourceId ->
+                "exact"
+            own != null -> "other-source"
+            governing(sourceId) != null -> "single-live"
+            else -> "unattributed"
+        }
+    }
 
     /** Remaining budget of THIS candidate (context
-     *  first), else the earliest non-cancelled
-     *  candidate for the source — sizing only, never
-     *  cancellation. Negative when already expired:
-     *  callers sizing a provider timeout must see
-     *  the expiry, not fall back to a long default. */
+     *  first), else the single live candidate for the
+     *  source — exact or none, same rule as governing.
+     *  Negative when already expired: callers sizing
+     *  a provider timeout must see the expiry, not
+     *  fall back to a long default. */
     fun remainingMs(sourceId: Long): Long? {
         val own = local.get()?.takeIf {
             it.sourceId == sourceId &&
                 !it.cancelled.get()
         }
-        val entry = own ?: entries.values
-            .filter {
+        val entry = own ?: if (local.get() != null) {
+            null
+        } else {
+            entries.values.filter {
                 it.sourceId == sourceId &&
-                    !it.cancelled.get()
-            }
-            .minByOrNull { it.deadlineAtMs }
+                    !it.cancelled.get() &&
+                    it.deadlineAtMs >
+                    System.currentTimeMillis()
+            }.singleOrNull()
+        }
         return entry?.let {
             it.deadlineAtMs -
                 System.currentTimeMillis()
@@ -443,13 +456,13 @@ object RequestDeadline {
             it.sourceId == sourceId &&
                 !it.cancelled.get()
         }?.let { return it.manual }
-        return entries.values
-            .filter {
-                it.sourceId == sourceId &&
-                    !it.cancelled.get()
-            }
-            .minByOrNull { it.deadlineAtMs }
-            ?.manual ?: false
+        if (local.get() != null) return false
+        return entries.values.filter {
+            it.sourceId == sourceId &&
+                !it.cancelled.get() &&
+                it.deadlineAtMs >
+                System.currentTimeMillis()
+        }.singleOrNull()?.manual ?: false
     }
 
     fun registerCall(entry: Entry?, call: okhttp3.Call) {
@@ -869,6 +882,8 @@ class NetworkHelper(context: Context) {
                 it == defaultUserAgentProvider() ||
                     it == unlockUserAgentFor(sent.url.host)
             }
+            val attribution = RequestDeadline
+                .attributionOf(sourceId)
             val cookies = runCatching {
                 cookieJar.loadForRequest(sent.url).size +
                     (sent.header("Cookie")
@@ -889,6 +904,7 @@ class NetworkHelper(context: Context) {
                                 it != sent.url.host
                             },
                         uaAligned = uaAligned,
+                        attribution = attribution,
                         cookiesSent = cookies,
                         annotation = ledger.annotate(
                             originalHost, sent.url.host,
@@ -926,6 +942,7 @@ class NetworkHelper(context: Context) {
                         )?.toLongOrNull()
                             ?.takeIf { it >= 0 },
                         uaAligned = uaAligned,
+                        attribution = attribution,
                         cookiesSent = cookies,
                         annotation = ledger.annotate(
                             originalHost,
@@ -969,12 +986,49 @@ class NetworkHelper(context: Context) {
         return name == "StreamResetException" || name == "ConnectionShutdownException"
     }
 
+    /** Deadline-shrunk retry client (1.23.18): the
+     *  dedicated HTTP/1.1 retry pool only — the shared
+     *  and source pools are NEVER evicted for one
+     *  failed connection (OkHttp has no per-host
+     *  eviction; evicting the small dedicated retry
+     *  pool + Connection: close is the failed-host
+     *  road). Timeouts shrink to the governing
+     *  deadline; UA/cookie ride the sent request and
+     *  shared jar exactly as first sent. */
+    private fun retryClientFor(
+        deadlineEntry: RequestDeadline.Entry?
+    ): OkHttpClient {
+        runCatching {
+            http1RetryClient.connectionPool.evictAll()
+        }
+        val remaining = deadlineEntry?.let {
+            it.deadlineAtMs - System.currentTimeMillis()
+        } ?: return http1RetryClient
+        val cap = remaining.coerceIn(1_000L, 30_000L)
+        return http1RetryClient.newBuilder()
+            .callTimeout(cap, TimeUnit.MILLISECONDS)
+            .connectTimeout(
+                minOf(cap, 15_000L), TimeUnit.MILLISECONDS
+            )
+            .readTimeout(cap, TimeUnit.MILLISECONDS)
+            .writeTimeout(
+                minOf(cap, 15_000L), TimeUnit.MILLISECONDS
+            )
+            .build()
+    }
+
     private fun canReplayForSocketRetry(
         request: okhttp3.Request,
         call: okhttp3.Call,
         deadlineEntry: RequestDeadline.Entry?
     ): Boolean {
         if (call.isCanceled()) return false
+        // GET/HEAD only (1.23.18): a POST is never
+        // replayed, however replayable its body looks —
+        // the first attempt may have reached the server.
+        if (request.method !in setOf("GET", "HEAD")) {
+            return false
+        }
         if (deadlineEntry?.cancelled?.get() == true) return false
         val remaining = deadlineEntry?.let { it.deadlineAtMs - System.currentTimeMillis() }
         if (remaining != null && remaining < 2_000L) return false
@@ -1134,11 +1188,11 @@ class NetworkHelper(context: Context) {
                 isTransientSocketFailure(e) &&
                 canReplayForSocketRetry(sentRequest, chain.call(), deadlineEntry)
             ) {
-                runCatching { client.connectionPool.evictAll() }
                 val retryReq = sentRequest.newBuilder()
                     .header("Connection", "close")
                     .build()
-                val retryCall = http1RetryClient.newCall(retryReq)
+                val retryCall = retryClientFor(deadlineEntry)
+                    .newCall(retryReq)
                 RequestDeadline.registerCall(deadlineEntry, retryCall)
                 try {
                     retryCall.execute()
@@ -1424,11 +1478,11 @@ class NetworkHelper(context: Context) {
                     if (isTransientSocketFailure(e) &&
                         canReplayForSocketRetry(sentFast, chain.call(), entry)
                     ) {
-                        runCatching { sourceClient.connectionPool.evictAll() }
                         val retryReq = sentFast.newBuilder()
                             .header("Connection", "close")
                             .build()
-                        val retryCall = http1RetryClient.newCall(retryReq)
+                        val retryCall = retryClientFor(entry)
+                            .newCall(retryReq)
                         RequestDeadline.registerCall(entry, retryCall)
                         try {
                             retryCall.execute()

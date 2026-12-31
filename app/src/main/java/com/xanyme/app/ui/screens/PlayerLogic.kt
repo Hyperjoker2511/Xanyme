@@ -730,6 +730,20 @@ internal fun parseSubType(
  * embedded evidence proved it. Still nothing = "" and the
  * row says "Type not stated" plainly.
  */
+/**
+ * The language the SOURCE stated for this link's server
+ * (1.23.18): typed hoster identity first, title parse
+ * only as fallback. AniDB's hoster states Japanese/
+ * English while its videos are titled bare "1080p" —
+ * title-only reading collapsed both to Server/NOT
+ * STATED. Null = truly unstated, never invented.
+ */
+internal fun statedLanguageOf(link: VideoLink): String? =
+    link.hoster.statedLanguage.trim().takeIf {
+        it.isNotBlank()
+    }?.let { canonicalLanguageName(it) ?: it }
+        ?: titleLanguageOf(link)
+
 internal fun effectiveSubType(
     link: VideoLink,
     embeddedTextTracks: Boolean = false,
@@ -743,9 +757,16 @@ internal fun effectiveSubType(
         // subtitle files or embedded text tracks that arrived.
         link.subType == "hard" && (hasOwnSubFiles || embeddedTextTracks) -> "soft"
         link.subType.isNotEmpty() -> link.subType
+        // Hoster-stated type (1.23.18): a Dub server with
+        // its own subtitle files is still Dub; generic
+        // "sub" states the side, not hard/soft, and
+        // falls through to the file evidence below.
+        link.hoster.statedType == "dub" -> "dub"
         // Borrowed subtitle files (1.22.41) are another
         // server's — they never prove THIS server is Soft.
         hasOwnSubFiles -> "soft"
+        link.hoster.statedType in setOf("hard", "soft") ->
+            link.hoster.statedType
         link.audioUrls.any { audioTrackIsDub(it.first) } -> "dub"
         embeddedTextTracks -> "soft"
         embeddedAudioLangs.any { audioTrackIsDub(it) } &&
@@ -1539,14 +1560,19 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
  *  words in the group header, the row label and
  *  Diagnostics (Quality consistent, reviewer P1). */
 internal fun genericSubLabel(link: VideoLink): String? =
-    if (Regex(
+    if ((link.hoster.statedType == "sub" ||
+        Regex(
             """\bsub(titles?|bed|s)?\b""",
             RegexOption.IGNORE_CASE
-        ).containsMatchIn(link.quality) &&
+        ).containsMatchIn(
+            link.quality + " " + link.hoster.name
+        )) &&
         !Regex(
             """\b(h-?sub|hard\s?-?sub|soft\s?-?sub|multi\s?-?sub)\b""",
             RegexOption.IGNORE_CASE
-        ).containsMatchIn(link.quality)
+        ).containsMatchIn(
+            link.quality + " " + link.hoster.name
+        )
     ) {
         "Sub · type not stated"
     } else {
@@ -1712,9 +1738,16 @@ internal fun videoLinkServerName(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link)
 ): String {
-    var server = link.quality
+    // Hoster identity wins (1.23.18): the server's own
+    // stated name, stripped the same way; the bare
+    // video title ("1080p") is only the fallback when
+    // no hoster name was threaded. Generic "Server"
+    // downstream then means truly no name anywhere.
+    var server = link.hoster.name.ifBlank { link.quality }
         .replace(
-            if (effectiveType.isNotEmpty()) {
+            if (effectiveType.isNotEmpty() ||
+                link.hoster.statedType.isNotBlank()
+            ) {
                 Regex(
                     """\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed|soft\s?-?sub|multi\s?-?sub|sub(bed)?|subs|dub(bed)?)\b""",
                     RegexOption.IGNORE_CASE
@@ -1739,11 +1772,11 @@ internal fun videoLinkServerName(
     // header ("Dub · Hindi"), not the server name — strip
     // it when a real server name remains ("VidStream Hindi"
     // → "VidStream"; a server named only "Hindi" keeps it).
-    val titleLang = titleLanguageOf(link)
+    val titleLang = statedLanguageOf(link)
     if (titleLang != null) {
-        val stripped = server.replace(
-            Regex("\\b" + titleLang + "\\b", RegexOption.IGNORE_CASE), " "
-        ).replace(Regex("\\s+"), " ").trim()
+        val stripped = qualityServerWithoutLanguage(
+            server, titleLang
+        )
         if (stripped.isNotBlank()) server = stripped
     }
     return server.trim(' ', '-', '·', '|')
@@ -1766,7 +1799,7 @@ internal fun intentServerName(
     effectiveType: String = effectiveSubType(link)
 ): String {
     val server = videoLinkServerName(link, effectiveType)
-    val lang = titleLanguageOf(link) ?: return server
+    val lang = statedLanguageOf(link) ?: return server
     return when {
         server.isBlank() -> lang
         server.equals(lang, ignoreCase = true) -> server
@@ -1798,7 +1831,27 @@ internal fun videoLinkRowLabel(
     // only. Audio/subtitle languages ride the detail
     // line; a "Multi-audio ·" prefix only truncated
     // the server name the viewer is choosing by.
-    return if (res != null) "$server · ${res}p" else server
+    val bitrate = plainBitrateLabel(link.bitrate)
+    return listOfNotNull(
+        server,
+        res?.let { "${it}p" },
+        bitrate
+    ).joinToString(" · ")
+}
+
+/** Stated bitrate in plain rounded words (1.23.18):
+ *  "5 Mbps" / "800 kbps", rounded to nearest, never
+ *  truncated and never invented when unstated. */
+internal fun plainBitrateLabel(bitrateBps: Int?): String? {
+    val bps = bitrateBps ?: return null
+    if (bps <= 0) return null
+    return if (bps >= 1_000_000) {
+        "${kotlin.math.round(bps / 1_000_000.0).toInt()
+            .coerceAtLeast(1)} Mbps"
+    } else {
+        "${kotlin.math.round(bps / 1_000.0).toInt()
+            .coerceAtLeast(1)} kbps"
+    }
 }
 
 /**
@@ -1894,7 +1947,13 @@ internal fun qualityRowDisplayLabel(
         // server when given, else the full label as-is).
         return when {
             serverRowCount > 1 && resolution != null ->
-                "${resolution}p"
+                listOfNotNull(
+                    "${resolution}p",
+                    Regex(
+                        """\d+\s*(?:Mbps|kbps)""",
+                        RegexOption.IGNORE_CASE
+                    ).find(fullLabel)?.value
+                ).joinToString(" · ")
             server.isNotBlank() && resolution != null ->
                 "${server.trim()} · ${resolution}p"
             server.isNotBlank() -> server.trim()
@@ -1902,7 +1961,17 @@ internal fun qualityRowDisplayLabel(
         }
     }
     if (resolution != null && serverRowCount > 1) {
-        return "$lang · ${resolution}p"
+        // Inside a server block the header states
+        // server + language + type once (1.23.18);
+        // the row is the quality itself, bitrate
+        // stated plainly when the source stated it.
+        val bitrate = Regex(
+            """\d+\s*(?:Mbps|kbps)""",
+            RegexOption.IGNORE_CASE
+        ).find(fullLabel)?.value
+        return listOfNotNull(
+            "${resolution}p", bitrate
+        ).joinToString(" · ")
     }
     val plainServer = qualityServerWithoutLanguage(
         server.ifBlank {
@@ -1943,7 +2012,7 @@ internal fun videoLinkLabel(
     } else {
         subTypeLabel(effectiveType)
     }
-    titleLanguageOf(link)?.let { parts += it }
+    statedLanguageOf(link)?.let { parts += it }
     val server = videoLinkServerName(link, effectiveType)
     if (server.isNotEmpty()) parts += server
     videoLinkResolution(link)?.let { parts += "${it}p" }
@@ -1969,6 +2038,21 @@ internal fun qualityAudioLanguage(
     effectiveType: String = effectiveSubType(link)
 ): String? {
     val titleLang = titleLanguageOf(link)
+    // Hoster-stated language (1.23.18): a Dub server's
+    // language is heard; a bare-language server's too
+    // (AniDB Japanese/English); an original-language
+    // Sub server's is the audio. A Soft/Hard server
+    // stating a non-original language names its
+    // SUBTITLES, not its audio — never grouped as heard.
+    val hosterLang = link.hoster.statedLanguage.trim()
+        .takeIf { it.isNotBlank() }
+        ?.let { canonicalLanguageName(it) ?: it }
+    val hosterAudio = hosterLang?.takeIf { lang ->
+        effectiveType == "dub" ||
+            link.hoster.statedType.isBlank() ||
+            link.hoster.statedType == "dub" ||
+            lang in setOf("Japanese", "Korean", "Chinese")
+    }
     val explicitAudio = TITLE_LANGUAGES.firstOrNull { lang ->
         Regex(
             "\\b" + lang + "\\s+audio\\b",
@@ -1991,6 +2075,7 @@ internal fun qualityAudioLanguage(
                 )
             }
     return explicitAudio
+        ?: hosterAudio
         ?: statedAudio.singleOrNull()
         // Multi-audio groups under its original/first
         // language (1.22.42): "Japanese · Soft sub" with
@@ -2017,7 +2102,12 @@ internal fun qualityRowLanguage(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link)
 ): String =
-    qualityAudioLanguage(link, effectiveType)
+    // Hoster-stated language first (1.23.18): it is
+    // the word that tells Japanese from English rows.
+    link.hoster.statedLanguage.trim()
+        .takeIf { it.isNotBlank() }
+        ?.let { canonicalLanguageName(it) ?: it }
+        ?: qualityAudioLanguage(link, effectiveType)
         ?: titleLanguageOf(link)
         ?: ""
 
@@ -2025,7 +2115,7 @@ internal fun qualityGroupLabel(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link)
 ): String {
-    val titleLang = titleLanguageOf(link)
+    val titleLang = statedLanguageOf(link)
     val audioLang = qualityAudioLanguage(link, effectiveType)
     val typeWords = if (effectiveType.isEmpty()) {
         genericSubLabel(link) ?: subTypeLabel(effectiveType)
@@ -2090,7 +2180,10 @@ internal fun qualityRowStableKey(
     return listOf(
         type, server,
         videoLinkResolution(link)?.toString() ?: "auto",
-        titleLanguageOf(link)?.lowercase() ?: "",
+        statedLanguageOf(link)?.lowercase() ?: "",
+        // Hoster identity (1.23.18): Japanese and
+        // English rows of one server never share a key.
+        link.hoster.key,
         hostOf(link.url),
         if (server.isBlank()) pathOf(link.url) else ""
     ).joinToString("|")
@@ -2134,7 +2227,8 @@ internal fun qualityRowIndices(
             // strip to the same server name — without this
             // they collapsed into one Quality row and one
             // language was unreachable by hand.
-            titleLanguageOf(link)?.lowercase() ?: "",
+            statedLanguageOf(link)?.lowercase() ?: "",
+            link.hoster.key,
             // Evidence (subtitle/audio sets) is NOT
             // identity: a late donor must not split one
             // server into two rows. The representative
@@ -2173,7 +2267,11 @@ internal fun mergeIncomingLinks(
     val out = existing.toMutableList()
     val fresh = mutableListOf<Int>()
     fun keyOf(link: VideoLink): String =
-        link.url + "|" + link.quality.lowercase()
+        // Hoster identity in the key (1.23.18): same
+        // URL+title from the Japanese and English
+        // servers are two choices, never merged.
+        link.url + "|" + link.quality.lowercase() +
+            "|" + link.hoster.key
     for (link in incoming) {
         val at = out.indexOfFirst {
             keyOf(it) == keyOf(link)
@@ -2204,7 +2302,13 @@ internal fun mergeIncomingLinks(
                 borrowedSubtitleHeaders =
                     old.borrowedSubtitleHeaders.ifEmpty {
                         link.borrowedSubtitleHeaders
-                    }
+                    },
+                // Identity fills in, never blanks out.
+                hoster = if (old.hoster.isStated) {
+                    old.hoster
+                } else {
+                    link.hoster
+                }
             )
         }
     }
@@ -2549,7 +2653,13 @@ internal fun cleanSubtitleLabel(raw: String): String {
     return cleaned.ifBlank { raw.trim() }
 }
 
-internal fun Video.toLink(baseUrl: String?): VideoLink? {
+internal fun Video.toLink(
+    baseUrl: String?,
+    // Typed hoster identity (1.23.18): explicit from
+    // the arrival/outcome when the caller holds it,
+    // else the bridge registry, else internalData.
+    hoster: com.xanyme.app.data.HosterIdentity? = null
+): VideoLink? {
     // ALL headers the source sent ride along to playback, not just
     // UA/Referer — some hosters refuse to stream without the rest.
     val headers = com.xanyme.app.data.StreamEngine.dedupeHeaders(
@@ -2568,13 +2678,27 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
     // 1.22.8 (row 77): the audio tracks' own lang words ride
     // into the parse, so a dub carried as separate audio is
     // grouped/labelled Dub, never Soft sub by fallback.
-    val subType = parseSubType(
+    val identity = hoster
+        ?: com.xanyme.app.data.ExtensionBridge
+            .hosterIdentityFor(this)
+        ?: com.xanyme.app.data.StreamWalkPolicy
+            .hosterIdentity(
+                "", listOf(videoTitle), internalData
+            )
+    val parsedType = parseSubType(
         videoTitle,
         subtitleTracks.isNotEmpty(),
         audioTracks.map { it.lang },
         urlEvidence = url,
         subtitleTrackLangs = subtitleTracks.map { it.lang }
     )
+    // Hoster-stated type fills a silent title (never
+    // overrides the link's own parsed evidence).
+    val subType = parsedType.ifBlank {
+        identity.statedType.takeIf {
+            it in setOf("hard", "soft", "dub")
+        }.orEmpty()
+    }
     return VideoLink(
         url = url,
         quality = videoTitle.ifBlank { resolution?.let { "${it}p" } ?: "Auto" },
@@ -2618,7 +2742,8 @@ internal fun Video.toLink(baseUrl: String?): VideoLink? {
             .write(
                 com.xanyme.app.data.StreamEngine.EvidenceKind.APP_GUESS,
                 subType
-            )
+            ),
+        hoster = identity
     )
 }
 
@@ -2737,7 +2862,7 @@ internal fun borrowSiblingSubtitles(
             else -> 2
         }
     fun donorJapanese(link: VideoLink): Boolean =
-        titleLanguageOf(link) == "Japanese" ||
+        statedLanguageOf(link) == "Japanese" ||
             link.audioUrls.any {
                 languageMatches("Japanese", it.first)
             }
@@ -2787,7 +2912,10 @@ internal fun borrowSiblingSubtitles(
 
 internal fun List<Video>.toLinks(
     baseUrl: String?,
-    preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE
+    preferredSubType: String = PlaybackSettings.DEFAULT_SUB_TYPE,
+    // One hoster's identity for the whole list when
+    // the caller holds it (late arrival, hand pick).
+    hoster: com.xanyme.app.data.HosterIdentity? = null
 ): List<VideoLink> {
     // Validated declared base (Patch 4): a
     // placeholder baseUrl must never resolve
@@ -2795,7 +2923,8 @@ internal fun List<Video>.toLinks(
     val siteBase = com.xanyme.app.data.SourceDomain
         .validatedSiteBase(baseUrl)
     val rawLinks = mapNotNull { v ->
-        runCatching { v.toLink(siteBase) }.getOrNull()
+        runCatching { v.toLink(siteBase, hoster) }
+            .getOrNull()
     }
     // Sibling inheritance (1.22.36): quality variants of one
     // server often carry tracks on only one row; variants on
@@ -2810,6 +2939,12 @@ internal fun List<Video>.toLinks(
             otherHost == host && host.isNotEmpty() &&
                 videoLinkServerName(link).isNotBlank() &&
                 other.subType == link.subType &&
+                // Siblings share the SAME hoster identity
+                // (1.23.18): Japanese variants never
+                // inherit English tracks or vice versa.
+                other.hoster.key == link.hoster.key &&
+                statedLanguageOf(other) ==
+                    statedLanguageOf(link) &&
                 videoLinkServerName(other).equals(
                     videoLinkServerName(link), ignoreCase = true
                 )
@@ -4788,12 +4923,12 @@ internal fun playerSheetTitle(door: String?): String = when (door) {
     else -> "Player settings"
 }
 
-/** Phone sheet tab labels (1.23.4): full plain words,
- *  never the clipped segmented "Qualit/Spee/Serve".
- *  The phone switcher scrolls, so every label fits. */
+/** Phone sheet tab labels (1.23.18): five EQUAL tabs
+ *  fit 360dp — Audio / Subs / Quality / Speed /
+ *  Server, icon + label, nothing cut, no scrolling. */
 internal val PLAYER_SHEET_PHONE_LABELS = listOf(
     "audio" to "Audio",
-    "subs" to "Subtitles",
+    "subs" to "Subs",
     "quality" to "Quality",
     "speed" to "Speed",
     "server" to "Server"
@@ -4904,7 +5039,10 @@ internal fun plainPhoneVariantDetail(
     if (d.isBlank()) return null
     val mbps = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*Mbps")
         .find(d)?.groupValues?.get(1)?.toDoubleOrNull()
-    return mbps?.let { "${it.toInt()} Mbps" }
+    return mbps?.let {
+        "${kotlin.math.round(it).toInt()
+            .coerceAtLeast(1)} Mbps"
+    }
 }
 
 /** Step 3 layout: phone portrait = bottom sheet; phone
@@ -5228,7 +5366,7 @@ internal fun linkStatesLanguage(
     if (lang.isBlank()) return false
     val files = if (forAudio) link.audioUrls else link.subtitleUrls
     if (files.any { languageMatches(lang, it.first) }) return true
-    val titleLang = titleLanguageOf(link) ?: return false
+    val titleLang = statedLanguageOf(link) ?: return false
     if (!titleLang.equals(lang, ignoreCase = true)) return false
     return if (forAudio) {
         type == "dub" || type.isEmpty()

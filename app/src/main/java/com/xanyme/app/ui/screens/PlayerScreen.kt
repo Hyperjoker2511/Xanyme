@@ -1884,6 +1884,13 @@ internal fun PlayerCore(
     var manualSubtitleThisSession by remember {
         mutableStateOf(false)
     }
+    // Remembered hoster+quality (1.23.18): a manual
+    // pick is queued here and saved ONLY when that
+    // exact link renders its first frame — a pick that
+    // fails over never becomes the show's memory.
+    var pendingManualIntent by remember {
+        mutableStateOf<Pair<VideoLink, String>?>(null)
+    }
     var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
     // Read in composition (1.22.7): a subtitle colour/preset
     // or player-background pick recomposes the core so the
@@ -2843,7 +2850,11 @@ internal fun PlayerCore(
                     ?.baseUrl
                 val incoming = arrival.videos.toLinks(
                     baseUrl,
-                    PlaybackSettings.preferredSubType(context)
+                    PlaybackSettings.preferredSubType(context),
+                    // Typed hoster identity (1.23.18):
+                    // never discard which server (and
+                    // stated language) arrived.
+                    hoster = arrival.identity
                 )
                 // Same URL+quality returning with more
                 // track evidence merges in place — never
@@ -3365,7 +3376,28 @@ internal fun PlayerCore(
      * set with no serving show URL records nothing rather
      * than a half-identity Resume cannot use.
      */
+    /** Queue a manual pick for after-success saving. */
+    fun queueManualQualityIntent(link: VideoLink, type: String) {
+        pendingManualIntent = link to type
+    }
+
     fun recordLastPlayedOnFirstFrame() {
+        // After-success remembered choice (1.23.18):
+        // save the queued pick only if THIS link is the
+        // one that just rendered; a failover winner
+        // drops the failed pick unsaved.
+        pendingManualIntent?.let { (picked, pickedType) ->
+            pendingManualIntent = null
+            val playing = videos.getOrNull(currentIndex)
+            if (playing != null &&
+                playing.url == picked.url &&
+                playing.hoster.key == picked.hoster.key
+            ) {
+                recordManualQualityIntent(
+                    playing, pickedType
+                )
+            }
+        }
         if (localMode) return
         val link = videos.getOrNull(currentIndex) ?: return
         if (servingSourceId == 0L ||
@@ -3392,7 +3424,8 @@ internal fun PlayerCore(
                 // Language preserved ("Abyss Hindi"), the
                 // same identity the intent stores.
                 serverName = intentServerName(link, type),
-                serverLanguage = titleLanguageOf(link) ?: "",
+                serverLanguage =
+                    statedLanguageOf(link) ?: "",
                 type = type,
                 quality = link.quality,
                 resolution = videoLinkResolution(link)
@@ -12661,7 +12694,7 @@ internal fun PlayerCore(
                                     applyServerAudioIntent(
                                         link, dubLang
                                     )
-                                    recordManualQualityIntent(
+                                    queueManualQualityIntent(
                                         link,
                                         effectiveTypeForLink(link)
                                     )
@@ -13121,12 +13154,13 @@ internal fun PlayerCore(
                             } else {
                             currentIndex = idx
                             applyServerAudioIntent(link, dubLang)
-                            // The manual pick is this show's
-                            // playback intent for the next
-                            // episodes (type/server/resolution/
-                            // audio/subtitle). Failover never
-                            // writes this.
-                            recordManualQualityIntent(
+                            // The manual pick becomes this
+                            // show's playback intent AFTER
+                            // it actually plays (1.23.18,
+                            // first frame) — failover never
+                            // writes it, a failed pick is
+                            // never remembered.
+                            queueManualQualityIntent(
                                 link, pickedType
                             )
                             // Sub/dub often rides as separate

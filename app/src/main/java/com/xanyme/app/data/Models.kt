@@ -219,6 +219,35 @@ data class SourceInfo(
     val note: String = ""
 )
 
+/**
+ * Typed hoster (server) identity (1.23.18): the facts the
+ * SOURCE stated about the server a video came from — its
+ * own name, the plain display label (language in plain
+ * words), the stated language and the stated Sub/Dub
+ * type. Threaded Hoster -> outcome -> late arrival ->
+ * VideoLink so Quality never re-parses a bare video title
+ * ("1080p") and loses the language the hoster stated
+ * (AniDB Japanese/English collapsed to Server/NOT STATED).
+ * Empty fields = the source stated nothing; never invented.
+ */
+data class HosterIdentity(
+    val name: String = "",
+    val displayLabel: String = "",
+    val statedLanguage: String = "",
+    val statedType: String = ""
+) {
+    /** Identity key segment: name + language + type. */
+    val key: String
+        get() = name.trim().lowercase() + "|" +
+            statedLanguage.trim().lowercase() + "|" +
+            statedType.trim().lowercase()
+
+    val isStated: Boolean
+        get() = name.isNotBlank() ||
+            statedLanguage.isNotBlank() ||
+            statedType.isNotBlank()
+}
+
 // A playable video link from a source
 data class VideoLink(
     val url: String,
@@ -267,7 +296,11 @@ data class VideoLink(
     val bitrate: Int? = null,
     val timestamps: List<ChapterMark> = emptyList(),
     val evidence: StreamEngine.StreamEvidence =
-        StreamEngine.StreamEvidence()
+        StreamEngine.StreamEvidence(),
+    // Typed hoster identity (1.23.18, see HosterIdentity):
+    // default empty keeps every older constructor compiling;
+    // links built from a hoster carry its stated facts.
+    val hoster: HosterIdentity = HosterIdentity()
 )
 
 /** Source-stated chapter timestamp (extension TimeStamp). */

@@ -190,10 +190,10 @@ object StreamWalkPolicy {
     // short per-source cap.
     const val MATCHER_FANOUT_CONCURRENCY = 3
     const val MATCHER_FANOUT_TIMEOUT_MS = 20_000L
-    // Pending drain rounds behind playback: each round
-    // keeps the 60s/8 bounds, rounds CONTINUE (the cap
-    // never hides the rest) up to this many rounds.
-    const val DRAIN_MAX_ROUNDS = 4
+    // Pending drain rounds behind playback (1.23.18):
+    // each round keeps the 60s/8 pacing bounds and rounds
+    // CONTINUE until pending is empty or the episode/
+    // source changes — no round cap hides the rest.
     const val DRAIN_AUTO_DELAY_MS = 8_000L
 
     /** Failover order rank (lower leads): picked first,
@@ -522,6 +522,39 @@ object StreamWalkPolicy {
         }
     }
 
+    /** Typed hoster identity from the source's own facts
+     *  (1.23.18): name as stated (blank/no-hoster-list
+     *  reads unstated), plain display label, first stated
+     *  language (name, then carried titles, then explicit
+     *  internal data — plain words, never a code), stated
+     *  type. Nothing is invented from silence. Pure. */
+    fun hosterIdentity(
+        hosterName: String,
+        videoTitles: List<String> = emptyList(),
+        internalData: String = ""
+    ): HosterIdentity {
+        val raw = hosterName.trim()
+        val language = firstStatedLanguage(raw)
+            .ifBlank {
+                videoTitles.firstNotNullOfOrNull {
+                    firstStatedLanguage(it)
+                        .takeIf { lang -> lang.isNotBlank() }
+                }.orEmpty()
+            }
+            .ifBlank {
+                internalDataLanguages(internalData)
+                    .firstOrNull().orEmpty()
+            }
+        return HosterIdentity(
+            name = if (raw == "no_hoster_list") "" else raw,
+            displayLabel = hosterDisplayLabel(
+                hosterName, videoTitles, internalData
+            ),
+            statedLanguage = plainLanguageName(language),
+            statedType = statedTypeOf(hosterName, videoTitles)
+        )
+    }
+
     /**
      * One visible, selectable label per server identity:
      * same-named servers (two "AniDB" rows, Japanese and
@@ -689,22 +722,25 @@ object StreamWalkPolicy {
         else -> PARALLEL_HOSTERS_MANUAL
     }
 
-    /** Parallel-launch serial key (second-review
-     *  P2): HOST level. The failure-gate domain key
-     *  carries family|language|side (a Japanese
-     *  failure must not skip the English sibling),
-     *  but launching both at once still hammers one
-     *  host — AniDB Japanese + English, or two
-     *  families behind one embed host, extract
-     *  SERIALLY. Only a KNOWN host serialises: an
-     *  opaque hoster id (AnimeX's slug|ep|type|
-     *  provider shape, no host stated) keeps its
-     *  domain key, so its working parallel road is
-     *  untouched. Pure. */
+    /** Parallel-launch serial key (1.23.18 tiers): a
+     *  known host root serialises only the SAME family +
+     *  language + Sub/Dub side — AniDB Japanese and
+     *  English (or two families on one embed host) may
+     *  extract in parallel under the per-root cap, while
+     *  same family+language+side stays serial (one road,
+     *  no hammering). Generic / language-only names state
+     *  no family to tell apart, so they share one serial
+     *  lane per host. An opaque hoster id (AnimeX's
+     *  slug|ep|type|provider shape, no host stated) keeps
+     *  its domain key exactly — its working parallel road
+     *  is untouched. Pure. */
     fun hostSerialKey(
         domainKey: String,
         hosterUrl: String,
-        carriedVideoUrls: List<String> = emptyList()
+        carriedVideoUrls: List<String> = emptyList(),
+        hosterName: String = "",
+        videoTitles: List<String> = emptyList(),
+        internalData: String = ""
     ): String {
         val host = urlHost(hosterUrl).ifBlank {
             carriedVideoUrls.firstNotNullOfOrNull {
@@ -712,26 +748,89 @@ object StreamWalkPolicy {
             }.orEmpty()
         }
         val root = hostRoot(host)
-        return if (root.isNotBlank()) {
-            "host:$root"
-        } else {
-            domainKey
+        if (root.isBlank()) return domainKey
+        val family = serverFamily(hosterName)
+        if (family.isBlank()) {
+            // Generic / language-only: one serial lane
+            // per host, never parallel guesses.
+            return "host:$root|generic"
         }
+        val language = languageSegment(
+            hosterName, videoTitles
+        ).let { segment ->
+            if (segment != "-") segment else
+                internalDataLanguages(internalData)
+                    .joinToString("+").ifBlank { "-" }
+        }
+        val side = sideOf(
+            statedTypeOf(hosterName, videoTitles)
+        ).ifBlank { "-" }
+        return "host:$root|$family|$language|$side"
     }
+
+    /** Root segment of a serial key (per-root cap and
+     *  same-host 429 cancellation read this). Opaque
+     *  domain keys root at their first segment. */
+    fun serialRootOf(serialKey: String): String =
+        serialKey.substringBefore('|')
+
+    /** Per-host-root parallel cap (1.23.18): weak 2,
+     *  strong 2, powerful 3 — different family/language/
+     *  side on one root may run together, never a flood. */
+    fun perRootCap(weak: Boolean, powerful: Boolean): Int =
+        when {
+            weak -> 2
+            powerful -> 3
+            else -> 2
+        }
+
+    /** Guarded hedge (1.23.18): strong/powerful MANUAL
+     *  only, one extra same-domain candidate after ~7s
+     *  with no success yet, never on weak, never after a
+     *  429. Pure decision; the walk wires it. */
+    const val HEDGE_DELAY_MS = 7_000L
+
+    fun hedgeAllowed(
+        manual: Boolean,
+        weak: Boolean,
+        elapsedMs: Long,
+        hasSuccess: Boolean,
+        rateLimited: Boolean,
+        alreadyHedged: Boolean
+    ): Boolean = manual && !weak &&
+        elapsedMs >= HEDGE_DELAY_MS &&
+        !hasSuccess && !rateLimited && !alreadyHedged
 
     /** Next batch indices: earliest stable-order indices
      *  not yet launched, at most [cap] in flight, never
-     *  two of the same domain in one batch (same host
-     *  serial — the rate gate's caution). Callers pass
-     *  [hostSerialKey] as the domain. Pure. */
+     *  two of the same serial key in one batch. Callers
+     *  pass [hostSerialKey] as the domain. Pure. */
     fun parallelBatch(
         candidateIndices: List<Int>,
         domainOf: (Int) -> String,
         inFlightDomains: Set<String>,
         cap: Int
+    ): List<Int> = parallelBatchTiered(
+        candidateIndices, domainOf, inFlightDomains,
+        cap, perRootCap = Int.MAX_VALUE
+    )
+
+    /** Tiered batch (1.23.18): [parallelBatch] plus the
+     *  per-host-root cap — in-flight roots count too, so
+     *  a root already at its cap launches nothing more
+     *  however many serial lanes it has free. Pure. */
+    fun parallelBatchTiered(
+        candidateIndices: List<Int>,
+        domainOf: (Int) -> String,
+        inFlightDomains: Set<String>,
+        cap: Int,
+        perRootCap: Int
     ): List<Int> {
         if (cap <= 0) return emptyList()
         val domains = inFlightDomains.toMutableSet()
+        val rootCounts = inFlightDomains
+            .groupingBy { serialRootOf(it) }
+            .eachCount().toMutableMap()
         val out = mutableListOf<Int>()
         for (index in candidateIndices) {
             if (out.size >= cap) break
@@ -739,7 +838,17 @@ object StreamWalkPolicy {
             if (domain.isNotBlank() && domain in domains) {
                 continue
             }
-            if (domain.isNotBlank()) domains += domain
+            val root = serialRootOf(domain)
+            if (domain.isNotBlank() &&
+                (rootCounts[root] ?: 0) >= perRootCap
+            ) {
+                continue
+            }
+            if (domain.isNotBlank()) {
+                domains += domain
+                rootCounts[root] =
+                    (rootCounts[root] ?: 0) + 1
+            }
             out += index
         }
         return out
@@ -1724,30 +1833,56 @@ object StreamWalkPolicy {
      *  work (self-test, Quality drain, prefetch)
      *  tolerates 2 lingering / 4 total IN ITS OWN LANE
      *  and can never consume the manual foreground's
-     *  headroom: the viewer's manual road tolerates 3
-     *  manual-lane lingering / 6 total, so background
-     *  timed-out extractors never starve or refuse the
-     *  hand pick / Play that follows. A refusal is our
+     *  headroom: the viewer's manual road tolerates a
+     *  finite tier cap of lingering calls (weak 3 /
+     *  strong 4 / powerful 6) inside a manual total of
+     *  parallel cap + 2, so background timed-out
+     *  extractors never starve or refuse the hand pick /
+     *  Play that follows, and lingering manual calls
+     *  cannot pile up without bound either. A refusal is our
      *  own admission decision, never site evidence
      *  (see [isAbandonRefusal]). */
     class AbandonCap(
         private val maxAbandoned: Int = 2,
         private val maxTotal: Int = 4,
-        private val manualMaxAbandoned: Int = Int.MAX_VALUE,
-        private val manualMaxTotal: Int = 12
+        // Finite manual abandoned cap by tier (1.23.18):
+        // weak 3 / strong 4 / powerful 6 lingering manual
+        // calls; manual total (in-flight + abandoned)
+        // stays at parallel cap + 2 (weak 4 / strong 5 /
+        // powerful 6). Nested legs of one candidate do
+        // not double-count (bridge countInCap), so the
+        // total bounds candidates, not call nesting.
+        weak: Boolean = false,
+        powerful: Boolean = false
     ) {
+        private val manualMaxAbandoned: Int = when {
+            weak -> 3
+            powerful -> 6
+            else -> 4
+        }
+        private val manualMaxTotal: Int =
+            parallelHosterCap(
+                manual = true, drain = false,
+                weak = weak, powerful = powerful
+            ) + 2
         private var inFlight = 0
         private var abandoned = 0
         private var manualAbandoned = 0
         private var backgroundAbandoned = 0
         private var backgroundInFlight = 0
+        private var manualInFlight = 0
         @Synchronized
         fun tryReserve(manual: Boolean = false): Boolean {
             if (manual) {
                 if (manualAbandoned >= manualMaxAbandoned) {
                     return false
                 }
-                if (inFlight + abandoned >= manualMaxTotal) {
+                // Manual total counts the MANUAL lane
+                // only: a background drain in flight must
+                // never refuse the viewer's hand pick.
+                if (manualInFlight + manualAbandoned >=
+                    manualMaxTotal
+                ) {
                     return false
                 }
             } else {
@@ -1761,7 +1896,8 @@ object StreamWalkPolicy {
                 }
             }
             inFlight++
-            if (!manual) backgroundInFlight++
+            if (manual) manualInFlight++
+            else backgroundInFlight++
             return true
         }
         // Lane of each admitted call is remembered by
@@ -1772,6 +1908,7 @@ object StreamWalkPolicy {
             abandoned++
             if (manual) {
                 manualAbandoned++
+                if (manualInFlight > 0) manualInFlight--
             } else {
                 backgroundAbandoned++
                 if (backgroundInFlight > 0) {
@@ -1793,7 +1930,9 @@ object StreamWalkPolicy {
                 }
             } else {
                 if (inFlight > 0) inFlight--
-                if (!manual && backgroundInFlight > 0) {
+                if (manual) {
+                    if (manualInFlight > 0) manualInFlight--
+                } else if (backgroundInFlight > 0) {
                     backgroundInFlight--
                 }
             }

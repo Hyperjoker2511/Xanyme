@@ -502,10 +502,19 @@ object StreamEngine {
             // late arrival can find its own block.
             val serverById = HashMap<String, String>()
             rows.forEachIndexed { index, row ->
+                // Block identity (1.23.18): server +
+                // language + group — a late English
+                // arrival never joins the Japanese
+                // block of the same server.
                 serverById.putIfAbsent(
                     ids[index],
-                    row.serverBase.ifBlank { row.server }
-                        .ifBlank { "Server" }.lowercase()
+                    listOf(
+                        row.serverBase.ifBlank { row.server }
+                            .ifBlank { "Server" },
+                        row.language, row.group
+                    ).joinToString("|") {
+                        it.trim().lowercase()
+                    }
                 )
             }
             for ((section, arrivals) in arrivalsBySection) {
@@ -580,10 +589,15 @@ object StreamEngine {
         val sectionTotals = orderedRows.groupingBy {
             qualitySectionOf(it.group)
         }.eachCount()
-        val serverTotals = orderedRows.groupingBy { row ->
-            qualitySectionOf(row.group) + "|" +
+        fun blockKeyOf(row: QualityPanelRow): String =
+            listOf(
+                qualitySectionOf(row.group),
                 row.serverBase.ifBlank { row.server }
-                    .ifBlank { "Server" }.lowercase()
+                    .ifBlank { "Server" },
+                row.language, row.group
+            ).joinToString("|") { it.trim().lowercase() }
+        val serverTotals = orderedRows.groupingBy { row ->
+            blockKeyOf(row)
         }.eachCount()
         var i = 0
         while (i < orderedRows.size) {
@@ -615,46 +629,48 @@ object StreamEngine {
                 val serverBase = orderedRows[j].serverBase
                     .ifBlank { orderedRows[j].server }
                     .ifBlank { "Server" }
+                val blockKey = blockKeyOf(orderedRows[j])
                 var blockEnd = j
                 while (blockEnd < sectionEnd &&
-                    orderedRows[blockEnd].serverBase
-                        .ifBlank { orderedRows[blockEnd].server }
-                        .ifBlank { "Server" }
-                        .equals(serverBase, ignoreCase = true)
+                    blockKeyOf(orderedRows[blockEnd]) ==
+                    blockKey
                 ) {
                     blockEnd++
                 }
                 val block = orderedRows.subList(j, blockEnd)
-                val blockTotal = serverTotals[
-                    section + "|" + serverBase.lowercase()
-                ] ?: block.size
+                val blockTotal = serverTotals[blockKey]
+                    ?: block.size
                 if (blockTotal > 1) {
-                    // Languages across the WHOLE server
-                    // block in this section, not one run.
-                    val languages = orderedRows.filter { row ->
-                        qualitySectionOf(row.group) == section &&
-                            row.serverBase
-                                .ifBlank { row.server }
-                                .ifBlank { "Server" }
-                                .equals(
-                                    serverBase,
-                                    ignoreCase = true
+                    // Server block header ONCE (1.23.18):
+                    // "AniDB · Japanese · Soft sub ·
+                    // 3 videos" — language/type/count
+                    // stated here, qualities inside,
+                    // not-stated once and only when the
+                    // type truly is unknown.
+                    val language = orderedRows[j].language
+                        .trim()
+                    val typeWords =
+                        qualitySectionLabel(section)
+                            .let {
+                                if (it == "Type not stated") {
+                                    "Not stated"
+                                } else {
+                                    it
+                                }
+                            }
+                    val header = listOfNotNull(
+                        serverBase,
+                        language.takeIf {
+                            it.isNotBlank() &&
+                                !serverBase.contains(
+                                    it, ignoreCase = true
                                 )
-                    }.map {
-                        it.language.trim()
-                    }.filter { it.isNotBlank() }.distinct()
-                    val header = if (languages.size == 1 &&
-                        !serverBase.contains(
-                            languages[0], ignoreCase = true
-                        )
-                    ) {
-                        serverBase + " · " + languages[0]
-                    } else {
-                        serverBase
-                    }
+                        },
+                        typeWords,
+                        "$blockTotal videos"
+                    ).joinToString(" · ")
                     entries += QualityEntry(
-                        key = "qs:" + section + "|" +
-                            serverBase.lowercase(),
+                        key = "qs:" + blockKey,
                         contentType = "q-server",
                         headerText = header,
                         group = orderedRows[j].group,
