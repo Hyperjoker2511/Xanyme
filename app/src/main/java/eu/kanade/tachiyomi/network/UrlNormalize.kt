@@ -67,8 +67,7 @@ fun urlShapeClass(raw: String?): String {
         u.equals("null", true) ||
             u.equals("about:blank", true) -> "placeholder"
         u.startsWith("blob:", true) -> "blob"
-        u.contains("&amp;", true) ||
-            u.contains("&#38;") -> "html-entity"
+        hasLinkEscapes(u) -> "escaped-link"
         u.contains("\\/") -> "escaped-slash"
         u.contains('\\') -> "backslash"
         u.startsWith("http://", true) -> "http"
@@ -220,6 +219,34 @@ internal class SourceUrlContextElement(
     }
 }
 
+
+/** JS/HTML escapes embed pages emit inside links:
+ *  \u0026 & \u002f / \u003d = &#x26; &. Only these
+ *  clearly-escaped forms are repaired; %XX signed bytes
+ *  are never touched. */
+internal fun unescapeLinkEscapes(u: String): String {
+    var out = u
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&#38;", "&")
+        .replace("&#x26;", "&", ignoreCase = true)
+        .replace("\\/", "/")
+    out = Regex("\\\\u([0-9a-fA-F]{4})").replace(out) { m ->
+        val code = m.groupValues[1].toIntOrNull(16)
+        if (code != null && code in 0x20..0x7e) {
+            code.toChar().toString()
+        } else {
+            m.value
+        }
+    }
+    return out
+}
+
+internal fun hasLinkEscapes(u: String): Boolean =
+    u.contains("&amp;", true) || u.contains("&#38;") ||
+        u.contains("&#x26;", true) || u.contains("\\/") ||
+        Regex("\\\\u00(26|2f|3d)", RegexOption.IGNORE_CASE)
+            .containsMatchIn(u)
+
 fun normalizeUrlForHttp(raw: String, baseUrl: String? = null): String? =
     normalizeUrlForHttp(raw, baseUrl, depth = 0)
 
@@ -254,24 +281,16 @@ private fun normalizeUrlForHttp(
             u.startsWith("https://", true)) &&
         u.toHttpUrlOrNull() != null
     ) {
-        val clearlyEscaped = u.contains("&amp;", true) ||
-            u.contains("&#38;") || u.contains("\\/")
-        if (!clearlyEscaped) return u
-        val repaired = u
-            .replace("&amp;", "&", ignoreCase = true)
-            .replace("&#38;", "&")
-            .replace("\\/", "/")
+        if (!hasLinkEscapes(u)) return u
+        val repaired = unescapeLinkEscapes(u)
         return repaired.takeIf {
             it.toHttpUrlOrNull() != null
         } ?: u
     }
     // HTML entities scraped from embed pages.
-    u = u.replace("&amp;", "&", ignoreCase = true)
-        .replace("&#38;", "&")
+    u = unescapeLinkEscapes(u)
         .replace("&quot;", "\"", ignoreCase = true)
         .trim().trim('"', '\'')
-    // JSON/JS escaped slashes.
-    if (u.contains("\\/")) u = u.replace("\\/", "/")
     u = u.replace("\r", "").replace("\n", "")
         .replace("\t", "").trim()
     if (u.isEmpty()) return null
@@ -395,13 +414,7 @@ fun normalizeUrlForPlayback(raw: String, baseUrl: String? = null): String? {
     if (u.isEmpty()) return null
     // Signed absolute: normalizeUrlForHttp owns the
     // byte-identical / clearly-escaped rule below.
-    val absoluteHttp = u.startsWith("http://", true) ||
-        u.startsWith("https://", true)
-    if (!absoluteHttp) {
-        u = u.replace("&amp;", "&", ignoreCase = true)
-            .replace("&#38;", "&")
-        if (u.contains("\\/")) u = u.replace("\\/", "/")
-    }
+    if (hasLinkEscapes(u)) u = unescapeLinkEscapes(u)
     u = u.replace("\r", "").replace("\n", "")
         .replace("\t", "").trim()
     if (u.isEmpty()) return null

@@ -916,6 +916,7 @@ internal fun PlayerSettingsPanel(
     onSwitchSource: () -> Unit = {},
     volumeLevel: Float = 1f,
     onVolume: (Float) -> Unit = {},
+    onVolumePercent: ((Int) -> Unit)? = null,
     skipAmountSec: Int = PlayerPrefs.SKIP_AMOUNT_DEFAULT_SEC,
     onSkipAmount: (Int) -> Unit = {},
     sleepSelection: Int = 0,
@@ -1391,13 +1392,15 @@ internal fun PlayerSettingsPanel(
         block.rows.any { it.index == effectiveCurrentQuality }
     }
     var expandedServerKey by remember(
-        episodeLabel, qualityUnionKey
+        episodeLabel, qualityUnionKey,
+        playingServerBlock?.key
     ) { mutableStateOf<String?>(null) }
     val effectiveExpandedServerKey =
         expandedServerKey ?: playingServerBlock?.key
     val serverQualities = remember(
         serverBlocks, variantOptions,
-        effectiveCurrentQuality, isTv
+        effectiveCurrentQuality, isTv,
+        playingServerBlock?.key
     ) {
         serverBlocks.associate { block ->
             val isPlayingBlock =
@@ -1855,16 +1858,20 @@ internal fun PlayerSettingsPanel(
                                     volumeLevel, boostMb
                                 ),
                                 onPercent = { picked ->
-                                    onVolume(
-                                        volumeLevelForPercent(
-                                            picked
+                                    // ONE atomic pick: two
+                                    // callbacks captured the
+                                    // stale other leg and
+                                    // 200% stayed quiet.
+                                    if (onVolumePercent != null) {
+                                        onVolumePercent(picked)
+                                    } else {
+                                        onVolume(
+                                            volumeLevelForPercent(picked)
                                         )
-                                    )
-                                    onBoost(
-                                        boostMbForPercent(
-                                            picked
+                                        onBoost(
+                                            boostMbForPercent(picked)
                                         )
-                                    )
+                                    }
                                 }
                             )
                         }
@@ -2751,12 +2758,16 @@ internal fun PlayerSettingsPanel(
                                 volumeLevel, boostMb
                             ),
                             onPercent = { picked ->
-                                onVolume(
-                                    volumeLevelForPercent(picked)
-                                )
-                                onBoost(
-                                    boostMbForPercent(picked)
-                                )
+                                if (onVolumePercent != null) {
+                                    onVolumePercent(picked)
+                                } else {
+                                    onVolume(
+                                        volumeLevelForPercent(picked)
+                                    )
+                                    onBoost(
+                                        boostMbForPercent(picked)
+                                    )
+                                }
                             }
                         )
                     }
@@ -3278,7 +3289,7 @@ internal fun PlayerSettingsPanel(
                                 detail = if (busy) {
                                     "Loading this server\u2026"
                                 } else {
-                                    "Still checking"
+                                    "Tap to load"
                                 },
                                 isTv = isTv,
                                 claimFocus = quick &&
@@ -3383,7 +3394,10 @@ internal fun PlayerSettingsPanel(
                                     gateFor(droppedRowKey),
                                 reserveDetailHeight = true,
                                 trailingChip =
-                                    if (busy) null else "Retry",
+                                    if (busy || plainServerFailureReason(
+                                            droppedReasonFor(droppedName)
+                                        ) == "Server asked us to wait"
+                                    ) null else "Retry",
                                 plain = true
                             )
                         }

@@ -25,20 +25,9 @@ internal fun plainServerFailureReason(reason: String?): String {
     if (r.isBlank()) return "Server didn't answer"
     val low = r.lowercase()
     return when {
-        // Never asked: our caps / skips / pending state.
-        "not tried" in low || "pending" in low ||
-            "skipped" in low || "lazy" in low ||
-            "abandon" in low || "domain" in low ||
-            "never asked" in low || "still checking" in low ->
-            "We didn't try yet"
-        // Asked badly / could not use what came back: ours.
-        "recognised" in low || "recognized" in low ||
-            "format" in low || "can't use" in low ||
-            "cannot use" in low || "unsupported" in low ||
-            "parse" in low || "extractor" in low ||
-            "link" in low || "header" in low ||
-            "null" in low ->
-            "Our link handling failed"
+        // Real server answers first: a 403/429 page that
+        // failed parsing is still blocked/wait, never
+        // relabelled as our link handling.
         "429" in low || "rate limit" in low ||
             "too many requests" in low ->
             "Server asked us to wait"
@@ -50,12 +39,25 @@ internal fun plainServerFailureReason(reason: String?): String {
         "404" in low || "410" in low ||
             "not found" in low || "no stream" in low ||
             "no video" in low || "no videos" in low ||
-            "empty" in low ->
+            "gave no playable" in low || "empty" in low ->
             "Server has no episode"
         "500" in low || "502" in low || "503" in low ||
             "504" in low || "server error" in low ->
             "Server error, try again"
-        "exception" in low || "http" in low ->
+        "not tried" in low || "pending" in low ||
+            "skipped" in low || "lazy" in low ||
+            "abandon" in low ||
+            "never asked" in low || "still checking" in low ||
+            "tap to load" in low ->
+            "Tap to load"
+        "recognised" in low || "recognized" in low ||
+            "format" in low || "can't use" in low ||
+            "cannot use" in low || "unsupported" in low ||
+            "unusable link" in low || "expected url scheme" in low ->
+            "Our link handling failed"
+        "parse" in low || "extractor" in low ||
+            "header" in low || "null" in low ||
+            "exception" in low || "http" in low ->
             "Server didn't answer"
         else -> "Couldn't play this server"
     }

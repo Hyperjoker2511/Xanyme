@@ -1851,6 +1851,15 @@ object ExtensionBridge {
         // opening Quality expedites it.
         autoDelayMs: Long = 0L
     ) {
+        // TAP-TO-LOAD ONLY (owner + Gemini Build 1):
+        // unselected servers get ZERO network traffic —
+        // no background drain, no Server-tab-open drain,
+        // no check-only probe. Opening/checking other
+        // servers can break the website's selected-server
+        // session and earn a 403/ban. Pending rows stay
+        // listed as "Tap to load"; only the viewer's tap
+        // (fetchPendingManual) extracts that one server.
+        return
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return
         if (!preferredLanguage.isNullOrBlank()) {
@@ -4181,13 +4190,10 @@ object ExtensionBridge {
         // Bounded parallel is the safe default now
         // (same-domain serial + 429 stop); the legacy
         // serial-fallback switch reverts HEDGING only.
-        val parallelCap = StreamWalkPolicy.parallelHosterCap(
-                manual = manual && probeBudgetMs == null,
-                drain = false,
-                weak = com.xanyme.app.ui.theme.DeviceTier.weak,
-                powerful = com.xanyme.app.ui.theme
-                    .DeviceTier.powerful
-            )
+        // Serial only (owner): one server at a time,
+        // remembered/preferred first, stop at first
+        // playable. Never open servers in parallel.
+        val parallelCap = 1
         val slots = arrayOfNulls<HosterOutcome>(ordered.size)
         val candidateIndices = mutableListOf<Int>()
         for ((index, hoster) in ordered.withIndex()) {
@@ -4684,8 +4690,7 @@ object ExtensionBridge {
                                     ),
                                 nowMs = System
                                     .currentTimeMillis(),
-                                manual = manual &&
-                                    probeBudgetMs == null,
+                                manual = false,
                                 weak = com.xanyme.app
                                     .ui.theme.DeviceTier.weak,
                                 hasSuccess = slots.any {
@@ -5195,15 +5200,72 @@ object ExtensionBridge {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            return HosterOutcome(
-                hoster.hosterName, emptyList(),
-                listOf(
-                    droppedHoster(hoster, t.stackTraceToString(), t)
-                ),
-                listOf(t),
-                displayName = hosterDisplayName(hoster),
-                identity = hosterIdentityOf(hoster)
-            )
+            // Extension-internal OkHttp crash (Gemini
+            // Rank 1): extension built its own request
+            // from a scheme-less/escaped hoster address
+            // before host normalization could run. One
+            // retry only, only when normalization gives
+            // a DIFFERENT valid address and the original
+            // looks like an address (opaque IDs such as
+            // AnimeX slug|1|sub are never rewritten).
+            val msg = (t.message ?: "").lowercase()
+            val schemeCrash = t is IllegalArgumentException &&
+                ("expected url scheme" in msg ||
+                    "no scheme" in msg ||
+                    "unusable link" in msg)
+            val repaired = if (schemeCrash &&
+                (hoster.hosterUrl.contains('.') ||
+                    hoster.hosterUrl.contains('/'))
+            ) {
+                normalizeUrlForHttp(
+                    hoster.hosterUrl, sourceBaseOf(source)
+                )?.takeIf { it != hoster.hosterUrl }
+            } else {
+                null
+            }
+            if (repaired == null) {
+                return HosterOutcome(
+                    hoster.hosterName, emptyList(),
+                    listOf(
+                        droppedHoster(
+                            hoster, t.stackTraceToString(), t
+                        )
+                    ),
+                    listOf(t),
+                    displayName = hosterDisplayName(hoster),
+                    identity = hosterIdentityOf(hoster)
+                )
+            }
+            try {
+                abandonable(
+                    source.id,
+                    StreamWalkPolicy.extractionLegMs(
+                        remainingMs(), expandAuto
+                    ),
+                    "server ${hoster.hosterName} repaired-link",
+                    manual = abandonManual
+                ) {
+                    withSourceBase(source) {
+                        source.getVideoList(
+                            hoster.copy(hosterUrl = repaired)
+                        )
+                    }
+                }
+            } catch (e2: CancellationException) {
+                throw e2
+            } catch (t2: Throwable) {
+                return HosterOutcome(
+                    hoster.hosterName, emptyList(),
+                    listOf(
+                        droppedHoster(
+                            hoster, t2.stackTraceToString(), t2
+                        )
+                    ),
+                    listOf(t2),
+                    displayName = hosterDisplayName(hoster),
+                    identity = hosterIdentityOf(hoster)
+                )
+            }
         }
         if (vids.isEmpty()) {
             val err = IllegalStateException(
@@ -5293,6 +5355,35 @@ object ExtensionBridge {
                 ?: runCatching {
                     (source as? AnimeHttpSource)?.headers
                 }.getOrNull()?.takeIf { it.size > 0 }
+                    ?.let { fallback ->
+                        // Cross-host fallback: cookies/auth
+                        // for the source host must not leak
+                        // to a CDN (403 cause); Referer/UA
+                        // stay. Same host: verbatim.
+                        val videoHost = runCatching {
+                            java.net.URI(url).host
+                        }.getOrNull()?.lowercase()
+                        val sourceHost = runCatching {
+                            java.net.URI(
+                                sourceBaseOf(source) ?: ""
+                            ).host
+                        }.getOrNull()?.lowercase()
+                        if (videoHost.isNullOrBlank() ||
+                            sourceHost.isNullOrBlank() ||
+                            videoHost == sourceHost ||
+                            videoHost.endsWith(".$sourceHost") ||
+                            sourceHost.endsWith(".$videoHost")
+                        ) {
+                            fallback
+                        } else {
+                            fallback.newBuilder()
+                                .removeAll("Cookie")
+                                .removeAll("Authorization")
+                                .removeAll("Proxy-Authorization")
+                                .build()
+                                .takeIf { it.size > 0 }
+                        }
+                    }
             return VideoAbiCompat.carryVideoState(video, video.copy(
                 videoUrl = url,
                 headers = headers,

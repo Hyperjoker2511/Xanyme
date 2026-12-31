@@ -308,9 +308,7 @@ fun PlayerScreen(
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, preferred, db,
                 preferredSubType = intentTypeNow(),
-                preferredLanguage = preferredHosterLanguage(
-                    context, intentTypeNow()
-                ),
+                preferredLanguage = preferredHosterLanguage(context, intentTypeNow(), intentNow(), lastPlayedAsIntent(lastPlayed)),
                 recordDoor = true,
                 preferredServer = intentNow()?.server.orEmpty(),
                 preferredServerSourceName =
@@ -337,9 +335,7 @@ fun PlayerScreen(
             when (val out = VideoResolver.resolveDetailed(
                 mediaId, episode, null, db, exclude = triedSourceIds,
                 preferredSubType = intentTypeNow(),
-                preferredLanguage = preferredHosterLanguage(
-                    context, intentTypeNow()
-                ),
+                preferredLanguage = preferredHosterLanguage(context, intentTypeNow(), intentNow(), lastPlayedAsIntent(lastPlayed)),
                 recordDoor = true,
                 preferredServer = intentNow()?.server.orEmpty(),
                 preferredServerSourceName =
@@ -400,10 +396,7 @@ fun PlayerScreen(
                 // Settings default (reviewer P1).
                 preferredSubType = unlockPreferredType
                     ?: intentTypeNow(),
-                preferredLanguage = preferredHosterLanguage(
-                    context,
-                    unlockPreferredType ?: intentTypeNow()
-                ),
+                preferredLanguage = preferredHosterLanguage(context, unlockPreferredType ?: intentTypeNow(), intentNow(), lastPlayedAsIntent(lastPlayed)),
                 preferredServer = intentNow()?.server.orEmpty(),
                 preferredServerSourceName =
                     intentNow()?.sourceName.orEmpty(),
@@ -445,9 +438,7 @@ fun PlayerScreen(
                 when (val out = VideoResolver.resolveDetailed(
                     mediaId, episode + 1, preferred, db, manual = false,
                     preferredSubType = intentTypeNow(),
-                    preferredLanguage = preferredHosterLanguage(
-                        context, intentTypeNow()
-                    ),
+                    preferredLanguage = preferredHosterLanguage(context, intentTypeNow(), intentNow(), lastPlayedAsIntent(lastPlayed)),
                     preferredServer =
                         intentNow()?.server.orEmpty(),
                     preferredServerSourceName =
@@ -787,7 +778,9 @@ fun SessionPlayerScreen(
                     source, epObj, manual = true,
                     preferredType = preferredType,
                     preferredLanguage = preferredHosterLanguage(
-                        context, preferredType
+                        context, preferredType,
+                        sessionIntentNow(),
+                        lastPlayedAsIntent(sessionLastPlayed)
                     ).ifBlank { null },
                     preferredServer = sessionChosenServerFor(
                         source.name, exclusivePick
@@ -882,7 +875,9 @@ fun SessionPlayerScreen(
                 preferredLanguage = preferredHosterLanguage(
                     context,
                     preferredTypeOverride
-                        ?: sessionIntentTypeNow()
+                        ?: sessionIntentTypeNow(),
+                    sessionIntentNow(),
+                    lastPlayedAsIntent(sessionLastPlayed)
                 ),
                 exclusive = key != null && key != "auto",
                 recordDoor = true,
@@ -1095,7 +1090,9 @@ fun SessionPlayerScreen(
                     req.source, ep,
                     preferredType = sessionIntentTypeNow(),
                     preferredLanguage = preferredHosterLanguage(
-                        context, sessionIntentTypeNow()
+                        context, sessionIntentTypeNow(),
+                        sessionIntentNow(),
+                        lastPlayedAsIntent(sessionLastPlayed)
                     ).ifBlank { null },
                     preferredServer =
                         sessionChosenServerFor(req.source.name),
@@ -1170,7 +1167,9 @@ fun SessionPlayerScreen(
                         preferredLanguage =
                             preferredHosterLanguage(
                                 context,
-                                sessionIntentTypeNow()
+                                sessionIntentTypeNow(),
+                                sessionIntentNow(),
+                                lastPlayedAsIntent(sessionLastPlayed)
                             ).ifBlank { null },
                         preferredServer =
                             sessionChosenServerFor(
@@ -3201,9 +3200,18 @@ internal fun PlayerCore(
         ) {
             return@LaunchedEffect
         }
+        // Tap-to-load: Server tab open expands ONLY
+        // the playing server's master (its qualities);
+        // other servers are not touched until tapped.
+        val playingLink = videos.getOrNull(currentIndex)
         val groups = knownMasterGroups(
             videos, currentIndex
-        )
+        ).filter { group ->
+            playingLink != null && group.links.any {
+                it.url == playingLink.url &&
+                    it.hoster.key == playingLink.hoster.key
+            }
+        }.take(1)
         if (groups.isEmpty()) return@LaunchedEffect
         val expandKey = servingSourceId.toString() +
             "|" + servingEpisodeUrl + "|" +
@@ -4469,7 +4477,36 @@ internal fun PlayerCore(
         val gain = gainMb.coerceIn(0, 600)
         volumeLevel = leg
         boostMb = gain
-        exoPlayer.volume = leg
+        // Phone-connected: 0-100% IS the phone media
+        // volume; player leg stays full so no hidden
+        // low leg caps the phone buttons. Above 100%
+        // system is max and gain adds boost.
+        exoPlayer.volume = 1f
+        runCatching {
+            val am = context.getSystemService(
+                android.content.Context.AUDIO_SERVICE
+            ) as android.media.AudioManager
+            val max = am.getStreamMaxVolume(
+                android.media.AudioManager.STREAM_MUSIC
+            ).coerceAtLeast(1)
+            val target = if (gain > 0) max else
+                kotlin.math.round(leg * max).toInt()
+                    .coerceIn(0, max)
+            if (am.getStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC
+                ) != target
+            ) {
+                am.setStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    target, 0
+                )
+            }
+            if (gain == 0) {
+                volumeLevel = target.toFloat() / max
+            } else {
+                volumeLevel = 1f
+            }
+        }
         val live = volumeEnhancerRef[0]
         if (live != null &&
             volumeEnhancerSession[0] == exoPlayer.audioSessionId &&
@@ -4495,6 +4532,59 @@ internal fun PlayerCore(
             unifiedVolumeGainMb(fraction),
             persist
         )
+    }
+    // Truth on open + hardware keys: display follows
+    // phone media volume; boost only while phone is
+    // at max (lowering phone volume clears boost, so
+    // screen and sound can never disagree).
+    fun syncVolumeFromPhone() {
+        runCatching {
+            val am = context.getSystemService(
+                android.content.Context.AUDIO_SERVICE
+            ) as android.media.AudioManager
+            val max = am.getStreamMaxVolume(
+                android.media.AudioManager.STREAM_MUSIC
+            ).coerceAtLeast(1)
+            val cur = am.getStreamVolume(
+                android.media.AudioManager.STREAM_MUSIC
+            )
+            volumeLevel = cur.toFloat() / max
+            if (cur < max && boostMb > 0) {
+                boostMb = 0
+                volumeEnhancerRef[0]?.let { live ->
+                    runCatching {
+                        live.setTargetGain(0)
+                        live.enabled = false
+                    }
+                }
+            }
+            exoPlayer.volume = 1f
+        }
+    }
+    LaunchedEffect(Unit) { syncVolumeFromPhone() }
+    DisposableEffect(context) {
+        val observer = object :
+            android.database.ContentObserver(
+                android.os.Handler(
+                    android.os.Looper.getMainLooper()
+                )
+            ) {
+            override fun onChange(selfChange: Boolean) {
+                syncVolumeFromPhone()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                android.provider.Settings.System.CONTENT_URI,
+                true, observer
+            )
+        }
+        onDispose {
+            runCatching {
+                context.contentResolver
+                    .unregisterContentObserver(observer)
+            }
+        }
     }
     DisposableEffect(exoPlayer) {
         // Capture THIS instance: on a decoder rebuild the
@@ -9808,6 +9898,9 @@ internal fun PlayerCore(
     // The ticker updates position/buffered every
     // 500ms, re-checking the gate until it opens.
     LaunchedEffect(isPlaying, positionMs, bufferedMs, durationMs) {
+        // Tap-to-load only: no next-episode server is
+        // opened in background while watching this one.
+        return@LaunchedEffect
         if (!isPlaying || prefetchLaunched) return@LaunchedEffect
         if (!prefetchDue(
                 positionMs, durationMs, bufferedMs,
@@ -14223,6 +14316,9 @@ internal fun PlayerCore(
                     volumeLevel = volumeLevel,
                     onVolume = {
                         applyVolumeLegs(it, boostMb, true)
+                    },
+                    onVolumePercent = { picked ->
+                        applyUnifiedVolume(picked / 100f, true)
                     },
                     skipAmountSec = skipAmountSec,
                     onSkipAmount = {

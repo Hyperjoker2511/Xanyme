@@ -3473,6 +3473,30 @@ internal fun preferredHosterLanguage(
     }
 }
 
+/** Remembered language leads next episode: Dub uses
+ *  remembered audio, Hard/Soft remembered subtitle,
+ *  then last-played, then global. */
+internal fun preferredHosterLanguage(
+    context: android.content.Context,
+    preferredType: String?,
+    intent: PlaybackIntent?,
+    lastPlayed: PlaybackIntent?
+): String {
+    val dub = preferredType?.lowercase() == "dub"
+    fun langOf(i: PlaybackIntent?): String =
+        if (i == null) "" else if (dub) {
+            i.audioLang.takeUnless {
+                it.equals("orig", true)
+            }.orEmpty()
+        } else {
+            i.subtitleLang
+        }
+    return langOf(intent).ifBlank { langOf(lastPlayed) }
+        .ifBlank {
+            preferredHosterLanguage(context, preferredType)
+        }
+}
+
 /**
  * Staged resolver for the AniList road. Tries the preferred source
  * first, then the rest; per source the title match goes through
