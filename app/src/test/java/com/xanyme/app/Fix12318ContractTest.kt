@@ -300,7 +300,7 @@ class Fix12318ContractTest {
         // 1.23.19: GET/HEAD + proven read-only catalog
         // GraphQL query POST only; writes never replay.
         assertTrue(net.contains("isReadOnlyCatalogPost"))
-        assertTrue(net.contains("GraphQlOperation.READ"))
+        assertTrue(src("eu/kanade/tachiyomi/network/NetworkIsolation.kt").contains("GraphQlOperation.READ"))
         assertFalse(
             net.contains("\n            client.connectionPool.evictAll()")
         )
