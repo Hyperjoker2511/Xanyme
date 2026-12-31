@@ -227,27 +227,27 @@ class StreamWalkUniversalTest {
             Triple("TimeoutException", "timed out", null)
         )
         assertEquals(
-            p.FailureKind.ITEM, p.walkFailureKind(timeout)
+            StreamWalkPolicy.FailureKind.ITEM, p.walkFailureKind(timeout)
         )
-        val gate = p.WalkGate("soft")
+        val gate = StreamWalkPolicy.WalkGate("soft")
         val k = p.domainKey(
             7L, "Yameii Soft sub",
             "https://anisnatch.example/embed/y1"
         )
         gate.recordFailure(k, p.walkFailureKind(timeout))
         assertEquals(
-            p.Decision.TRY, gate.decide(k, "soft")
+            StreamWalkPolicy.Decision.TRY, gate.decide(k, "soft")
         )
         // Proven dead road still skips the group.
         val refused = listOf(
             Triple("HttpException", "HTTP 403", 403)
         )
         assertEquals(
-            p.FailureKind.DOMAIN, p.walkFailureKind(refused)
+            StreamWalkPolicy.FailureKind.DOMAIN, p.walkFailureKind(refused)
         )
         // Timeout beside a 403 is not timeout-only.
         assertEquals(
-            p.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.DOMAIN,
             p.walkFailureKind(timeout + refused)
         )
     }
@@ -264,11 +264,11 @@ class StreamWalkUniversalTest {
         )
         assertTrue(p.isAbandonRefusalOutcome(refusal))
         assertEquals(
-            p.FailureKind.ITEM, p.walkFailureKind(refusal)
+            StreamWalkPolicy.FailureKind.ITEM, p.walkFailureKind(refusal)
         )
         // Lingering abandoned calls never refuse the
         // first manual try; parallel manual stays capped.
-        val cap = p.AbandonCap(weak = true)
+        val cap = StreamWalkPolicy.AbandonCap(weak = true)
         repeat(6) {
             assertTrue(cap.tryReserve(manual = true))
             cap.onAbandon(manual = true)
@@ -306,32 +306,32 @@ class StreamWalkUniversalTest {
     @Test
     fun linkKindCoversDisguisedPlaylists() {
         assertEquals(
-            p.LinkKind.HLS,
+            StreamWalkPolicy.LinkKind.HLS,
             p.linkKind("https://cdn.example/v/master.txt?t=1")
         )
         assertEquals(
-            p.LinkKind.HLS,
+            StreamWalkPolicy.LinkKind.HLS,
             p.linkKind("https://cdn.example/v/master")
         )
         assertEquals(
-            p.LinkKind.HLS,
+            StreamWalkPolicy.LinkKind.HLS,
             p.linkKind("https://cdn.example/v/index?tok=x")
         )
         assertEquals(
-            p.LinkKind.HLS,
+            StreamWalkPolicy.LinkKind.HLS,
             p.linkKind("cdn.example/v/list.m3u8")
         )
         assertEquals(
-            p.LinkKind.DASH,
+            StreamWalkPolicy.LinkKind.DASH,
             p.linkKind("https://cdn.example/v/manifest.mpd")
         )
         // Stated progressive file never retyped.
         assertEquals(
-            p.LinkKind.PROGRESSIVE,
+            StreamWalkPolicy.LinkKind.PROGRESSIVE,
             p.linkKind("https://cdn.example/v/movie.mp4?x=.m3u8")
         )
         assertEquals(
-            p.LinkKind.UNKNOWN,
+            StreamWalkPolicy.LinkKind.UNKNOWN,
             p.linkKind("https://cdn.example/v/abc123")
         )
         assertTrue(
