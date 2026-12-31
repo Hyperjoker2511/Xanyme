@@ -307,9 +307,13 @@ class PatchAContractTest {
         )
         // Title-language fallback: a Soft title language
         // is the subtitle language, still the row word;
-        // nothing stated invents nothing.
+        // nothing stated invents nothing. Hoster cleared:
+        // a stated hoster language wins the title parse
+        // (1.23.18 row 687), so the fallback road is
+        // only reachable with no hoster identity.
         val englishSoft = jpn.copy(
-            quality = "English Soft sub · Vid"
+            quality = "English Soft sub · Vid",
+            hoster = com.xanyme.app.data.HosterIdentity()
         )
         assertEquals(
             null, qualityAudioLanguage(englishSoft, "soft")
@@ -321,7 +325,12 @@ class PatchAContractTest {
         assertEquals(
             "",
             qualityRowLanguage(
-                jpn.copy(quality = "Vid 1080p"), "soft"
+                jpn.copy(
+                    quality = "Vid 1080p",
+                    hoster =
+                        com.xanyme.app.data.HosterIdentity()
+                ),
+                "soft"
             )
         )
 

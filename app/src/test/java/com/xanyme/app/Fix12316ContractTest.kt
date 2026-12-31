@@ -268,9 +268,16 @@ class Fix12316ContractTest {
     }
 
     @Test fun serverBlockContiguousLanguageInsideRow() {
+        // 1.23.18 rows 687/692: Japanese and English
+        // are SEPARATE AniDB blocks, header once each
+        // carrying language + type + count — never one
+        // merged AniDB bucket. Beep single row needs
+        // no server header.
         val rows = listOf(
             row("AniDB", "Japanese", 1080),
+            row("AniDB", "Japanese", 720),
             row("AniDB", "English", 1080),
+            row("AniDB", "English", 720),
             row("Beep", "English", 720)
         )
         val entries = StreamEngine.buildQualityEntries(
@@ -279,18 +286,29 @@ class Fix12316ContractTest {
         val serverHeaders = entries.filter {
             it.contentType == "q-server"
         }
-        // AniDB once for both languages; Beep single row
-        // needs no server header.
-        assertEquals(1, serverHeaders.size)
-        assertEquals("AniDB", serverHeaders[0].headerText)
-        assertEquals(2, serverHeaders[0].blockRowCount)
+        assertEquals(2, serverHeaders.size)
         assertEquals(
-            "qs:dub|anidb", serverHeaders[0].key
+            "AniDB \u00b7 Japanese \u00b7 Dub \u00b7 2 videos",
+            serverHeaders[0].headerText
+        )
+        assertEquals(
+            "AniDB \u00b7 English \u00b7 Dub \u00b7 2 videos",
+            serverHeaders[1].headerText
+        )
+        assertEquals(2, serverHeaders[0].blockRowCount)
+        assertEquals(2, serverHeaders[1].blockRowCount)
+        assertEquals(
+            "qs:dub|anidb|japanese|dub",
+            serverHeaders[0].key
+        )
+        assertEquals(
+            "qs:dub|anidb|english|dub",
+            serverHeaders[1].key
         )
         val rowKeys = entries.filter {
             it.contentType == "q-row"
         }.map { it.key }
-        assertEquals(3, rowKeys.toSet().size)
+        assertEquals(5, rowKeys.toSet().size)
         assertTrue(rowKeys.none { it.contains("seq") })
     }
 
@@ -305,7 +323,10 @@ class Fix12316ContractTest {
         val header = entries.first {
             it.contentType == "q-server"
         }
-        assertEquals("AniDB · Japanese", header.headerText)
+        assertEquals(
+            "AniDB · Japanese · Dub · 2 videos",
+            header.headerText
+        )
     }
 
     @Test fun qualityPanelPins() {
@@ -812,7 +833,10 @@ class Fix12316ContractTest {
         assertTrue(panels.contains("blockPreferredRank"))
         assertTrue(panels.contains("qualitySectionOrder"))
         assertTrue(panels.contains("truncate = true"))
-        assertTrue(panels.contains("pillExpectation"))
+        // 1.23.18 row 692: no blank reserved pill
+        // slots; pending servers stay named instead.
+        assertFalse(panels.contains("pillExpectation"))
+        assertTrue(panels.contains("untriedPendingServers"))
         val motion = src("com/xanyme/app/ui/theme/Motion.kt")
         assertTrue(motion.contains("PLAYER_ENTER_MS = 100"))
         assertTrue(motion.contains("PLAYER_EXIT_MS = 300"))
@@ -839,28 +863,44 @@ class Fix12316ContractTest {
         }.thenBy { it.label }
         val first = listOf(
             row("AniDB", "Japanese", 1080),
+            row("AniDB", "Japanese", 720),
             row("Beep", "English", 720)
         )
-        assertEquals(listOf(0, 1), frozen.update(first, byLabel))
+        assertEquals(
+            listOf(0, 1, 2), frozen.update(first, byLabel)
+        )
         // AniDB English arrives late, after Beep is
-        // already visible: it inserts beside AniDB
-        // Japanese, Beep keeps its relative place, and
-        // the entries carry ONE AniDB server header
-        // with distinct keys (no split block, no
-        // duplicate Lazy key).
-        val grown = first + row("AniDB", "English", 1080)
+        // already visible: its own SEPARATE block
+        // (1.23.18 row 687) lands right after the
+        // AniDB Japanese block — adjacent family, no
+        // merge, no split past Beep, visible rows keep
+        // relative order, distinct Lazy keys.
+        val grown = first + listOf(
+            row("AniDB", "English", 1080),
+            row("AniDB", "English", 720)
+        )
         val order = frozen.update(grown, byLabel)
-        assertEquals(listOf(0, 2, 1), order)
+        assertEquals(listOf(0, 1, 3, 4, 2), order)
         val entries = StreamEngine.buildQualityEntries(
             order.map { grown[it] }, order
         )
         val keys = entries.map { it.key }
         assertEquals(keys.size, keys.toSet().size)
         val aniDbHeaders = entries.filter {
-            it.key == "qs:dub|anidb"
+            it.contentType == "q-server" &&
+                it.key.startsWith("qs:dub|anidb|")
         }
-        assertEquals(1, aniDbHeaders.size)
+        assertEquals(2, aniDbHeaders.size)
+        assertEquals(
+            "qs:dub|anidb|japanese|dub",
+            aniDbHeaders[0].key
+        )
+        assertEquals(
+            "qs:dub|anidb|english|dub",
+            aniDbHeaders[1].key
+        )
         assertEquals(2, aniDbHeaders[0].blockRowCount)
+        assertEquals(2, aniDbHeaders[1].blockRowCount)
     }
 
     // ---- Second review P1: per-candidate deadline

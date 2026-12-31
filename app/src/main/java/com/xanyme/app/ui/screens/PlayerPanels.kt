@@ -781,6 +781,12 @@ internal fun PlayerSettingsPanel(
     // Quick door section: "audio" / "subs" / "quality" shows
     // only that section; null (gear) shows the full list.
     initialExpanded: String? = null,
+    // Phone switcher door changes (gate P1-4): the
+    // panel owns the door, but the screen must hear
+    // Quality/Server tab taps to upgrade the drain
+    // and refresh pending rows — settingsSection
+    // alone never changed on a tab tap.
+    onDoorChanged: (String) -> Unit = {},
     onDismiss: () -> Unit,
     sourceName: String? = null,
     canSwitchSource: Boolean = false,
@@ -891,16 +897,25 @@ internal fun PlayerSettingsPanel(
     // language-stated row into itself.
     fun sameServerRow(a: String, b: String): Boolean {
         if (a.equals(b, ignoreCase = true)) return true
-        if (a.startsWith("$b ·", ignoreCase = true) ||
-            b.startsWith("$a ·", ignoreCase = true)
+        // Display suffixes are not identity (gate
+        // P1-7): "AniDB (2)" vs "AniDB #456" vs
+        // "AniDB · cdn.example.com" match by stripped
+        // whole-name key, language included.
+        val policy = com.xanyme.app.data.StreamWalkPolicy
+        val strippedA = policy.stripServerDisplaySuffix(a)
+        val strippedB = policy.stripServerDisplaySuffix(b)
+        if (strippedA.startsWith(
+                "$strippedB ·", ignoreCase = true
+            ) ||
+            strippedB.startsWith(
+                "$strippedA ·", ignoreCase = true
+            )
         ) {
             return true
         }
-        val keyA = com.xanyme.app.data.StreamWalkPolicy
-            .serverNameKey(a)
+        val keyA = policy.serverRowMatchKey(a)
         return keyA.isNotBlank() && keyA ==
-            com.xanyme.app.data.StreamWalkPolicy
-                .serverNameKey(b)
+            policy.serverRowMatchKey(b)
     }
     // Language agreement for server-row identity
     // (reviewer P2): stated languages must agree
@@ -923,12 +938,8 @@ internal fun PlayerSettingsPanel(
                 langsB.containsAll(langsA)
         }
     fun serverLanguagesAgree(a: String, b: String): Boolean =
-        serverLanguagesAgree(
-            com.xanyme.app.data.StreamWalkPolicy
-                .statedLanguages(a),
-            com.xanyme.app.data.StreamWalkPolicy
-                .statedLanguages(b)
-        )
+        com.xanyme.app.data.StreamWalkPolicy
+            .serverLanguagesAgree(a, b)
     fun droppedReasonFor(name: String): String? =
         qualityDroppedReasons.entries.firstOrNull {
             sameServerRow(it.key, name)
@@ -965,11 +976,21 @@ internal fun PlayerSettingsPanel(
                     pendingLangs, rowLangs
                 ) && sameServerRow(pending, server)
             }
+        // Count-aware (gate P1-7): only the pending
+        // row each dropped row's retry actually
+        // resolves is hidden under DIDN'T ANSWER; a
+        // second same-named pending server with no
+        // dropped twin stays under NOT TRIED YET.
+        val retryPicks = qualityDroppedServers.indices
+            .mapNotNull { di ->
+                com.xanyme.app.data.StreamWalkPolicy
+                    .droppedRetryPick(
+                        qualityDroppedServers, di,
+                        qualityPendingServers
+                    )
+            }.toSet()
         qualityPendingServers.filterNot { pending ->
-            qualityDroppedServers.any { dropped ->
-                sameServerRow(dropped, pending) &&
-                    serverLanguagesAgree(dropped, pending)
-            } || alreadyWorking(pending)
+            pending in retryPicks || alreadyWorking(pending)
         }
     }
     // Working servers counted per language group: the
@@ -1391,6 +1412,7 @@ internal fun PlayerSettingsPanel(
                         if (picked != door) {
                             focusRestore.clearPending()
                             door = picked
+                            onDoorChanged(picked)
                             onActivity()
                         }
                     }
@@ -2042,17 +2064,21 @@ internal fun PlayerSettingsPanel(
                                     // language variant (that row
                                     // stays tappable itself under
                                     // NOT TRIED YET).
+                                    // Identity match, Nth
+                                    // duplicate to Nth
+                                    // pending (gate
+                                    // P1-7): "(2)" vs
+                                    // "#456" display
+                                    // suffixes never make
+                                    // the retry untappable.
                                     val pickLabel =
-                                        qualityPendingServers
-                                            .firstOrNull {
-                                                sameServerRow(
-                                                    it, droppedName
-                                                ) &&
-                                                    serverLanguagesAgree(
-                                                        it,
-                                                        droppedName
-                                                    )
-                                            }
+                                        com.xanyme.app.data
+                                            .StreamWalkPolicy
+                                            .droppedRetryPick(
+                                                qualityDroppedServers,
+                                                di,
+                                                qualityPendingServers
+                                            )
                                     val plainReason =
                                         droppedReasonFor(
                                             droppedName
@@ -3476,15 +3502,13 @@ internal fun PlayerSettingsPanel(
                             // row never resolves a stated-
                             // language pending variant.
                             val pickLabel =
-                                qualityPendingServers
-                                    .firstOrNull {
-                                        sameServerRow(
-                                            it, droppedName
-                                        ) &&
-                                            serverLanguagesAgree(
-                                                it, droppedName
-                                            )
-                                    }
+                                com.xanyme.app.data
+                                    .StreamWalkPolicy
+                                    .droppedRetryPick(
+                                        qualityDroppedServers,
+                                        di,
+                                        qualityPendingServers
+                                    )
                             val plainReason =
                                 droppedReasonFor(droppedName)
                                     ?: "Didn't answer"

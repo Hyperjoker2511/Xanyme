@@ -468,8 +468,11 @@ object StreamEngine {
      * THAT block (second-review P1: a late AniDB
      * English row appended past other servers split
      * the AniDB block and duplicated its Lazy header
-     * key); any other arrival appends to the END of
-     * its own section, sorted among arrivals. Visible
+     * key); a new language block of a named server
+     * already standing lands after that server family
+     * (separate block, adjacent); any other arrival
+     * appends to the END of its own section, sorted
+     * among arrivals. Visible
      * rows keep their relative order either way, so
      * nothing jumps under finger/D-pad, and grouping
      * stays clean (one Hard / Soft / Dub / Unknown
@@ -501,6 +504,10 @@ object StreamEngine {
             // Server block identity per row id, so a
             // late arrival can find its own block.
             val serverById = HashMap<String, String>()
+            // Server FAMILY per row id (named server
+            // base only): language blocks of one server
+            // stay adjacent as separate blocks.
+            val familyById = HashMap<String, String>()
             rows.forEachIndexed { index, row ->
                 // Block identity (1.23.18): server +
                 // language + group — a late English
@@ -515,6 +522,11 @@ object StreamEngine {
                     ).joinToString("|") {
                         it.trim().lowercase()
                     }
+                )
+                familyById.putIfAbsent(
+                    ids[index],
+                    row.serverBase.ifBlank { row.server }
+                        .trim().lowercase()
                 )
             }
             for ((section, arrivals) in arrivalsBySection) {
@@ -539,8 +551,30 @@ object StreamEngine {
                             serverById[it] == server
                         }
                     }
-                    if (blockEnd >= 0) {
-                        slot.add(blockEnd + 1, ids[index])
+                    // No block of this language yet, but
+                    // the same NAMED server already stands
+                    // in the section (AniDB Japanese
+                    // visible, English late): the new
+                    // language block lands right after its
+                    // server family — separate block, never
+                    // merged, never split past other
+                    // servers. Visible rows keep their
+                    // relative order. Generic "Server"
+                    // rows never cluster by family.
+                    val family = familyById[ids[index]]
+                    val familyEnd = if (
+                        blockEnd >= 0 || family.isNullOrBlank() ||
+                        family == "server"
+                    ) {
+                        -1
+                    } else {
+                        slot.indexOfLast {
+                            familyById[it] == family
+                        }
+                    }
+                    val insertAfter = maxOf(blockEnd, familyEnd)
+                    if (insertAfter >= 0) {
+                        slot.add(insertAfter + 1, ids[index])
                     } else {
                         slot += ids[index]
                     }

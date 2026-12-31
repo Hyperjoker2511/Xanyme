@@ -2273,8 +2273,32 @@ internal fun mergeIncomingLinks(
         link.url + "|" + link.quality.lowercase() +
             "|" + link.hoster.key
     for (link in incoming) {
-        val at = out.indexOfFirst {
+        var at = out.indexOfFirst {
             keyOf(it) == keyOf(link)
+        }
+        if (at < 0) {
+            // Identity appearing (P2): the same
+            // URL+quality already present with NO stated
+            // identity, now arriving WITH one (or the
+            // reverse), is the same choice gaining its
+            // facts — merge in place, never a duplicate
+            // row beside itself. Only when exactly one
+            // such candidate exists: two unstated
+            // same-URL rows (JP/EN before identity was
+            // threaded) are ambiguous and a stated
+            // arrival must not claim either by guess.
+            val candidates = out.indices.filter { i ->
+                val old = out[i]
+                old.url == link.url &&
+                    old.quality.equals(
+                        link.quality, ignoreCase = true
+                    ) &&
+                    (!old.hoster.isStated ||
+                        !link.hoster.isStated)
+            }
+            if (candidates.size == 1) {
+                at = candidates.first()
+            }
         }
         if (at < 0) {
             fresh += out.size
@@ -2313,6 +2337,79 @@ internal fun mergeIncomingLinks(
         }
     }
     return out to fresh
+}
+
+/**
+ * Which merged row a manual pending pick plays
+ * (gate P1-10): resolved by IDENTITY + intent, never
+ * by URL alone and never "ranked first". Candidates
+ * are the genuinely fresh rows when the pick added
+ * any; otherwise the existing rows that ARE this
+ * server (same stated hoster identity and one of the
+ * incoming URLs/qualities — a same-URL row of the
+ * other language is not this pick). Among candidates
+ * the viewer's intent wins: closest to the preferred
+ * resolution, then incoming order, then row order.
+ * -1 when nothing is this server. Pure.
+ */
+internal fun manualPendingTargetIndex(
+    merged: List<VideoLink>,
+    incoming: List<VideoLink>,
+    freshIndices: List<Int>,
+    preferredResolution: Int?
+): Int {
+    if (incoming.isEmpty() || merged.isEmpty()) return -1
+    val incomingIdentities = incoming
+        .map { it.hoster.key }
+        .filter { it != "||" }
+        .toSet()
+    val candidates = if (freshIndices.isNotEmpty()) {
+        freshIndices.filter { it in merged.indices }
+    } else {
+        merged.indices.filter { i ->
+            val link = merged[i]
+            val identityMatch =
+                incomingIdentities.isNotEmpty() &&
+                    link.hoster.key in incomingIdentities
+            val urlQualityMatch = incoming.any {
+                it.url == link.url &&
+                    it.quality.equals(
+                        link.quality, ignoreCase = true
+                    )
+            }
+            if (incomingIdentities.isNotEmpty()) {
+                identityMatch && urlQualityMatch
+            } else {
+                urlQualityMatch
+            }
+        }
+    }
+    if (candidates.isEmpty()) return -1
+    fun incomingOrder(index: Int): Int {
+        val link = merged[index]
+        val at = incoming.indexOfFirst {
+            it.url == link.url &&
+                it.quality.equals(
+                    link.quality, ignoreCase = true
+                ) &&
+                (incomingIdentities.isEmpty() ||
+                    it.hoster.key == link.hoster.key)
+        }
+        return if (at < 0) incoming.size else at
+    }
+    return candidates.minWithOrNull(
+        compareBy<Int> { index ->
+            val res = videoLinkResolution(merged[index])
+            if (preferredResolution == null ||
+                res == null
+            ) {
+                Int.MAX_VALUE
+            } else {
+                kotlin.math.abs(res - preferredResolution)
+            }
+        }.thenBy { incomingOrder(it) }
+            .thenBy { it }
+    ) ?: -1
 }
 
 /**
@@ -2891,10 +2988,20 @@ internal fun borrowSiblingSubtitles(
             ).containsMatchIn(link.quality)
         val provenNoText = link.url in provenNoTextUrls &&
             effectiveSubType(link) != "hard"
+        // Same URL, different identity (P2): the
+        // English server sharing the Japanese donor's
+        // URL is a recipient, not the donor itself —
+        // only the donor's own identity+URL is
+        // excluded from borrowing.
+        val isDonorItself = link.url == donor.url &&
+            link.hoster.key == donor.hoster.key &&
+            link.quality.equals(
+                donor.quality, ignoreCase = true
+            )
         if (link.subtitleUrls.isNotEmpty() ||
             link.hardSubbed || link.subType == "hard" ||
             (!dubEvidence && !provenNoText) ||
-            link.url == donor.url
+            isDonorItself
         ) {
             link
         } else {

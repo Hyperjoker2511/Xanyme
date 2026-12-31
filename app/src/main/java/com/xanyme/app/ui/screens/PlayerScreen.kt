@@ -1844,6 +1844,11 @@ internal fun PlayerCore(
     // (1.5.0): "audio" / "subs" from the bottom bar's quick
     // doors; null from the gear (the panel's resting shape).
     var settingsSection by remember { mutableStateOf<String?>(null) }
+    // Phone switcher door actually showing (gate
+    // P1-4): tab taps move the panel's local door
+    // without touching settingsSection, so the drain
+    // upgrade + pending refresh key off this too.
+    var sheetDoor by remember { mutableStateOf<String?>(null) }
     // Full screen (1.12.0, phone only): the bottom bar's button
     // flips this; the effect below it drives the activity's
     // orientation and the system bars. There was no fullscreen
@@ -2938,7 +2943,7 @@ internal fun PlayerCore(
     // arrivals (videos/dropped change) and pick
     // completion all re-read the bridge's pending set.
     LaunchedEffect(
-        settingsOpen, settingsSection,
+        settingsOpen, settingsSection, sheetDoor,
         servingSourceId, servingEpisodeUrl,
         videos.size, currentDroppedHosters, pendingPickBusy
     ) {
@@ -2959,11 +2964,23 @@ internal fun PlayerCore(
     // ask — extract them one by one behind the panel and
     // merge each live through lateArrivals above. No-op
     // when nothing is pending or a drain already runs.
+    // A fresh open starts on the door that was asked
+    // for; tab taps then move sheetDoor (gate P1-4).
+    LaunchedEffect(settingsOpen, settingsSection) {
+        sheetDoor = settingsSection
+    }
     LaunchedEffect(
-        settingsOpen, settingsSection,
+        settingsOpen, settingsSection, sheetDoor,
         servingSourceId, servingEpisodeUrl
     ) {
-        if (settingsOpen && settingsSection == "quality" &&
+        // Quality OR Server door, however reached —
+        // quick door or phone switcher tab — is the
+        // viewer's hand: drain upgrade (manualOpen)
+        // + retained-domain retry (gate P1-4).
+        if (settingsOpen &&
+            (settingsSection == "quality" ||
+                sheetDoor == "quality" ||
+                sheetDoor == "server") &&
             servingSourceId != 0L &&
             servingEpisodeUrl.isNotBlank()
         ) {
@@ -10389,10 +10406,22 @@ internal fun PlayerCore(
                             .preferredSubType(context)
                     )
                     if (incoming.isNotEmpty()) {
+                        // Intent resolution, not ranked
+                        // first (gate P1-10).
+                        val target =
+                            manualPendingTargetIndex(
+                                incoming, incoming,
+                                incoming.indices.toList(),
+                                playbackIntent?.resolution
+                                    ?: PlaybackSettings
+                                        .preferredQuality(
+                                            context
+                                        )
+                            ).coerceAtLeast(0)
                         videos = incoming
-                        currentIndex = 0
+                        currentIndex = target
                         loadError = null
-                        prepare(incoming[0], 0L, true)
+                        prepare(incoming[target], 0L, true)
                     }
                 }
             } catch (e: CancellationException) {
@@ -12667,16 +12696,22 @@ internal fun PlayerCore(
                                     mergedPick,
                                     provenNoTextUrls()
                                 )
-                                val target = if (
-                                    freshPick.isNotEmpty()
-                                ) {
-                                    freshPick.first()
-                                } else {
-                                    videos.indexOfFirst {
-                                        it.url ==
-                                            incoming.first().url
-                                    }
-                                }
+                                // Identity + intent target
+                                // (gate P1-10): never
+                                // URL-only (wrong language
+                                // at a shared URL), never
+                                // merely ranked-first.
+                                val target =
+                                    manualPendingTargetIndex(
+                                        videos, incoming,
+                                        freshPick,
+                                        playbackIntent
+                                            ?.resolution
+                                            ?: PlaybackSettings
+                                                .preferredQuality(
+                                                    context
+                                                )
+                                    )
                                 if (target >= 0) {
                                     val link = videos[target]
                                     val dubLang = videos
@@ -12806,7 +12841,9 @@ internal fun PlayerCore(
                                 ),
                             mediaId = mediaId,
                             manualOpen = settingsOpen &&
-                                settingsSection == "quality",
+                                (settingsSection == "quality" ||
+                                    sheetDoor == "quality" ||
+                                    sheetDoor == "server"),
                             needsSubtitleDonor =
                                 playingNeedsSubtitleDonor()
                         )
@@ -13032,6 +13069,7 @@ internal fun PlayerCore(
                 PlayerSettingsPanel(
                     onActivity = { reportPanelActivity() },
                     initialExpanded = settingsSection,
+                    onDoorChanged = { sheetDoor = it },
                     isTv = isTv,
                     episodeLabel = episodeLabel,
                     currentAudioLabel = currentAudioLabel,

@@ -274,7 +274,14 @@ object RequestDeadline {
         // walk > hoster leg). Parallel siblings share a
         // depth; that is how an unattributed request
         // knows it cannot be told apart from a sibling.
-        val depth: Int = 0
+        val depth: Int = 0,
+        // Exact parent candidate (the entry attributed
+        // on this thread when begin ran), or null for a
+        // root. A serial stage > leg chain is then a
+        // fact, not a depth guess: unattributed HTTP
+        // rides the deepest leg only when every live
+        // entry sits on ONE unbranched chain.
+        val parentToken: Long? = null
     ) {
         // Abandoned candidate: its HTTP is cancelled
         // and it must NEVER govern a later request.
@@ -345,7 +352,8 @@ object RequestDeadline {
             System.currentTimeMillis() +
                 budgetMs.coerceAtLeast(1L),
             manual,
-            depth = (local.get()?.depth ?: -1) + 1
+            depth = (local.get()?.depth ?: -1) + 1,
+            parentToken = local.get()?.token
         )
         entries[entry.token] = entry
         return entry
@@ -367,19 +375,53 @@ object RequestDeadline {
     }
 
     /** Exact attribution or none (1.23.18): this
-     *  thread's own entry, else the SINGLE live entry
-     *  in scope. Depth-guessing is gone — with nested
-     *  stage > hoster entries live, the deepest is a
-     *  guess about whose HTTP this is, and a guess
-     *  here cancels a sibling's calls on abandon.
-     *  No attribution keeps the client's own
-     *  timeouts; the walk still moves on at its
-     *  deadline. AnimeX's road carries its entry in
-     *  the coroutine element, so exact attribution
-     *  governs it unchanged. */
+     *  thread's own entry, else the single live entry
+     *  in scope, else the deepest entry of ONE serial
+     *  chain (stage > hoster leg, parent recorded at
+     *  begin — the AnimeX serial shape, where the leg
+     *  is the only candidate that can be running).
+     *  Depth-guessing stays gone: parallel siblings
+     *  branch the chain (or stand as separate roots)
+     *  and govern NOTHING unattributed, because a
+     *  guess here cancels a sibling's calls on
+     *  abandon. A chain spanning sources governs
+     *  nothing either. No attribution keeps the
+     *  client's own timeouts; the walk still moves on
+     *  at its deadline. */
     private fun singleLive(
         live: List<Entry>
-    ): Entry? = live.singleOrNull()
+    ): Entry? {
+        if (live.size <= 1) return live.singleOrNull()
+        if (live.map { it.sourceId }.distinct().size != 1) {
+            return null
+        }
+        val byToken = live.associateBy { it.token }
+        // Roots: no parent, or parent already ended /
+        // expired out of the live set.
+        val roots = live.filter {
+            it.parentToken == null ||
+                it.parentToken !in byToken
+        }
+        if (roots.size != 1) return null
+        var current = roots[0]
+        var seen = 0
+        while (true) {
+            seen++
+            if (seen > live.size) return null
+            val children = live.filter {
+                it.parentToken == current.token
+            }
+            when (children.size) {
+                0 -> return if (seen == live.size) {
+                    current
+                } else {
+                    null
+                }
+                1 -> current = children[0]
+                else -> return null
+            }
+        }
+    }
 
     /** The governing entry for a source: this
      *  candidate's own entry when the context names
@@ -411,11 +453,20 @@ object RequestDeadline {
 
     /** Attribution label for the call ledger
      *  (1.23.18): mismatch is VISIBLE, never silent —
-     *  "exact", "single-live", "unattributed" or
-     *  "other-source". Hosts/counts only, no secrets. */
+     *  "exact", "single-live", "unattributed",
+     *  "other-source" or "global" (the shared-client
+     *  road, sourceId 0). Hosts/counts only. */
     fun attributionOf(sourceId: Long): String {
         val own = local.get()
         return when {
+            // Global road (sourceId 0, shared client):
+            // it legitimately carries any source's and
+            // the app's own traffic, so a live entry
+            // for a real source is not a mismatch —
+            // "other-source" here was a mislabel (P2).
+            // "global" stays visible in the ledger
+            // line, honestly unnamed-source.
+            sourceId == 0L -> "global"
             own != null && own.sourceId == sourceId ->
                 "exact"
             own != null -> "other-source"
@@ -438,12 +489,14 @@ object RequestDeadline {
         val entry = own ?: if (local.get() != null) {
             null
         } else {
-            entries.values.filter {
-                it.sourceId == sourceId &&
-                    !it.cancelled.get() &&
-                    it.deadlineAtMs >
-                    System.currentTimeMillis()
-            }.singleOrNull()
+            singleLive(
+                entries.values.filter {
+                    it.sourceId == sourceId &&
+                        !it.cancelled.get() &&
+                        it.deadlineAtMs >
+                        System.currentTimeMillis()
+                }
+            )
         }
         return entry?.let {
             it.deadlineAtMs -
@@ -457,12 +510,14 @@ object RequestDeadline {
                 !it.cancelled.get()
         }?.let { return it.manual }
         if (local.get() != null) return false
-        return entries.values.filter {
-            it.sourceId == sourceId &&
-                !it.cancelled.get() &&
-                it.deadlineAtMs >
-                System.currentTimeMillis()
-        }.singleOrNull()?.manual ?: false
+        return singleLive(
+            entries.values.filter {
+                it.sourceId == sourceId &&
+                    !it.cancelled.get() &&
+                    it.deadlineAtMs >
+                    System.currentTimeMillis()
+            }
+        )?.manual ?: false
     }
 
     fun registerCall(entry: Entry?, call: okhttp3.Call) {

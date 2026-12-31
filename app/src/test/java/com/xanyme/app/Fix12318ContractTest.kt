@@ -6,6 +6,8 @@ import com.xanyme.app.data.StreamEngine
 import com.xanyme.app.data.StreamWalkPolicy
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.ui.screens.PLAYER_SHEET_PHONE_LABELS
+import com.xanyme.app.ui.screens.borrowSiblingSubtitles
+import com.xanyme.app.ui.screens.manualPendingTargetIndex
 import com.xanyme.app.ui.screens.mergeIncomingLinks
 import com.xanyme.app.ui.screens.plainBitrateLabel
 import com.xanyme.app.ui.screens.qualityGroupLabel
@@ -380,5 +382,323 @@ class Fix12318ContractTest {
         assertTrue(
             gradle.contains("versionName = \"1.23.18\"")
         )
+    }
+
+    // ---- Gate P1 fixes (second check) ----
+
+    @Test
+    fun p1RateLimitCancelKeepsLandedSuccess() {
+        // P1-1: index 1 already completed (landed
+        // success later in the done list) — the 429
+        // at index 0 cancels only still-running
+        // same-root work, never the completed sibling.
+        val roots = mapOf(
+            0 to "host:example", 1 to "host:example",
+            2 to "host:example", 3 to "host:other"
+        )
+        assertEquals(
+            listOf(2),
+            StreamWalkPolicy.rateLimitCancelIndices(
+                roots, completedIndices = setOf(0, 1),
+                limitedRoot = "host:example"
+            )
+        )
+    }
+
+    @Test
+    fun p1HosterKeyCarriedLanguageSeparates() {
+        // P1-2: same name/address/internal, carried
+        // titles state Japanese vs English — two keys.
+        val jp = StreamWalkPolicy.hosterPendingKey(
+            "AniDB", "https://example.com/embed", "",
+            listOf("Japanese 1080p")
+        )
+        val en = StreamWalkPolicy.hosterPendingKey(
+            "AniDB", "https://example.com/embed", "",
+            listOf("English 1080p")
+        )
+        assertTrue(jp != en)
+        assertEquals(
+            jp,
+            StreamWalkPolicy.hosterPendingKey(
+                "AniDB", "https://example.com/embed", "",
+                listOf("Japanese 1080p")
+            )
+        )
+        // P1-3: identity key separates JP/EN at one
+        // dedupe key.
+        assertTrue(
+            StreamWalkPolicy.videoIdentityKey(
+                "url|1080p", "anidb|japanese|soft"
+            ) != StreamWalkPolicy.videoIdentityKey(
+                "url|1080p", "anidb|english|dub"
+            )
+        )
+    }
+
+    @Test
+    fun p1HedgeSerialLaneRootCapCandidateAge() {
+        // P1-6: in-flight JP lane on root example,
+        // started 8 s ago.
+        val now = 100_000L
+        val inFlight = mapOf(
+            0 to "host:example|anidb|japanese|sub"
+        )
+        val started = mapOf(0 to now - 8_000L)
+        fun hedge(
+            candidates: List<Int>,
+            keys: Map<Int, String>,
+            cap: Int = 2,
+            startedAt: Map<Int, Long> = started,
+            manual: Boolean = true,
+            weak: Boolean = false
+        ) = StreamWalkPolicy.hedgeCandidateIndex(
+            candidateIndices = candidates,
+            serialKeyOf = { keys.getValue(it) },
+            inFlightSerialKeys = inFlight,
+            inFlightStartedAtMs = startedAt,
+            perRootCap = cap, nowMs = now,
+            manual = manual, weak = weak,
+            hasSuccess = false, rateLimited = false,
+            alreadyHedged = false
+        )
+        // Distinct lane, same root, under cap: hedges.
+        assertEquals(
+            2,
+            hedge(
+                listOf(2),
+                mapOf(2 to "host:example|anidb|english|dub")
+            )
+        )
+        // Same serial lane: never.
+        assertEquals(
+            null,
+            hedge(
+                listOf(1),
+                mapOf(1 to "host:example|anidb|japanese|sub")
+            )
+        )
+        // Root already at cap: never.
+        assertEquals(
+            null,
+            hedge(
+                listOf(2),
+                mapOf(2 to "host:example|anidb|english|dub"),
+                cap = 1
+            )
+        )
+        // Candidate only 1 s old (walk may be old):
+        // no hedge yet.
+        assertEquals(
+            null,
+            hedge(
+                listOf(2),
+                mapOf(2 to "host:example|anidb|english|dub"),
+                startedAt = mapOf(0 to now - 1_000L)
+            )
+        )
+        // Weak / background: never.
+        assertEquals(
+            null,
+            hedge(
+                listOf(2),
+                mapOf(2 to "host:example|anidb|english|dub"),
+                weak = true
+            )
+        )
+        assertEquals(
+            null,
+            hedge(
+                listOf(2),
+                mapOf(2 to "host:example|anidb|english|dub"),
+                manual = false
+            )
+        )
+    }
+
+    @Test
+    fun p1DroppedRetryIdentityNotSuffix() {
+        // P1-7: dropped numbered "(2)", pending
+        // marked "#456" — each duplicate resolves its
+        // own pending row, tappable.
+        val dropped = listOf("AniDB", "AniDB (2)")
+        val pending = listOf("AniDB #111", "AniDB #222")
+        assertEquals(
+            "AniDB #111",
+            StreamWalkPolicy.droppedRetryPick(
+                dropped, 0, pending
+            )
+        )
+        assertEquals(
+            "AniDB #222",
+            StreamWalkPolicy.droppedRetryPick(
+                dropped, 1, pending
+            )
+        )
+        // Language still separates.
+        assertEquals(
+            "AniDB · English #222",
+            StreamWalkPolicy.droppedRetryPick(
+                listOf("AniDB · English (2)"), 0,
+                listOf(
+                    "AniDB · Japanese #111",
+                    "AniDB · English #222"
+                )
+            )
+        )
+        // Bare dropped never claims a stated-language
+        // pending row.
+        assertEquals(
+            null,
+            StreamWalkPolicy.droppedRetryPick(
+                listOf("AniDB"), 0,
+                listOf("AniDB · Japanese #111")
+            )
+        )
+    }
+
+    @Test
+    fun p1ManualRateLimitRetryStreamNever() {
+        // P1-9: stream block is the whole walk.
+        assertFalse(
+            StreamWalkPolicy.manualRateLimitRetryAllowed(
+                streamRoad = true
+            )
+        )
+        assertTrue(
+            StreamWalkPolicy.manualRateLimitRetryAllowed(
+                streamRoad = false
+            )
+        )
+        val gate = src(
+            "com/xanyme/app/data/SourceRateGate.kt"
+        )
+        assertTrue(
+            gate.contains("manualRateLimitRetryAllowed")
+        )
+    }
+
+    @Test
+    fun p1ManualPickTargetIdentityIntent() {
+        // P1-10: JP and EN share one URL; the pick
+        // was EN and intent resolution is 720 — the
+        // target is EN 720, never JP by URL, never
+        // ranked-first 1080.
+        val links = aniDbLinks()
+        val jp1080 = links[0]
+        val en1080 = links[3].copy(url = jp1080.url)
+        val en720 = links[4]
+        val merged = listOf(jp1080, en1080, en720)
+        val incoming = listOf(en1080, en720)
+        assertEquals(
+            2,
+            manualPendingTargetIndex(
+                merged, incoming, emptyList(), 720
+            )
+        )
+        // Fresh rows: intent still beats first-fresh.
+        assertEquals(
+            2,
+            manualPendingTargetIndex(
+                merged, incoming, listOf(1, 2), 720
+            )
+        )
+        assertEquals(
+            1,
+            manualPendingTargetIndex(
+                merged, incoming, listOf(1, 2), 1080
+            )
+        )
+    }
+
+    @Test
+    fun p2MergeIdentityAppearsAndDonorSameUrl() {
+        val links = aniDbLinks()
+        // Identity appears: unstated existing row +
+        // stated arrival at same URL+quality merges
+        // in place, no duplicate.
+        val unstated = links[0].copy(
+            hoster = HosterIdentity()
+        )
+        val (merged, fresh) = mergeIncomingLinks(
+            listOf(unstated), listOf(links[0])
+        )
+        assertEquals(1, merged.size)
+        assertTrue(fresh.isEmpty())
+        assertEquals(
+            "Japanese", merged[0].hoster.statedLanguage
+        )
+        // Ambiguous: two unstated same-URL rows, a
+        // stated arrival claims neither by guess.
+        val (merged2, _) = mergeIncomingLinks(
+            listOf(unstated, unstated.copy()),
+            listOf(links[0])
+        )
+        assertEquals(3, merged2.size)
+        // Donor same URL: EN dub sharing the JP soft
+        // donor's URL still borrows its subtitles.
+        val donor = links[0].copy(
+            subtitleUrls = listOf(
+                "English" to "https://cdn.example.com/en.vtt"
+            )
+        )
+        val recipient = links[3].copy(url = donor.url)
+        val borrowed = borrowSiblingSubtitles(
+            listOf(donor, recipient)
+        )
+        assertEquals(1, borrowed[1].subtitleUrls.size)
+        assertTrue(
+            borrowed[1].borrowedSubtitlesFrom.isNotBlank()
+        )
+    }
+
+    @Test
+    fun p1WiringPins() {
+        val bridge = src(
+            "com/xanyme/app/data/ExtensionBridge.kt"
+        )
+        // P1-1/P1-5/P1-6 walk + coordination.
+        assertTrue(bridge.contains("rateLimitCancelIndices"))
+        assertTrue(bridge.contains("hedgeCandidateIndex"))
+        assertTrue(bridge.contains("activeExtraction"))
+        assertTrue(bridge.contains("sharedIndices"))
+        assertTrue(bridge.contains("peekByName"))
+        // P1-2/P1-3 identity keys.
+        assertTrue(bridge.contains("hosterPendingKey"))
+        assertTrue(bridge.contains("videoIdentityKey"))
+        assertTrue(
+            bridge.contains("identityByVideoInstance")
+        )
+        // P1-8 failed moves out of untried; drain
+        // pops only the untried queue.
+        assertTrue(
+            bridge.contains("MOVES the server out of")
+        )
+        assertTrue(bridge.contains("failedKeys"))
+        val screen = src(
+            "com/xanyme/app/ui/screens/PlayerScreen.kt"
+        )
+        // P1-4 door change reaches drain + refresh.
+        assertTrue(screen.contains("onDoorChanged"))
+        assertTrue(screen.contains("sheetDoor == \"server\""))
+        assertTrue(
+            screen.contains("manualPendingTargetIndex")
+        )
+        val panels = src(
+            "com/xanyme/app/ui/screens/PlayerPanels.kt"
+        )
+        assertTrue(panels.contains("droppedRetryPick"))
+        assertTrue(panels.contains("onDoorChanged(picked)"))
+        // P2 ledger global + header Back target.
+        val net = src(
+            "eu/kanade/tachiyomi/network/NetworkHelper.kt"
+        )
+        assertTrue(net.contains("sourceId == 0L"))
+        assertTrue(net.contains("\"global\""))
+        val browse = src(
+            "com/xanyme/app/ui/screens/" +
+                "SourceBrowseScreen.kt"
+        )
+        assertTrue(browse.contains(".height(56.dp)"))
     }
 }

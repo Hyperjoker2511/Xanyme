@@ -558,11 +558,15 @@ object SourceRateGate {
         return seconds.takeIf { it in 1..3600 }
     }
 
-    /** Manual 429 retry delay: retry ONCE after the server's
-     *  stated wait when it is sane (<= 60 s); no stated wait
-     *  retries after 3 s; a longer stated wait is NOT waited
-     *  out in-line — null, and the plain countdown line is
-     *  shown instead (named honestly, no silent hang). */
+    /** Manual 429 retry delay (CATALOG road only, gate
+     *  P1-9): retry ONCE after the server's stated wait
+     *  when it is sane (<= 60 s); no stated wait retries
+     *  after 3 s; a longer stated wait is NOT waited out
+     *  in-line — null, and the plain countdown line is
+     *  shown instead (named honestly, no silent hang).
+     *  The STREAM road never retries here: its block is
+     *  the whole walk, and re-running it behind a 429
+     *  is hammering — it stops with a plain wait. */
     internal fun manualRetryDelayMs(serverWaitSeconds: Long?): Long? = when {
         serverWaitSeconds == null -> 3_000L
         serverWaitSeconds in 1..60 -> serverWaitSeconds * 1000L
@@ -909,11 +913,14 @@ object SourceRateGate {
                 gate.lastStartAt = System.currentTimeMillis()
             }
             try {
-                // Manual 429: retry ONCE after the
-                // server's stated wait (<= 60 s; 3 s
-                // when none stated) — the viewer's own
-                // tap, never a hammer loop. A longer
-                // stated wait is not waited out in-line.
+                // Manual 429 retry ONCE after the stated
+                // wait — CATALOG only (gate P1-9). On the
+                // stream road the block is the whole
+                // walk (server list + every extraction);
+                // retrying it behind a 429 re-asks
+                // everything the limit just refused. The
+                // stream road stops: classify strikes the
+                // breaker and the plain wait is shown.
                 var attempt = 0
                 while (true) {
                     try {
@@ -928,6 +935,11 @@ object SourceRateGate {
                         throw e
                     } catch (t: Throwable) {
                         val retryMs = if (attempt == 0 &&
+                            StreamWalkPolicy
+                                .manualRateLimitRetryAllowed(
+                                    streamRoad =
+                                        road == Road.STREAM
+                                ) &&
                             isRateLimited(t) &&
                             cloudflareCode(t) == null
                         ) {

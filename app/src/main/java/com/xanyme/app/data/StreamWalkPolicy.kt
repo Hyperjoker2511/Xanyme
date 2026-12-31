@@ -801,6 +801,232 @@ object StreamWalkPolicy {
         elapsedMs >= HEDGE_DELAY_MS &&
         !hasSuccess && !rateLimited && !alreadyHedged
 
+    /**
+     * Which launchable candidate may hedge (gate P1-6):
+     * the hedge is ONE extra candidate on a root that is
+     * already extracting, but it must still obey every
+     * serial rule the normal batch obeys — a DISTINCT
+     * serial lane (never the same family+language+side
+     * lane already in flight), the per-root cap (a root
+     * already at its cap launches nothing, hedge or
+     * not), and the ~7 s wait is the AGE OF THE
+     * CANDIDATE being hedged (oldest in-flight start on
+     * that root), never the walk's age: a candidate
+     * launched a breath ago after a slow server list is
+     * not "stuck for 7 s". Strong/powerful manual only
+     * ([hedgeAllowed]: never weak, never background,
+     * never after a 429, once). Pure.
+     */
+    fun hedgeCandidateIndex(
+        candidateIndices: List<Int>,
+        serialKeyOf: (Int) -> String,
+        inFlightSerialKeys: Map<Int, String>,
+        inFlightStartedAtMs: Map<Int, Long>,
+        perRootCap: Int,
+        nowMs: Long,
+        manual: Boolean,
+        weak: Boolean,
+        hasSuccess: Boolean,
+        rateLimited: Boolean,
+        alreadyHedged: Boolean
+    ): Int? {
+        if (inFlightSerialKeys.isEmpty()) return null
+        val inFlightKeys = inFlightSerialKeys.values.toSet()
+        val rootCounts = inFlightSerialKeys.values
+            .groupingBy { serialRootOf(it) }.eachCount()
+        for (index in candidateIndices) {
+            val serialKey = serialKeyOf(index)
+            if (serialKey.isBlank() ||
+                serialKey in inFlightKeys
+            ) {
+                continue
+            }
+            val root = serialRootOf(serialKey)
+            val rootCount = rootCounts[root] ?: 0
+            if (rootCount == 0 || rootCount >= perRootCap) {
+                continue
+            }
+            val oldestStart = inFlightSerialKeys.entries
+                .filter { serialRootOf(it.value) == root }
+                .mapNotNull { inFlightStartedAtMs[it.key] }
+                .minOrNull() ?: continue
+            if (hedgeAllowed(
+                    manual = manual,
+                    weak = weak,
+                    elapsedMs = nowMs - oldestStart,
+                    hasSuccess = hasSuccess,
+                    rateLimited = rateLimited,
+                    alreadyHedged = alreadyHedged
+                )
+            ) {
+                return index
+            }
+        }
+        return null
+    }
+
+    /**
+     * Same-host in-flight indices a 429 may cancel
+     * (gate P1-1): only work still RUNNING on the
+     * limited root. A sibling that already completed —
+     * a success landed in the same done list, later in
+     * iteration order than the 429 — is never cancelled
+     * or discarded; it collects and is kept. Pure.
+     */
+    fun rateLimitCancelIndices(
+        inFlightRoots: Map<Int, String>,
+        completedIndices: Set<Int>,
+        limitedRoot: String
+    ): List<Int> = inFlightRoots.entries
+        .filter {
+            it.value == limitedRoot &&
+                it.key !in completedIndices
+        }
+        .map { it.key }
+
+    /**
+     * Identity of one pending/failed server (gate
+     * P1-2): name + address + internal data PLUS the
+     * typed identity and every language the carried
+     * titles / internal data state. Name|url|internal
+     * alone collided two same-named servers at one
+     * address whose carried titles state Japanese vs
+     * English — one language's pending/failed row
+     * swallowed the other's. Pure.
+     */
+    fun hosterPendingKey(
+        hosterName: String,
+        hosterUrl: String,
+        internalData: String,
+        carriedTitles: List<String>
+    ): String {
+        val identity = hosterIdentity(
+            hosterName, carriedTitles, internalData
+        )
+        return hosterName.trim().lowercase() + "|" +
+            hosterUrl.trim() + "|" + internalData +
+            "|id:" + identity.key +
+            "|langs:" + languageSegment(
+                hosterName, carriedTitles
+            ) +
+            "|idata-langs:" + internalDataLanguages(
+                internalData
+            ).joinToString("+")
+    }
+
+    /** Identity-aware video key (gate P1-3): the
+     *  bridge dedupe key plus the hoster identity, so
+     *  Japanese and English choices sharing URL, title
+     *  and tracks never collapse or overwrite each
+     *  other in a registry, a parked set or a merge.
+     *  Pure. */
+    fun videoIdentityKey(
+        dedupeKey: String,
+        identityKey: String
+    ): String = dedupeKey + "|hoster:" + identityKey
+
+    /** Display label with its uniqueness suffixes
+     *  removed (gate P1-7): a trailing " (2)" copy
+     *  mark, " #456" stable mark or " · host" mark is
+     *  presentation, never identity — matching a
+     *  dropped row to its pending retry must not fail
+     *  because the two lists numbered the same server
+     *  differently. A language suffix ("· Japanese")
+     *  is identity and stays. Pure. */
+    fun stripServerDisplaySuffix(label: String): String {
+        var out = label.trim()
+        while (true) {
+            val stripped = out
+                .replace(Regex("""\s+\(\d+\)$"""), "")
+                .replace(Regex("""\s+#\d+$"""), "")
+                .replace(
+                    Regex(
+                        """\s+·\s+[a-zA-Z0-9-]+""" +
+                            """(\.[a-zA-Z0-9-]+)+$"""
+                    ),
+                    ""
+                )
+                .trim()
+            if (stripped == out) return out
+            out = stripped
+        }
+    }
+
+    /** Match key of one server row label (gate P1-7):
+     *  whole-name key (language included) of the label
+     *  with display suffixes stripped, so "AniDB (2)",
+     *  "AniDB #456" and "AniDB · cdn.example.com" are
+     *  the same server while Japanese and English rows
+     *  stay different. Pure. */
+    fun serverRowMatchKey(label: String): String =
+        serverNameKey(stripServerDisplaySuffix(label))
+
+    /** Language agreement for server-row identity:
+     *  stated languages must agree before one row may
+     *  hide or stand in for another. Both unstated
+     *  agrees; one side unstated never agrees with a
+     *  stated language. Pure. */
+    fun serverLanguagesAgree(
+        a: String,
+        b: String
+    ): Boolean {
+        val langsA = statedLanguages(
+            stripServerDisplaySuffix(a)
+        )
+        val langsB = statedLanguages(
+            stripServerDisplaySuffix(b)
+        )
+        return if (langsA.isEmpty() || langsB.isEmpty()) {
+            langsA.isEmpty() && langsB.isEmpty()
+        } else {
+            langsA.containsAll(langsB) ||
+                langsB.containsAll(langsA)
+        }
+    }
+
+    /**
+     * The pending label a dropped row's retry extracts
+     * (gate P1-7): matched by identity (match key +
+     * language agreement), never by display suffix,
+     * and the Nth duplicate dropped row resolves the
+     * Nth matching pending row — two same-named failed
+     * servers each keep their own tappable retry
+     * instead of both pointing at the first, or at
+     * nothing because "(2)" never equals "#456".
+     * Null when no pending row is this server. Pure.
+     */
+    fun droppedRetryPick(
+        droppedLabels: List<String>,
+        droppedIndex: Int,
+        pendingLabels: List<String>
+    ): String? {
+        val dropped = droppedLabels
+            .getOrNull(droppedIndex) ?: return null
+        val key = serverRowMatchKey(dropped)
+        if (key.isBlank()) return null
+        val candidates = pendingLabels.filter {
+            serverRowMatchKey(it) == key &&
+                serverLanguagesAgree(it, dropped)
+        }
+        val nth = droppedLabels
+            .take(droppedIndex)
+            .count {
+                serverRowMatchKey(it) == key &&
+                    serverLanguagesAgree(it, dropped)
+            }
+        return candidates.getOrNull(nth)
+    }
+
+    /** Manual 429 retry (gate P1-9): never on the
+     *  stream road — retrying that block re-runs the
+     *  WHOLE walk (server list + every extraction)
+     *  behind a rate limit. The stream road stops and
+     *  says plainly to wait. A manual catalog tap may
+     *  still retry once after the stated wait. Pure. */
+    fun manualRateLimitRetryAllowed(
+        streamRoad: Boolean
+    ): Boolean = !streamRoad
+
     /** Next batch indices: earliest stable-order indices
      *  not yet launched, at most [cap] in flight, never
      *  two of the same serial key in one batch. Callers

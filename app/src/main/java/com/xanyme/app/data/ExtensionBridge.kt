@@ -636,43 +636,109 @@ object ExtensionBridge {
     // Video -> hoster identity registry (1.23.18): the
     // extension Video shape carries no hoster field and
     // must not gain one (binary shape), so identity rides
-    // beside it, keyed by the bridge dedupe identity and
-    // re-registered after every URL rewrite (local proxy).
-    // Bounded + TTL-pruned; a miss reads unstated, never
-    // another server's facts.
-    private val identityByVideoKey =
-        ConcurrentHashMap<String, Pair<HosterIdentity, Long>>()
+    // beside it and is re-registered after every URL
+    // rewrite (local proxy). Identity-aware (gate
+    // P1-3): the dedupe key alone is NOT identity —
+    // Japanese and English videos sharing URL, title
+    // and tracks overwrote each other in a plain
+    // dedupe-keyed map. The exact Video instance the
+    // player was handed answers first (identity map,
+    // never equals: two equal JP/EN videos are two
+    // entries); the dedupe-keyed list is only a
+    // fallback and answers only when every live entry
+    // agrees on ONE identity — ambiguity reads
+    // unstated, never the other language's facts.
+    // Bounded + TTL-pruned.
+    private val identityByVideoInstance =
+        java.util.Collections.synchronizedMap(
+            java.util.IdentityHashMap<
+                Video, Pair<HosterIdentity, Long>>()
+        )
+    private val identitiesByVideoKey =
+        ConcurrentHashMap<
+            String, List<Pair<HosterIdentity, Long>>>()
+
+    /** Identity-aware key of one video (gate P1-3). */
+    internal fun videoIdentityKey(
+        video: Video, identity: HosterIdentity
+    ): String = StreamWalkPolicy.videoIdentityKey(
+        videoDedupeKey(video), identity.key
+    )
 
     internal fun registerHosterIdentity(
         video: Video, identity: HosterIdentity
     ) {
         if (!identity.isStated) return
         val now = System.currentTimeMillis()
-        if (identityByVideoKey.size > 512) {
-            identityByVideoKey.entries
-                .filter { now - it.value.second > 30 * 60_000L }
-                .forEach { identityByVideoKey.remove(it.key) }
-            if (identityByVideoKey.size > 512) {
-                identityByVideoKey.entries
-                    .sortedBy { it.value.second }
-                    .take(identityByVideoKey.size - 512)
-                    .forEach {
-                        identityByVideoKey.remove(it.key)
-                    }
+        synchronized(identityByVideoInstance) {
+            if (identityByVideoInstance.size > 512) {
+                val stale = identityByVideoInstance.entries
+                    .filter {
+                        now - it.value.second > 30 * 60_000L
+                    }.map { it.key }
+                stale.forEach {
+                    identityByVideoInstance.remove(it)
+                }
+                if (identityByVideoInstance.size > 512) {
+                    identityByVideoInstance.entries
+                        .sortedBy { it.value.second }
+                        .take(
+                            identityByVideoInstance.size - 512
+                        )
+                        .map { it.key }
+                        .forEach {
+                            identityByVideoInstance
+                                .remove(it)
+                        }
+                }
             }
+            identityByVideoInstance[video] = identity to now
         }
-        identityByVideoKey[videoDedupeKey(video)] =
-            identity to now
+        val key = videoDedupeKey(video)
+        identitiesByVideoKey.compute(key) { _, old ->
+            val live = old.orEmpty().filter {
+                now - it.second <= 30 * 60_000L &&
+                    it.first.key != identity.key
+            }
+            live + (identity to now)
+        }
+        if (identitiesByVideoKey.size > 512) {
+            identitiesByVideoKey.entries
+                .filter { entry ->
+                    entry.value.all {
+                        now - it.second > 30 * 60_000L
+                    }
+                }
+                .forEach {
+                    identitiesByVideoKey.remove(it.key)
+                }
+        }
     }
 
     /** Identity the source stated for this video's
-     *  server, or null when none was threaded. */
-    fun hosterIdentityFor(video: Video): HosterIdentity? =
-        identityByVideoKey[videoDedupeKey(video)]
-            ?.takeIf {
-                System.currentTimeMillis() - it.second <=
-                    30 * 60_000L
-            }?.first
+     *  server, or null when none was threaded — or
+     *  when the dedupe key is ambiguous between
+     *  languages and this exact instance was never
+     *  registered (gate P1-3). */
+    fun hosterIdentityFor(video: Video): HosterIdentity? {
+        val now = System.currentTimeMillis()
+        synchronized(identityByVideoInstance) {
+            identityByVideoInstance[video]
+                ?.takeIf { now - it.second <= 30 * 60_000L }
+                ?.let { return it.first }
+        }
+        val live = identitiesByVideoKey[
+            videoDedupeKey(video)
+        ].orEmpty().filter {
+            now - it.second <= 30 * 60_000L
+        }
+        val distinct = live.map { it.first.key }.distinct()
+        return if (distinct.size == 1) {
+            live.first().first
+        } else {
+            null
+        }
+    }
 
     /** One dropped hoster with its plain label/reason
      *  filled from the hoster itself (carried titles /
@@ -818,15 +884,24 @@ object ExtensionBridge {
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
         val atMs: Long,
-        val identity: HosterIdentity = HosterIdentity()
+        // Identity aligned with [videos] (gate P1-3):
+        // one parked set can hold Japanese AND English
+        // answers sharing URL/title/tracks — a single
+        // parked identity overwrote one language with
+        // the other on merge.
+        val identities: List<HosterIdentity> =
+            videos.map { HosterIdentity() }
     )
 
     private val lateByKey = ConcurrentHashMap<String, Parked>()
 
-    /** Dedupe keys of videos a resolve already RETURNED, per
-     *  source+episode (reviewer P1): a pending hoster drained
-     *  for Quality must not park a copy of what the viewer
-     *  already has. Same 5-minute life. */
+    /** Identity keys ([videoIdentityKey]) of videos a
+     *  resolve already RETURNED, per source+episode
+     *  (reviewer P1 + gate P1-3): a pending hoster
+     *  drained for Quality must not park a copy of what
+     *  the viewer already has — but the other language
+     *  sharing that URL/title/tracks is NOT a copy and
+     *  must still park. Same 5-minute life. */
     private val returnedByKey =
         ConcurrentHashMap<String, Pair<Set<String>, Long>>()
 
@@ -919,8 +994,26 @@ object ExtensionBridge {
         // parking/publishing, exactly as the resolve road
         // does — a late link merged live must play, not
         // carry a placeholder into the player.
+        // Already-returned check is identity-aware
+        // (gate P1-3): the same dedupe key under a
+        // DIFFERENT stated identity is a different
+        // choice and parks; the same identity, or a
+        // returned copy whose identity was unstated,
+        // is the copy the viewer already has.
+        fun alreadyReturned(video: Video): Boolean {
+            val identityKey = videoIdentityKey(
+                video, outcome.identity
+            )
+            if (identityKey in returned) return true
+            val unstatedKey = StreamWalkPolicy
+                .videoIdentityKey(
+                    videoDedupeKey(video),
+                    HosterIdentity().key
+                )
+            return unstatedKey in returned
+        }
         val fresh = outcome.videos
-            .filter { videoDedupeKey(it) !in returned }
+            .filter { !alreadyReturned(it) }
             .let { candidates ->
                 if (candidates.isEmpty()) candidates else
                     LocalProxyServers.startAndRewrite(
@@ -931,23 +1024,43 @@ object ExtensionBridge {
                         videos = candidates
                     )
             }
-            .filter { videoDedupeKey(it) !in returned }
+            .filter { !alreadyReturned(it) }
         if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
             lateByKey.merge(
                 key,
                 Parked(
                     fresh, outcome.dropped, now,
-                    outcome.identity
+                    fresh.map { outcome.identity }
                 )
             ) { old, add ->
+                // Identity-aware distinct (gate P1-3):
+                // JP/EN sharing URL/title/tracks both
+                // survive the parked merge, each with
+                // its own aligned identity.
+                val seen = mutableSetOf<String>()
+                val keptVideos = mutableListOf<Video>()
+                val keptIdentities =
+                    mutableListOf<HosterIdentity>()
+                (old.videos.zip(old.identities) +
+                    add.videos.zip(add.identities))
+                    .forEach { (video, identity) ->
+                        if (seen.add(
+                                videoIdentityKey(
+                                    video, identity
+                                )
+                            )
+                        ) {
+                            keptVideos += video
+                            keptIdentities += identity
+                        }
+                    }
                 Parked(
-                    (old.videos + add.videos)
-                        .distinctBy { videoDedupeKey(it) },
+                    keptVideos,
                     (old.dropped + add.dropped).distinctBy {
                         droppedHosterDedupeKey(it)
                     },
                     add.atMs,
-                    add.identity
+                    keptIdentities
                 )
             }
         }
@@ -1077,19 +1190,23 @@ object ExtensionBridge {
          *  the back-compat fallback, untried first,
          *  then failed — a failed server stays
          *  hand-pickable. */
-        fun removeByName(name: String): Hoster? {
-            val byLabel = labelledPickable()
+        /** The named server without taking it (gate
+         *  P1-5): a hand pick first checks whether this
+         *  exact server is already extracting. */
+        fun peekByName(name: String): Hoster? =
+            labelledPickable()
                 .firstOrNull {
                     it.second.equals(name, ignoreCase = true)
                 }?.first
-            val hoster = byLabel
                 ?: queue.snapshot().firstOrNull {
                     it.hosterName.equals(name, ignoreCase = true)
                 }
                 ?: failedQueue.snapshot().firstOrNull {
                     it.hosterName.equals(name, ignoreCase = true)
                 }
-                ?: return null
+
+        fun removeByName(name: String): Hoster? {
+            val hoster = peekByName(name) ?: return null
             return when {
                 queue.remove(hoster) -> hoster
                 failedQueue.remove(hoster) -> hoster
@@ -1098,12 +1215,21 @@ object ExtensionBridge {
         }
 
         /** Tried and gave nothing: retain as a named,
-         *  tappable failed row instead of consuming it. */
+         *  tappable failed row instead of consuming it.
+         *  MOVES the server out of the untried queue
+         *  (gate P1-8): pending is published during the
+         *  walk with every server untried, so a
+         *  walk-failed server left in that queue read
+         *  as untried and the drain auto-retried it.
+         *  Failed stays failed — named, tappable, and
+         *  the drain (which pops only the untried
+         *  queue) never auto-retries it. */
         fun markFailed(hoster: Hoster) {
             val key = hosterKey(hoster)
+            queue.snapshot()
+                .filter { hosterKey(it) == key }
+                .forEach { queue.remove(it) }
             if (failedQueue.snapshot().none {
-                    hosterKey(it) == key
-                } && queue.snapshot().none {
                     hosterKey(it) == key
                 }
             ) {
@@ -1157,16 +1283,60 @@ object ExtensionBridge {
     }
 
     /** Identity of one pending/failed server for union
-     *  merges: name + address + internal data. Two
-     *  same-named servers at different addresses are
-     *  different rows and both survive. */
+     *  merges (gate P1-2): name + address + internal
+     *  data + typed identity + carried-title/internal
+     *  languages ([StreamWalkPolicy.hosterPendingKey]).
+     *  Two same-named servers at one address whose
+     *  carried titles state Japanese vs English are
+     *  different rows and both survive pending/failed. */
     private fun hosterKey(hoster: Hoster): String =
-        hoster.hosterName.trim().lowercase() + "|" +
-            hoster.hosterUrl.trim() + "|" +
-            hoster.internalData
+        StreamWalkPolicy.hosterPendingKey(
+            hoster.hosterName,
+            hoster.hosterUrl,
+            hoster.internalData,
+            hoster.videoList.orEmpty().map { it.videoTitle }
+        )
 
     private val pendingByKey =
         ConcurrentHashMap<String, PendingHosters>()
+
+    // One extraction per server identity (gate P1-5):
+    // pending is published DURING the walk, so a hand
+    // pick (or the drain, or a second pick) could start
+    // extracting a server the walk was already
+    // extracting — two concurrent extractions of one
+    // identity against one source. Every road
+    // registers its extraction here keyed by
+    // source|episode|hoster identity; a road that
+    // finds its server already in flight JOINS that
+    // outcome instead of extracting again. Entries
+    // remove themselves on completion.
+    private val inFlightExtractions = ConcurrentHashMap<
+        String,
+        kotlinx.coroutines.Deferred<HosterOutcome>>()
+
+    private fun extractionKey(
+        sourceId: Long, episodeUrl: String, hoster: Hoster
+    ): String =
+        "$sourceId|$episodeUrl|" + hosterKey(hoster)
+
+    private fun activeExtraction(
+        sourceId: Long, episodeUrl: String, hoster: Hoster
+    ): kotlinx.coroutines.Deferred<HosterOutcome>? =
+        inFlightExtractions[
+            extractionKey(sourceId, episodeUrl, hoster)
+        ]?.takeIf { !it.isCompleted }
+
+    private fun registerExtraction(
+        sourceId: Long, episodeUrl: String, hoster: Hoster,
+        deferred: kotlinx.coroutines.Deferred<HosterOutcome>
+    ) {
+        val key = extractionKey(sourceId, episodeUrl, hoster)
+        inFlightExtractions.putIfAbsent(key, deferred)
+        deferred.invokeOnCompletion {
+            inFlightExtractions.remove(key, deferred)
+        }
+    }
 
     private const val PENDING_TTL_MS = 30 * 60_000L
 
@@ -1190,6 +1360,20 @@ object ExtensionBridge {
         answered: List<Hoster> = emptyList()
     ) {
         val key = droppedKey(source, episode)
+        // A server actively extracting on another road
+        // (hand pick joined/owning it, gate P1-5) is
+        // neither untried nor failed here: storing it
+        // would let the drain extract it a second time
+        // or resurrect it after its answer. Its own
+        // road parks/marks the outcome.
+        val remainingStored = remaining.filter {
+            activeExtraction(source.id, episode.url, it) ==
+                null
+        }
+        val failedStored = failed.filter {
+            activeExtraction(source.id, episode.url, it) ==
+                null
+        }
         // Union only (vanish fix): a later resolve /
         // drain / failover store MERGES with what is
         // already pending or failed for this episode —
@@ -1197,11 +1381,25 @@ object ExtensionBridge {
         // with a shorter one, and an empty store never
         // deletes servers the viewer could still pick.
         val existing = livePending(key)
+        // Walk-failed servers are failed, never untried
+        // (gate P1-8): the during-walk publish put every
+        // server in the untried queue, so the end-of-walk
+        // store must not carry a failed server back into
+        // merged pending from that snapshot — the drain
+        // would auto-retry it. A server named in
+        // [remaining] by THIS store is untried by the
+        // caller's word and wins over an older failure.
+        val remainingKeys = remainingStored
+            .map { hosterKey(it) }.toSet()
+        val failedKeys = failedStored.map { hosterKey(it) }
+            .toSet() - remainingKeys
         val mergedPending = LinkedHashMap<String, Hoster>()
         existing?.snapshot()?.forEach {
-            mergedPending[hosterKey(it)] = it
+            if (hosterKey(it) !in failedKeys) {
+                mergedPending[hosterKey(it)] = it
+            }
         }
-        interleaveByKind(remaining).forEach {
+        interleaveByKind(remainingStored).forEach {
             mergedPending.putIfAbsent(hosterKey(it), it)
         }
         val mergedFailed = LinkedHashMap<String, Hoster>()
@@ -1210,7 +1408,7 @@ object ExtensionBridge {
                 mergedFailed[hosterKey(it)] = it
             }
         }
-        failed.forEach {
+        failedStored.forEach {
             if (hosterKey(it) !in mergedPending) {
                 mergedFailed.putIfAbsent(hosterKey(it), it)
             }
@@ -1500,6 +1698,16 @@ object ExtensionBridge {
                             }.thenBy { it.index }
                         ).map { it.value }
                     val tryable = ordered.filter { hoster ->
+                        // One extraction per identity
+                        // (gate P1-5): a server the walk
+                        // or a hand pick is already
+                        // extracting is not drained again;
+                        // it stays pending for its own
+                        // road's outcome.
+                        activeExtraction(
+                            pending.source.id,
+                            pending.episode.url, hoster
+                        ) == null &&
                         StreamWalkPolicy.drainDecision(
                             domainKeyOf(pending.source, hoster),
                             retainedDomains, elapsed, extracted
@@ -1634,13 +1842,72 @@ object ExtensionBridge {
                                             // batch it admitted.
                                             parallelBatch = true
                                         ) {
-                                            fetchHosterGuarded(
-                                                pending.source,
-                                                hoster, budget,
-                                                expandAuto = true,
-                                                manual = true,
-                                                abandonManual = false
-                                            )
+                                            // Join-or-create,
+                                            // atomic (gate
+                                            // P1-5): a hand
+                                            // pick extracting
+                                            // this server is
+                                            // joined, never
+                                            // duplicated; the
+                                            // drain's own
+                                            // extraction is
+                                            // registered so a
+                                            // pick joins it.
+                                            val (deferred, owned) =
+                                                synchronized(
+                                                    inFlightExtractions
+                                                ) {
+                                                    val joined =
+                                                        activeExtraction(
+                                                            pending
+                                                                .source
+                                                                .id,
+                                                            pending
+                                                                .episode
+                                                                .url,
+                                                            hoster
+                                                        )
+                                                    if (joined !=
+                                                        null
+                                                    ) {
+                                                        joined to
+                                                            false
+                                                    } else {
+                                                        val created =
+                                                            fillScope
+                                                                .async(
+                                                                    Dispatchers.IO
+                                                                ) {
+                                                                    fetchHosterGuarded(
+                                                                        pending.source,
+                                                                        hoster,
+                                                                        budget,
+                                                                        expandAuto = true,
+                                                                        manual = true,
+                                                                        abandonManual = false
+                                                                    )
+                                                                }
+                                                        registerExtraction(
+                                                            pending.source.id,
+                                                            pending.episode.url,
+                                                            hoster,
+                                                            created
+                                                        )
+                                                        created to
+                                                            true
+                                                    }
+                                                }
+                                            try {
+                                                deferred.await()
+                                            } catch (
+                                                e: CancellationException
+                                            ) {
+                                                if (owned) {
+                                                    deferred
+                                                        .cancel()
+                                                }
+                                                throw e
+                                            }
                                         }
                                     } catch (
                                         e: CancellationException
@@ -1889,50 +2156,141 @@ object ExtensionBridge {
     ): List<Video>? {
         val key = "$sourceId|$episodeUrl"
         val pending = livePending(key) ?: return null
-        // Drain PAUSES for the hand pick (1.23.18), it is
-        // not cancelled away: serial extraction, hand
-        // pick first, the drain's in-flight server is
-        // restored pending by its cancel path, and the
-        // drain resumes below when the pick finishes —
-        // success or failure (a 429 pick resumes into the
-        // breaker check, which stops it plainly).
-        val drainWasActive = pending.draining.get()
-        pending.drainJob?.let { job ->
-            job.cancel()
-            withTimeoutOrNull(5_000L) { job.join() }
-        }
         val epoch = resolveEpochs.current(key)
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
         var taken: Hoster? = null
-        val outcome = try {
-            SourceRateGate.run(
-                pending.source, manual = true,
-                road = SourceRateGate.Road.STREAM,
-                clearOnSuccess = false,
-                sideEffectGuard = { live() }
-            ) {
-                val hoster = pending.removeByName(hosterName)
-                    ?: return@run null
-                taken = hoster
-                withContext(Dispatchers.IO) {
-                    fetchHosterGuarded(
-                        pending.source, hoster,
-                        StreamWalkPolicy.MANUAL_PENDING_MS,
-                        manual = true,
-                        // Hand pick of this server: resolve
-                        // every variant now (1.23.16).
-                        resolveAllVariants = true
+        // One extraction per identity (gate P1-5):
+        // pending is published during the walk, so this
+        // exact server may already be extracting on the
+        // walk/drain road. Join that outcome — never a
+        // second concurrent extraction of one identity,
+        // and never cancel the road that owns it.
+        val peeked = pending.peekByName(hosterName)
+        val shared = peeked?.let {
+            activeExtraction(sourceId, episodeUrl, it)
+        }
+        var drainWasActive = false
+        val sharedOutcome = if (shared != null &&
+            peeked != null
+        ) {
+            try {
+                shared.await()
+            } catch (e: CancellationException) {
+                // The owning road cancelled it (grace /
+                // deadline / same-host 429): fall through
+                // to an own extraction below, unless the
+                // breaker says plainly to wait — never
+                // re-ask behind a rate limit.
+                val wait = SourceRateGate
+                    .manualBreakerRemainingSeconds(
+                        pending.source
+                    )
+                if (wait > 0) {
+                    throw SourceRateLimitedException(
+                        wait, statedBySite = false
                     )
                 }
+                null
             }
-        } catch (t: Throwable) {
-            // Breaker refusal / cancellation before an
-            // outcome: the server goes back pending,
-            // never lost.
-            taken?.let { pending.restoreFront(it) }
-            throw t
-        } ?: return null
+        } else {
+            null
+        }
+        val outcome = if (sharedOutcome != null &&
+            peeked != null
+        ) {
+            taken = peeked
+            // Answered/failed handling below moves it
+            // out of pending/failed exactly once.
+            pending.removeHosters(listOf(peeked))
+            sharedOutcome
+        } else {
+            // Drain PAUSES for the hand pick (1.23.18),
+            // it is not cancelled away: serial
+            // extraction, hand pick first, the drain's
+            // in-flight server is restored pending by
+            // its cancel path, and the drain resumes
+            // below when the pick finishes — success or
+            // failure (a 429 pick resumes into the
+            // breaker check, which stops it plainly).
+            drainWasActive = pending.draining.get()
+            pending.drainJob?.let { job ->
+                job.cancel()
+                withTimeoutOrNull(5_000L) { job.join() }
+            }
+            try {
+                SourceRateGate.run(
+                    pending.source, manual = true,
+                    road = SourceRateGate.Road.STREAM,
+                    clearOnSuccess = false,
+                    sideEffectGuard = { live() }
+                ) {
+                    val hoster = pending
+                        .removeByName(hosterName)
+                        ?: return@run null
+                    taken = hoster
+                    // Register the pick's own extraction
+                    // so the walk/drain/a second pick
+                    // joins it instead of duplicating it
+                    // (gate P1-5). A race that registered
+                    // first wins: join that one.
+                    // Atomic check-create-register: a
+                    // walk launch in the same breath
+                    // cannot slip a second extraction
+                    // between the check and the register.
+                    val (deferred, owned) =
+                        synchronized(inFlightExtractions) {
+                            val racing = activeExtraction(
+                                sourceId, episodeUrl, hoster
+                            )
+                            if (racing != null) {
+                                racing to false
+                            } else {
+                                val created =
+                                    fillScope.async(
+                                        Dispatchers.IO
+                                    ) {
+                                        fetchHosterGuarded(
+                                            pending.source,
+                                            hoster,
+                                            StreamWalkPolicy
+                                                .MANUAL_PENDING_MS,
+                                            manual = true,
+                                            // Hand pick:
+                                            // resolve every
+                                            // variant now
+                                            // (1.23.16).
+                                            resolveAllVariants =
+                                                true
+                                        )
+                                    }
+                                registerExtraction(
+                                    sourceId, episodeUrl,
+                                    hoster, created
+                                )
+                                created to true
+                            }
+                        }
+                    try {
+                        deferred.await()
+                    } catch (e: CancellationException) {
+                        // The pick died: its OWN extraction
+                        // dies with it, never lingers
+                        // beside a retry (gate P1-5); a
+                        // joined one keeps running for
+                        // its owner.
+                        if (owned) deferred.cancel()
+                        throw e
+                    }
+                }
+            } catch (t: Throwable) {
+                // Breaker refusal / cancellation before
+                // an outcome: the server goes back
+                // pending, never lost.
+                taken?.let { pending.restoreFront(it) }
+                throw t
+            } ?: return null
+        }
         if (outcome.videos.isEmpty()) {
             taken?.let { pending.markFailed(it) }
             SourceRateGate.notePossibleRateLimit(
@@ -2058,11 +2416,36 @@ object ExtensionBridge {
                 val hoster = pending.pop()
                     ?: return@run null
                 taken = hoster
-                withContext(Dispatchers.IO) {
-                    fetchHosterGuarded(
-                        source, hoster, budgetMs,
-                        manual = false
-                    )
+                // Join-or-create (gate P1-5): never a
+                // second extraction of one identity.
+                val (deferred, owned) =
+                    synchronized(inFlightExtractions) {
+                        val joined = activeExtraction(
+                            source.id, episode.url, hoster
+                        )
+                        if (joined != null) {
+                            joined to false
+                        } else {
+                            val created = fillScope.async(
+                                Dispatchers.IO
+                            ) {
+                                fetchHosterGuarded(
+                                    source, hoster, budgetMs,
+                                    manual = false
+                                )
+                            }
+                            registerExtraction(
+                                source.id, episode.url,
+                                hoster, created
+                            )
+                            created to true
+                        }
+                    }
+                try {
+                    deferred.await()
+                } catch (e: CancellationException) {
+                    if (owned) deferred.cancel()
+                    throw e
                 }
             }
         } catch (t: Throwable) {
@@ -2248,18 +2631,54 @@ object ExtensionBridge {
                 }
             val late = parked?.videos.orEmpty()
             val lateDropped = parked?.dropped.orEmpty()
-            val allVideos = (result.videos + late)
-                .distinctBy { videoDedupeKey(it) }
-                // Source order is the truth (1.22.34 fast
-                // restore): only the source's own preferred
-                // flag leads; resolution must not reorder
-                // what the source handed out. Preferred
-                // type/language is a tie-break among these
-                // EXTRACTED videos in the player, never a
-                // reason to extract a later server first.
-                .sortedWith(
-                    compareByDescending<Video> { it.preferred }
-                )
+            // Identity-aware merge (gate P1-3): walk
+            // videos and parked answers carry aligned
+            // identities; distinct is by identity key,
+            // so JP/EN sharing URL/title/tracks both
+            // reach the player. The aligned identity
+            // list rides through the preferred sort.
+            val mergedPairs = run {
+                val seen = mutableSetOf<String>()
+                (result.videos.zip(
+                    result.identities +
+                        List(
+                            (result.videos.size -
+                                result.identities.size)
+                                .coerceAtLeast(0)
+                        ) { HosterIdentity() }
+                ) + late.zip(
+                    parked?.identities.orEmpty() +
+                        List(
+                            (late.size -
+                                (parked?.identities
+                                    ?.size ?: 0))
+                                .coerceAtLeast(0)
+                        ) { HosterIdentity() }
+                ))
+                    .filter { (video, identity) ->
+                        seen.add(
+                            videoIdentityKey(video, identity)
+                        )
+                    }
+                    // Source order is the truth (1.22.34
+                    // fast restore): only the source's
+                    // own preferred flag leads;
+                    // resolution must not reorder what
+                    // the source handed out. Preferred
+                    // type/language is a tie-break among
+                    // these EXTRACTED videos in the
+                    // player, never a reason to extract
+                    // a later server first.
+                    .sortedWith(
+                        compareByDescending<
+                            Pair<Video, HosterIdentity>> {
+                            it.first.preferred
+                        }
+                    )
+            }
+            val allVideos = mergedPairs.map { it.first }
+            val allIdentities =
+                mergedPairs.map { it.second }
             val allDropped = (result.dropped + lateDropped)
                 .distinctBy { droppedHosterDedupeKey(it) }
             // Second-domain Unlock door: a stream failure
@@ -2473,39 +2892,27 @@ object ExtensionBridge {
                 },
                 videos = allVideos
             )
-            // Hoster identity registration (1.23.18):
-            // aligned walk identities + parked identity,
-            // re-keyed onto the rewritten videos so the
-            // player's toLink reads the stated server/
-            // language, never a bare-title guess.
-            run {
-                val byKey = HashMap<String, HosterIdentity>()
-                result.videos.zip(result.identities)
-                    .forEach { (video, identity) ->
-                        byKey[videoDedupeKey(video)] =
-                            identity
-                    }
-                parked?.let { park ->
-                    park.videos.forEach { video ->
-                        byKey.putIfAbsent(
-                            videoDedupeKey(video),
-                            park.identity
-                        )
-                    }
+            // Hoster identity registration (1.23.18 +
+            // gate P1-3): the aligned identity of each
+            // merged video registers on its rewritten
+            // instance directly — no dedupe-keyed map
+            // in between for JP/EN sharing URL/title/
+            // tracks to overwrite each other in.
+            rewritten.zip(allIdentities)
+                .forEach { (video, identity) ->
+                    registerHosterIdentity(video, identity)
                 }
-                allVideos.zip(rewritten)
-                    .forEach { (before, after) ->
-                        byKey[videoDedupeKey(before)]?.let {
-                            registerHosterIdentity(after, it)
-                        }
-                    }
-            }
-            // What this resolve handed out: a hoster landing
-            // a breath later must not park/publish a copy of
-            // it as if it were new (reviewer P1).
+            // What this resolve handed out, by identity
+            // key: a hoster landing a breath later must
+            // not park/publish a copy of it as if it
+            // were new (reviewer P1), while the other
+            // language at the same URL still may.
             if (live()) {
                 returnedByKey[key] =
-                    rewritten.map { videoDedupeKey(it) }
+                    rewritten.zip(allIdentities)
+                        .map { (video, identity) ->
+                            videoIdentityKey(video, identity)
+                        }
                         .toSet() to
                         System.currentTimeMillis()
                 // Playable answer from the live epoch
@@ -3166,6 +3573,7 @@ object ExtensionBridge {
                 .any { it.preferred }
         }
         kotlinx.coroutines.coroutineScope {
+            val walkScope = this
             val inFlight =
                 mutableMapOf<Int, kotlinx.coroutines.Deferred<HosterOutcome>>()
             val startedAt = mutableMapOf<Int, Long>()
@@ -3177,7 +3585,12 @@ object ExtensionBridge {
             // never weak, never after a 429.
             var hedged = false
             var rateLimitedSeen = false
-            val walkStartedAt = System.currentTimeMillis()
+            // Extractions this walk JOINED rather than
+            // started (gate P1-5, a hand pick already
+            // extracting that server): the walk collects
+            // their outcome but never cancels them —
+            // grace/deadline/429 stops only its own.
+            val sharedIndices = mutableSetOf<Int>()
             suspend fun collectCompleted(): Boolean {
                 var anyNew = false
                 val done = inFlight.entries
@@ -3233,27 +3646,43 @@ object ExtensionBridge {
                     ) {
                         stopLaunching = true
                         rateLimitedSeen = true
-                        // 429 (1.23.18): cancel SAME-HOST
-                        // in-flight at once; successes
-                        // already landed are kept, other
-                        // hosts finish their collect.
+                        // 429 (1.23.18 + gate P1-1):
+                        // cancel SAME-HOST work still
+                        // RUNNING at once. A sibling that
+                        // already completed — a success
+                        // landed later in this same done
+                        // list — is kept and collects
+                        // below, never cancelled away.
+                        // Joined (hand-pick-owned)
+                        // extractions are not cancelled
+                        // either; the walk simply stops
+                        // waiting on them.
                         val limitedRoot = StreamWalkPolicy
                             .serialRootOf(
                                 hostSerialKeyOf(
                                     source, ordered[index]
                                 )
                             )
-                        inFlight.entries
-                            .filter { (i, _) ->
-                                StreamWalkPolicy
-                                    .serialRootOf(
-                                        hostSerialKeyOf(
-                                            source, ordered[i]
-                                        )
-                                    ) == limitedRoot
+                        val inFlightRoots = inFlight.keys
+                            .associateWith { i ->
+                                StreamWalkPolicy.serialRootOf(
+                                    hostSerialKeyOf(
+                                        source, ordered[i]
+                                    )
+                                )
                             }
-                            .forEach { (i, deferred) ->
-                                deferred.cancel()
+                        val completed = inFlight.entries
+                            .filter { it.value.isCompleted }
+                            .map { it.key }.toSet()
+                        StreamWalkPolicy
+                            .rateLimitCancelIndices(
+                                inFlightRoots, completed,
+                                limitedRoot
+                            )
+                            .forEach { i ->
+                                if (i !in sharedIndices) {
+                                    inFlight[i]?.cancel()
+                                }
                                 inFlight.remove(i)
                             }
                     }
@@ -3347,42 +3776,56 @@ object ExtensionBridge {
                                     .powerful
                             )
                     )
-                    // Hedge +1 same-domain past the cap
-                    // (guarded, see hedgeAllowed).
-                    val hedgeIndex = if (
-                        batch.isEmpty() &&
-                        StreamWalkPolicy.hedgeAllowed(
-                            manual = manual &&
-                                probeBudgetMs == null,
-                            weak = com.xanyme.app.ui.theme
-                                .DeviceTier.weak,
-                            elapsedMs =
-                                System.currentTimeMillis() -
-                                    walkStartedAt,
-                            hasSuccess = slots.any {
-                                it?.videos
-                                    ?.isNotEmpty() == true
-                            },
-                            rateLimited = rateLimitedSeen,
-                            alreadyHedged = hedged
-                        )
-                    ) {
-                        val inFlightRoots = inFlight.keys
-                            .map {
-                                StreamWalkPolicy
-                                    .serialRootOf(
-                                        hostSerialKeyOf(
-                                            source, ordered[it]
-                                        )
+                    // Hedge +1 past the parallel cap
+                    // (gate P1-6): distinct serial lane,
+                    // per-root cap still binds, ~7 s is
+                    // the hedged candidate's age (oldest
+                    // in-flight start on its root),
+                    // strong/powerful manual only.
+                    val hedgeIndex = if (batch.isEmpty()) {
+                        StreamWalkPolicy
+                            .hedgeCandidateIndex(
+                                candidateIndices = launchable,
+                                serialKeyOf = { index ->
+                                    hostSerialKeyOf(
+                                        source, ordered[index]
                                     )
-                            }.toSet()
-                        launchable.firstOrNull { index ->
-                            StreamWalkPolicy.serialRootOf(
-                                hostSerialKeyOf(
-                                    source, ordered[index]
-                                )
-                            ) in inFlightRoots
-                        }
+                                },
+                                inFlightSerialKeys =
+                                    inFlight.keys
+                                        .associateWith {
+                                            hostSerialKeyOf(
+                                                source,
+                                                ordered[it]
+                                            )
+                                        },
+                                inFlightStartedAtMs =
+                                    startedAt,
+                                perRootCap = StreamWalkPolicy
+                                    .perRootCap(
+                                        weak = com.xanyme.app
+                                            .ui.theme
+                                            .DeviceTier.weak,
+                                        powerful =
+                                            com.xanyme.app
+                                                .ui.theme
+                                                .DeviceTier
+                                                .powerful
+                                    ),
+                                nowMs = System
+                                    .currentTimeMillis(),
+                                manual = manual &&
+                                    probeBudgetMs == null,
+                                weak = com.xanyme.app
+                                    .ui.theme.DeviceTier.weak,
+                                hasSuccess = slots.any {
+                                    it?.videos
+                                        ?.isNotEmpty() == true
+                                },
+                                rateLimited =
+                                    rateLimitedSeen,
+                                alreadyHedged = hedged
+                            )
                     } else {
                         null
                     }
@@ -3406,14 +3849,47 @@ object ExtensionBridge {
                         )
                         startedAt[index] =
                             System.currentTimeMillis()
-                        inFlight[index] = async {
-                            fetchHosterGuarded(
-                                source, hoster,
-                                budgetFor(index, hoster),
-                                manual = manual &&
-                                    probeBudgetMs == null
-                            )
+                        // One extraction per identity
+                        // (gate P1-5): join a hand pick
+                        // already extracting this server;
+                        // otherwise start + register so
+                        // a pick/drain joins this one.
+                        val (deferred, owned) =
+                            synchronized(
+                                inFlightExtractions
+                            ) {
+                                val joined =
+                                    activeExtraction(
+                                        source.id,
+                                        episode.url, hoster
+                                    )
+                                if (joined != null) {
+                                    joined to false
+                                } else {
+                                    val created =
+                                        walkScope.async {
+                                        fetchHosterGuarded(
+                                            source, hoster,
+                                            budgetFor(
+                                                index, hoster
+                                            ),
+                                            manual = manual &&
+                                                probeBudgetMs ==
+                                                null
+                                        )
+                                    }
+                                    registerExtraction(
+                                        source.id,
+                                        episode.url, hoster,
+                                        created
+                                    )
+                                    created to true
+                                }
+                            }
+                        if (!owned) {
+                            sharedIndices += index
                         }
+                        inFlight[index] = deferred
                     }
                 }
                 if (inFlight.isEmpty()) break
@@ -3481,7 +3957,14 @@ object ExtensionBridge {
                         StreamWalkPolicy.INFLIGHT_COLLECT_MS
                     if (graceOver && collectOver) {
                         stopLaunching = true
-                        inFlight.values.forEach { it.cancel() }
+                        // Joined hand-pick extractions
+                        // keep running for the viewer;
+                        // only the walk's own cancel.
+                        inFlight.entries
+                            .filter {
+                                it.key !in sharedIndices
+                            }
+                            .forEach { it.value.cancel() }
                         inFlight.clear()
                         break
                     }
@@ -3498,7 +3981,9 @@ object ExtensionBridge {
                     continue
                 }
                 if (remainingMs() <= 1_000L) {
-                    inFlight.values.forEach { it.cancel() }
+                    inFlight.entries
+                        .filter { it.key !in sharedIndices }
+                        .forEach { it.value.cancel() }
                     inFlight.clear()
                     break
                 }

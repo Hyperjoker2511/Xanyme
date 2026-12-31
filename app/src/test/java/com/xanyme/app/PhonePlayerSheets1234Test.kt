@@ -25,7 +25,9 @@ class PhonePlayerSheets1234Test {
     fun phoneTabsFullLabelsNeverClipped() {
         assertEquals(
             listOf(
-                "Audio", "Subtitles", "Quality",
+                // 1.23.18 row 692: five EQUAL tabs fit
+                // 360dp, icon + label, nothing cut.
+                "Audio", "Subs", "Quality",
                 "Speed", "Server"
             ),
             PLAYER_SHEET_PHONE_LABELS.map { it.second }
@@ -208,20 +210,30 @@ class PhonePlayerSheets1234Test {
             root,
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         ).readText()
-        // Phone geometry.
-        assertTrue(panels.contains("else 96.dp"))
+        // Phone geometry (1.23.18 row 692): compact
+        // Quality rows phone 64dp / TV 56, detail one
+        // line only where it differs, no blank
+        // reserved slots; ordinary rows stay big.
         assertTrue(
-            panels.contains("reserveDetailHeight -> 2")
+            panels.contains(
+                "if (isTv) du(56f) else 64.dp"
+            )
         )
         assertTrue(
-            panels.contains("Modifier.heightIn(min = 66.dp)")
+            panels.contains(
+                "maxLines = if (reserveDetailHeight) 1 else 2"
+            )
         )
         assertTrue(
-            panels.contains("Modifier.heightIn(min = 64.dp)")
+            panels.contains(
+                "min = if (isTv) du(54f) else 60.dp"
+            )
         )
         assertTrue(panels.contains(".fillMaxHeight(0.85f)"))
         assertTrue(
-            panels.contains("vertical = 14.dp")
+            panels.contains(
+                "vertical = if (isTv) 0.dp else 10.dp"
+            )
         )
         // 48dp phone boost + subtitle-sync pills.
         assertEquals(
@@ -230,13 +242,13 @@ class PhonePlayerSheets1234Test {
                 "if (isTv) 42.dp else 48.dp"
             ).size - 1
         )
-        // Selected switcher pill scrolls into view.
+        // Five EQUAL tabs (row 692): no scrolling
+        // switcher row, nothing cut at 360dp.
         assertTrue(
-            panels.contains("animateScrollTo(")
+            panels.contains("Five EQUAL tabs (1.23.18)")
         )
-        assertTrue(
-            panels.contains("selectedPillX")
-        )
+        assertFalse(panels.contains("animateScrollTo("))
+        assertFalse(panels.contains("selectedPillX"))
         // Technical clutter out of phone quick sheets;
         // stats feature kept in gear More, plain words.
         assertTrue(
@@ -253,12 +265,17 @@ class PhonePlayerSheets1234Test {
         // TV exact: heights, one-line detail/header,
         // stats row text, drawer width.
         assertTrue(panels.contains("du(420f)"))
-        assertTrue(panels.contains("du(66f)"))
+        // TV drawer rows 56, headers 32 (row 692).
         assertTrue(
-            panels.contains("reserveDetailHeight && isTv -> 1")
+            panels.contains(
+                "min = if (truncate) {" 
+            )
         )
         assertTrue(
-            panels.contains("truncate && isTv -> 1")
+            panels.contains("if (isTv) du(32f) else 40.dp")
+        )
+        assertTrue(
+            panels.contains("maxLines = if (truncate) 1")
         )
         assertTrue(
             panels.contains(

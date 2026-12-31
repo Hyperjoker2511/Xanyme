@@ -1324,7 +1324,10 @@ internal fun SourceBrowseHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    // 48dp target + 8dp top padding (P2):
+                    // height(48) with top padding left the
+                    // Back button 40dp of touch height.
+                    .height(56.dp)
                     .padding(
                         start = sidePad, end = sidePad,
                         top = 8.dp
