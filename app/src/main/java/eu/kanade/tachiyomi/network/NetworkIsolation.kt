@@ -195,8 +195,8 @@ internal fun graphQlOperationKind(
     val type = contentType?.lowercase().orEmpty()
     val document = when {
         "graphql" in type && "json" !in type -> body
-        else -> extractJsonQueryString(body) ?: return
-            GraphQlOperation.UNKNOWN
+        else -> extractJsonQueryString(body)
+            ?: return GraphQlOperation.UNKNOWN
     }
     return graphQlDocumentKind(document)
 }

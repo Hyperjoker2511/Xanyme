@@ -694,7 +694,6 @@ internal fun PlayerSpeedSegmented(
                 )
             }
         }
-        }
     }
 }
 

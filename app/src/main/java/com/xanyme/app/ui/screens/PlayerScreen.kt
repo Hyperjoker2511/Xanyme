@@ -10399,10 +10399,7 @@ internal fun PlayerCore(
     // Nothing-played hand pick: extract exactly the
     // tapped pending/failed server and play it here;
     // failure keeps the error surface and the row.
-    fun pickPendingFromError(name: String) {
-        pickPendingFromError(servingSourceId, servingEpisodeUrl, name)
-    }
-    fun pickPendingFromError(sid: Long, epUrl: String, name: String) {
+    fun pickPendingFromLoading(sid: Long, epUrl: String, name: String) {
         if (pendingPickBusy != null) return
         if (sid == 0L || epUrl.isBlank()) return
         pendingPickBusy = name
@@ -10501,6 +10498,9 @@ internal fun PlayerCore(
                 )
             }
         }
+    }
+    fun pickPendingFromError(name: String) {
+        pickPendingFromLoading(servingSourceId, servingEpisodeUrl, name)
     }
     if (loadError != null) {
         // Refresh the pickable union for the error
@@ -10825,7 +10825,7 @@ internal fun PlayerCore(
                         busyName = pendingPickBusy,
                         isTv = isTv,
                         onPick = { sid, epUrl, name ->
-                            pickPendingFromError(sid, epUrl, name)
+                            pickPendingFromLoading(sid, epUrl, name)
                         }
                     )
                 }
