@@ -44,12 +44,18 @@ data class TimeStamp(
  * with safe defaults, never constructor parameters:
  * adding them to the constructor would change both
  * constructor descriptors and break every extension.
- * Because they are body vars, the generated data-class
- * copy does NOT carry them — the explicit copy overloads
- * here do, and host code that copies a Video must use
- * those or carry the state over (see VideoAbiCompat).
+ * Because they are body vars, a generated data-class
+ * copy would NOT carry them — and worse, it shadowed
+ * the explicit ext-lib-16 copy below for source-level
+ * calls, silently resetting a stated type/status back
+ * to VIDEO/QUEUE (CI: AbiCompat legacy copy). So, like
+ * [Hoster], this is an open class with explicit copy
+ * overloads that always carry the body state; the
+ * data-class surface extensions may link against
+ * (component1..15, equals/hashCode/toString over the
+ * primary-constructor fields) is provided by hand.
  */
-data class Video(
+open class Video(
     var videoUrl: String = "",
     val videoTitle: String = "",
     val resolution: Int? = null,
@@ -166,6 +172,37 @@ data class Video(
     )
 
     /**
+     * Primary copy: fifteen fields (v17 shape). Carries
+     * [status], [type], [mimeType] and [videoPageUrl]
+     * from this video — a copy must never silently reset
+     * state the source stated.
+     */
+    fun copy(
+        videoUrl: String = this.videoUrl,
+        videoTitle: String = this.videoTitle,
+        resolution: Int? = this.resolution,
+        bitrate: Int? = this.bitrate,
+        headers: Headers? = this.headers,
+        preferred: Boolean = this.preferred,
+        subtitleTracks: List<Track> = this.subtitleTracks,
+        audioTracks: List<Track> = this.audioTracks,
+        timestamps: List<TimeStamp> = this.timestamps,
+        mpvArgs: List<Pair<String, String>> = this.mpvArgs,
+        ffmpegStreamArgs: List<Pair<String, String>> =
+            this.ffmpegStreamArgs,
+        ffmpegVideoArgs: List<Pair<String, String>> =
+            this.ffmpegVideoArgs,
+        internalData: String = this.internalData,
+        initialized: Boolean = this.initialized,
+        memo: JsonObject = this.memo,
+    ): Video = Video(
+        videoUrl, videoTitle, resolution, bitrate, headers,
+        preferred, subtitleTracks, audioTracks, timestamps,
+        mpvArgs, ffmpegStreamArgs, ffmpegVideoArgs,
+        internalData, initialized, memo,
+    ).also { carryBodyStateTo(it) }
+
+    /**
      * Ext-lib-16 copy: fourteen fields. Carries [memo],
      * [status], [type], [mimeType] and [videoPageUrl]
      * from this video — a copy must never silently reset
@@ -204,6 +241,80 @@ data class Video(
         target.mimeType = mimeType
         target.videoPageUrl = videoPageUrl
     }
+
+    // Data-class surface, by hand (see class doc):
+    // destructuring + equality over exactly the
+    // primary-constructor fields, as before.
+    operator fun component1(): String = videoUrl
+    operator fun component2(): String = videoTitle
+    operator fun component3(): Int? = resolution
+    operator fun component4(): Int? = bitrate
+    operator fun component5(): Headers? = headers
+    operator fun component6(): Boolean = preferred
+    operator fun component7(): List<Track> = subtitleTracks
+    operator fun component8(): List<Track> = audioTracks
+    operator fun component9(): List<TimeStamp> = timestamps
+    operator fun component10(): List<Pair<String, String>> =
+        mpvArgs
+    operator fun component11(): List<Pair<String, String>> =
+        ffmpegStreamArgs
+    operator fun component12(): List<Pair<String, String>> =
+        ffmpegVideoArgs
+    operator fun component13(): String = internalData
+    operator fun component14(): Boolean = initialized
+    operator fun component15(): JsonObject = memo
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is Video) return false
+        return videoUrl == other.videoUrl &&
+            videoTitle == other.videoTitle &&
+            resolution == other.resolution &&
+            bitrate == other.bitrate &&
+            headers == other.headers &&
+            preferred == other.preferred &&
+            subtitleTracks == other.subtitleTracks &&
+            audioTracks == other.audioTracks &&
+            timestamps == other.timestamps &&
+            mpvArgs == other.mpvArgs &&
+            ffmpegStreamArgs == other.ffmpegStreamArgs &&
+            ffmpegVideoArgs == other.ffmpegVideoArgs &&
+            internalData == other.internalData &&
+            initialized == other.initialized &&
+            memo == other.memo
+    }
+
+    override fun hashCode(): Int {
+        var result = videoUrl.hashCode()
+        result = 31 * result + videoTitle.hashCode()
+        result = 31 * result + (resolution?.hashCode() ?: 0)
+        result = 31 * result + (bitrate?.hashCode() ?: 0)
+        result = 31 * result + (headers?.hashCode() ?: 0)
+        result = 31 * result + preferred.hashCode()
+        result = 31 * result + subtitleTracks.hashCode()
+        result = 31 * result + audioTracks.hashCode()
+        result = 31 * result + timestamps.hashCode()
+        result = 31 * result + mpvArgs.hashCode()
+        result = 31 * result + ffmpegStreamArgs.hashCode()
+        result = 31 * result + ffmpegVideoArgs.hashCode()
+        result = 31 * result + internalData.hashCode()
+        result = 31 * result + initialized.hashCode()
+        result = 31 * result + memo.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "Video(videoUrl=$videoUrl, " +
+            "videoTitle=$videoTitle, " +
+            "resolution=$resolution, bitrate=$bitrate, " +
+            "headers=$headers, preferred=$preferred, " +
+            "subtitleTracks=$subtitleTracks, " +
+            "audioTracks=$audioTracks, " +
+            "timestamps=$timestamps, mpvArgs=$mpvArgs, " +
+            "ffmpegStreamArgs=$ffmpegStreamArgs, " +
+            "ffmpegVideoArgs=$ffmpegVideoArgs, " +
+            "internalData=$internalData, " +
+            "initialized=$initialized, memo=$memo)"
 
     fun usesHttpServer(): Boolean {
         if (localUrl.containsMatchIn(videoUrl)) return true

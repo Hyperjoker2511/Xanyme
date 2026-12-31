@@ -2,6 +2,7 @@ package com.xanyme.app.data
 
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.Video
+import java.lang.reflect.Method
 
 /**
  * Safe access to the newer extension-ABI fields
@@ -91,9 +92,33 @@ object VideoAbiCompat {
     ): Any? {
         if (target == null) return null
         return runCatching {
-            target.javaClass
-                .getMethod(getter)
-                .invoke(target)
+            // A shadow-bundled model class may be
+            // non-public even though its getter is:
+            // getMethod finds it, but invoke then
+            // throws IllegalAccessException and a
+            // stated memo/status/type would read as
+            // unstated. Open access explicitly, and
+            // fall back to declared methods (walked
+            // up the hierarchy) for a non-public
+            // getter. A getter that itself throws
+            // still degrades to null via runCatching.
+            val method: Method = runCatching {
+                target.javaClass.getMethod(getter)
+            }.getOrElse { missing ->
+                var cls: Class<*>? = target.javaClass
+                var found: Method? = null
+                while (cls != null && found == null) {
+                    found = cls.declaredMethods
+                        .firstOrNull {
+                            it.name == getter &&
+                                it.parameterCount == 0
+                        }
+                    cls = cls.superclass
+                }
+                found ?: throw missing
+            }
+            method.isAccessible = true
+            method.invoke(target)
         }.getOrNull()
     }
 }

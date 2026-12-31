@@ -2391,9 +2391,7 @@ internal fun PlayerSettingsPanel(
                                                 ) ->
                                                 "Loading this server\u2026"
                                             else ->
-                                                "$plainReason \u00b7 " +
-                                                "tap to try this " +
-                                                "server again"
+                                                "$plainReason \u00b7 tap to try again"
                                         },
                                         isTv = isTv,
                                         claimFocus = quick &&
@@ -3784,9 +3782,7 @@ internal fun PlayerSettingsPanel(
                                         ) ->
                                         "Loading this server\u2026"
                                     else ->
-                                        "$plainReason \u00b7 tap " +
-                                            "to try this " +
-                                            "server again"
+                                        "$plainReason \u00b7 tap to try again"
                                 },
                                 isTv = isTv,
                                 claimFocus = false,
