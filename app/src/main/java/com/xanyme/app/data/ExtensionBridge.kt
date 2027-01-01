@@ -6739,8 +6739,8 @@ object ExtensionBridge {
                 // stated): height carries negative kbps
                 // identity; the visible label is the
                 // bitrate, never a negative height.
-                row.height < 0 -> {
-                    val mbps = -row.height / 1000.0
+                (row.height ?: 0) < 0 -> {
+                    val mbps = -(row.height ?: 0) / 1000.0
                     (if (mbps == mbps.toInt().toDouble()) {
                         mbps.toInt().toString()
                     } else {

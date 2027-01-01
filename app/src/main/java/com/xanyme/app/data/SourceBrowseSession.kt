@@ -107,7 +107,7 @@ fun snapshotFilterStates(filters: AnimeFilterList): List<Any?> {
     fun walk(filter: AnimeFilter<*>) {
         out.add(filter.state)
         if (filter is AnimeFilter.Group<*>) {
-            for (child in filter.state) {
+            for (child in (filter.state as? List<*>).orEmpty()) {
                 if (child is AnimeFilter<*>) walk(child)
             }
         }
@@ -127,7 +127,7 @@ fun restoreFilterStates(filters: AnimeFilterList, snapshot: List<Any?>) {
     fun walk(filter: AnimeFilter<*>) {
         (filter as AnimeFilter<Any?>).state = snapshot[index++]
         if (filter is AnimeFilter.Group<*>) {
-            for (child in filter.state) {
+            for (child in (filter.state as? List<*>).orEmpty()) {
                 if (child is AnimeFilter<*>) walk(child)
             }
         }

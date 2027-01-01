@@ -5478,6 +5478,7 @@ internal fun plainPhoneQualityDetail(
     val kept = mutableListOf<String>()
     for (segment in d.split(" \u00b7 ").map { it.trim() }) {
         when {
+            segment.contains("Mbps") -> kept += segment
             segment.startsWith("Subtitles:") ->
                 kept += segment
             segment.startsWith("Audio:") &&

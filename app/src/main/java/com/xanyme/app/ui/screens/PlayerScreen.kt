@@ -1414,7 +1414,7 @@ internal fun PlayerErrorView(
             Text(
                 if (onOpenServers != null) {
                     "Try again, or choose a server " +
-                        "from the Servers tab."
+                        "from Quality."
                 } else {
                     "Try again in a moment."
                 },
@@ -3341,7 +3341,10 @@ internal fun PlayerCore(
             playerNote =
                 "Server asked us to wait — " +
                     "qualities will load later."
-        } else {
+        } else if (outcome.first.isNotEmpty()) {
+            // Only a real expansion is done: a silent
+            // fetch failure retries on next Quality
+            // open instead of hiding 720 all episode.
             masterExpandDoneKey = expandKey
         }
         if (outcome.first.isEmpty()) {
@@ -4871,7 +4874,11 @@ internal fun PlayerCore(
      * Soft/Hard return there. Embedded-track intent is
      * finished in onTracksChanged (tracks don't exist yet).
      */
-    fun applyServerAudioIntent(link: VideoLink, prevDubLang: String?) {
+    fun applyServerAudioIntent(
+        link: VideoLink,
+        prevDubLang: String?,
+        explicitPick: Boolean = false
+    ) {
         // Label = playback reads the effective type too:
         // a server the panel calls Dub (files/remembered
         // proof) plays its dub audio, Soft/Hard original.
@@ -4882,8 +4889,14 @@ internal fun PlayerCore(
         // dub just because dub tracks exist (AniHub verdict).
         val userDefault = com.xanyme.app.data.PlaybackSettings
             .preferredSubType(context)
+        // An explicit Dub server tap beats the global
+        // hard/soft default (owner Zoro Dub silence):
+        // label = playback for a hand pick; only auto /
+        // failover picks ride the default.
+        val explicitDub = explicitPick &&
+            effectiveTypeForLink(link) == "dub"
         if ((userDefault == "hard" || userDefault == "soft") &&
-            manualAudioLang == null
+            manualAudioLang == null && !explicitDub
         ) {
             serverAudioIntent = "original"
         }
@@ -4913,7 +4926,7 @@ internal fun PlayerCore(
                 ((userDefault == "hard" ||
                     userDefault == "soft") &&
                     manualAudioLang == null &&
-                    memoryLang == null)
+                    memoryLang == null && !explicitDub)
             ) {
                 listOf("orig")
             } else {
@@ -13819,7 +13832,7 @@ internal fun PlayerCore(
                         )
                         playerNote =
                             "That server didn't answer — " +
-                                "try another in Servers"
+                                "try another in Quality"
                     } else {
                         playerNote =
                             "That server didn't answer — " +
@@ -13911,7 +13924,8 @@ internal fun PlayerCore(
                                     streamSniffRetriedIndex = -1
                                     headerRetriedIndex = -1
                                     applyServerAudioIntent(
-                                        link, dubLang
+                                        link, dubLang,
+                                        explicitPick = true
                                     )
                                     queueManualQualityIntent(
                                         link,
@@ -14494,7 +14508,10 @@ internal fun PlayerCore(
                                 playerNote = "Saved for this show"
                             } else {
                             currentIndex = idx
-                            applyServerAudioIntent(link, dubLang)
+                            applyServerAudioIntent(
+                                link, dubLang,
+                                explicitPick = true
+                            )
                             // The manual pick becomes this
                             // show's playback intent AFTER
                             // it actually plays (1.23.18,

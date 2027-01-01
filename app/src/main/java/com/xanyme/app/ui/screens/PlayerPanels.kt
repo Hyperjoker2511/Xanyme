@@ -2540,7 +2540,7 @@ internal fun PlayerSettingsPanel(
                                             droppedReasonFor(
                                                 droppedName
                                             )
-                                        ) != "Server asked us to wait"
+                                        ) !in setOf("Server asked us to wait", "Rate-limited — wait")
                                     ) {
                                         focusRestore
                                             .onRowSelected(
@@ -2560,7 +2560,7 @@ internal fun PlayerSettingsPanel(
                                 trailingChip =
                                     if (busy || plainServerFailureReason(
                                             droppedReasonFor(droppedName)
-                                        ) == "Server asked us to wait"
+                                        ) in setOf("Server asked us to wait", "Rate-limited — wait")
                                     ) null else "Retry",
                                 big = true
                             )
@@ -2610,7 +2610,8 @@ internal fun PlayerSettingsPanel(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(
-                                            horizontal = 4.dp,
+                                            start = 4.dp,
+                                            end = 4.dp,
                                             bottom = 8.dp
                                         ),
                                     verticalAlignment =
