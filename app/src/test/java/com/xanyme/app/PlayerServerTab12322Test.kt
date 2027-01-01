@@ -54,19 +54,20 @@ class PlayerServerTab12322Test {
 
     @Test
     fun eightGroupsGearListQualityDoorPreserved() {
-        // Flat six gear groups (1.23.28), YouTube-style:
-        // no Playback/Gestures/Layout/Advanced groups.
+        // Flat seven gear rows (1.23.29): Source
+        // under Quality & Servers, YouTube-style.
         assertEquals(
             listOf(
-                "quality", "subtitles", "audio",
+                "quality", "source", "subtitles", "audio",
                 "speed", "display", "more"
             ),
             PLAYER_SETTINGS_GROUPS.map { it.first }
         )
         assertEquals(
             listOf(
-                "Quality & Servers", "Subtitles", "Audio",
-                "Playback speed", "Display & Fit", "More"
+                "Quality & Servers", "Source", "Subtitles",
+                "Audio", "Playback speed", "Display & Fit",
+                "More"
             ),
             PLAYER_SETTINGS_GROUPS.map { it.second }
         )

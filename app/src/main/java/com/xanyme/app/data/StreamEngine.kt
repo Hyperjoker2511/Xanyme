@@ -20,10 +20,15 @@ object StreamEngine {
     // ---- Tunable timing (UNPROVEN numbers, owner soak owed).
     // One deadline clock governs extraction; every leg is a
     // share of the same clock, never a fresh nested budget.
-    const val MANUAL_DEADLINE_MS = 60_000L
+    // 1.23.29: auto walk shortened (AniSnatch 43s
+    // spinner): list 8 + first 12 + later 10 inside
+    // a ~35s total; slow servers cut to pending
+    // sooner. A hand-tapped server keeps its full
+    // manual budget (StreamWalkPolicy manual pending).
+    const val MANUAL_DEADLINE_MS = 35_000L
     const val BACKGROUND_DEADLINE_MS = 24_000L
-    const val FIRST_HOSTER_CAP_MS = 18_000L
-    const val LATER_HOSTER_CAP_MS = 15_000L
+    const val FIRST_HOSTER_CAP_MS = 12_000L
+    const val LATER_HOSTER_CAP_MS = 10_000L
     const val STILL_LOADING_MS = 8_000L
     // Hedging is deleted (tap-to-load, serial only):
     // these stay as named zeroes so no caller can

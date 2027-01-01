@@ -3776,7 +3776,7 @@ internal fun instantSourceOptions(): List<PlayerSourceOption> =
         PlayerSourceOption(
             key = source.id.toString(),
             name = source.name,
-            note = "Checking if it has this anime…",
+            note = "Tap to try",
             available = true
         )
     }
@@ -7309,7 +7309,7 @@ internal data class PlaybackWatchdogState(
     val phase: WatchdogPhase = WatchdogPhase.IDLE,
     val phaseStartedAtMs: Long = 0L,
     val linkKey: String = "",
-    val resolveDeadlineMs: Long = 18_000L,
+    val resolveDeadlineMs: Long = 35_000L,
     val lastPositionMs: Long = -1L,
     val lastProgressAtMs: Long = 0L,
     val firstFrameRendered: Boolean = false,
@@ -7319,7 +7319,11 @@ internal data class PlaybackWatchdogState(
 ) {
     fun onResolveStart(nowMs: Long, isManualSingleTap: Boolean) = copy(
         phase = WatchdogPhase.RESOLVING, phaseStartedAtMs = nowMs,
-        resolveDeadlineMs = if (isManualSingleTap) 32_000L else 45_000L,
+        // Aligned with the shortened walk (1.23.29):
+        // auto/initial/source-switch resolve gets the
+        // ~35s walk total; a hand-tapped server keeps
+        // its full manual total (30s) plus prepare room.
+        resolveDeadlineMs = if (isManualSingleTap) 32_000L else 35_000L,
         firstFrameRendered = false, decoderFallbackTried = false, actionInFlight = false)
     fun onPrepare(nowMs: Long, linkKey: String): PlaybackWatchdogState =
         if (linkKey == this.linkKey && phase != WatchdogPhase.IDLE &&
@@ -7335,9 +7339,22 @@ internal data class PlaybackWatchdogState(
         firstFrameRendered = true, lastPositionMs = positionMs,
         lastProgressAtMs = nowMs, actionInFlight = false)
     fun evaluate(nowMs: Long, playing: Boolean, buffering: Boolean,
-        positionMs: Long, paused: Boolean, defer: Boolean): Pair<PlaybackWatchdogState, WatchdogAction> {
+        positionMs: Long, paused: Boolean, defer: Boolean,
+        // Explicit user pause ONLY (1.23.29): the caller
+        // must never feed !playWhenReady here — during
+        // RESOLVING there is no stream yet, so
+        // playWhenReady is false by construction and
+        // deferring on it held AniSnatch ~43s forever.
+        explicitUserPaused: Boolean = false
+    ): Pair<PlaybackWatchdogState, WatchdogAction> {
         if (actionInFlight) return copy(lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
-        if (defer || paused) {
+        // RESOLVING defers ONLY on explicit user
+        // pause: generic doors (switching, sheets,
+        // !playWhenReady) never hold a resolve open.
+        val deferNow = explicitUserPaused ||
+            (phase != WatchdogPhase.RESOLVING &&
+                (defer || paused))
+        if (deferNow) {
             // Shift clocks by deferred time so paused/
             // deferred time never consumes the deadline.
             val shift = if (lastEvaluateAtMs > 0L) nowMs - lastEvaluateAtMs else 0L

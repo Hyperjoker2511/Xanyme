@@ -54,18 +54,18 @@ class ServerVanishUnlockContractTest {
     }
 
     @Test fun restoredProvenBudgets() {
-        assertEquals(12_000L, StreamWalkPolicy.HOSTER_LIST_MS)
-        assertEquals(18_000L, StreamEngine.FIRST_HOSTER_CAP_MS)
-        assertEquals(15_000L, StreamEngine.LATER_HOSTER_CAP_MS)
-        assertEquals(60_000L, StreamEngine.MANUAL_DEADLINE_MS)
-        assertEquals(48_000L, StreamWalkPolicy.WALK_MANUAL_MS)
+        assertEquals(8_000L, StreamWalkPolicy.HOSTER_LIST_MS)
+        assertEquals(12_000L, StreamEngine.FIRST_HOSTER_CAP_MS)
+        assertEquals(10_000L, StreamEngine.LATER_HOSTER_CAP_MS)
+        assertEquals(35_000L, StreamEngine.MANUAL_DEADLINE_MS)
+        assertEquals(27_000L, StreamWalkPolicy.WALK_MANUAL_MS)
         assertEquals(60_000L, StreamWalkPolicy.DRAIN_TOTAL_MS)
         assertEquals(18_000L, StreamWalkPolicy.REMAINING_HOSTER_MS)
         assertEquals(18_000L, StreamWalkPolicy.MANUAL_PENDING_MS)
         assertTrue(
             StreamWalkPolicy.HOSTER_LIST_MS +
                 StreamEngine.FIRST_HOSTER_CAP_MS +
-                2 * StreamEngine.LATER_HOSTER_CAP_MS <=
+                StreamEngine.LATER_HOSTER_CAP_MS <=
                 StreamEngine.MANUAL_DEADLINE_MS
         )
         assertTrue(

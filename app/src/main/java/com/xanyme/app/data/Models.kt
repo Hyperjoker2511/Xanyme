@@ -234,7 +234,11 @@ data class HosterIdentity(
     val name: String = "",
     val displayLabel: String = "",
     val statedLanguage: String = "",
-    val statedType: String = ""
+    val statedType: String = "",
+    // Exact pending slot (1.23.29): ready/pending/
+    // dropped dedupe by this id, twins distinct.
+    // Blank = slot never stated (legacy rows).
+    val slotId: String = ""
 ) {
     /** Identity key segment: name + language + type. */
     val key: String

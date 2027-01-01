@@ -5,9 +5,10 @@ import kotlin.math.roundToInt
 
 // ============================================================
 // Pure logic for the player settings sheet: flat
-// YouTube-style six rows (Quality & Servers,
-// Subtitles, Audio, Playback speed, Display & Fit,
-// More), one list at a time, tap-to-load servers
+// YouTube-style seven rows (Quality & Servers,
+// Source, Subtitles, Audio, Playback speed,
+// Display & Fit, More), one list at a time,
+// tap-to-load servers
 // (never parallel/background; explicit serial Load
 // all only). Door strings PlayerScreen reads stay:
 // Quality reports "server", Audio/Subs/Speed keep
@@ -15,9 +16,14 @@ import kotlin.math.roundToInt
 // No Compose here — unit-testable off-device.
 // ============================================================
 
-/** The flat six settings rows, list order. */
+/** The flat seven settings rows, list order.
+ *  Source sits directly under Quality & Servers
+ *  (1.23.29: it was gone from the gear) and shows
+ *  the current source name; tapping it opens the
+ *  in-player source switcher, not a group page. */
 internal val PLAYER_SETTINGS_GROUPS = listOf(
     "quality" to "Quality & Servers",
+    "source" to "Source",
     "subtitles" to "Subtitles",
     "audio" to "Audio",
     "speed" to "Playback speed",
@@ -36,6 +42,9 @@ internal fun playerSettingsGroupForDoor(
     "audio" -> "audio"
     "subs", "subtitles" -> "subtitles"
     "server", "quality" -> "quality"
+    // Source is a door to the switcher, never a
+    // group page inside this sheet.
+    "source" -> null
     "speed" -> "speed"
     "display", "layout", "fit" -> "display"
     // Legacy doors land in More, never a dead group.
@@ -706,7 +715,7 @@ internal fun planServerQualities(
     variants.forEach { variant ->
         if (variant.height <= 0) return@forEach
         rows += PlannedServerQuality(
-            key = "variant:" + variant.height,
+            key = "h:" + variant.height,
             label = "${variant.height}p",
             height = variant.height,
             action = ServerQualityAction.VARIANT,
@@ -720,8 +729,12 @@ internal fun planServerQualities(
         if (link.isMasterAuto) return@forEach
         val h = link.height?.takeIf { it > 0 }
         rows += PlannedServerQuality(
+            // Stable by height, never rekeyed by link
+            // index / variant-vs-link winner (ghost):
+            // the same 720p row keeps one identity as
+            // arrivals land. Heightless keeps its link.
             key = if (h != null) {
-                "link:" + h + ":" + link.linkIndex
+                "h:" + h
             } else {
                 "link:heightless:" + link.linkIndex
             },
@@ -1014,15 +1027,99 @@ internal fun dedupeDetailParts(
 internal fun onePlayingMarker(
     rows: List<PlannedServerQuality>
 ): List<PlannedServerQuality> {
+    // ONE tick owner (1.23.29): the playing winner
+    // (else the selected row) keeps the only tick;
+    // every non-winner loses BOTH selected and
+    // playing, so selected||playing can never draw
+    // two ticks in one list.
     val winner = rows.indexOfFirst {
         it.selected && it.playing
     }.takeIf { it >= 0 }
         ?: rows.indexOfFirst { it.playing }
+            .takeIf { it >= 0 }
+        ?: rows.indexOfFirst { it.selected }
     if (winner < 0) return rows
     return rows.mapIndexed { i, row ->
-        if (i == winner || !row.playing) row
-        else row.copy(playing = false)
+        if (i == winner) row
+        else row.copy(selected = false, playing = false)
     }
+}
+
+/** One tick owner for a flat option list: index of
+ *  the only row that may tick, or -1. Playing wins
+ *  over selected; first winner only. Pure. */
+internal fun oneTickIndex(
+    selected: List<Boolean>,
+    playing: List<Boolean> = emptyList()
+): Int {
+    val both = selected.indices.firstOrNull {
+        selected[it] && playing.getOrElse(it) { false }
+    }
+    if (both != null) return both
+    val play = playing.indexOfFirst { it }
+    if (play >= 0) return play
+    return selected.indexOfFirst { it }
+}
+
+/** Subtitle tick owner (1.23.29): Auto mode ticks
+ *  Auto only (the playing language row does not
+ *  also tick); Off ticks Off only; a manual pick
+ *  ticks that language row only. Returns
+ *  "auto" / "off" / the option index as string. */
+internal fun subtitleTickOwner(
+    mode: String,
+    manualPick: Boolean,
+    selectedOptionIndex: Int
+): String = when {
+    mode == "off" -> "off"
+    manualPick && selectedOptionIndex >= 0 ->
+        "option:$selectedOptionIndex"
+    else -> "auto"
+}
+
+/** Dedupe ready/pending/dropped by slotId
+ *  (1.23.29): ready > failed > pending for the
+ *  SAME slotId; distinct slotIds (twins with the
+ *  same name) are all kept; slotless rows keep
+ *  their own identity and are never merged by
+ *  name here. Returns (pendingKept, droppedKept)
+ *  as indices into the given lists. Pure. */
+internal fun dedupeSlotIndices(
+    readySlotIds: Collection<String>,
+    pending: List<Pair<String, Boolean>>,
+    droppedSlotIds: List<String>
+): Pair<List<Int>, List<Int>> {
+    val ready = readySlotIds
+        .map { it.trim() }.filter { it.isNotBlank() }
+        .toSet()
+    // Failed beats pending for one slot: keep the
+    // first failed occurrence, else first pending.
+    val winnerBySlot = mutableMapOf<String, Int>()
+    pending.forEachIndexed { i, (slot, failed) ->
+        val s = slot.trim()
+        if (s.isBlank() || s in ready) return@forEachIndexed
+        val cur = winnerBySlot[s]
+        if (cur == null ||
+            (failed && !pending[cur].second)
+        ) {
+            winnerBySlot[s] = i
+        }
+    }
+    val pendingKept = pending.indices.filter { i ->
+        val s = pending[i].first.trim()
+        s.isBlank() || winnerBySlot[s] == i
+    }
+    val keptPendingSlots = pendingKept
+        .map { pending[it].first.trim() }
+        .filter { it.isNotBlank() }.toSet()
+    val seenDropped = mutableSetOf<String>()
+    val droppedKept = droppedSlotIds.indices.filter { i ->
+        val s = droppedSlotIds[i].trim()
+        s.isBlank() ||
+            (s !in ready && s !in keptPendingSlots &&
+                seenDropped.add(s))
+    }
+    return pendingKept to droppedKept
 }
 
 private val QUALITY_LANGUAGES = listOf(
@@ -1213,7 +1310,9 @@ internal fun serverAccountingLabel(
 /** Frozen Quality snapshot: background arrivals do
  *  not change the open panel (no ghost/repeat/count
  *  churn). An empty snapshot fills once; an explicit
- *  user refresh (Load all) replaces it. */
+ *  user refresh (Load all) APPENDS new rows only —
+ *  shown rows keep place and content, never a
+ *  continuous whole-list replacement (1.23.29). */
 internal data class QualityPanelSnapshot(
     val rows: List<StreamEngine.QualityPanelRow>,
     val pending:
@@ -1233,9 +1332,62 @@ internal fun frozenQualitySnapshot(
     explicitRefresh: Boolean
 ): QualityPanelSnapshot = when {
     current == null -> fresh
-    explicitRefresh -> fresh
     current.isEmpty && !fresh.isEmpty -> fresh
+    explicitRefresh -> appendQualitySnapshot(current, fresh)
     else -> current
+}
+
+/** Append-only snapshot merge: existing ready /
+ *  pending / dropped rows keep exact place and
+ *  content; only genuinely new slotIds (ready rows
+ *  by slot+link, pending/dropped by slot) append.
+ *  A pending slot that became ready is NOT removed
+ *  here — dedupe by slotId at render (ready wins)
+ *  hides the stale twin without moving rows. */
+internal fun appendQualitySnapshot(
+    current: QualityPanelSnapshot,
+    fresh: QualityPanelSnapshot
+): QualityPanelSnapshot {
+    fun readyKey(
+        row: StreamEngine.QualityPanelRow
+    ): String = row.slotId.trim().ifBlank {
+        StreamEngine.qualityContentId(row)
+    } + "|" + row.linkIndex
+    val readyKeys = current.rows.map(::readyKey).toSet()
+    val pendingKeys = current.pending
+        .map { pendingRowIdentity(it) }.toSet()
+    val droppedKeys = current.droppedSlotIds
+        .mapIndexed { i, slot ->
+            slot.trim().ifBlank {
+                "name:" + current.droppedNames
+                    .getOrElse(i) { "" }.trim().lowercase()
+            }
+        }.toSet()
+    val newDropped = fresh.droppedNames.indices.filter { i ->
+        val slot = fresh.droppedSlotIds
+            .getOrElse(i) { "" }.trim()
+        val key = slot.ifBlank {
+            "name:" + fresh.droppedNames[i]
+                .trim().lowercase()
+        }
+        key !in droppedKeys
+    }
+    return QualityPanelSnapshot(
+        rows = current.rows + fresh.rows.filter {
+            readyKey(it) !in readyKeys
+        },
+        pending = current.pending + fresh.pending.filter {
+            pendingRowIdentity(it) !in pendingKeys
+        },
+        droppedNames = current.droppedNames +
+            newDropped.map { fresh.droppedNames[it] },
+        droppedSlotIds = current.droppedSlotIds +
+            newDropped.map {
+                fresh.droppedSlotIds.getOrElse(it) { "" }
+            },
+        droppedReasons = fresh.droppedReasons +
+            current.droppedReasons
+    )
 }
 
 /** Quality pages: ONE list at a time. The server

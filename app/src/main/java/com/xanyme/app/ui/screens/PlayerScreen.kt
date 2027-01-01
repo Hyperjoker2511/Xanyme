@@ -242,8 +242,12 @@ fun PlayerScreen(
     // pick, else "auto" — the same precedence the loader uses.
     var sourceOptions by remember { mutableStateOf(instantSourceOptions()) }
     var activeKey by remember { mutableStateOf<String?>(sourceId) }
+    var refineMedia by remember {
+        mutableStateOf<com.xanyme.app.data.Media?>(null)
+    }
     LaunchedEffect(mediaId) {
         val m = AniListApi.mediaById(mediaId)
+        refineMedia = m
         if (m != null) {
             title = m.titleText()
             coverUrl = m.coverUrl()
@@ -460,7 +464,24 @@ fun PlayerScreen(
         onSelectEpisode = { onPlayEpisode(it) },
         intentIdentityOverride = "anilist:$mediaId",
         episodeDurationMins = episodeDurationMins,
-        lastPlayedIdentity = lastPlayed
+        lastPlayedIdentity = lastPlayed,
+        // Explicit switcher open only: serial refine,
+        // cancelled on close/pick (effect disposal).
+        onSourcesPanelOpen = {
+            refineMedia?.let { media ->
+                refineSourceOptionsDeferred(
+                    media, db, lastPlayed
+                ) { refined ->
+                    sourceOptions = sourceOptions.map {
+                        if (it.key == refined.key) {
+                            refined
+                        } else {
+                            it
+                        }
+                    }
+                }
+            }
+        }
     )
 }
 
@@ -1127,6 +1148,27 @@ fun SessionPlayerScreen(
         onOpenSources = onOpenSources,
         onOpenDiagnostics = onOpenDiagnostics,
         sourceOptions = sessionSourceOptions,
+        onSourcesPanelOpen = {
+            // Session road: refine only with an
+            // AniList identity; otherwise notes stay
+            // honest "Tap to try".
+            sessionMediaId?.takeIf { it > 0 }?.let { mid ->
+                AniListApi.mediaById(mid)?.let { media ->
+                    refineSourceOptionsDeferred(
+                        media, db, sessionLastPlayed
+                    ) { refined ->
+                        sessionSourceOptions =
+                            sessionSourceOptions.map {
+                                if (it.key == refined.key) {
+                                    refined
+                                } else {
+                                    it
+                                }
+                            }
+                    }
+                }
+            }
+        },
         activeSourceKey = sessionActiveKey,
         switchLoader = sessionSwitchLoader,
         nextSourceLoader = sessionNextSourceLoader,
@@ -1405,7 +1447,9 @@ internal fun PlayerErrorView(
     // or per-server buttons on the loading/error
     // screen — plain couldn't-play + Retry here, the
     // servers themselves only inside the tab).
-    onOpenServers: (() -> Unit)? = null
+    onOpenServers: (() -> Unit)? = null,
+    // In-player Change source door (1.23.29).
+    onChangeSource: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isTvLocal = remember { context.isTv() }
@@ -1544,7 +1588,14 @@ internal fun PlayerErrorView(
                                 }
                             )
                             .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
-                    ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                    ) { Text("Open Sources list", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
+                }
+                if (onChangeSource != null) {
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    OutlinedButton(
+                        onClick = onChangeSource,
+                        modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                    ) { Text("Change source", color = Color.White) }
                 }
                 if (onOpenDiagnostics != null) {
                     Spacer(modifier = Modifier.padding(8.dp))
@@ -1780,7 +1831,11 @@ internal fun PlayerCore(
     // Ranking/subtitle fallback ONLY when no manual intent
     // exists; never written back as an intent. The core
     // records a fresh identity on first frame.
-    lastPlayedIdentity: LastPlayedIdentity? = null
+    lastPlayedIdentity: LastPlayedIdentity? = null,
+    // Source-switcher refine hook (1.23.29): runs
+    // ONLY while the switcher panel is open, serial,
+    // cancelled on close/pick by effect disposal.
+    onSourcesPanelOpen: (suspend () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2639,6 +2694,20 @@ internal fun PlayerCore(
     // picture; the current link set is never torn down until a
     // Success replaces it.
     var sourcesOpen by remember { mutableStateOf(false) }
+    // Persistent pick outcome (1.23.29).
+    var pickOutcome by remember { mutableStateOf("") }
+    // Explicit viewer pause only (watchdog).
+    var explicitUserPaused by remember {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(sourcesOpen) {
+        if (sourcesOpen) {
+            onSourcesPanelOpen?.invoke()
+        }
+    }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) pickOutcome = ""
+    }
     var sourceSwitching by remember { mutableStateOf(false) }
     // The switch TARGET's name, kept as internal state
     // only (Patch A clean loading): the spinner/bar/note
@@ -5859,6 +5928,106 @@ internal fun PlayerCore(
      * playback autoplays iff it was playing. On Failure the
      * plain reason becomes the note and playback is untouched.
      */
+    // Quality-tap variant resolve (1.23.29): a kept
+    // unresolved variant resolves ONLY on its tap,
+    // serially; outcome stays in-panel. Returns true
+    // when handled here (caller must not prepare the
+    // stated placeholder). 429 = plain wait, no retry.
+    fun pickQualityVariantIfKept(idx: Int): Boolean {
+        val link = videos.getOrNull(idx) ?: return false
+        if (idx == currentIndex || localMode ||
+            servingSourceId == 0L ||
+            servingEpisodeUrl.isBlank()
+        ) {
+            return false
+        }
+        val slotId = link.hoster.slotId
+            .ifBlank { link.hoster.key }
+        if (slotId.isBlank()) return false
+        val height = videoLinkResolution(link)
+        val kept = ExtensionBridge.pendingVariants(
+            servingSourceId, servingEpisodeUrl, slotId
+        ).any { variant ->
+            !variant.video.initialized &&
+                ((height != null && height > 0 &&
+                    (variant.video.resolution == height ||
+                        variant.video.videoTitle.contains(
+                            "${height}p",
+                            ignoreCase = true
+                        ))) ||
+                    variant.video.videoTitle.equals(
+                        link.quality, ignoreCase = true
+                    ))
+        }
+        if (!kept) return false
+        stopLoadAllAndDrain()
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(), true
+        )
+        val label = height?.let { "${it}p" }
+            ?: link.quality
+        pickOutcome = "Loading $label\u2026"
+        val pickedType = effectiveTypeForLink(link)
+        scope.launch {
+            try {
+                val resolved = ExtensionBridge
+                    .resolvePendingVariantForQuality(
+                        servingSourceId,
+                        servingEpisodeUrl,
+                        slotId, height, link.quality
+                    )
+                val resolvedLink = resolved?.toLink(
+                    null, hoster = link.hoster
+                )
+                if (resolvedLink == null) {
+                    pickOutcome =
+                        "$label could not load \u2014 " +
+                            "still playing the current quality"
+                    return@launch
+                }
+                val at = videos.indexOfFirst {
+                    it.hoster.key == link.hoster.key &&
+                        it.quality == link.quality
+                }
+                if (at < 0) {
+                    pickOutcome =
+                        "That quality list changed \u2014 reopen Quality"
+                    return@launch
+                }
+                videos = videos.toMutableList().also {
+                    it[at] = resolvedLink
+                }
+                currentIndex = at
+                queueManualQualityIntent(
+                    resolvedLink, pickedType
+                )
+                pickOutcome = "Playing $label"
+                prepare(
+                    resolvedLink,
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    exoPlayer.playWhenReady
+                )
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                pickOutcome = if (
+                    com.xanyme.app.data.SourceRateGate
+                        .isRateLimited(t)
+                ) {
+                    "Rate-limited \u2014 wait a little and tap again"
+                } else {
+                    "$label could not load \u2014 " +
+                        "still playing the current quality"
+                }
+            }
+        }
+        return true
+    }
+
     fun switchSource(
         key: String,
         // Force: re-resolve even the source already
@@ -5942,6 +6111,10 @@ internal fun PlayerCore(
             startAtMs ?: 0L
         )
         sourceSwitching = true
+        loadError = null
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(), false
+        )
         switchingTargetName = sourceOptions
             .firstOrNull { it.key == key }?.name
             ?: if (key == "auto") "Auto" else key
@@ -8567,6 +8740,13 @@ internal fun PlayerCore(
                 reason: Int
             ) {
                 playIntent = playWhenReady
+                // Explicit viewer pause/play only.
+                if (reason ==
+                    androidx.media3.common.Player
+                        .PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+                ) {
+                    explicitUserPaused = !playWhenReady
+                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -9330,7 +9510,9 @@ internal fun PlayerCore(
                                 videoLinkResolution(it)
                             },
                         fromDrain = playingLink
-                            ?.fromDrain == true
+                            ?.fromDrain == true,
+                        slotId = playingLink?.hoster
+                            ?.slotId.orEmpty()
                     )
                 }
                 // Patch A: successful play — persist the
@@ -10026,6 +10208,9 @@ internal fun PlayerCore(
         loading = true
         loadError = null
         streamError = null
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(), false
+        )
         try {
             pendingSeekMs = start
             softwareRetryUsed = false
@@ -10520,9 +10705,10 @@ internal fun PlayerCore(
                 playing = exoPlayer.playWhenReady,
                 buffering = buffering || loading,
                 positionMs = livePos,
-                paused = !exoPlayer.playWhenReady,
-                defer = sourceSwitching || streamError != null ||
-                    resumePrompt != null || unlockPending != null
+                paused = explicitUserPaused,
+                defer = streamError != null ||
+                    resumePrompt != null || unlockPending != null,
+                explicitUserPaused = explicitUserPaused
             )
             watchdogState = nextWatchdog
             when (watchdogAction) {
@@ -11696,7 +11882,7 @@ internal fun PlayerCore(
     // composes instead; closing it returns here. The
     // ONE hand-pick road lives with the panel below
     // and serves loading / error / playing alike.
-    if (loadError != null && !settingsOpen) {
+    if (loadError != null && !settingsOpen && !sourcesOpen) {
         PlayerErrorView(
             stage = loadError!!.stage,
             reason = loadError!!.reason,
@@ -11730,6 +11916,11 @@ internal fun PlayerCore(
                     settingsSection = "quality"
                     settingsOpen = true
                 }
+            },
+            onChangeSource = if (switchLoader != null) {
+                { sourcesOpen = true }
+            } else {
+                null
             }
         )
         return
@@ -12095,6 +12286,13 @@ internal fun PlayerCore(
                             },
                             modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                         ) { Text("Servers", color = Color.White) }
+                    }
+                    if (switchLoader != null) {
+                        Spacer(modifier = Modifier.padding(8.dp))
+                        OutlinedButton(
+                            onClick = { sourcesOpen = true },
+                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        ) { Text("Change source", color = Color.White) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
                     OutlinedButton(
@@ -14223,6 +14421,7 @@ internal fun PlayerCore(
             externalPrepareToken++
             externalPreparing = false
             pendingPickBusy = slotId
+            pickOutcome = "Loading ${row.name}\u2026"
             pendingPickIdentity = "$sid|$epUrl|$slotId"
             ExtensionBridge.cancelDrain(sid, epUrl)
             autoPendingFallbacks = 0
@@ -14249,6 +14448,7 @@ internal fun PlayerCore(
                     val plain = reason.trim().ifBlank {
                         "That server didn't answer"
                     }
+                    pickOutcome = plain
                     if (videos.isEmpty()) {
                         loading = false
                         loadError = StageException(
@@ -14512,6 +14712,8 @@ internal fun PlayerCore(
                                         )
                                     } else {
                                         playerNote = null // no premature Playing toast; first frame confirms
+                                        pickOutcome =
+                                            "Playing ${row.name}"
                                     }
                                 } else {
                                     pickFailed(
@@ -14668,7 +14870,7 @@ internal fun PlayerCore(
                                     )
                                 },
                                 linkIndex = idx,
-                                slotId = videos[idx].hoster.key,
+                                slotId = videos[idx].hoster.slotId.ifBlank { videos[idx].hoster.key },
                                 stableKey = qualityRowStableKey(
                                     videos[idx], rowTypeForRow
                                 ) + if (bandwidthOnly) {
@@ -14945,8 +15147,11 @@ internal fun PlayerCore(
                     onQualityPick = {
                         stopLoadAllAndDrain()
                     },
+                    pickOutcomeLabel = pickOutcome,
+                    // No coerce fallback: -1 ticks
+                    // nothing rather than a wrong row.
                     currentQuality = qualityRowIdx
-                        .indexOf(currentIndex).coerceAtLeast(0),
+                        .indexOf(currentIndex),
                     onQuality = { idx ->
                         if (idx in videos.indices) {
                             val link = videos[idx]
@@ -14992,7 +15197,14 @@ internal fun PlayerCore(
                                     }
                                 }
                                 playerNote = "Saved for this show"
+                            } else if (
+                                pickQualityVariantIfKept(idx)
+                            ) {
+                                // Kept variant resolving
+                                // on this tap only;
+                                // outcome row reports.
                             } else {
+                            pickOutcome = ""
                             currentIndex = idx
                             applyServerAudioIntent(
                                 link, dubLang,
@@ -15198,7 +15410,7 @@ internal fun PlayerCore(
                     } else {
                         activeSourceName
                     },
-                    canSwitchSource = switchLoader != null && sourceOptions.size > 1,
+                    canSwitchSource = switchLoader != null && sourceOptions.isNotEmpty(),
                     onSwitchSource = {
                         settingsOpen = false
                         sourcesOpen = true
@@ -15624,13 +15836,36 @@ internal fun PlayerCore(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isTv) {
+                    // Escape doors on stuck loading
+                    // (1.23.29): Back + Change source
+                    // + Diagnostics. No server names,
+                    // no finding text. Back keeps the
+                    // sole initial focus claim.
                     TvControlPill(
                         label = "Back",
                         icon = Icons.Filled.ArrowBack,
                         onClick = { onBack() },
                         isFirst = true,
-                        isLast = true,
+                        isLast = false,
                         claimFocus = claimDoor
+                    )
+                    if (switchLoader != null) {
+                        TvControlPill(
+                            label = "Change source",
+                            icon = Icons.Filled.List,
+                            onClick = { sourcesOpen = true },
+                            isFirst = false,
+                            isLast = false,
+                            claimFocus = false
+                        )
+                    }
+                    TvControlPill(
+                        label = "Diagnostics",
+                        icon = Icons.Filled.Settings,
+                        onClick = { onOpenDiagnostics() },
+                        isFirst = false,
+                        isLast = true,
+                        claimFocus = false
                     )
                 } else {
                     val door: @Composable (
@@ -15702,6 +15937,18 @@ internal fun PlayerCore(
                     }
                     door(Icons.Filled.ArrowBack, "Back") {
                         onBack()
+                    }
+                    if (switchLoader != null) {
+                        Spacer(
+                            modifier = Modifier.width(8.dp)
+                        )
+                        door(Icons.Filled.List, "Change source") {
+                            sourcesOpen = true
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    door(Icons.Filled.Settings, "Diagnostics") {
+                        onOpenDiagnostics()
                     }
                 }
             }

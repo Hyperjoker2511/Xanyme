@@ -827,7 +827,7 @@ object ExtensionBridge {
         StreamWalkPolicy.hosterIdentity(
             hoster.hosterName,
             hoster.videoList.orEmpty().map { it.videoTitle }
-        )
+        ).copy(slotId = hosterKey(hoster))
 
     // Video -> hoster identity registry (1.23.18): the
     // extension Video shape carries no hoster field and
@@ -1415,9 +1415,23 @@ object ExtensionBridge {
         }
 
         /** THE playing slot: demotes every other
-         *  playing slot to ready (playing <= 1). */
+         *  playing slot to ready (playing <= 1).
+         *  First-frame only (1.23.29) — extraction
+         *  success marks ready + candidate below. */
         fun markPlaying(hoster: Hoster) {
             ledger.markPlaying(hosterKey(hoster))
+        }
+
+        @Volatile var candidatePlayingSlotId: String = ""
+
+        /** Extraction landed: ready, and the candidate
+         *  noteFirstFrame will promote to playing. */
+        fun markReadyCandidate(hoster: Hoster) {
+            candidatePlayingSlotId = hosterKey(hoster)
+            ledger.mark(
+                hosterKey(hoster),
+                StreamWalkPolicy.SlotState.READY
+            )
         }
 
         // Unresolved variants kept beside their slot,
@@ -2884,6 +2898,11 @@ object ExtensionBridge {
     private suspend fun cancelAndJoinDrain(
         pending: PendingHosters
     ): Boolean {
+        // ONE total 5s join (1.23.29): a replacement
+        // Load-all shares the same deadline, never a
+        // fresh 5s per round (was up to 15s).
+        val joinDeadlineMs = System.currentTimeMillis() +
+            StreamWalkPolicy.PENDING_DRAIN_JOIN_MS
         repeat(3) {
             val job = pending.drainJob ?: return true
             if (job.isCompleted) return true
@@ -2900,9 +2919,10 @@ object ExtensionBridge {
             // The policy's drain-join bound (5s),
             // already contained in the manual tap's
             // total budget — no leg invents its own.
-            val joined = withTimeoutOrNull(
-                StreamWalkPolicy.PENDING_DRAIN_JOIN_MS
-            ) {
+            val joinLeftMs = joinDeadlineMs -
+                System.currentTimeMillis()
+            if (joinLeftMs <= 0L) return false
+            val joined = withTimeoutOrNull(joinLeftMs) {
                 job.join()
                 true
             } ?: return false
@@ -2932,9 +2952,21 @@ object ExtensionBridge {
         bufferedAheadMs: Long,
         serverLabel: String = "",
         height: Int? = null,
-        fromDrain: Boolean = false
+        fromDrain: Boolean = false,
+        slotId: String = ""
     ) {
         livePending("$sourceId|$episodeUrl")?.let {
+            // markPlaying FIRST FRAME only (1.23.29):
+            // extraction success alone never counts a
+            // server as playing (black stream proof).
+            val playSlot = slotId.trim()
+                .ifBlank { it.candidatePlayingSlotId }
+            if (playSlot.isNotBlank()) {
+                it.ledger.markPlaying(playSlot)
+                publishPendingServers(
+                    "$sourceId|$episodeUrl"
+                )
+            }
             it.firstFrameSeen = true
             if (bufferedAheadMs > it.bufferedAheadMs) {
                 it.bufferedAheadMs = bufferedAheadMs
@@ -3281,6 +3313,8 @@ object ExtensionBridge {
             // defer honestly (slot untouched, still
             // tappable) instead of extracting in
             // parallel.
+            val joinStartedAtMs =
+                System.currentTimeMillis()
             if (!cancelAndJoinDrain(pending)) {
                 finishPending()
                 return ManualPickResult(
@@ -3312,7 +3346,10 @@ object ExtensionBridge {
             val ownBudgetMs = StreamWalkPolicy
                 .manualPendingOwnBudgetMs(
                     System.currentTimeMillis() -
-                        pickStartedAtMs
+                        pickStartedAtMs,
+                    loadAllJoinMs =
+                        System.currentTimeMillis() -
+                            joinStartedAtMs
                 )
             if (ownBudgetMs <= 0L) {
                 // No honest try left inside this tap's
@@ -3373,10 +3410,21 @@ object ExtensionBridge {
                                             // rides the tap.
                                             expandAuto = false,
                                             manual = true,
+                                            // Representative-
+                                            // first (1.23.29):
+                                            // only the tapped
+                                            // server's
+                                            // representative
+                                            // resolves now;
+                                            // remaining stated
+                                            // variants stay
+                                            // listed and
+                                            // resolve only on
+                                            // their quality tap.
                                             resolveAllVariants =
-                                                true,
+                                                false,
                                             representativeOnly =
-                                                false
+                                                true
                                         )
                                     }
                                 registerExtraction(
@@ -3511,9 +3559,9 @@ object ExtensionBridge {
                 if (outcome.pendingVariants.isEmpty()) {
                     pending.removeHosters(listOf(hoster))
                 }
-                // THE playing slot: any previous
-                // playing slot demotes to ready.
-                pending.markPlaying(hoster)
+                // Ready candidate only: playing is
+                // marked on first frame (1.23.29).
+                pending.markReadyCandidate(hoster)
                 SourceRateGate.noteStreamSuccess(
                     pending.source
                 ) { live() }
@@ -3635,7 +3683,7 @@ object ExtensionBridge {
             // resolveVariantManual — never hidden in
             // deferredOnly, never auto-loaded.
             pending.restoreFront(hoster)
-            pending.markPlaying(hoster)
+            pending.markReadyCandidate(hoster)
         }
         finishPending()
         return ManualPickResult(
@@ -3657,6 +3705,41 @@ object ExtensionBridge {
     ): List<PendingVariant> =
         livePending("$sourceId|$episodeUrl")
             ?.pendingVariants(slotId).orEmpty()
+
+    /** Quality-tap resolve (1.23.29): resolve exactly
+     *  the kept variant the viewer tapped (slot +
+     *  height/title), serially, full manual budget.
+     *  Null = no kept variant matches (caller plays
+     *  the stated link as before). 429 propagates. */
+    suspend fun resolvePendingVariantForQuality(
+        sourceId: Long,
+        episodeUrl: String,
+        slotId: String,
+        height: Int?,
+        titleHint: String = ""
+    ): Video? {
+        val pending = livePending("$sourceId|$episodeUrl")
+            ?: return null
+        val kept = pending.pendingVariants(slotId)
+        if (kept.isEmpty()) return null
+        val match = kept.firstOrNull { variant ->
+            val v = variant.video
+            (height != null && height > 0 &&
+                (v.resolution == height ||
+                    v.videoTitle.contains(
+                        "${height}p", ignoreCase = true
+                    ))) ||
+                (titleHint.isNotBlank() &&
+                    v.videoTitle.equals(
+                        titleHint, ignoreCase = true
+                    ))
+        } ?: return null
+        if (match.video.initialized) return null
+        return resolveVariantManual(
+            pending.source, match.video,
+            StreamWalkPolicy.MANUAL_PENDING_MS
+        )
+    }
 
     /**
      * Resolve exactly ONE kept variant on the
@@ -6332,27 +6415,16 @@ object ExtensionBridge {
                     droppedKey(source, episode)
                 )
                 if (pendingNow != null) {
-                    pendingNow.markPlaying(playingHoster)
+                    // Ready candidate; first frame
+                    // promotes to playing (1.23.29).
+                    pendingNow.markReadyCandidate(playingHoster)
                     publishPendingServers(
                         droppedKey(source, episode)
                     )
-                } else {
-                    // Pending set already emptied: move
-                    // one ready slot to playing in the
-                    // snapshot so accounting stays exact.
-                    val snapKey =
-                        droppedKey(source, episode)
-                    accountingByKey[snapKey]
-                        ?.takeIf { it.ready > 0 }
-                        ?.let { snap ->
-                            accountingByKey[snapKey] =
-                                snap.copy(
-                                    ready = snap.ready - 1,
-                                    playing =
-                                        snap.playing + 1
-                                )
-                        }
                 }
+                // No pending set: accounting stays
+                // ready until first frame promotes it;
+                // extraction alone is never playing.
             }
             noteAccountingLine(
                 droppedKey(source, episode), source.name
@@ -6902,19 +6974,22 @@ object ExtensionBridge {
                     // It never sits pending beside its own
                     // working server row.
                     val stated = normalizedVideo(v)
+                    // Kept listed AND kept resolvable
+                    // (1.23.29): every deferred variant
+                    // rides pendingVariants so its
+                    // quality tap can resolve exactly
+                    // it — stated address or not.
+                    deferredVariants = true
+                    pendingVariants += v
                     if (stated != null &&
                         out.none { it.videoUrl == stated.videoUrl }
                     ) {
                         out += stated
-                    } else {
-                        // Same-URL variant may differ in
-                        // language/audio/subtitles: keep
-                        // it as a tappable pending
-                        // variant, never silently drop
-                        // and never hide it.
-                        deferredVariants = true
-                        pendingVariants += v
                     }
+                    // Same-URL variant may differ in
+                    // language/audio/subtitles: kept
+                    // above as a tappable pending
+                    // variant, never silently dropped.
                     continue
                 }
                 // Second pass: representatives all failed.

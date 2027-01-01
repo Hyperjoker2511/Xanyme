@@ -39,43 +39,38 @@ package com.xanyme.app.data
 object StreamWalkPolicy {
 
     // ---- Budgets that fit inside each other ----
-    // Manual room restored (universal resolver repair):
-    // the viewer's own Play gets list 12s + first 18s +
-    // later 15s + later 15s = 60s total deadline, i.e. an
-    // extraction walk of 48s (18+15+15) — at least THREE
-    // full extraction tries even when the list and the
-    // first two servers burn their whole caps. The old
-    // 8+12.5+11 inside 32s allowed effectively two tries
-    // and slow extractors (Filemoon/VidHide/StreamWish/
-    // Byse/Ravok/Abyss) died cold.
-    // Background / self-test probe budgets stay short and
-    // unchanged: list 8s, first 12.5s, later 11s, walk
-    // 24s. Nested, no inversion:
-    //   manual walk total 60 < bridge 63 < player 64
-    //     < resolve total 120 (title 20 + attempt 64
-    //     still leaves failover room)
-    //   background walk 24 < bridge 27 < player 28
-    //     < resolve total 60.
+    // 1.23.29 shortened auto walk (owner proof:
+    // AniSnatch ~43s spinner, AnimeX ~12s): list 8s +
+    // first 12s + later 10s inside a ~35s total; a slow
+    // server cuts to pending sooner instead of holding
+    // the spinner, and stays tappable with the FULL
+    // manual budget below. Nested, no inversion:
+    //   manual walk total 35 < bridge 38 < player 39
+    //     < resolve total 60 (title 20 + attempt 39).
+    // Background / self-test probe budgets stay short:
+    // list 8s, first 10s, later 8s, walk 24s, nested
+    // walk 24 < bridge 27 < player 28 < resolve 60.
     // Past [CLEARANCE_FAST_BAIL_MS] of loading the player
     // shows one plain "Still loading…" line (Patch A
     // clean loading — no names, no verifying jargon).
-    const val HOSTER_LIST_MS = 12_000L
+    const val HOSTER_LIST_MS = 8_000L
     const val HOSTER_LIST_BACKGROUND_MS = 8_000L
     const val FIRST_CANDIDATE_MS = StreamEngine.FIRST_HOSTER_CAP_MS
-    const val FIRST_CANDIDATE_BACKGROUND_MS = 12_500L
+    const val FIRST_CANDIDATE_BACKGROUND_MS = 10_000L
     const val LATER_CANDIDATE_MS = StreamEngine.LATER_HOSTER_CAP_MS
-    const val LATER_CANDIDATE_BACKGROUND_MS = 11_000L
+    const val LATER_CANDIDATE_BACKGROUND_MS = 8_000L
     const val CLEARANCE_FAST_BAIL_MS = StreamEngine.STILL_LOADING_MS
     const val RESOLVE_SHARE_MS = 8_000L
     const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
-    /** Manual extraction walk (after the list): 18+15+15. */
-    const val WALK_MANUAL_MS = 48_000L
-    /** Manual total deadline incl. the 12s list. */
+    /** Manual extraction walk (after the list): 12+10+5
+     *  inside the ~35s total (1.23.29 shortened walk). */
+    const val WALK_MANUAL_MS = 27_000L
+    /** Manual total deadline incl. the 8s list. */
     const val WALK_EXTENDED_MS = StreamEngine.MANUAL_DEADLINE_MS
     const val WALK_BACKGROUND_MS = 24_000L
-    const val BRIDGE_MANUAL_MS = 63_000L
+    const val BRIDGE_MANUAL_MS = 38_000L
     const val BRIDGE_BACKGROUND_MS = 27_000L
-    const val PLAYER_VIDEO_ATTEMPT_MS = 64_000L
+    const val PLAYER_VIDEO_ATTEMPT_MS = 39_000L
     const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
     /** Per-server budget on the manual Quality surface
      *  (drain + hand pick of a pending server). */
@@ -110,8 +105,18 @@ object StreamWalkPolicy {
      *  Below 3s there is no honest try left — the
      *  caller answers plainly and the row stays
      *  tappable for a fresh explicit tap. Pure. */
-    fun manualPendingOwnBudgetMs(elapsedMs: Long): Long {
-        val left = MANUAL_PENDING_TOTAL_MS - elapsedMs -
+    fun manualPendingOwnBudgetMs(
+        elapsedMs: Long,
+        // One total Load-all join (<=5s) is NOT charged
+        // against the tapped server's extraction budget
+        // or its floor (1.23.29): stopping Load-all is
+        // our housekeeping, not this server answering.
+        loadAllJoinMs: Long = 0L
+    ): Long {
+        val chargedMs = (elapsedMs -
+            loadAllJoinMs.coerceIn(0L, PENDING_DRAIN_JOIN_MS))
+            .coerceAtLeast(0L)
+        val left = MANUAL_PENDING_TOTAL_MS - chargedMs -
             2_000L
         return if (left < 3_000L) {
             0L
@@ -371,7 +376,7 @@ object StreamWalkPolicy {
     // nested inside 90), alternatives share only the
     // short probe below, max count capped, total well
     // under the old 120s serial burn.
-    const val RESOLVE_TOTAL_MANUAL_MS = 90_000L
+    const val RESOLVE_TOTAL_MANUAL_MS = 60_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
     const val TITLE_MATCH_MS = 20_000L
     // Last-played direct road short budget (fresh review
@@ -382,8 +387,8 @@ object StreamWalkPolicy {
     // budget; on expiry the fallback (last-played source
     // first, full manual room) takes over, and the time
     // spent counts inside the resolve deadline.
-    const val DIRECT_ROAD_MANUAL_MS = 18_000L
-    const val DIRECT_ROAD_BACKGROUND_MS = 12_500L
+    const val DIRECT_ROAD_MANUAL_MS = 12_000L
+    const val DIRECT_ROAD_BACKGROUND_MS = 10_000L
 
     fun directRoadBudgetMs(manual: Boolean): Long =
         if (manual) DIRECT_ROAD_MANUAL_MS

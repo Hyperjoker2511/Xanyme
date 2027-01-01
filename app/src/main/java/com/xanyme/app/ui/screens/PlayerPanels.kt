@@ -829,7 +829,10 @@ internal fun PlayerSettingsPanel(
     onStopLoadAllServers: () -> Unit = {},
     // A pick closes previous background work
     // (cancelDrain + load-all stop in the screen).
-    onQualityPick: () -> Unit = {}
+    onQualityPick: () -> Unit = {},
+    // Persistent in-panel pick outcome/reason
+    // (1.23.29): stays until next tap or close.
+    pickOutcomeLabel: String = ""
 ) {
     // Show-fully Quality (1.23.25): every row the
     // caller hands in renders — no locked-section
@@ -857,6 +860,12 @@ internal fun PlayerSettingsPanel(
     var qualitySnapshotLoadAllTick by remember(
         qualityUnionKey, initialExpanded
     ) { mutableStateOf(loadAllTick) }
+    // Scroll-idle gate (1.23.29 ghost): snapshot
+    // appends defer while the panel list scrolls;
+    // the pending tick lands when scroll settles.
+    var panelScrollIdle by remember(
+        qualityUnionKey, initialExpanded
+    ) { mutableStateOf(true) }
     val freshQualitySnapshot = QualityPanelSnapshot(
         rows = qualityRows,
         pending = qualityPendingRows,
@@ -871,11 +880,13 @@ internal fun PlayerSettingsPanel(
             frozenQualitySnapshot(
                 qualitySnapshot,
                 freshQualitySnapshot,
-                // Explicit refresh only: Load all
-                // running, or a fresh progress tick
-                // (the final note lands after running
-                // flips off and must still refresh).
-                explicitRefresh = loadAllRunning ||
+                // Explicit refresh only on a fresh
+                // Load-all progress tick (append-only
+                // merge), never continuous replacement
+                // while Load all merely runs (ghost).
+                // Scroll-idle deferral is applied by
+                // the caller ticking only on progress.
+                explicitRefresh = panelScrollIdle &&
                     loadAllTick !=
                     qualitySnapshotLoadAllTick
             )
@@ -962,7 +973,21 @@ internal fun PlayerSettingsPanel(
     // row carries them) stay visible too, count-aware
     // so a failure already shown as a failed pending
     // row is not doubled.
-    val pendingRows = effectiveSnapshot.pending
+    // Dedupe by slotId (1.23.29): ready > failed >
+    // pending, twins distinct. Ready slotIds come
+    // from the quality rows' exact slot identity.
+    val readySlotIds = effectiveQualityRows
+        .map { it.slotId }.filter { it.isNotBlank() }
+    val dedupedPendingIndices = dedupeSlotIndices(
+        readySlotIds,
+        effectiveSnapshot.pending.map {
+            it.slotId to it.failed
+        },
+        effectiveSnapshot.droppedSlotIds
+    ).first
+    val pendingRows = dedupedPendingIndices.map {
+        effectiveSnapshot.pending[it]
+    }
     val untriedPendingRows = pendingRows.filter { !it.failed }
     val failedPendingRows = pendingRows.filter { it.failed }
     // Dropped-only rows carry (name, slotId): a known
@@ -982,6 +1007,12 @@ internal fun PlayerSettingsPanel(
             dropped to effectiveSnapshot.droppedSlotIds
                 .getOrElse(index) { "" }
         }.filter { (dropped, slotId) ->
+            // Ready wins over dropped for one slot.
+            if (slotId.isNotBlank() &&
+                slotId in readySlotIds
+            ) {
+                return@filter false
+            }
             val hit = if (slotId.isNotBlank()) {
                 unmatchedPending.indexOfFirst { row ->
                     row.slotId == slotId
@@ -1083,14 +1114,10 @@ internal fun PlayerSettingsPanel(
                 it.linkIndex == cur.linkIndex
             }
         }
-        if (byLink >= 0) {
-            byLink
-        } else {
-            currentQuality.coerceIn(
-                0,
-                (effectiveQualityRows.size - 1).coerceAtLeast(0)
-            )
-        }
+        // No index-coerce fallback (1.23.29): an
+        // unmatched current row ticks NOTHING rather
+        // than ticking an arbitrary first/last row.
+        byLink
     }
     val focusRestore = remember(
         episodeLabel, initialExpanded, qualityUnionKey
@@ -1788,6 +1815,13 @@ internal fun PlayerSettingsPanel(
             ) {
                 androidx.compose.foundation.lazy.LazyListState()
             }
+            LaunchedEffect(panelListState) {
+                androidx.compose.runtime.snapshotFlow {
+                    panelListState.isScrollInProgress
+                }.collect { scrolling ->
+                    panelScrollIdle = !scrolling
+                }
+            }
             // One-shot TV focus entry token: entry
             // claims arm once per page entry, then
             // disarm — scrolling/arrivals never
@@ -1826,19 +1860,31 @@ internal fun PlayerSettingsPanel(
             // Frozen track snapshots on entry: rows
             // never reorder while open; only the
             // selected checkmark updates live.
+            // Remembered options per entry (1.23.29):
+            // cleared on entry, captured at the FIRST
+            // non-empty arrival, then frozen — a late
+            // track landing never reorders the open
+            // list, and a stale list never rides into
+            // the next entry/episode.
             var audioSnapshot by remember(
-                episodeLabel, qualityUnionKey
+                episodeLabel, qualityUnionKey, groupEntry
             ) { mutableStateOf<List<TrackOption>?>(null) }
             var subtitleSnapshot by remember(
-                episodeLabel, qualityUnionKey
+                episodeLabel, qualityUnionKey, groupEntry
             ) { mutableStateOf<List<TrackOption>?>(null) }
-            LaunchedEffect(group, groupEntry) {
+            LaunchedEffect(group, groupEntry, audioOptions) {
                 if (group == "audio" &&
+                    audioSnapshot == null &&
                     audioOptions.isNotEmpty()
                 ) {
                     audioSnapshot = audioOptions
                 }
+            }
+            LaunchedEffect(
+                group, groupEntry, subtitleOptions
+            ) {
                 if (group == "subtitles" &&
+                    subtitleSnapshot == null &&
                     subtitleOptions.isNotEmpty()
                 ) {
                     subtitleSnapshot = subtitleOptions
@@ -1873,16 +1919,24 @@ internal fun PlayerSettingsPanel(
             ) {
                 // ---------- GROUP LIST (gear) ----------
                 if (group == null) {
+                    // Source row only where switching
+                    // exists (never a dead row, local).
+                    val gearGroups = if (canSwitchSource) {
+                        PLAYER_SETTINGS_GROUPS
+                    } else {
+                        PLAYER_SETTINGS_GROUPS.filter {
+                            it.first != "source"
+                        }
+                    }
                     items(
-                        PLAYER_SETTINGS_GROUPS.size,
+                        gearGroups.size,
                         key = { gi ->
-                            "group:" +
-                                PLAYER_SETTINGS_GROUPS[gi].first
+                            "group:" + gearGroups[gi].first
                         },
                         contentType = { "yt_group" }
                     ) { gi ->
                         val (groupKey, groupLabel) =
-                            PLAYER_SETTINGS_GROUPS[gi]
+                            gearGroups[gi]
                         PlayerSettingsSummaryRow(
                             label = groupLabel,
                             value = when (groupKey) {
@@ -1899,6 +1953,10 @@ internal fun PlayerSettingsPanel(
                                                 }
                                         }
                                     }
+                                "source" ->
+                                    sourceName?.takeIf {
+                                        it.isNotBlank()
+                                    } ?: "Auto"
                                 "audio" ->
                                     currentAudioLabel +
                                     if (boostMb > 0) {
@@ -1932,7 +1990,20 @@ internal fun PlayerSettingsPanel(
                                 listFocusGroup == groupKey ||
                                     (listFocusGroup == null &&
                                         gi == 0),
-                            onClick = { openGroup(groupKey) },
+                            onClick = {
+                                if (groupKey == "source") {
+                                    // Seventh gear row:
+                                    // straight to the
+                                    // source switcher
+                                    // (phone+TV), current
+                                    // name shown above.
+                                    if (canSwitchSource) {
+                                        onSwitchSource()
+                                    }
+                                } else {
+                                    openGroup(groupKey)
+                                }
+                            },
                             focusKey = "group:$groupKey",
                             focusRestore = focusRestore,
                             focusGate = gateFor("group:$groupKey"),
@@ -2353,6 +2424,20 @@ internal fun PlayerSettingsPanel(
                     }
                 }
                 QualityPage.SERVER_LIST -> {
+                    // Reserved outcome slot (fixed
+                    // height, always present): pick
+                    // outcome/reason persists in-panel
+                    // until next tap/close, and rows
+                    // never shift when it lands.
+                    item(
+                        key = "quality:pick-outcome",
+                        contentType = "yt_note"
+                    ) {
+                        PlayerSettingsNote(
+                            pickOutcomeLabel, isTv,
+                            truncate = true
+                        )
+                    }
                     if (nowPlayingText.isNotBlank()) {
                         item(
                             key = "quality:now",
@@ -2366,8 +2451,12 @@ internal fun PlayerSettingsPanel(
                                 ).filter { it.isNotBlank() }
                                     .distinct()
                                     .joinToString(" \u00b7 "),
-                                selected = true,
-                                playing = true,
+                                // One tick owner: the
+                                // playing server row
+                                // ticks, Now Playing
+                                // is a summary door.
+                                selected = false,
+                                playing = false,
                                 isTv = isTv,
                                 claimFocus =
                                     serverClaimantKey ==
@@ -2543,7 +2632,9 @@ internal fun PlayerSettingsPanel(
                                     else -> "Tap to load"
                                 }
                             ),
-                            selected = busy,
+                            // Busy is a chip, never
+                            // a tick (one tick owner).
+                            selected = false,
                             isTv = isTv,
                             claimFocus =
                                 serverClaimantKey == rowKey,
@@ -2559,7 +2650,8 @@ internal fun PlayerSettingsPanel(
                             focusRestore = focusRestore,
                             focusGate = gateFor(rowKey),
                             trailingChip = when {
-                                busy || waitReason -> null
+                                busy -> "Loading\u2026"
+                                waitReason -> null
                                 row.failed -> "Retry"
                                 else -> null
                             }
@@ -2710,7 +2802,9 @@ internal fun PlayerSettingsPanel(
                                         "One by one, only " +
                                             "when you tap"
                                 },
-                                selected = loadAllRunning,
+                                // Running is label/chip
+                                // state, never a tick.
+                                selected = false,
                                 isTv = isTv,
                                 claimFocus =
                                     serverClaimantKey ==
@@ -3564,9 +3658,15 @@ internal fun PlayerSettingsPanel(
                                         it != option.label
                                 } ?: ""
                             ),
+                            // One tick: Auto mode
+                            // ticks Auto only; a
+                            // manual pick ticks this
+                            // row only (never both).
                             selected = option.selected &&
-                                manualSubPick,
+                                manualSubPick &&
+                                subtitleMode != "off",
                             playing = option.selected &&
+                                manualSubPick &&
                                 subtitleMode != "off",
                             isTv = isTv,
                             claimFocus = quick &&
@@ -3825,7 +3925,7 @@ internal fun PlayerSettingsPanel(
                             value = "$skipAmountSec seconds",
                             expanded = expanded == "skip",
                             isTv = isTv,
-                            claimFocus = quick,
+                            claimFocus = false, // More: single entry claimant above
                             onClick = {
                                 focusRestore.onRowSelected("sum:skip")
                                 expanded = "skip"
@@ -4197,7 +4297,7 @@ internal fun PlayerSettingsPanel(
                 }
                 if (group == "more") {
                     if (expanded == null) {
-                    item(key = "advanced:head", contentType = "header") {
+                    item(key = "advanced:head", contentType = "yt_header") {
                         PlayerSettingsGroupHeader(
                             "ADVANCED", isTv
                         )
@@ -4205,7 +4305,7 @@ internal fun PlayerSettingsPanel(
                     }
 
                     if (expanded == null) {
-                    item(key = "advanced:copy-report", contentType = "server_slot") {
+                    item(key = "advanced:copy-report", contentType = "yt_row") {
                         val clipboard =
                             androidx.compose.ui.platform
                                 .LocalClipboardManager.current
@@ -4219,9 +4319,14 @@ internal fun PlayerSettingsPanel(
                                 "Copy playback report"
                             },
                             detail = "Servers, sound and quality facts",
-                            selected = copied,
+                            // Copied is a label, not
+                            // a tick.
+                            selected = false,
                             isTv = isTv,
-                            claimFocus = quick,
+                            // Single claimFocus in
+                            // More (TV): first row
+                            // owns entry focus.
+                            claimFocus = false,
                             onClick = {
                                 focusRestore.onRowSelected(
                                     "advanced:copy-report"
@@ -4246,7 +4351,7 @@ internal fun PlayerSettingsPanel(
                     }
 
                     if (expanded == null) {
-                    item(key = "advanced:diagnostics", contentType = "server_slot") {
+                    item(key = "advanced:diagnostics", contentType = "yt_row") {
                         PlayerSettingsRow(
                             label = "View diagnostics",
                             detail = "Saved playback and source reports",
@@ -4337,7 +4442,9 @@ internal fun PlayerSettingsPanel(
                                     "Show speed and buffer " +
                                         "numbers on the video"
                                 },
-                                selected = statsHud,
+                                // On/off is in the
+                                // detail, not a tick.
+                                selected = false,
                                 isTv = isTv,
                                 claimFocus = false,
                                 onClick = {
@@ -4470,12 +4577,11 @@ internal fun PlayerSettingsNote(
                 .TextOverflow.Clip
         },
         modifier = Modifier
+            // Reserved note height (ghost): a note
+            // landing/changing never shifts rows
+            // below it by a partial line.
             .heightIn(
-                min = if (truncate) {
-                    if (isTv) du(32f) else 40.dp
-                } else {
-                    0.dp
-                }
+                min = if (isTv) du(32f) else 40.dp
             )
             .padding(
                 horizontal = 14.dp,

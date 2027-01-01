@@ -22,7 +22,7 @@ class ResolverSpeedContractTest {
 
     @Test
     fun failoverBoundedWellUnder120() {
-        assertEquals(90_000L, p.RESOLVE_TOTAL_MANUAL_MS)
+        assertEquals(60_000L, p.RESOLVE_TOTAL_MANUAL_MS)
         assertTrue(p.RESOLVE_TOTAL_MANUAL_MS < 120_000L)
         // Picked keeps full manual room nested inside.
         assertTrue(

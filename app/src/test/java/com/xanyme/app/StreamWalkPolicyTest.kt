@@ -211,15 +211,17 @@ class StreamWalkPolicyTest {
         // Manual room: list 12 + first 18 + later 15 +
         // later 15 = 60 total, 48 extraction walk — at
         // least three full tries.
-        assertEquals(12_000L, p.HOSTER_LIST_MS)
-        assertEquals(18_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
-        assertEquals(48_000L, p.WALK_MANUAL_MS)
-        // One 60s deadline clock: list + three tries fit.
-        assertEquals(60_000L, p.WALK_EXTENDED_MS)
+        // Shortened walk (1.23.29): list 8 + first 12
+        // + later 10 inside a ~35s walk; slow servers
+        // cut to pending sooner, hand tap keeps full.
+        assertEquals(8_000L, p.HOSTER_LIST_MS)
+        assertEquals(12_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(27_000L, p.WALK_MANUAL_MS)
+        assertEquals(35_000L, p.WALK_EXTENDED_MS)
         assertTrue(
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
-                2 * p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
+                p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
         )
         assertTrue(p.WALK_EXTENDED_MS < p.BRIDGE_MANUAL_MS)
         assertTrue(p.BRIDGE_MANUAL_MS < p.PLAYER_VIDEO_ATTEMPT_MS)
@@ -229,8 +231,8 @@ class StreamWalkPolicyTest {
         )
         // Background/self-test stays short, unchanged.
         assertEquals(8_000L, p.HOSTER_LIST_BACKGROUND_MS)
-        assertEquals(12_500L, p.FIRST_CANDIDATE_BACKGROUND_MS)
-        assertEquals(11_000L, p.LATER_CANDIDATE_BACKGROUND_MS)
+        assertEquals(10_000L, p.FIRST_CANDIDATE_BACKGROUND_MS)
+        assertEquals(8_000L, p.LATER_CANDIDATE_BACKGROUND_MS)
         assertEquals(24_000L, p.WALK_BACKGROUND_MS)
         assertTrue(p.WALK_BACKGROUND_MS < p.BRIDGE_BACKGROUND_MS)
         assertTrue(
@@ -792,10 +794,10 @@ class StreamWalkPolicyTest {
             p.extractionLegMs(p.REMAINING_HOSTER_MS, false) >=
                 sourceMs
         )
-        // Walk nesting: three full manual tries fit.
+        // Walk nesting: list + first + later fit.
         assertTrue(
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
-                2 * p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
+                p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
         )
         // Nested remaining: match leg then videos leg
         // share ONE total, recomputed at leg start.
