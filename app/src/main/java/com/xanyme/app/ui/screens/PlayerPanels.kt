@@ -1015,18 +1015,16 @@ internal fun PlayerSettingsPanel(
             }
         }
     }
-    // Working servers counted per language group: the
-    // same server in Japanese and English is two
-    // choices, counted as two.
+    // Working servers counted as the server blocks
+    // themselves group them: same server in Japanese
+    // and English is two choices, and same-name/
+    // type/language twins (different slot/stable
+    // identity) are two servers, never merged into
+    // one count.
     val workingServerCount = remember(effectiveQualityRows) {
-        effectiveQualityRows
-            .map {
-                qualityServerKey(
-                    it.group, it.server, it.language
-                )
-            }
-            .distinct()
-            .size
+        buildServerTabBlocks(
+            emptyList(), effectiveQualityRows
+        ).size
     }
     val serverStatusSummary = remember(
         workingServerCount,
@@ -1147,6 +1145,14 @@ internal fun PlayerSettingsPanel(
     var typeFilter by remember(initialExpanded) {
         mutableStateOf<String?>(null)
     }
+    // Language half of a split type choice (Dub ·
+    // Hindi): null = every language of the type,
+    // "" = unstated language only. A non-split
+    // choice clears it, so selecting a choice keeps
+    // exactly the language filter it showed.
+    var typeLanguageFilter by remember(initialExpanded) {
+        mutableStateOf<String?>(null)
+    }
     var selectedServerKey by remember(initialExpanded) {
         mutableStateOf<String?>(null)
     }
@@ -1168,6 +1174,7 @@ internal fun PlayerSettingsPanel(
             qualityEntryTick++
             qualityPage = QualityPage.SERVER_LIST
             typeFilter = null
+            typeLanguageFilter = null
             selectedServerKey = null
             qualityFocusClaim = "quality:now"
         }
@@ -1217,10 +1224,22 @@ internal fun PlayerSettingsPanel(
     var expanded by remember(group) {
         mutableStateOf<String?>(null)
     }
-    BackHandler(enabled = !exiting) {
+    // One step back inside the panel; false only at
+    // the top level (list, or a quick-door group),
+    // where Back closes the panel. Shared by the
+    // BackHandler below and, via PlayerPanelBackLadder,
+    // the TV root preview handler — preview runs
+    // before BackHandler, so without the ladder it
+    // consumed every TV Back and closed the whole
+    // panel from any subpage.
+    fun panelBackStep(): Boolean {
+        if (exiting) return false
         if (qualityBack()) {
-            // One step back inside Quality.
-        } else if (group == "subtitles" &&
+            // One step back inside Quality
+            // (qualities/filter -> server list).
+            return true
+        }
+        if (group == "subtitles" &&
             subtitleSubPage != SubtitleSubPage.MAIN
         ) {
             focusRestore.onRowSelected(
@@ -1235,24 +1254,46 @@ internal fun PlayerSettingsPanel(
             )
             subtitleSubPage = SubtitleSubPage.MAIN
             onActivity()
-        } else if (group == "audio" && audioVolumePage) {
+            return true
+        }
+        if (group == "audio" && audioVolumePage) {
             focusRestore.onRowSelected("sum:volume")
             audioVolumePage = false
             onActivity()
-        } else if (expanded != null) {
+            return true
+        }
+        if (expanded != null) {
             // Subpage Back: collapse to its summary
             // row, focus restored exactly there.
             focusRestore.onRowSelected("sum:" + expanded)
             expanded = null
             onActivity()
-        } else if (playerSettingsBackReturnsToList(
+            return true
+        }
+        if (playerSettingsBackReturnsToList(
                 group, openedViaList
             )
         ) {
             backToList()
-        } else {
-            onDismiss()
+            return true
         }
+        return false
+    }
+    // Latest ladder for the root preview handler:
+    // registered while this panel is composed,
+    // removed on dispose so a closed panel never
+    // eats a Back meant for the player.
+    val panelBackStepNow by rememberUpdatedState(
+        ::panelBackStep
+    )
+    DisposableEffect(Unit) {
+        val unregister = PlayerPanelBackLadder.register {
+            panelBackStepNow()
+        }
+        onDispose { unregister() }
+    }
+    BackHandler(enabled = !exiting) {
+        if (!panelBackStep()) onDismiss()
     }
     // The screen hears every group change in the old
     // door strings: Quality reports "server" so its
@@ -1407,11 +1448,23 @@ internal fun PlayerSettingsPanel(
         qualityTypeSectionOf("", it.first)
     }
     val showFilter = showTypeFilter(allServerTypes)
+    // Type filter, language included when the
+    // chosen choice was split by language: the list
+    // shows exactly what the choice counted (ready
+    // language from the block, pending/dropped
+    // language from the name, as the choices read
+    // them). Null language = every language.
+    fun languageFilterMatches(language: String): Boolean =
+        typeLanguageFilter == null ||
+            language.trim().equals(
+                typeLanguageFilter, ignoreCase = true
+            )
     val listedBlocks = if (typeFilter == null) {
         serverBlocks
     } else {
         serverBlocks.filter {
-            qualityTypeSectionOf(it.group) == typeFilter
+            qualityTypeSectionOf(it.group) == typeFilter &&
+                languageFilterMatches(it.language)
         }
     }
     val listedPending = if (typeFilter == null) {
@@ -1419,15 +1472,23 @@ internal fun PlayerSettingsPanel(
     } else {
         pendingRows.filter {
             qualityTypeSectionOf(it.type, it.name) ==
-                typeFilter
+                typeFilter &&
+                languageFilterMatches(
+                    qualityLanguageInName(it.name)
+                )
         }
     }
     val listedDropped = droppedOnlyServers
         .withIndex().filter { entry ->
             typeFilter == null ||
-                qualityTypeSectionOf(
+                (qualityTypeSectionOf(
                     "", entry.value.first
-                ) == typeFilter
+                ) == typeFilter &&
+                    languageFilterMatches(
+                        qualityLanguageInName(
+                            entry.value.first
+                        )
+                    ))
         }
     val accounting = serverAccounting(
         readyServers = serverBlocks.size,
@@ -1451,7 +1512,17 @@ internal fun PlayerSettingsPanel(
                         }
                 } ?: "quality:now"
             QualityPage.TYPE_FILTER ->
-                "quality:filter:" + (typeFilter ?: "all")
+                if (typeFilter == null) {
+                    "quality:filter:all"
+                } else {
+                    // Type + language, matching the
+                    // choice row key exactly.
+                    "quality:filter:" + qualityChoiceKey(
+                        typeFilter!!,
+                        typeLanguageFilter ?: "",
+                        typeLanguageFilter != null
+                    )
+                }
             QualityPage.SERVER_LIST -> when {
                 nowPlayingText.isNotBlank() ->
                     "quality:now"
@@ -2119,6 +2190,7 @@ internal fun PlayerSettingsPanel(
                                 "quality:filter:all",
                             onClick = {
                                 typeFilter = null
+                                typeLanguageFilter = null
                                 qualityPage =
                                     QualityPage.SERVER_LIST
                                 qualityFocusClaim =
@@ -2134,28 +2206,58 @@ internal fun PlayerSettingsPanel(
                     }
                     items(
                         qualityChoices.size,
+                        // Key by type + language (the
+                        // choice key): a type split by
+                        // language is several rows, and
+                        // keying by type alone gave them
+                        // duplicate Lazy keys (crash).
                         key = { ci ->
                             "quality:filter:" +
-                                qualityChoices[ci].type
+                                qualityChoices[ci].key
                         },
                         contentType = { "yt_filter" }
                     ) { ci ->
                         val choice = qualityChoices[ci]
                         val rowKey =
-                            "quality:filter:" + choice.type
+                            "quality:filter:" + choice.key
+                        val split = choice.key.contains("|")
                         PlayerSettingsRow(
-                            label = qualityTypeSectionLabel(
-                                choice.type
-                            ),
+                            // Choice label states the
+                            // language on split rows
+                            // ("Dub · Hindi").
+                            label = choice.label,
                             detail =
                                 "${choice.totalCount} servers",
                             selected =
-                                typeFilter == choice.type,
+                                typeFilter == choice.type &&
+                                    (if (split) {
+                                        typeLanguageFilter !=
+                                            null &&
+                                            typeLanguageFilter
+                                                .equals(
+                                                    choice.language,
+                                                    ignoreCase =
+                                                        true
+                                                )
+                                    } else {
+                                        typeLanguageFilter ==
+                                            null
+                                    }),
                             isTv = isTv,
                             claimFocus =
                                 serverClaimantKey == rowKey,
                             onClick = {
                                 typeFilter = choice.type
+                                // Keep the language the
+                                // choice showed; a
+                                // non-split choice means
+                                // every language.
+                                typeLanguageFilter =
+                                    if (split) {
+                                        choice.language
+                                    } else {
+                                        null
+                                    }
                                 qualityPage =
                                     QualityPage.SERVER_LIST
                                 qualityFocusClaim =
@@ -2297,8 +2399,19 @@ internal fun PlayerSettingsPanel(
                         ) {
                             PlayerSettingsSummaryRow(
                                 label = "Filter",
-                                value = typeFilter?.let {
-                                    qualityTypeSectionLabel(it)
+                                value = typeFilter?.let { type ->
+                                    val base =
+                                        qualityTypeSectionLabel(
+                                            type
+                                        )
+                                    val lang =
+                                        typeLanguageFilter
+                                            ?.trim().orEmpty()
+                                    if (lang.isBlank()) {
+                                        base
+                                    } else {
+                                        base + " \u00b7 " + lang
+                                    }
                                 } ?: "All",
                                 expanded = false,
                                 isTv = isTv,
@@ -2555,9 +2668,19 @@ internal fun PlayerSettingsPanel(
                     val notTried = pendingRows.count {
                         !it.failed
                     }
+                    val failedCount = pendingRows.count {
+                        it.failed
+                    } + droppedOnlyServers.size
                     val rateLimited =
                         loadAllRateLimited(pendingRows)
-                    if (notTried > 0 || loadAllRunning) {
+                    // Show while anything is left to
+                    // load or retry: untried, failed-only
+                    // (the row vanished exactly when
+                    // every server had failed), or a
+                    // run in flight (Stop door).
+                    if (notTried > 0 || failedCount > 0 ||
+                        loadAllRunning
+                    ) {
                         item(
                             key = "quality:loadall",
                             contentType = "yt_loadall"
@@ -2566,12 +2689,13 @@ internal fun PlayerSettingsPanel(
                                 label = when {
                                     loadAllRunning ->
                                         "Stop loading"
-                                    rateLimited ->
+                                    notTried > 0 ->
                                         "Load all servers " +
                                             "($notTried left)"
                                     else ->
                                         "Load all servers " +
-                                            "($notTried left)"
+                                            "($failedCount " +
+                                            "failed)"
                                 },
                                 detail = when {
                                     loadAllProgressLabel
@@ -6464,6 +6588,13 @@ internal fun PlayerRootBox(
     // eaten it, and hidden-controls Left/Right seek before
     // focus search can spend the press waking chrome.
     // Back never calls onAnyKeyDown (no timer reset).
+    // Panel subpages win over the close: the open
+    // settings panel's ladder (PlayerPanelBackLadder)
+    // is asked first and steps one page back
+    // (qualities/filter -> server list, subtitle/
+    // audio/expanded subpage -> group, group -> list);
+    // only at the panel's top level does Back fall
+    // through to onBackKey and close the panel.
     onBackKey: (() -> Unit)? = null,
     onDirectionKey: ((Key) -> Boolean)? = null,
     content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit
@@ -6484,11 +6615,34 @@ internal fun PlayerRootBox(
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
-                    if (event.key == Key.Back && onBackKey != null) {
-                        if (event.nativeKeyEvent.repeatCount == 0) {
-                            onBackKey.invoke()
+                    if (event.key == Key.Back) {
+                        // Panel-local ladder first: a
+                        // subpage steps back one page
+                        // and consumes the press; the
+                        // screen's Back (close panel /
+                        // top layer) runs only when the
+                        // panel is at its top level or
+                        // no panel is open. Repeat
+                        // presses are consumed, never
+                        // stepped twice.
+                        if (event.nativeKeyEvent
+                                .repeatCount == 0
+                        ) {
+                            if (PlayerPanelBackLadder
+                                    .stepBack()
+                            ) {
+                                return@onPreviewKeyEvent true
+                            }
+                            if (onBackKey != null) {
+                                onBackKey.invoke()
+                                return@onPreviewKeyEvent true
+                            }
+                        } else if (onBackKey != null) {
+                            return@onPreviewKeyEvent true
                         }
-                        return@onPreviewKeyEvent true
+                        // No screen Back wired: leave
+                        // the press for the panel's own
+                        // BackHandler.
                     }
                     if ((event.key == Key.DirectionLeft ||
                             event.key == Key.DirectionRight ||

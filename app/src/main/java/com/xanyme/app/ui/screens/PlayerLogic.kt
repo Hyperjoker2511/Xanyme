@@ -525,6 +525,9 @@ internal fun wantedAudioLanguage(
             ?: preferredLang
     audioIntent is AudioIntent.ExplicitTrack ->
         audioIntent.language.orEmpty()
+    // Explicit Sub tap: original audio, manual dub
+    // from a previous server must not carry over.
+    audioIntent is AudioIntent.ExplicitSub -> ""
     manualThisSession && manualLang == "orig" -> ""
     manualThisSession && !manualLang.isNullOrBlank() ->
         manualLang
@@ -7311,11 +7314,12 @@ internal data class PlaybackWatchdogState(
     val lastProgressAtMs: Long = 0L,
     val firstFrameRendered: Boolean = false,
     val decoderFallbackTried: Boolean = false,
-    val actionInFlight: Boolean = false
+    val actionInFlight: Boolean = false,
+    val lastEvaluateAtMs: Long = 0L
 ) {
     fun onResolveStart(nowMs: Long, isManualSingleTap: Boolean) = copy(
         phase = WatchdogPhase.RESOLVING, phaseStartedAtMs = nowMs,
-        resolveDeadlineMs = if (isManualSingleTap) 18_000L else 45_000L,
+        resolveDeadlineMs = if (isManualSingleTap) 32_000L else 45_000L,
         firstFrameRendered = false, decoderFallbackTried = false, actionInFlight = false)
     fun onPrepare(nowMs: Long, linkKey: String): PlaybackWatchdogState =
         if (linkKey == this.linkKey && phase != WatchdogPhase.IDLE &&
@@ -7332,8 +7336,17 @@ internal data class PlaybackWatchdogState(
         lastProgressAtMs = nowMs, actionInFlight = false)
     fun evaluate(nowMs: Long, playing: Boolean, buffering: Boolean,
         positionMs: Long, paused: Boolean, defer: Boolean): Pair<PlaybackWatchdogState, WatchdogAction> {
-        if (defer || paused || actionInFlight) return copy(actionInFlight = false) to WatchdogAction.NONE
-        var st = this
+        if (actionInFlight) return copy(lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
+        if (defer || paused) {
+            // Shift clocks by deferred time so paused/
+            // deferred time never consumes the deadline.
+            val shift = if (lastEvaluateAtMs > 0L) nowMs - lastEvaluateAtMs else 0L
+            return copy(
+                phaseStartedAtMs = phaseStartedAtMs + shift,
+                lastProgressAtMs = lastProgressAtMs + shift,
+                lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
+        }
+        var st = copy(lastEvaluateAtMs = nowMs)
         if (lastPositionMs >= 0 && positionMs - lastPositionMs >= 250L) {
             st = st.copy(lastPositionMs = positionMs, lastProgressAtMs = nowMs)
             if (phase == WatchdogPhase.REBUFFERING && !buffering &&

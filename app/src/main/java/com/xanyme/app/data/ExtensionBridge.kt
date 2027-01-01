@@ -2829,7 +2829,19 @@ object ExtensionBridge {
                     key, pending.source.name
                 )
                 pending.draining.set(false)
-                pending.drainJob = null
+                // Only clear our own job: a fresh
+                // Load-all may already have replaced
+                // drainJob, and clearing it would make
+                // that running drain invisible to a
+                // tap's cancel-and-join.
+                if (pending.drainJob ===
+                    kotlinx.coroutines
+                        .currentCoroutineContext()[
+                        kotlinx.coroutines.Job
+                    ]
+                ) {
+                    pending.drainJob = null
+                }
                 if (pending.isEmpty()) {
                     pendingByKey.remove(key, pending)
                 }
@@ -2848,6 +2860,61 @@ object ExtensionBridge {
     fun cancelDrain(sourceId: Long, episodeUrl: String) {
         pendingByKey["$sourceId|$episodeUrl"]
             ?.drainJob?.cancel()
+    }
+
+    /**
+     * Cancel Load-all AND join it before a donor /
+     * manual tap extracts (gate blocker): cancel
+     * alone only asks the drain to stop — its
+     * in-flight extraction can keep unwinding while
+     * the tap starts its own, two server extractions
+     * at once. Joining (bounded, so a drain stuck in
+     * a non-cancellable extension call cannot hang
+     * the tap forever) makes the tap strictly serial
+     * behind it. Returns true only when no drain is
+     * running any more; false means it is still
+     * unwinding past the bound and the caller must
+     * NOT extract yet — it defers honestly instead
+     * of extracting in parallel. A fresh Load-all
+     * started while joining is superseded the same
+     * way (capped, so repeated Load-all taps cannot
+     * loop the tap forever). Caller cancellation
+     * still propagates.
+     */
+    private suspend fun cancelAndJoinDrain(
+        pending: PendingHosters
+    ): Boolean {
+        repeat(3) {
+            val job = pending.drainJob ?: return true
+            if (job.isCompleted) return true
+            if (job ===
+                kotlinx.coroutines
+                    .currentCoroutineContext()[
+                    kotlinx.coroutines.Job
+                ]
+            ) {
+                // Never join ourselves.
+                return false
+            }
+            job.cancel()
+            // The policy's drain-join bound (5s),
+            // already contained in the manual tap's
+            // total budget — no leg invents its own.
+            val joined = withTimeoutOrNull(
+                StreamWalkPolicy.PENDING_DRAIN_JOIN_MS
+            ) {
+                job.join()
+                true
+            } ?: return false
+            if (joined &&
+                pending.drainJob?.isCompleted != false
+            ) {
+                return true
+            }
+            // A new Load-all replaced the cancelled
+            // one while joining: supersede it too.
+        }
+        return pending.drainJob?.isCompleted != false
     }
 
     /**
@@ -3191,18 +3258,57 @@ object ExtensionBridge {
             pending.removeHosters(listOf(peeked))
             // The hand pick supersedes Load-all: no
             // further unselected server is asked
-            // behind the viewer's own choice.
-            pending.drainJob?.cancel()
+            // behind the viewer's own choice. Cancel
+            // AND join (bounded) so Load-all is fully
+            // stopped, not merely asked to stop,
+            // before this pick is handed back. This
+            // outcome was already extracted serially
+            // by the shared road, so a join timeout
+            // starts no second extraction — the
+            // cancelled drain is still unwinding and
+            // its slot restores not-tried.
+            cancelAndJoinDrain(pending)
             sharedOutcome
         } else {
             // Load-all stops for the hand pick
             // (serial, and it never resumes behind
-            // the viewer's own choice). Cancel ONLY —
-            // no join wait: the tap never sits behind
-            // a drain's in-flight server for seconds;
-            // that slot restores not-tried by the
-            // cancel path, and this pick proceeds now.
-            pending.drainJob?.cancel()
+            // the viewer's own choice). Cancel AND
+            // join (bounded) BEFORE this pick extracts:
+            // cancel alone left the drain's in-flight
+            // extraction unwinding beside the pick's
+            // own — two extractions at once. If the
+            // drain is still unwinding past the bound,
+            // defer honestly (slot untouched, still
+            // tappable) instead of extracting in
+            // parallel.
+            if (!cancelAndJoinDrain(pending)) {
+                finishPending()
+                return ManualPickResult(
+                    emptyList(),
+                    ManualPickState.DEADLINE_DEFERRED,
+                    "Still loading that server — " +
+                        "tap again in a moment",
+                    slotId
+                )
+            }
+            // The drain may have met this slot's /
+            // host's own real 429 just before it
+            // stopped: re-check the scoped wait so
+            // the pick never asks behind it. Other
+            // servers' breakers still never refuse
+            // this tap.
+            val drainWait =
+                pending.manualTapWaitSeconds(peeked)
+            if (drainWait > 0L) {
+                finishPending()
+                return ManualPickResult(
+                    emptyList(),
+                    ManualPickState.RATE_LIMITED,
+                    "Rate-limited — wait about " +
+                        "$drainWait seconds and tap again",
+                    slotId
+                )
+            }
             val ownBudgetMs = StreamWalkPolicy
                 .manualPendingOwnBudgetMs(
                     System.currentTimeMillis() -
@@ -3678,10 +3784,47 @@ object ExtensionBridge {
         val epoch = resolveEpochs.current(key)
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
-        // Load-all yields to the tap, cancel only.
-        pending.drainJob?.cancel()
+        // Load-all yields to the tap: cancel AND join
+        // (bounded) BEFORE the donor extracts. Cancel
+        // alone left the drain's in-flight extraction
+        // unwinding beside the donor's own — two
+        // extractions at once. If the drain is still
+        // unwinding past the bound, defer honestly
+        // (slot untouched, still tappable, donor
+        // never PLAYING) instead of extracting in
+        // parallel. A donor slot the drain itself was
+        // extracting is restored not-tried by the
+        // cancel path and re-extracted serially below.
+        if (!cancelAndJoinDrain(pending)) {
+            return@withLock ManualPickResult(
+                emptyList(),
+                ManualPickState.DEADLINE_DEFERRED,
+                "Still loading that server — " +
+                    "tap again in a moment",
+                exactSlot
+            )
+        }
+        // The drain may have met this slot's / host's
+        // own real 429 just before it stopped:
+        // re-check the scoped wait so the donor never
+        // asks behind it. Other servers' breakers
+        // still never refuse this tap.
+        val drainWait =
+            pending.manualTapWaitSeconds(hoster)
+        if (drainWait > 0L) {
+            return@withLock ManualPickResult(
+                emptyList(),
+                ManualPickState.RATE_LIMITED,
+                "Rate-limited — wait about " +
+                    "$drainWait seconds and tap again",
+                exactSlot
+            )
+        }
         // Join this exact slot if it is already
-        // extracting; never a second extraction.
+        // extracting on another road; never a second
+        // extraction. (A drain-owned extraction of it
+        // was cancelled and joined above, so it no
+        // longer reads active here.)
         val shared = activeExtraction(
             sourceId, episodeUrl, hoster
         )

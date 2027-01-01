@@ -4793,16 +4793,11 @@ internal fun PlayerCore(
                     // Suppress the on-time group; the
                     // parsed road owns the picture.
                     presentEarlier()
-                } else if (subDelayMs <= 0) {
-                    present(cues)
                 } else {
-                    subtitleViewRef?.setCues(emptyList())
-                    if (cues.isNotEmpty()) {
-                        handler.postDelayed(
-                            { present(cues) },
-                            subDelayMs.toLong()
-                        )
-                    }
+                    // Parser already shifted cues by the
+                    // signed offset; present as-is, no
+                    // second presentation delay.
+                    present(cues)
                 }
             }
         }
@@ -4993,6 +4988,13 @@ internal fun PlayerCore(
             languageHint = prevDubLang,
             preferDubDefault = userDefault == "dub"
         )
+        val explicitSub = explicitPick &&
+            effectiveTypeForLink(link) in setOf("sub", "soft", "hard")
+        if (explicitSub && manualAudioLang != null &&
+            manualAudioLang != "orig") {
+            manualAudioLang = null
+            manualAudioThisSession = false
+        }
         if (explicitDub) {
             // Newest hand pick wins: old Sub/original
             // memory must not silently re-apply in
@@ -5788,58 +5790,6 @@ internal fun PlayerCore(
                 )
                 playerNote = baseNote
                 prepare(videos[currentIndex], positionMs, true)
-            }
-            !localMode && servingSourceId != 0L &&
-                servingEpisodeUrl.isNotBlank() &&
-                autoPendingFallbacks < 2 &&
-                pendingServerRows.any { !it.failed } -> {
-                // Serial pending fallback (Gemini): one
-                // untried server at a time, max 2, 429 stops.
-                val nextRow = pendingServerRows.first { !it.failed }
-                autoPendingFallbacks++
-                val generation = ++sourceGeneration
-                currentResolveGeneration = generation
-                loading = true
-                watchdogState = watchdogState.onResolveStart(
-                    android.os.SystemClock.elapsedRealtime(), true)
-                resolveJob?.cancel(); resolveJobKind = "failover"
-                resolveJob = scope.launch {
-                    val pick = ExtensionBridge.fetchPendingManual(
-                        servingSourceId, servingEpisodeUrl,
-                        nextRow.slotId.ifBlank { nextRow.name }, mediaId)
-                    if (generation != sourceGeneration) return@launch
-                    if (pick.state == com.xanyme.app.data.ManualPickState.PLAYABLE &&
-                        pick.videos.isNotEmpty()) {
-                        val baseUrl = (LoadedExtensions.byId(servingSourceId)
-                            as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
-                        val incoming = pick.videos.toLinks(baseUrl,
-                            PlaybackSettings.preferredSubType(context)).links
-                        if (incoming.isNotEmpty()) {
-                            val (merged, fresh) = mergeIncomingLinks(videos, incoming)
-                            val target = manualPendingTargetIndex(merged, incoming, fresh,
-                                playbackIntent?.resolution)
-                                .takeIf { it in merged.indices }
-                                ?: fresh.firstOrNull() ?: 0
-                            videos = merged; currentIndex = target; loading = false
-                            prepare(merged[target], positionMs, true)
-                            return@launch
-                        }
-                    }
-                    loading = false
-                    if (pick.state == com.xanyme.app.data.ManualPickState.RATE_LIMITED) {
-                        streamError = pick.reason.ifBlank {
-                            "This server asked us to wait — pick another server in Quality." }
-                        watchdogState = watchdogState.copy(
-                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
-                    } else if (nextSourceLoader != null) tryNextSource()
-                    else {
-                        streamError = if (blackStream)
-                            "This server showed no picture — open Quality to pick another server."
-                        else "This server stopped loading — open Quality to pick another server."
-                        watchdogState = watchdogState.copy(
-                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
-                    }
-                }
             }
             nextSourceLoader != null -> {
                 // tryNextSource announces the switch itself
@@ -10578,6 +10528,7 @@ internal fun PlayerCore(
             when (watchdogAction) {
                 WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
                     pendingPickJob?.cancel()
+                    resolveJob?.cancel()
                     loading = false
                     buffering = false
                     handleStall(blackStream = !firstFrameRendered)

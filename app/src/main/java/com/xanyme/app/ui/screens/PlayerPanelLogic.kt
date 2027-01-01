@@ -470,13 +470,42 @@ internal fun autoSubtitleLabel(language: String?): String {
     }
 }
 
+/** Server-level identity inside a row's stableKey:
+ *  the stableKey is per-height (type, hoster name /
+ *  language / type, resolution, row language, link
+ *  host, optional bandwidth pin), so drop the
+ *  resolution segment and any bandwidth pin — what
+ *  remains names the server (host included), and
+ *  same-name/type/language twins on different hosts
+ *  stay different servers. Blank stays blank. */
+internal fun stableServerIdentity(stableKey: String): String {
+    val parts = stableKey.trim().lowercase()
+        .split("|").toMutableList()
+    if (parts.size == 1 && parts[0].isBlank()) return ""
+    if (parts.lastOrNull()?.startsWith("bw:") == true) {
+        parts.removeAt(parts.lastIndex)
+    }
+    // Resolution sits third from the end
+    // (resolution | row language | host); drop it
+    // only when it really is the numeric segment.
+    val resIndex = parts.size - 3
+    if (resIndex >= 0 &&
+        parts[resIndex].toIntOrNull() != null
+    ) {
+        parts.removeAt(resIndex)
+    }
+    return parts.joinToString("|")
+}
+
 /** One server choice in the merged Server tab: a
  *  section header above it, the server named once,
  *  its quality rows inside it. */
 internal data class ServerTabBlock(
     val key: String,
-    // Slot identity of this ready server; the row
-    // key derives from it, never from position.
+    // Full identity of this ready server (base +
+    // slotId + stable identity); the row key derives
+    // from it, never from position, and twins never
+    // share it.
     val slotId: String = "",
     val sectionHeader: String,
     val group: String,
@@ -488,32 +517,98 @@ internal data class ServerTabBlock(
 /**
  * Server blocks in the frozen entry order: section
  * headers from the entries, rows grouped by server
- * identity (group + server + language — the same
- * server in Japanese and English stays two choices),
+ * identity (group + server + language + slotId +
+ * stable server identity — the same server in
+ * Japanese and English stays two choices, and
+ * same-name/type/language twins with different
+ * slots or link hosts stay separate reachable rows
+ * whose qualities are never deduped across twins),
  * first occurrence wins the position, later arrivals
  * of the same server join its block instead of
- * repeating the name. Rows no entry carries append
- * at the end, grouped the same way.
+ * repeating the name. A row stating no slot/stable
+ * identity joins the one block of its base identity
+ * when that is unambiguous, and an identified row
+ * adopts an earlier identity-less block of the same
+ * base instead of splitting one server in two.
+ * Rows no entry carries append at the end, grouped
+ * the same way.
  */
 internal fun buildServerTabBlocks(
     entries: List<StreamEngine.QualityEntry>,
     rows: List<StreamEngine.QualityPanelRow>
 ): List<ServerTabBlock> {
     val blocks = LinkedHashMap<String, ServerTabBlock>()
+    // Base identity (group+server+language) per block
+    // key, and whether the block carries a stated
+    // slot/stable identity beyond the base.
+    val baseByKey = mutableMapOf<String, String>()
+    val identifiedKeys = mutableSetOf<String>()
     fun add(section: String, pos: Int) {
         val row = rows.getOrNull(pos) ?: return
-        // Server-level slot: group+server+language
-        // (stableKey is per-height and would split
-        // one server into a block per quality).
-        val slotId = qualityServerKey(
+        val base = qualityServerKey(
             row.group, row.server, row.language
         )
-        val key = serverSlotRowKey(slotId)
+        val stated = listOf(
+            row.slotId.trim().lowercase(),
+            stableServerIdentity(row.stableKey)
+        ).filter { it.isNotBlank() }
+        val identified = stated.isNotEmpty()
+        val identity = if (identified) {
+            base + "|" + stated.joinToString("|")
+        } else {
+            base
+        }
+        var key = serverSlotRowKey(identity)
+        if (!identified && blocks[key] == null) {
+            // Identity-less row: join the single
+            // identified block of this base when
+            // there is exactly one; with twins
+            // present it cannot be attributed, so
+            // it keeps its own reachable block.
+            val sameBase = blocks.keys.filter {
+                baseByKey[it] == base
+            }
+            if (sameBase.size == 1) key = sameBase[0]
+        }
+        if (identified && blocks[key] == null) {
+            // Adopt an earlier identity-less block of
+            // this base (same server, identity stated
+            // only on later rows) when no identified
+            // block of the base exists yet — rekey it
+            // in place so its position is kept. Once
+            // twins exist, never adopt into one.
+            val slotlessKey = serverSlotRowKey(base)
+            val identifiedSameBase = blocks.keys.any {
+                baseByKey[it] == base &&
+                    it in identifiedKeys
+            }
+            val slotless = blocks[slotlessKey]
+            if (slotless != null && !identifiedSameBase) {
+                val rebuilt =
+                    LinkedHashMap<String, ServerTabBlock>()
+                for ((k, v) in blocks) {
+                    if (k == slotlessKey) {
+                        rebuilt[key] = v.copy(
+                            key = key, slotId = identity
+                        )
+                    } else {
+                        rebuilt[k] = v
+                    }
+                }
+                blocks.clear()
+                blocks.putAll(rebuilt)
+                baseByKey.remove(slotlessKey)
+                baseByKey[key] = base
+                identifiedKeys += key
+            }
+        }
         val existing = blocks[key]
-        blocks[key] = if (existing == null) {
-            ServerTabBlock(
+        if (existing == null) {
+            baseByKey[key] = base
+            if (identified) identifiedKeys += key
+            blocks[key] = ServerTabBlock(
                 key = key,
-                slotId = slotId,
+                slotId = identity,
                 // Section from the row's own type words:
                 // a generic Sub server is the distinct
                 // Sub section, whatever header the
@@ -527,7 +622,7 @@ internal fun buildServerTabBlocks(
                 rows = listOf(IndexedValue(pos, row))
             )
         } else {
-            existing.copy(
+            blocks[key] = existing.copy(
                 rows = existing.rows + IndexedValue(pos, row)
             )
         }
@@ -594,7 +689,7 @@ internal data class PlannedServerQuality(
  * otherwise be empty beside a real master-Auto
  * link. A single fixed quality (one 1080p link)
  * shows just "1080p" — no fake Auto, no orphan
- * "Not stated" row. Heightless links drop when
+ * heightless row. Heightless links drop when
  * real heights exist; the master-Auto link itself
  * is represented by the Auto row, never listed.
  * Exactly one Playing marker survives.
@@ -630,7 +725,9 @@ internal fun planServerQualities(
             } else {
                 "link:heightless:" + link.linkIndex
             },
-            label = h?.let { "${it}p" } ?: "Not stated",
+            // Heightless-only quality: plain
+            // "Default", never "Not stated".
+            label = h?.let { "${it}p" } ?: "Default",
             height = h,
             action = ServerQualityAction.LINK,
             linkIndex = link.linkIndex,
@@ -1270,4 +1367,38 @@ internal fun loadAllRateLimited(
         List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>
 ): Boolean = pending.any {
     it.verdict.httpStatus == 429
+}
+
+/**
+ * Panel-local Back ladder bridge. The TV root
+ * preview key handler (PlayerRootBox) runs before
+ * focused-node dispatch and before any BackHandler,
+ * so without this it consumed every Back and the
+ * screen closed the whole panel, bypassing the
+ * panel's subpage ladder (qualities/filter ->
+ * server list, subtitle/audio/expanded subpage ->
+ * its group, group -> list). The open settings
+ * panel registers its one-step-back handler here;
+ * the root preview asks it first and only falls
+ * through to the screen's close-the-panel Back when
+ * the handler reports the panel is already at its
+ * top level (returns false). A stack, newest last,
+ * so a re-registered panel never leaves a stale
+ * handler behind; main-thread only (key dispatch
+ * and composition both run there).
+ */
+internal object PlayerPanelBackLadder {
+    private val handlers = mutableListOf<() -> Boolean>()
+
+    /** Register [handler]; returns its unregister. */
+    fun register(handler: () -> Boolean): () -> Unit {
+        handlers += handler
+        return { handlers.remove(handler) }
+    }
+
+    /** Step one page back inside the panel. True =
+     *  stepped (consume the press); false = no panel
+     *  open or already top level (caller closes). */
+    fun stepBack(): Boolean =
+        handlers.lastOrNull()?.invoke() == true
 }
