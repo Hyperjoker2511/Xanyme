@@ -424,8 +424,8 @@ object Diagnostics {
         summary: String, detail: String
     ): String {
         val line = (summary + "\n" + detail)
-            .lineSequence()
-            .map { it.trim().trimStart('-', '•', ' ') }
+            .split('\n', '•')
+            .map { it.trim().trimStart('-', ' ') }
             .firstOrNull {
                 it.startsWith("Tried ", true) ||
                     it.startsWith("Skipped ", true)
