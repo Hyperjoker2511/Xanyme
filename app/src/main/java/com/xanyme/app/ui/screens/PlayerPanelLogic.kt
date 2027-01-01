@@ -221,15 +221,174 @@ internal fun plainServerFailureReason(reason: String?): String {
     }
 }
 
-/** Sub/Dub pill, verbatim: exactly "Sub" or "Dub",
- *  or no pill when the type truly is not stated. */
-internal fun subDubPill(group: String): String? {
-    val g = group.lowercase()
-    return when {
-        "dub" in g -> "Dub"
-        "sub" in g -> "Sub"
+/** Type pill, distinct words: "Sub" is its own type,
+ *  never folded into Soft sub; no pill when the type
+ *  truly is not stated. */
+internal fun subDubPill(group: String): String? =
+    when (qualityTypeSectionOf(group)) {
+        "sub" -> "Sub"
+        "soft" -> "Soft sub"
+        "dub" -> "Dub"
+        "hard" -> "Hard sub"
         else -> null
     }
+
+/**
+ * Quality type sections in display order: Sub, Soft
+ * sub, Dub, Hard sub, Not stated — every server shows
+ * in its own type group, pending/failed/working alike.
+ * "" is the Not stated section.
+ */
+internal val QUALITY_TYPE_SECTIONS =
+    listOf("sub", "soft", "dub", "hard", "")
+
+internal fun qualityTypeSectionLabel(section: String): String =
+    when (section) {
+        "sub" -> "Sub"
+        "soft" -> "Soft sub"
+        "dub" -> "Dub"
+        "hard" -> "Hard sub"
+        else -> "Not stated"
+    }
+
+/**
+ * The type section a server belongs to, from its type
+ * word or group label ("Japanese · Soft sub", "Sub",
+ * "Dub", "hard", …). Hard/Soft/Dub are read before the
+ * generic Sub word they contain; a bare "Sub" is the
+ * distinct Sub section, never Soft and never Not
+ * stated. [fallback] (a pending row's raw name) is
+ * read only when [typeOrGroup] states nothing.
+ */
+internal fun qualityTypeSectionOf(
+    typeOrGroup: String,
+    fallback: String = ""
+): String {
+    fun sectionOf(words: String): String? {
+        val g = words.lowercase()
+        return when {
+            Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed)\b""")
+                .containsMatchIn(g) || g.trim() == "hard" -> "hard"
+            Regex("""\b(soft|multi)\s?-?sub(bed|s)?\b""")
+                .containsMatchIn(g) || g.trim() == "soft" -> "soft"
+            Regex("""\bdub(bed|bing)?\b""")
+                .containsMatchIn(g) -> "dub"
+            Regex("""\bsub(bed|s)?\b""")
+                .containsMatchIn(g) -> "sub"
+            else -> null
+        }
+    }
+    return sectionOf(typeOrGroup)
+        ?: sectionOf(fallback)
+        ?: ""
+}
+
+/** Stable identity of one pending row for union/busy:
+ *  its slotId exactly; a blank slot (older rows) falls
+ *  back to name + raw hoster + index so two same-named
+ *  rows still never merge. */
+internal fun pendingRowIdentity(
+    row: com.xanyme.app.data.ExtensionBridge.PendingServerRow
+): String = row.slotId.takeIf { it.isNotBlank() }
+    ?: ("name:" + row.name + "|" + row.rawHosterName +
+        "|" + row.hosterIndex)
+
+/**
+ * Pending rows union by slotId within one
+ * source+episode ([sameKey]): a row already shown is
+ * replaced IN PLACE with its fresh state, new rows
+ * append in fresh order, and a shown row absent from
+ * the fresh set is dropped — it answered, failed into
+ * its failed row, or went stale, and the panel shows
+ * the truth instead of a ghost. A different key
+ * (source/episode moved) replaces the list whole:
+ * stale rows from the old key never ride along.
+ */
+internal fun unionPendingServerRows(
+    existing: List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    fresh: List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    sameKey: Boolean
+): List<com.xanyme.app.data.ExtensionBridge.PendingServerRow> {
+    val freshUnique = fresh.distinctBy { pendingRowIdentity(it) }
+    if (!sameKey) return freshUnique
+    val freshById = freshUnique.associateBy { pendingRowIdentity(it) }
+    val kept = existing.mapNotNull { row ->
+        freshById[pendingRowIdentity(row)]
+    }
+    val keptIds = kept.map { pendingRowIdentity(it) }.toSet()
+    return kept + freshUnique.filter {
+        pendingRowIdentity(it) !in keptIds
+    }
+}
+
+/**
+ * The exact row a dropped-only server's Retry tap
+ * extracts. A known [droppedSlotId] is identity: the
+ * pending row carrying that slot, or a failed row
+ * carrying the slot itself when no pending row is
+ * published for it — never a synthesised name
+ * identity, which the bridge can only answer STALE,
+ * and never a same-named twin. Slotless (the caller
+ * never knew the hoster): resolve against the pending
+ * rows by exact name key + language agreement + type
+ * (a stated dropped type must match exactly), the
+ * Nth duplicate dropped row taking the Nth matching
+ * pending row so twins stay distinct. No match: a
+ * failed row named exactly [droppedName], which the
+ * bridge's name peek can still find in its failed
+ * queue. Pure, for the contract tests.
+ */
+internal fun resolveDroppedRetryRow(
+    droppedName: String,
+    droppedSlotId: String,
+    droppedNames: List<String>,
+    droppedIndex: Int,
+    pendingRows:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    reason: String = ""
+): com.xanyme.app.data.ExtensionBridge.PendingServerRow {
+    val droppedType = qualityTypeSectionOf("", droppedName)
+    // Display suffixes ("(2)", "#456") are not
+    // identity: the synthetic row names the server
+    // exactly as the bridge's name peek knows it.
+    val plainName = com.xanyme.app.data.StreamWalkPolicy
+        .stripServerDisplaySuffix(droppedName)
+    fun synthetic(slotId: String) =
+        com.xanyme.app.data.ExtensionBridge.PendingServerRow(
+            name = plainName,
+            failed = true,
+            slotId = slotId,
+            rawHosterName = plainName,
+            hosterIndex = -1,
+            verdict = com.xanyme.app.data.StreamWalkPolicy
+                .classifyFailedServer(reason),
+            type = droppedType,
+            statusText = reason
+        )
+    if (droppedSlotId.isNotBlank()) {
+        return pendingRows.firstOrNull {
+            it.slotId == droppedSlotId
+        } ?: synthetic(droppedSlotId)
+    }
+    val policy = com.xanyme.app.data.StreamWalkPolicy
+    val key = policy.serverRowMatchKey(droppedName)
+    if (key.isBlank()) return synthetic("")
+    val candidates = pendingRows.filter { row ->
+        policy.serverRowMatchKey(row.name) == key &&
+            policy.serverLanguagesAgree(
+                row.name, droppedName
+            ) &&
+            (droppedType.isBlank() ||
+                qualityTypeSectionOf(row.type, row.name) ==
+                droppedType)
+    }
+    val nth = droppedNames.take(droppedIndex).count {
+        policy.serverRowMatchKey(it) == key &&
+            policy.serverLanguagesAgree(it, droppedName) &&
+            (droppedType.isBlank() ||
+                qualityTypeSectionOf("", it) == droppedType)
+    }
+    return candidates.getOrNull(nth) ?: synthetic("")
 }
 
 /**
@@ -268,33 +427,6 @@ internal fun autoSubtitleLabel(language: String?): String {
     }
 }
 
-/**
- * One row per language: [items] grouped by canonical
- * language, the best track of each language kept
- * (selected first, then [rank] ascending — plain
- * in-stream before SDH/Forced/external), languages
- * A-Z. Unknown-language items are the caller's to
- * group separately; they never merge into a language.
- */
-internal fun <T> oneRowPerLanguage(
-    items: List<T>,
-    languageOf: (T) -> String?,
-    selectedOf: (T) -> Boolean,
-    rankOf: (T) -> Int
-): List<Pair<String, T>> =
-    items.mapNotNull { item ->
-        languageOf(item)?.trim()?.takeIf { it.isNotBlank() }
-            ?.let { it to item }
-    }.groupBy { it.first.lowercase() }
-        .values.map { group ->
-            val best = group.minWithOrNull(
-                compareBy<Pair<String, T>> {
-                    if (selectedOf(it.second)) 0 else 1
-                }.thenBy { rankOf(it.second) }
-            )!!
-            best.first to best.second
-        }.sortedBy { it.first.lowercase() }
-
 /** One server choice in the merged Server tab: a
  *  section header above it, the server named once,
  *  its quality rows inside it. */
@@ -331,7 +463,13 @@ internal fun buildServerTabBlocks(
         blocks[key] = if (existing == null) {
             ServerTabBlock(
                 key = key,
-                sectionHeader = section,
+                // Section from the row's own type words:
+                // a generic Sub server is the distinct
+                // Sub section, whatever header the
+                // entry stream carried.
+                sectionHeader = qualityTypeSectionLabel(
+                    qualityTypeSectionOf(row.group)
+                ),
                 group = row.group,
                 server = row.server,
                 language = row.language,
@@ -397,31 +535,27 @@ internal data class PlannedServerQuality(
 
 /**
  * Quality rows inside one server: Auto first, then
- * heights descending. Variant heights (playing server
- * only) pin inside the master; separate-Video heights
- * the master does not carry stay as link rows, so no
- * choice is hidden by the merge. A single resulting
- * row means single-quality: the server row itself
- * plays directly and never expands.
+ * EVERY height row inline — every separate-Video link
+ * and every master variant, duplicate heights and
+ * all (bitrate/detail tells them apart; nothing is
+ * collapsed or hidden behind an expand tap). The
+ * expanded master's own Auto link is represented by
+ * the Auto row itself when no playing-master variants
+ * own that choice; beside variants it stays as its
+ * own link row. A single resulting row is the one
+ * quality, shown inline like any other.
  */
 internal fun planServerQualities(
     links: List<ServerLinkQuality>,
     variants: List<ServerVariantQuality>
 ): List<PlannedServerQuality> {
-    val variantHeights = variants.map { it.height }.toSet()
-    // The expanded master's own Auto row, when the
-    // server carries one and no playing-master
-    // variants already own the Auto choice.
     val masterAuto = links.firstOrNull {
         it.isMasterAuto
     }?.takeIf { variants.isEmpty() }
     val heightRows = mutableListOf<PlannedServerQuality>()
-    for (variant in variants
-        .distinctBy { it.height }
-        .sortedByDescending { it.height }
-    ) {
+    variants.forEachIndexed { vi, variant ->
         heightRows += PlannedServerQuality(
-            key = "variant:" + variant.height,
+            key = "variant:" + variant.height + ":" + vi,
             label = if (variant.height > 0) {
                 "${variant.height}p"
             } else {
@@ -435,13 +569,12 @@ internal fun planServerQualities(
             detail = variant.detail
         )
     }
-    for (link in links
-        .filter { !it.isMasterAuto }
-        .filter { it.height == null || it.height !in variantHeights }
-        .sortedByDescending { it.height ?: 0 }
-    ) {
+    links.forEachIndexed { li, link ->
+        if (masterAuto != null && link === masterAuto) {
+            return@forEachIndexed
+        }
         heightRows += PlannedServerQuality(
-            key = "link:" + link.linkIndex,
+            key = "link:" + link.linkIndex + ":" + li,
             label = link.height?.let { "${it}p" } ?: "Not stated",
             height = link.height,
             action = ServerQualityAction.LINK,
@@ -646,4 +779,29 @@ internal fun plainTypedServerFailure(
         verdictShortReason.trim().length <= 48 ->
         verdictShortReason.trim()
     else -> "Couldn't play this server"
+}
+
+/**
+ * Failed-row detail: the verdict reason FIRST, the
+ * source-stated status only as secondary detail. A
+ * bare status ("Error") must never hide why the
+ * server actually failed. Pure.
+ */
+internal fun failedServerRowDetail(
+    verdictShortReason: String?,
+    statusText: String,
+    neverAsked: Boolean = false,
+    httpStatus: Int? = null
+): String {
+    val verdict = plainTypedServerFailure(
+        verdictShortReason, neverAsked, httpStatus
+    )
+    val status = statusText.trim()
+    return if (status.isBlank() ||
+        status.equals(verdict, ignoreCase = true)
+    ) {
+        verdict
+    } else {
+        verdict + " \u00b7 " + status
+    }
 }

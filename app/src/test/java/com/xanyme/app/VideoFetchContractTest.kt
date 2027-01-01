@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.network.NetworkHelper
 import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.ManualPickState
 import kotlinx.coroutines.runBlocking
 import okhttp3.Headers
 import okhttp3.Request
@@ -480,9 +481,10 @@ class VideoFetchContractTest {
         val picked = ExtensionBridge.fetchPendingManual(
             source.id, ep.url, "LazyServer"
         )
+        assertEquals(ManualPickState.PLAYABLE, picked.state)
         assertEquals(
             listOf("https://cdn.example.com/lazy.mp4"),
-            picked?.map { it.videoUrl }
+            picked.videos.map { it.videoUrl }
         )
         assertEquals(
             listOf("https://site.example.com/embed/lazy"),
@@ -558,9 +560,214 @@ class VideoFetchContractTest {
                 source.id, ep.url, "OkCDN"
             )
             assertEquals(
+                ManualPickState.PLAYABLE, picked.state
+            )
+            assertEquals(
                 listOf("https://cdn.example.com/okcdn.mp4"),
-                picked?.map { it.videoUrl }
+                picked.videos.map { it.videoUrl }
             )
             assertEquals(2, okCdnCalls)
+        }
+
+    @Test
+    fun sameNameTwins_distinctRows_exactTapAndUnusable() =
+        runBlocking {
+            fun twin(type: String) = Hoster(
+                hosterUrl = "https://site.example.com/embed/vid",
+                hosterName = "Vid",
+                internalData = "type=$type",
+                lazy = true
+            )
+            val source = FakeUniversalSource(
+                name = "FakeTwins",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl =
+                            "https://site.example.com/embed/ready",
+                        hosterName = "Ready",
+                        videoList = listOf(
+                            Video(
+                                videoUrl =
+                                    "https://cdn.example.com/ready.mp4",
+                                videoTitle = "720p",
+                                initialized = true
+                            )
+                        )
+                    ),
+                    twin("sub"), twin("soft-sub"), twin("dub")
+                ),
+                onGetVideoList = { hoster ->
+                    listOf(
+                        Video(
+                            videoUrl = "https://cdn.example.com/" +
+                                hoster.internalData + ".mp4",
+                            videoTitle = "720p",
+                            initialized = true
+                        )
+                    )
+                }
+            )
+            val ep = episode("/watch/twins")
+            ExtensionBridge.videos(source, ep)
+            val rows = ExtensionBridge.pendingServerRows(
+                source.id, ep.url
+            ).filter { it.rawHosterName == "Vid" }
+            // Sub / Soft / Dub twins: three rows, three
+            // slots, three original indices, stated types.
+            assertEquals(3, rows.size)
+            assertEquals(
+                setOf("sub", "soft", "dub"),
+                rows.map { it.type }.toSet()
+            )
+            assertEquals(
+                3, rows.map { it.slotId }.toSet().size
+            )
+            assertEquals(
+                setOf(1, 2, 3),
+                rows.map { it.hosterIndex }.toSet()
+            )
+            // Unknown slot: typed STALE, nothing fetched.
+            val stale = ExtensionBridge.fetchPendingManual(
+                source.id, ep.url, "no-such-slot"
+            )
+            assertEquals(ManualPickState.STALE, stale.state)
+            assertTrue(source.fetchedHosterUrls.isEmpty())
+            // Exact tap extracts exactly the Dub twin.
+            val dubRow = rows.first { it.type == "dub" }
+            val picked = ExtensionBridge.fetchPendingManual(
+                source.id, ep.url, dubRow.slotId
+            )
+            assertEquals(ManualPickState.PLAYABLE, picked.state)
+            assertEquals(dubRow.slotId, picked.slotId)
+            assertEquals(
+                listOf("https://cdn.example.com/type=dub.mp4"),
+                picked.videos.map { it.videoUrl }
+            )
+            assertEquals(1, source.fetchedHosterUrls.size)
+            // Conversion-empty: that exact slot marks
+            // failed with the reason as its verdict.
+            assertTrue(
+                ExtensionBridge.noteManualPickUnusable(
+                    source.id, ep.url, dubRow.slotId,
+                    "Link couldn't be used"
+                )
+            )
+            val after = ExtensionBridge.pendingServerRows(
+                source.id, ep.url
+            ).first { it.slotId == dubRow.slotId }
+            assertTrue(after.failed)
+            assertEquals(
+                "Link couldn't be used",
+                after.verdict.shortReason
+            )
+        }
+
+    @Test
+    fun statusError_skipsAuto_showsFailed_manualTapPlays_selectedLeads() =
+        runBlocking {
+            val alpha = Hoster(
+                hosterUrl = "https://site.example.com/embed/alpha",
+                hosterName = "Alpha",
+                videoList = listOf(
+                    Video(
+                        videoUrl =
+                            "https://cdn.example.com/alpha.mp4",
+                        videoTitle = "720p",
+                        initialized = true
+                    )
+                )
+            )
+            val beta = Hoster(
+                hosterUrl = "https://site.example.com/embed/beta",
+                hosterName = "Beta",
+                videoList = listOf(
+                    Video(
+                        videoUrl =
+                            "https://cdn.example.com/beta.mp4",
+                        videoTitle = "720p",
+                        initialized = true
+                    )
+                )
+            ).apply { selected = true }
+            val gamma = Hoster(
+                hosterUrl = "https://site.example.com/embed/gamma",
+                hosterName = "Gamma"
+            ).apply { status = Hoster.State.ERROR }
+            val source = FakeUniversalSource(
+                name = "FakeStatusError",
+                hosters = listOf(alpha, beta, gamma),
+                onGetVideoList = {
+                    listOf(
+                        Video(
+                            videoUrl =
+                                "https://cdn.example.com/gamma.mp4",
+                            videoTitle = "720p",
+                            initialized = true
+                        )
+                    )
+                }
+            )
+            val ep = episode("/watch/status-error")
+            val out = ExtensionBridge.videos(source, ep)
+            // Selected leads; ERROR never auto-extracted.
+            assertEquals(
+                "https://cdn.example.com/beta.mp4",
+                out.first().videoUrl
+            )
+            assertTrue(source.fetchedHosterUrls.isEmpty())
+            val gammaRow = ExtensionBridge
+                .pendingServerRows(source.id, ep.url)
+                .first { it.rawHosterName == "Gamma" }
+            assertTrue(gammaRow.failed)
+            assertEquals("Error", gammaRow.statusText)
+            assertEquals(
+                "Server reported an error",
+                gammaRow.verdict.shortReason
+            )
+            // Hand tap may still retry it — and plays.
+            val picked = ExtensionBridge.fetchPendingManual(
+                source.id, ep.url, gammaRow.slotId
+            )
+            assertEquals(ManualPickState.PLAYABLE, picked.state)
+            assertEquals(
+                listOf("https://cdn.example.com/gamma.mp4"),
+                picked.videos.map { it.videoUrl }
+            )
+        }
+
+    @Test
+    fun videoStatusError_neverRides_siblingPlays() =
+        runBlocking {
+            val bad = Video(
+                videoUrl = "https://cdn.example.com/bad.mp4",
+                videoTitle = "1080p",
+                initialized = true
+            ).apply { status = Video.State.ERROR }
+            val source = FakeUniversalSource(
+                name = "FakeVideoError",
+                hosters = listOf(
+                    Hoster(
+                        hosterUrl =
+                            "https://site.example.com/embed/1",
+                        hosterName = "Ready",
+                        videoList = listOf(
+                            bad,
+                            Video(
+                                videoUrl =
+                                    "https://cdn.example.com/good.mp4",
+                                videoTitle = "720p",
+                                initialized = true
+                            )
+                        )
+                    )
+                )
+            )
+            val out = ExtensionBridge.videos(
+                source, episode("/watch/video-error")
+            )
+            assertEquals(
+                listOf("https://cdn.example.com/good.mp4"),
+                out.map { it.videoUrl }
+            )
         }
 }

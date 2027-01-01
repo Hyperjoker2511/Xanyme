@@ -19,7 +19,7 @@ class Regression1227ContractTest {
 
     @Test
     fun subTypeParsedFromServerTitle() {
-        assertEquals("soft", parseSubType("SUB HD-2", false))
+        assertEquals("sub", parseSubType("SUB HD-2", false))
         assertEquals("dub", parseSubType("DUB HD-1", false))
         assertEquals("hard", parseSubType("H-SUB HD-1", false))
         assertEquals("hard", parseSubType("Hardsub 1080p", true))

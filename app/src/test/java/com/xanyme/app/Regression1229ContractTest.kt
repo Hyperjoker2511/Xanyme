@@ -56,13 +56,13 @@ class Regression1229ContractTest {
             "hard",
             parseSubType("H-SUB HD-1", true, listOf("English"))
         )
-        // Generic SUB with only original audio stays Soft.
+        // Generic SUB is its own distinct type.
         assertEquals(
-            "soft",
+            "sub",
             parseSubType("SUB HD-2", true, listOf("Japanese"))
         )
         assertEquals(
-            "soft",
+            "sub",
             parseSubType("SUB HD-2", false, emptyList())
         )
     }

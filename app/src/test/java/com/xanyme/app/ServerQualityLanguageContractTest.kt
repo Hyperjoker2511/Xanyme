@@ -405,17 +405,24 @@ class ServerQualityLanguageContractTest {
         assertTrue(panels.contains("qualityPreferredLanguage"))
         assertTrue(panels.contains("qualityDroppedReasons"))
         assertTrue(panels.contains("qualityUnionKey"))
-        // Quality group: one claimant,
-        // the effective pin height, failed rows under
-        // the one DIDN'T ANSWER header.
+        // Quality group: one claimant, the effective
+        // pin height, failed rows inside their typed
+        // type section (no separate failed header).
         assertTrue(panels.contains("serverClaimantKey"))
         assertFalse(panels.contains("qualityClaimantKey"))
         val player = src("ui/screens/PlayerScreen.kt")
         assertTrue(
             player.contains("effectiveVariantHeight")
         )
+        assertTrue(panels.contains("qualitySections"))
         assertTrue(
-            panels.contains("\"DIDN'T ANSWER\", isTv")
+            panels.contains("QUALITY_TYPE_SECTIONS")
+        )
+        assertTrue(
+            panels.contains("qualityTypeSectionLabel(")
+        )
+        assertFalse(
+            panels.contains("\"DIDN'T ANSWER\"")
         )
         // Stable focus keys: name AND index.
         assertTrue(panels.contains("serverPendingRowKey("))
@@ -427,16 +434,21 @@ class ServerQualityLanguageContractTest {
         // row, and a dropped row's retry never
         // resolves a different-language pending row.
         // Occurrences in the Quality group: the
-        // definition(s) + alreadyWorking + the
-        // dropped filter.
+        // definition(s) + the dropped-only filter.
         assertTrue(
             panels.split("serverLanguagesAgree(").size - 1 >= 4
         )
+        // Dropped-only Retry: exact slot threaded
+        // from the bridge, slotless resolved by
+        // name+type/language — never a dead
+        // synthesised name identity.
         assertTrue(
-            panels.contains(
-                "droppedRetryPick("
-            )
+            panels.contains("resolveDroppedRetryRow(")
         )
+        assertTrue(
+            panels.contains("qualityDroppedSlotIds")
+        )
+        assertFalse(panels.contains("slotId = \"\""))
         // The old bare-pending-agrees-with-anything arm
         // in alreadyWorking is gone.
         assertFalse(

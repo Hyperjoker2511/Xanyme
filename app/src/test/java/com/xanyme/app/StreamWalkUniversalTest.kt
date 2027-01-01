@@ -279,28 +279,44 @@ class StreamWalkUniversalTest {
     }
 
     @Test
-    fun resolveShareDrawsFromWalkDeadline() {
-        // Extraction ate the candidate leg (0 left) but
-        // the walk holds 20s: full 8s manual share.
+    fun candidateResolveShareDrawsOnlyFromCandidate() {
+        // Candidate spent: NO share, however much room
+        // the wider walk might hold — the candidate
+        // bound is whole (1.23.25).
+        assertEquals(0L, p.candidateResolveShareMs(true, 0L))
         assertEquals(
-            8_000L,
-            p.resolveShareFromWalkMs(true, 0L, 20_000L)
+            0L, p.candidateResolveShareMs(true, -5_000L)
         )
-        // Walk nearly spent: share bounded by it.
+        // Bounded by candidate-remaining below the cap.
         assertEquals(
-            3_500L,
-            p.resolveShareFromWalkMs(true, 0L, 5_000L)
+            5_000L, p.candidateResolveShareMs(true, 5_000L)
         )
-        // Background cap stays 5s.
+        // Capped at 8s manual / 5s background.
         assertEquals(
-            5_000L,
-            p.resolveShareFromWalkMs(false, 0L, 20_000L)
+            8_000L, p.candidateResolveShareMs(true, 20_000L)
         )
-        // Candidate room alone still works.
         assertEquals(
-            8_000L,
-            p.resolveShareFromWalkMs(true, 15_000L, 0L)
+            5_000L, p.candidateResolveShareMs(false, 20_000L)
         )
+        assertEquals(
+            3_000L, p.candidateResolveShareMs(false, 3_000L)
+        )
+    }
+
+    @Test
+    fun resolveSweepDuePlayRoadAndDeadline() {
+        // Play road + playable: sweep (stated ride,
+        // rest deadline-deferred).
+        assertTrue(p.resolveSweepDue(true, true, 10_000L))
+        // Play road, nothing playable yet: keep resolving.
+        assertFalse(p.resolveSweepDue(true, false, 10_000L))
+        // Drain road resolves every variant while the
+        // candidate budget holds, playable or not.
+        assertFalse(p.resolveSweepDue(false, true, 10_000L))
+        // Budget spent: sweep on every road.
+        assertTrue(p.resolveSweepDue(true, false, 0L))
+        assertTrue(p.resolveSweepDue(false, false, -1L))
+        assertTrue(p.resolveSweepDue(false, true, 0L))
     }
 
     @Test
@@ -420,8 +436,13 @@ class StreamWalkUniversalTest {
         )
         // Hedge knows source-root candidates.
         assertTrue("sourceRootIndices" in bridge)
-        // Resolve share from walk deadline.
-        assertTrue("resolveShareFromWalkMs" in bridge)
+        // Resolve share from candidate-remaining only;
+        // no walk-deadline borrowing anywhere.
+        assertTrue("candidateResolveShareMs" in bridge)
+        assertFalse("resolveShareFromWalkMs" in bridge)
+        assertFalse("walkDeadlineAtMs" in bridge)
+        assertTrue("deadlineDeferred" in bridge)
+        assertTrue("ManualPickResult" in bridge)
         // Incremental walk records.
         assertTrue("noteWalkEvent" in bridge)
         val logic = File(

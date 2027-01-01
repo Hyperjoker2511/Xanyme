@@ -587,7 +587,7 @@ internal fun separateAudioLabel(raw: String): String {
 internal fun serverAudioIntentFor(subType: String): String? =
     when (subType) {
         "dub" -> "dub"
-        "soft", "hard" -> "original"
+        "soft", "hard", "sub" -> "original"
         else -> null
     }
 
@@ -678,23 +678,14 @@ internal fun parseSubType(
     if (dubTitle) return "dub"
     if (softTitle) return "soft"
     if (audioTrackLangs.any { audioTrackIsDub(it) }) return "dub"
-    if (Regex("""\bsub(titles?|bed|s)?\b""").containsMatchIn(s)) {
-        // Kwik-shape honesty (reviewer P1): a
-        // generic "Sub" with NO subtitle files/tracks
-        // proves nothing about soft vs burned-in —
-        // type not stated until embedded tracks
-        // prove it at play time. The row still reads
-        // "Sub" (qualityGroupLabel), never "Soft sub".
-        val kwikShape = "kwik" in s ||
-            "kwik" in urlEvidence.lowercase() ||
-            "animepahe" in s ||
-            "animepahe" in urlEvidence.lowercase()
-        if (kwikShape && !hasSubtitleFiles &&
-            subtitleTrackLangs.isEmpty()
-        ) {
-            return ""
-        }
-        return "soft"
+    if (Regex("""\bsub(bed|s)?\b""").containsMatchIn(s)) {
+        // Generic "Sub" is its own distinct type
+        // (1.23.25): the source stated the sub side,
+        // not Soft and not Hard — it groups/labels as
+        // Sub, never folded into Soft sub and never
+        // sunk to Not stated. Dub audio evidence above
+        // still wins; explicit Soft/Hard above too.
+        return "sub"
     }
     // URL path tokens: whole tokens only (split on every
     // non-letter), so a hoster CDN name that merely
@@ -708,14 +699,19 @@ internal fun parseSubType(
     } || "hard sub" in pairs || "h sub" in pairs
     val urlDub = tokens.any { it in setOf("dub", "dubbed") }
     val urlSoft = tokens.any {
-        it in setOf("softsub", "multisub", "sub", "subs", "subbed")
+        it in setOf("softsub", "multisub")
     } || "soft sub" in pairs || "multi sub" in pairs
-    val urlKinds = listOf(urlHard, urlDub, urlSoft).count { it }
+    val urlSub = tokens.any {
+        it in setOf("sub", "subs", "subbed")
+    }
+    val urlKinds = listOf(urlHard, urlDub, urlSoft, urlSub)
+        .count { it }
     if (urlKinds == 1) {
         return when {
             urlHard -> "hard"
             urlDub -> "dub"
-            else -> "soft"
+            urlSoft -> "soft"
+            else -> "sub"
         }
     }
     // Subtitle files (or named subtitle tracks) are soft
@@ -767,10 +763,11 @@ internal fun effectiveSubType(
         link.subType == "hard" && (hasOwnSubFiles || embeddedTextTracks) -> "soft"
         link.subType.isNotEmpty() -> link.subType
         // Hoster-stated type (1.23.18): a Dub server with
-        // its own subtitle files is still Dub; generic
-        // "sub" states the side, not hard/soft, and
-        // falls through to the file evidence below.
+        // its own subtitle files is still Dub.
         link.hoster.statedType == "dub" -> "dub"
+        // A hoster-stated generic Sub is the distinct
+        // Sub type, stated by the source itself.
+        link.hoster.statedType == "sub" -> "sub"
         // Borrowed subtitle files (1.22.41) are another
         // server's — they never prove THIS server is Soft.
         hasOwnSubFiles -> "soft"
@@ -780,7 +777,7 @@ internal fun effectiveSubType(
         embeddedTextTracks -> "soft"
         embeddedAudioLangs.any { audioTrackIsDub(it) } &&
             originalAudioPickIndex(embeddedAudioLangs) < 0 -> "dub"
-        remembered in setOf("hard", "soft", "dub") -> remembered
+        remembered in setOf("hard", "soft", "dub", "sub") -> remembered
         else -> ""
     }
 }
@@ -820,7 +817,7 @@ internal fun parseQualityTypeMemory(
         // still parse (they simply never match a host-scoped
         // lookup and age out of the capped memory).
         if (parts.size >= 3 &&
-            parts.last() in setOf("hard", "soft", "dub")
+            parts.last() in setOf("hard", "soft", "dub", "sub")
         ) {
             parts.dropLast(1).joinToString("\t") to parts.last()
         } else {
@@ -877,7 +874,7 @@ internal fun parsePlaybackIntent(raw: String?): PlaybackIntent? {
     val mode = parts[5].trim().lowercase()
     return PlaybackIntent(
         sourceName = parts[0].trim(),
-        type = if (type in setOf("hard", "soft", "dub")) type else "",
+        type = if (type in setOf("hard", "soft", "dub", "sub")) type else "",
         server = parts[2].trim(),
         resolution = parts[3].trim().toIntOrNull()
             ?.takeIf { it in 100..4320 },
@@ -1196,9 +1193,9 @@ internal fun rankLinkIndices(
         // Preserve the proved secondary order per
         // preference when no custom priority is stored.
         when (preferredSubType) {
-            "soft" -> listOf("soft", "hard", "dub")
-            "dub" -> listOf("dub", "soft", "hard")
-            else -> listOf("hard", "soft", "dub")
+            "soft" -> listOf("soft", "sub", "hard", "dub")
+            "dub" -> listOf("dub", "soft", "sub", "hard")
+            else -> listOf("hard", "soft", "sub", "dub")
         }
     }
     fun typeScore(type: String): Int =
@@ -1208,19 +1205,11 @@ internal fun rankLinkIndices(
     fun typeOf(idx: Int): String {
         val stated = types?.getOrNull(idx)
             ?: effectiveSubType(links[idx])
-        // A generic "Sub" server (Kwik shape,
-        // type unproven) still ranks with the sub
-        // side for the Hard/Soft/Dub default — the
-        // LABEL stays "Sub · type not stated", the
-        // ordering honours the viewer's default
-        // instead of sinking it below Dub.
-        return if (stated.isEmpty() &&
-            genericSubLabel(links[idx]) != null
-        ) {
-            "soft"
-        } else {
-            stated
-        }
+        // A generic "Sub" server ranks as its own
+        // distinct type in the priority lists above —
+        // never folded into Soft, never sunk below
+        // Dub as unknown.
+        return stated
     }
     fun score(idx: Int): Int {
         val link = links[idx]
@@ -1560,6 +1549,7 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
     "hard" -> "Hard sub"
     "dub" -> "Dub"
     "soft" -> "Soft sub"
+    "sub" -> "Sub"
     else -> "Type not stated"
 }
 
@@ -1571,19 +1561,19 @@ internal fun subTypeLabel(subType: String): String = when (subType) {
 internal fun genericSubLabel(link: VideoLink): String? =
     if ((link.hoster.statedType == "sub" ||
         Regex(
-            """\bsub(titles?|bed|s)?\b""",
+            """\bsub(bed|s)?\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(
             link.quality + " " + link.hoster.name
         )) &&
         !Regex(
-            """\b(h-?sub|hard\s?-?sub|soft\s?-?sub|multi\s?-?sub)\b""",
+            """\b(h-?sub|hard\s?-?sub|soft\s?-?sub|multi\s?-?sub|dub(bed)?)\b""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(
             link.quality + " " + link.hoster.name
         )
     ) {
-        "Sub · type not stated"
+        "Sub"
     } else {
         null
     }
@@ -1631,7 +1621,7 @@ internal fun noSubtitlePanelNote(
     subType == "dub" ->
         "No subtitles on this Dub server. " +
             "Change server in Quality for subtitles."
-    subType == "soft" ->
+    subType == "soft" || subType == "sub" ->
         "No subtitles on this server. " +
             "Change server in Quality for subtitles."
     else ->
@@ -2150,7 +2140,8 @@ internal fun qualityGroupLabel(
         audioLang != null -> "$audioLang · $typeWords"
         titleLang != null &&
             (effectiveType == "soft" ||
-                effectiveType == "hard") ->
+                effectiveType == "hard" ||
+                effectiveType == "sub") ->
             "${subTypeLabel(effectiveType)} · " +
                 "$titleLang subtitles"
         else -> typeWords
@@ -2177,111 +2168,17 @@ internal fun qualityGroupLabel(
  * same row. Order is each set's first appearance.
  */
 /**
- * Stable content identity of one Quality row (1.23.16
- * row 632, evidence-free fresh-review P1): type, server,
- * resolution, title language, URL host (path only when
- * unnamed) — never the link index, label, detail, badge,
- * or the subtitle/audio language sets. Those sets are
- * EVIDENCE: a late donor attaching subtitle files to the
- * playing Dub link must not change its identity, or the
- * same server duplicates as a second row beside itself.
+ * Every link is a Quality row (1.23.25 show-fully):
+ * duplicate links/heights stay visible inline, told
+ * apart by their full detail — no representative-row
+ * collapse hides a choice. [types]/[currentIndex]
+ * ride for signature stability with existing callers.
  */
-internal fun qualityRowStableKey(
-    link: VideoLink,
-    type: String = effectiveSubType(link)
-): String {
-    fun hostOf(url: String): String =
-        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)""")
-            .find(url.trim())?.groupValues?.get(1)
-            ?.substringAfterLast('@')
-            ?.substringBefore(':')
-            ?.lowercase() ?: ""
-    fun pathOf(url: String): String =
-        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+(/[^?#]*)""")
-            .find(url.trim())?.groupValues?.get(1)
-            ?.lowercase() ?: ""
-    val server = videoLinkServerName(link, type).lowercase()
-    return listOf(
-        type, server,
-        videoLinkResolution(link)?.toString() ?: "auto",
-        statedLanguageOf(link)?.lowercase() ?: "",
-        // Hoster identity (1.23.18): Japanese and
-        // English rows of one server never share a key.
-        link.hoster.key,
-        hostOf(link.url),
-        if (server.isBlank()) pathOf(link.url) else ""
-    ).joinToString("|")
-}
-
 internal fun qualityRowIndices(
     links: List<VideoLink>,
     types: List<String>,
     currentIndex: Int
-): List<Int> {
-    // Stated languages as a normalised SET: order and
-    // duplicate same-language files do not make a new
-    // choice; a different language on offer does.
-    // Host only (no path/query): mirror URLs of one server
-    // on one host are duplicates; another host is another
-    // link even when the source named neither. Parsed by
-    // hand so this stays a pure, JVM-testable function.
-    fun hostOf(url: String): String =
-        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)""")
-            .find(url.trim())?.groupValues?.get(1)
-            ?.substringAfterLast('@')
-            ?.substringBefore(':')
-            ?.lowercase() ?: ""
-    // Path without query/fragment: only added for unnamed links so
-    // distinct streams sharing a CDN host stay selectable while
-    // named token-mirror URLs still collapse cleanly.
-    fun pathOf(url: String): String =
-        Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+(/[^?#]*)""")
-            .find(url.trim())?.groupValues?.get(1)
-            ?.lowercase() ?: ""
-    val groups = linkedMapOf<String, MutableList<Int>>()
-    links.forEachIndexed { idx, link ->
-        val type = types.getOrNull(idx)
-            ?: effectiveSubType(link)
-        val server = videoLinkServerName(link, type).lowercase()
-        val res = videoLinkResolution(link)?.toString() ?: "auto"
-        val key = listOf(
-            type, server, res,
-            // Title-stated language (reviewer P1): "Hindi
-            // Dub · VidStream" and "English Dub · VidStream"
-            // strip to the same server name — without this
-            // they collapsed into one Quality row and one
-            // language was unreachable by hand.
-            statedLanguageOf(link)?.lowercase() ?: "",
-            link.hoster.key,
-            // Evidence (subtitle/audio sets) is NOT
-            // identity: a late donor must not split one
-            // server into two rows. The representative
-            // below keeps the richest evidence instead.
-            hostOf(link.url),
-            if (server.isBlank()) pathOf(link.url) else ""
-        ).joinToString("|")
-        groups.getOrPut(key) { mutableListOf() } += idx
-    }
-    return groups.values.map { dupes ->
-        when {
-            currentIndex in dupes -> currentIndex
-            else -> dupes.maxWithOrNull(
-                // Master+pin row beats the stated row
-                // it expanded from (same server +
-                // height + master URL): picking the
-                // row must pin the height, not drift
-                // adaptive. The playing row above
-                // still wins its own group.
-                compareBy<Int> {
-                    if (links[it].hasMasterPin) 1 else 0
-                }.thenBy {
-                    links[it].subtitleUrls.size +
-                        links[it].audioUrls.size
-                }.thenBy { -it }
-            ) ?: dupes.first()
-        }
-    }
-}
+): List<Int> = links.indices.toList()
 
 /**
  * Merge late-arrival / hand-pick links into the live set
@@ -2821,7 +2718,10 @@ internal fun videoLinkDetail(
     }
     val subLangs = langs(
         statedSubFiles.map { it.first } + embeddedSubtitleLangs +
-            if (effectiveType == "soft" || effectiveType == "hard") {
+            if (effectiveType == "soft" ||
+                effectiveType == "hard" ||
+                effectiveType == "sub"
+            ) {
                 listOfNotNull(titleLang)
             } else {
                 emptyList()
@@ -2959,7 +2859,7 @@ internal fun Video.toLink(
     // overrides the link's own parsed evidence).
     val subType = parsedType.ifBlank {
         identity.statedType.takeIf {
-            it in setOf("hard", "soft", "dub")
+            it in setOf("hard", "soft", "dub", "sub")
         }.orEmpty()
     }
     // Separate tracks unconditional, never silently
@@ -3076,45 +2976,33 @@ internal fun subTypeRank(subType: String, preferred: String): Int =
     when (preferred) {
         "soft" -> when (subType) {
             "soft" -> 0
-            "hard" -> 1
-            "dub" -> 2
-            else -> 3
+            "sub" -> 1
+            "hard" -> 2
+            "dub" -> 3
+            else -> 4
         }
         "dub" -> when (subType) {
             "dub" -> 0
             "soft" -> 1
+            "sub" -> 2
+            "hard" -> 3
+            else -> 4
+        }
+        "sub" -> when (subType) {
+            "sub" -> 0
+            "soft" -> 1
             "hard" -> 2
-            else -> 3
+            "dub" -> 3
+            else -> 4
         }
         else -> when (subType) { // "hard", the default
             "hard" -> 0
             "soft" -> 1
-            "dub" -> 2
-            else -> 3
+            "sub" -> 2
+            "dub" -> 3
+            else -> 4
         }
     }
-
-/** Next failover link (1.22.9 fresh review): the first
- *  UNTRIED link after [current], wrapping to the earlier
- *  untried links before giving up on this source. A manual
- *  pick mid-list used to strand every earlier unplayed
- *  server — the ladder walked to the end and jumped source.
- *  Null = every link has been tried; only then does the
- *  next source get its turn. */
-internal fun nextUntriedLinkIndex(
-    current: Int,
-    count: Int,
-    tried: Set<Int>
-): Int? {
-    if (count <= 0) return null
-    for (i in current + 1 until count) {
-        if (i !in tried) return i
-    }
-    for (i in 0 until minOf(current, count)) {
-        if (i !in tried) return i
-    }
-    return null
-}
 
 /**
  * Universal subtitle borrowing (1.22.41, owner rule:
@@ -6057,21 +5945,10 @@ internal fun videoVariantOptions(
                     Triple(g, i, g.getTrackFormat(i))
                 }
         } ?: return emptyList()
-    val byHeight = facts.groupBy { (_, _, format) ->
-        if (format.height > 0) {
-            "h:${format.height}"
-        } else {
-            "b:${format.bitrate}"
-        }
-    }.values.map { dupes ->
-        dupes.sortedWith(
-            compareByDescending<Triple<Tracks.Group, Int, Format>> {
-                it.third.bitrate
-            }.thenByDescending { (g, i, _) ->
-                g.isTrackSelected(i)
-            }
-        ).first()
-    }
+    // Every variant track is a row (1.23.25
+    // show-fully): duplicate heights at different
+    // bitrates stay visible, detail tells them apart.
+    val byHeight = facts
     val manualLanded = nearestVariantHeight(
         byHeight.map { it.third.height }, manualHeight
     )
@@ -6101,7 +5978,7 @@ internal fun videoVariantOptions(
             selected = manualHeight > 0 &&
                 height == manualLanded,
             playingNow = playingNow,
-            key = "qv:$height:$bitrate"
+            key = "qv:$height:$bitrate:${g.hashCode()}:$i"
         )
     }.sortedWith(
         compareByDescending<VideoVariantOption> { it.height }

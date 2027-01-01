@@ -214,6 +214,84 @@ class StreamWalkPolicyTest {
         assertEquals("dub", StreamWalkPolicy.statedType("Dub · English"))
         assertEquals("hard", StreamWalkPolicy.statedType("Hard sub"))
         assertEquals("", StreamWalkPolicy.statedType("Yameii 1080p"))
+        // Generic Sub is its OWN type, never soft.
+        assertEquals("sub", StreamWalkPolicy.statedType("Sub · 1080p"))
+        assertEquals("sub", StreamWalkPolicy.statedType("Vid Subbed"))
+        assertEquals("", StreamWalkPolicy.statedType("Sub/Dub · Vid"))
+        assertEquals(
+            "sub", StreamWalkPolicy.sideOf("sub")
+        )
+    }
+
+    @Test
+    fun statedTypeFromInternalDataAndMemoKeys() {
+        val p = StreamWalkPolicy
+        assertEquals(
+            "dub",
+            p.statedTypeOf("Vid", emptyList(), "type=dub")
+        )
+        assertEquals(
+            "soft",
+            p.statedTypeOf(
+                "Vid", emptyList(), "",
+                "{\"type\":\"soft-sub\"}"
+            )
+        )
+        assertEquals(
+            "sub",
+            p.statedTypeOf(
+                "Vid", emptyList(), "kind: subtitle"
+            )
+        )
+        // Opaque ids are never mined for a type.
+        assertEquals(
+            "",
+            p.statedTypeOf(
+                "Vid", emptyList(), "slug|1|sub|provider"
+            )
+        )
+        // Status words verbatim-ish, silence stays "".
+        assertEquals(
+            "working",
+            p.hosterStatusText(
+                "Vid", "", "{\"status\":\"working\"}"
+            )
+        )
+        assertEquals(
+            "Working", p.hosterStatusText("Vid [Working]")
+        )
+        assertEquals(
+            "Error",
+            p.hosterStatusText("Vid", "", "", "ERROR")
+        )
+        assertEquals(
+            "", p.hosterStatusText("Vid", "", "", "IDLE")
+        )
+    }
+
+    @Test
+    fun sameNameTwinsKeepDistinctPendingKeys() {
+        val p = StreamWalkPolicy
+        fun key(
+            index: Int, internal: String, memo: String = ""
+        ) = p.hosterPendingKey(
+            "Vid", "https://embed.example/v/1", internal,
+            emptyList(), hosterIndex = index,
+            memoText = memo
+        )
+        val sub = key(1, "type=sub")
+        val soft = key(2, "type=soft-sub")
+        val dub = key(3, "type=dub")
+        assertEquals(3, setOf(sub, soft, dub).size)
+        // Same type, same address: index alone separates.
+        assertTrue(key(1, "type=sub") != key(4, "type=sub"))
+        // Memo alone separates same-index twins.
+        assertTrue(
+            key(1, "", "{\"type\":\"sub\"}") !=
+                key(1, "", "{\"type\":\"dub\"}")
+        )
+        // Identical facts + index: same slot.
+        assertEquals(sub, key(1, "type=sub"))
     }
 
     @Test

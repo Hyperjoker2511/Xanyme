@@ -345,7 +345,12 @@ class Fix12316ContractTest {
         assertTrue(
             panels.contains("remember(focusKey, label)")
         )
-        assertTrue(panels.contains("reserveDetailHeight = true"))
+        // Show-fully typed rows wrap whole instead of
+        // reserving a fixed one-line detail height.
+        assertTrue(panels.contains("wrapDetail = true"))
+        assertFalse(
+            panels.contains("reserveDetailHeight = true")
+        )
         assertFalse(panels.contains("headerSeq"))
     }
 
@@ -843,11 +848,26 @@ class Fix12316ContractTest {
         // are group headers keyed by section + block,
         // not truncated server-note rows.
         assertTrue(panels.contains("\"srvsec:\" +"))
-        assertTrue(panels.contains("block.sectionHeader"))
+        // Typed type sections (Sub/Soft/Dub/Hard/Not
+        // stated) head each group; no per-block
+        // sectionHeader rendering remains.
+        assertTrue(panels.contains("qualitySections"))
+        assertTrue(
+            panels.contains("QUALITY_TYPE_SECTIONS")
+        )
+        assertTrue(
+            panels.contains("qualityTypeSectionLabel(")
+        )
+        assertFalse(panels.contains("block.sectionHeader"))
         // 1.23.18 row 692: no blank reserved pill
         // slots; pending servers stay named instead.
         assertFalse(panels.contains("pillExpectation"))
-        assertTrue(panels.contains("untriedPendingServers"))
+        // Typed pending rows, untried vs failed.
+        assertTrue(panels.contains("untriedPendingRows"))
+        assertTrue(panels.contains("failedPendingRows"))
+        assertFalse(
+            panels.contains("untriedPendingServers")
+        )
         val motion = src("com/xanyme/app/ui/theme/Motion.kt")
         assertTrue(motion.contains("PLAYER_ENTER_MS = 100"))
         assertTrue(motion.contains("PLAYER_EXIT_MS = 300"))
@@ -1405,8 +1425,8 @@ class Fix12316ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        // Superseded by 1.23.21/code152.
-        assertTrue(gradle.contains("versionCode = 154"))
-        assertTrue(gradle.contains("versionName = \"1.23.23\""))
+        // Current pin: 1.23.26/code157.
+        assertTrue(gradle.contains("versionCode = 157"))
+        assertTrue(gradle.contains("versionName = \"1.23.26\""))
     }
 }

@@ -148,6 +148,22 @@ object AccentStore {
             }
         }
 
+    /** The accent exactly as it reads on a forced-dark
+     *  surface (player settings/chrome): the light-theme
+     *  remap above is skipped, so White stays white and
+     *  Monochrome stays pale on the dark sheet even
+     *  while the app theme is Light. Material You reads
+     *  its DARK colour here for the same reason. */
+    private val rawCurrentOnDark: AccentPreset
+        get() {
+            if (AppearanceStore.materialYou) {
+                dynamicDark?.let {
+                    return AccentPreset("Material You", it)
+                }
+            }
+            return picked
+        }
+
     /**
      * The effective preset. In Light theme the pale presets
      * (White default, Monochrome) would vanish on light
@@ -177,12 +193,37 @@ object AccentStore {
             animatedColor = null
         }
 
+    /**
+     * [current] for forced-dark player surfaces: same
+     * pick, no light remap. While Dark is active this
+     * is [current] itself (animated crossfade included);
+     * in Light the animated value is the remapped
+     * near-black, so the exact picked colour reads
+     * instead — a white accent stays white on the
+     * dark player sheet.
+     */
+    val currentOnDark: AccentPreset
+        get() = if (AppearanceStore.darkActive) {
+            current
+        } else {
+            rawCurrentOnDark
+        }
+
     /** Readable text/icon colour on the current accent
      *  (1.22.6): every preset is light, so near-black; the
      *  luminance check keeps it honest if a dark preset joins. */
     val onColor: Color
         get() {
             val c = targetColor
+            val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+            return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
+        }
+
+    /** [onColor] for [currentOnDark]: near-black on the
+     *  pale presets, white only if a dark accent joins. */
+    val onColorOnDark: Color
+        get() {
+            val c = currentOnDark.color
             val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
             return if (lum > 0.55f) Color(0xFF0B0B10) else Color.White
         }

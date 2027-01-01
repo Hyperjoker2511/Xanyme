@@ -19,7 +19,6 @@ import com.xanyme.app.ui.screens.autoSubtitleLabel
 import com.xanyme.app.ui.screens.boostMbForPercent
 import com.xanyme.app.ui.screens.buildServerTabBlocks
 import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
-import com.xanyme.app.ui.screens.oneRowPerLanguage
 import com.xanyme.app.ui.screens.planServerQualities
 import com.xanyme.app.ui.screens.plainServerFailureReason
 import com.xanyme.app.ui.screens.playerSheetSectionsForDoor
@@ -245,35 +244,6 @@ class PlayerServerTab12322Test {
         )
     }
 
-    @Test
-    fun oneSubtitleRowPerLanguageBestKept() {
-        data class Track(
-            val label: String,
-            val lang: String?,
-            val selected: Boolean,
-            val rank: Int
-        )
-        val rows = oneRowPerLanguage(
-            listOf(
-                Track("English SDH", "English", false, 2),
-                Track("English", "English", false, 0),
-                Track("Hindi", "Hindi", true, 2),
-                Track("Hindi plain", "Hindi", false, 0),
-                Track("Mystery", null, false, 0)
-            ),
-            languageOf = { it.lang },
-            selectedOf = { it.selected },
-            rankOf = { it.rank }
-        )
-        assertEquals(
-            listOf("English", "Hindi"),
-            rows.map { it.first }
-        )
-        // Plain English beats SDH; selected Hindi wins.
-        assertEquals("English", rows[0].second.label)
-        assertEquals("Hindi", rows[1].second.label)
-    }
-
     private fun row(
         server: String,
         group: String,
@@ -353,7 +323,8 @@ class PlayerServerTab12322Test {
         assertTrue(multi[1].selected)
 
         // Playing master variants pin inside the server;
-        // a separate link height the master lacks stays.
+        // every link row stays too, duplicate height
+        // and all (show-fully, nothing collapsed).
         val master = planServerQualities(
             links = listOf(
                 ServerLinkQuality(1080, 2, true),
@@ -365,7 +336,7 @@ class PlayerServerTab12322Test {
             )
         )
         assertEquals(
-            listOf("Auto", "1080p", "720p", "480p"),
+            listOf("Auto", "1080p", "1080p", "720p", "480p"),
             master.map { it.label }
         )
         assertEquals(
@@ -379,7 +350,7 @@ class PlayerServerTab12322Test {
         assertTrue(master[2].selected)
         assertEquals(
             ServerQualityAction.LINK,
-            master[3].action
+            master[4].action
         )
     }
 }

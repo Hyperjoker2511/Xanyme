@@ -165,6 +165,7 @@ import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.theme.PlayerOverlayColors
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvPlayerChrome
@@ -1356,9 +1357,63 @@ fun LocalPlayerScreen(
 }
 
 @Composable
+/**
+ * Direct Copy report on the error surface (1.23.25):
+ * one tap copies the scrubbed Diagnostics report
+ * built from THIS error — no hunting through
+ * Diagnostics first. Label flips to Copied.
+ */
+@Composable
+internal fun CopyReportButton(
+    isTv: Boolean,
+    sourceName: String,
+    stage: String,
+    summary: String,
+    detail: String
+) {
+    val clipboard =
+        androidx.compose.ui.platform.LocalClipboardManager
+            .current
+    var copied by remember(stage, summary, detail) {
+        mutableStateOf(false)
+    }
+    OutlinedButton(
+        onClick = {
+            clipboard.setText(
+                androidx.compose.ui.text.AnnotatedString(
+                    com.xanyme.app.data.Diagnostics
+                        .copyableReport(
+                            com.xanyme.app.BuildConfig
+                                .VERSION_NAME,
+                            sourceName,
+                            stage,
+                            summary,
+                            detail
+                        )
+                )
+            )
+            copied = true
+        },
+        modifier = Modifier.tvFocus(
+            isTv,
+            androidx.compose.foundation.shape
+                .RoundedCornerShape(12.dp)
+        )
+    ) {
+        Text(
+            if (copied) "Copied" else "Copy report",
+            color = Color.White
+        )
+    }
+}
+
 internal fun PlayerErrorView(
     stage: String,
     reason: String,
+    // For the direct Copy report button: the scrubbed
+    // report is built from this error itself.
+    sourceName: String = "",
+    detail: String = "",
     onRetry: (() -> Unit)?,
     onBack: () -> Unit,
     onOpenSources: (() -> Unit)? = null,
@@ -1432,13 +1487,13 @@ internal fun PlayerErrorView(
                     Button(
                         onClick = onUnlockDoor,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = AccentStore.currentOnDark.color,
+                            contentColor = AccentStore.onColorOnDark
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .tvClaimFocusUntilDelivered(isTvLocal)
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                     ) {
                         Text(
                             unlockDoorLabel,
@@ -1486,7 +1541,7 @@ internal fun PlayerErrorView(
                                     Modifier
                                 }
                             )
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                     ) { Text("Retry") }
                 }
                 if (onOpenServers != null) {
@@ -1501,8 +1556,8 @@ internal fun PlayerErrorView(
                     Button(
                         onClick = onOpenSources,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = AccentStore.currentOnDark.color,
+                            contentColor = AccentStore.onColorOnDark
                         ),
                         modifier = Modifier
                             .then(
@@ -1512,7 +1567,7 @@ internal fun PlayerErrorView(
                                     Modifier
                                 }
                             )
-                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                     ) { Text("Go to Sources", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                 }
                 if (onOpenDiagnostics != null) {
@@ -1521,6 +1576,14 @@ internal fun PlayerErrorView(
                         onClick = onOpenDiagnostics,
                         modifier = Modifier.tvFocus(isTvLocal, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Report a problem", color = Color.White) }
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    CopyReportButton(
+                        isTv = isTvLocal,
+                        sourceName = sourceName,
+                        stage = stage,
+                        summary = reason,
+                        detail = detail
+                    )
                 }
             }
         }
@@ -2614,41 +2677,36 @@ internal fun PlayerCore(
     var currentDroppedHosters by remember {
         mutableStateOf<List<ExtensionBridge.DroppedHoster>>(emptyList())
     }
-    // Servers the walk skipped/left untried, still
-    // pending in the bridge: Quality shows them as
-    // tappable rows (a hand pick extracts exactly that
-    // server, bypassing the walk gates). Busy name =
+    // Servers the walk skipped/left untried or
+    // failed, still pending in the bridge: Quality
+    // shows every one as a typed tappable row in its
+    // type group (a hand pick extracts exactly that
+    // slot, bypassing the walk gates). Busy slotId =
     // the pick in flight; closing the panel stops the
     // drain, never the pick.
-    var pendingServerNames by remember {
-        mutableStateOf<List<String>>(emptyList())
+    var pendingServerRows by remember {
+        mutableStateOf<
+            List<ExtensionBridge.PendingServerRow>
+        >(emptyList())
     }
-    // Display name -> stable slot id (1.23.25):
-    // tap resolves by slot, never label guessing.
-    var pendingSlotIds by remember {
-        mutableStateOf<Map<String, String>>(emptyMap())
-    }
-    // Union-only pending rows (vanish fix): within one
-    // source+episode the shown server names only grow;
-    // a drain consuming a server never shrinks the
-    // list under the viewer. A new source/episode
-    // starts a fresh union.
+    // Union by slotId within one source+episode
+    // (1.23.25 panel truth): a shown row is replaced
+    // in place with its fresh state, new rows append,
+    // absent rows drop (answered/failed/stale — the
+    // panel shows the truth, no ghosts). A new
+    // source/episode replaces the list whole: stale
+    // rows never ride into the new key.
     var pendingUnionKey by remember { mutableStateOf("") }
-    fun unionPendingNames(
+    fun unionPendingRows(
         sourceId: Long, episodeUrl: String,
-        fresh: List<String>
-    ): List<String> {
+        fresh: List<ExtensionBridge.PendingServerRow>
+    ): List<ExtensionBridge.PendingServerRow> {
         val key = "$sourceId|$episodeUrl"
-        val base = if (key == pendingUnionKey) {
-            pendingServerNames
-        } else {
-            pendingUnionKey = key
-            emptyList()
-        }
-        val known = base.map { it.lowercase() }.toSet()
-        return base + fresh.filter {
-            it.lowercase() !in known
-        }
+        val sameKey = key == pendingUnionKey
+        if (!sameKey) pendingUnionKey = key
+        return unionPendingServerRows(
+            pendingServerRows, fresh, sameKey
+        )
     }
     var pendingPickBusy by remember {
         mutableStateOf<String?>(null)
@@ -2727,8 +2785,7 @@ internal fun PlayerCore(
         ?.substringAfter('|', "") ?: ""
     // Rows follow the identity live: the walk
     // publishing/answering/failing servers updates
-    // the Server tab during loading, union-only so
-    // a row never vanishes under the viewer.
+    // Quality during loading, unioned by slotId.
     LaunchedEffect(pendingIdentityKey, pendingFlow) {
         val key = pendingIdentityKey ?: return@LaunchedEffect
         val sid = key.substringBefore('|')
@@ -2741,10 +2798,8 @@ internal fun PlayerCore(
             ?: ExtensionBridge.pendingServerRows(
                 sid, epUrl
             )
-        pendingSlotIds = pendingSlotIds +
-            rows.associate { it.name to it.slotId }
-        pendingServerNames = unionPendingNames(
-            sid, epUrl, rows.map { it.name }
+        pendingServerRows = unionPendingRows(
+            sid, epUrl, rows
         )
     }
     // Source generation token (row 193): EVERY resolve road
@@ -3143,9 +3198,9 @@ internal fun PlayerCore(
             }
             // Every arrival refreshes the union of
             // pickable (pending + failed) servers.
-            pendingServerNames = unionPendingNames(
+            pendingServerRows = unionPendingRows(
                 arrival.sourceId, arrival.episodeUrl,
-                ExtensionBridge.pendingServerNames(
+                ExtensionBridge.pendingServerRows(
                     arrival.sourceId, arrival.episodeUrl
                 )
             )
@@ -3162,9 +3217,9 @@ internal fun PlayerCore(
         if (servingSourceId != 0L &&
             servingEpisodeUrl.isNotBlank()
         ) {
-            pendingServerNames = unionPendingNames(
+            pendingServerRows = unionPendingRows(
                 servingSourceId, servingEpisodeUrl,
-                ExtensionBridge.pendingServerNames(
+                ExtensionBridge.pendingServerRows(
                     servingSourceId, servingEpisodeUrl
                 )
             )
@@ -3739,7 +3794,7 @@ internal fun PlayerCore(
             manualAudioLang != null -> manualAudioLang ?: ""
             audioPick >= 0 -> link.audioUrls
                 .getOrNull(audioPick)?.first ?: ""
-            type == "soft" || type == "hard" -> "orig"
+            type == "soft" || type == "hard" || type == "sub" -> "orig"
             // The picked row's own title language wins:
             // picking "Hindi Dub" IS picking Hindi, even
             // when memory/preference say English.
@@ -10478,10 +10533,7 @@ internal fun PlayerCore(
     val tracksReady = tracks?.groups?.isNotEmpty() == true ||
         (currentTracksKey != null &&
             tracksSettledLinkKey == currentTracksKey)
-    // 1.22.4: one row per subtitle choice. Streams often carry
-    // the same language in several groups/renditions, which
-    // listed "English" two/three times (owner proof). Dedupe
-    // by label, keeping the selected track when one is.
+    // Every supported text track, as reported.
     val rawSubtitleOptions = tracks?.groups
         ?.filter { it.type == C.TRACK_TYPE_TEXT }
         ?.flatMapIndexed { gi, g ->
@@ -10495,44 +10547,21 @@ internal fun PlayerCore(
                     )
                 }
         } ?: emptyList()
-    // Source-default twin rule: when the source flags
-    // an external file DEFAULT for a language, that
-    // file represents the language in the menu too —
-    // the unflagged embedded twin must not be the row
-    // shown while the file is what plays.
-    val defaultExternalSubLangs = rawSubtitleOptions
-        .filter { option ->
-            val f = option.format
-            f?.id?.startsWith("external:") == true &&
-                (f.selectionFlags and
-                    C.SELECTION_FLAG_DEFAULT) != 0
-        }
-        .mapNotNull { option ->
-            canonicalLanguageName(option.format?.language)
-                ?: canonicalLanguageName(option.format?.label)
-        }
-        .map { it.lowercase() }
-        .toSet()
-    val subtitleOptions = dedupeSubtitleOptions(
-        rawSubtitleOptions.filter { option ->
-            val f = option.format
-            val external =
-                f?.id?.startsWith("external:") == true
-            val lang = (canonicalLanguageName(f?.language)
-                ?: canonicalLanguageName(f?.label))
-                ?.lowercase()
-            external || lang == null ||
-                lang !in defaultExternalSubLangs
-        }
-    )
+    // Every subtitle track verbatim (1.23.25
+    // show-fully): no dedupe, no source-default twin
+    // hiding, no one-per-language collapse — the
+    // panel lists each track, unknown included.
+    // Selection logic reads the same list unchanged.
+    val subtitleOptions = rawSubtitleOptions
     // While a separate audio file is merged in, IT is the audio —
     // listing the embedded tracks would just describe that same
     // file back, so the embedded list only shows for native audio.
     val embeddedAudioOptions = if (audioPick >= 0) {
         emptyList()
     } else {
-        dedupeTrackOptions(
-            tracks?.groups
+        // Every embedded audio track verbatim: no
+        // same-language twin collapse.
+        tracks?.groups
                 ?.filter { it.type == C.TRACK_TYPE_AUDIO }
                 ?.flatMapIndexed { gi, g ->
                     (0 until g.length)
@@ -10545,35 +10574,18 @@ internal fun PlayerCore(
                             )
                         }
                 } ?: emptyList()
-        )
     }
-    // External audio: dedupe only the exact same file (same
+    // External audio: every separate file verbatim.
     // URL); same-language distinct files stay, disambiguated.
-    val externalAudioOptions = run {
-        val all = currentLink?.audioUrls?.mapIndexed { idx, entry ->
+    val externalAudioOptions =
+        currentLink?.audioUrls?.mapIndexed { idx, entry ->
             TrackOption(
                 label = separateAudioLabel(entry.first),
                 selected = audioPick == idx,
                 externalAudioIndex = idx,
                 key = "ext:$idx:${entry.first}"
-            ) to entry.second
+            )
         } ?: emptyList()
-        // One row per language + distinct variant (1.22.41):
-        // identical same-language separate files collapse,
-        // while Commentary / 5.1 / Atmos / AD stay distinct.
-        all.groupBy { (option, url) ->
-            val lang = canonicalLanguageName(option.label)?.lowercase()
-            if (lang != null) {
-                val variant = audioVariantQualifier(option.label)
-                if (variant.isNotEmpty()) "$lang|$variant" else lang
-            } else {
-                url
-            }
-        }.values.map { dupes ->
-            (dupes.firstOrNull { it.first.selected }
-                ?: dupes.first()).first
-        }
-    }
     val streamInfoSummary = streamInfoPillSummary(tracks)
     val unsupportedAudioNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_AUDIO)
     val unsupportedSubtitleNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_TEXT)
@@ -10756,13 +10768,11 @@ internal fun PlayerCore(
     }
     val audioOptions = buildList {
         if (currentLink?.audioUrls?.isNotEmpty() == true) {
-            // One row per language (reviewer fix):
-            // embedded rows ARE the video's own audio,
+            // Embedded rows ARE the video's own audio,
             // so no synthetic Original row beside them;
             // Original appears only while a separate
             // file is merged in (embedded list hidden)
-            // as the way back. A separate file whose
-            // language the stream already carries
+            // as the way back.
             // embedded is the same choice — the
             // in-stream track wins, no twin row.
             if (audioPick >= 0) {
@@ -10775,23 +10785,9 @@ internal fun PlayerCore(
                     )
                 )
             }
-            val embeddedLangs = embeddedAudioOptions
-                .mapNotNull { option ->
-                    canonicalLanguageName(
-                        option.format?.language
-                    ) ?: canonicalLanguageName(
-                        option.format?.label
-                    )
-                }.map { it.lowercase() }.toSet()
-            addAll(
-                externalAudioOptions.filter { option ->
-                    val lang = canonicalLanguageName(
-                        option.label
-                    )?.lowercase()
-                    lang == null || lang !in embeddedLangs ||
-                        option.selected
-                }
-            )
+            // Every separate file shows, even beside a
+            // same-language embedded track.
+            addAll(externalAudioOptions)
         }
         addAll(embeddedAudioOptions)
     }
@@ -11584,6 +11580,8 @@ internal fun PlayerCore(
         PlayerErrorView(
             stage = loadError!!.stage,
             reason = loadError!!.reason,
+            sourceName = activeSourceName ?: "",
+            detail = loadError!!.detail,
             onRetry = {
                 pendingPickJob?.cancel()
                 retryTick++
@@ -11858,7 +11856,7 @@ internal fun PlayerCore(
             ) {
                 if (isTv) {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = AccentStore.current.color,
+                        color = AccentStore.currentOnDark.color,
                         modifier = Modifier.size(du(52f))
                     )
                     Text(
@@ -11880,7 +11878,7 @@ internal fun PlayerCore(
                         )
                     }
                 } else {
-                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = AccentStore.currentOnDark.color)
                     Text(
                         if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
                         color = Color(0xFFCCCCCC),
@@ -11935,13 +11933,13 @@ internal fun PlayerCore(
                         Button(
                             onClick = { openUnlockDoor() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = AccentStore.currentOnDark.color,
+                                contentColor = AccentStore.onColorOnDark
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .tvClaimFocusUntilDelivered(isTv)
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                         ) {
                             Text(
                                 if (door.sessionDoor) {
@@ -12013,8 +12011,8 @@ internal fun PlayerCore(
                         Button(
                             onClick = { tryNextSource() },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = AccentStore.currentOnDark.color,
+                                contentColor = AccentStore.onColorOnDark
                             ),
                             modifier = Modifier
                                 .then(
@@ -12024,7 +12022,7 @@ internal fun PlayerCore(
                                         Modifier
                                     }
                                 )
-                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
                     if (!localMode) {
@@ -12042,6 +12040,14 @@ internal fun PlayerCore(
                         onClick = onOpenDiagnostics,
                         modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Report a problem", color = Color.White) }
+                    Spacer(modifier = Modifier.padding(8.dp))
+                    CopyReportButton(
+                        isTv = isTv,
+                        sourceName = activeSourceName ?: "",
+                        stage = "Playback",
+                        summary = streamError ?: "",
+                        detail = streamError ?: ""
+                    )
                 }
             }
         } else {
@@ -12196,13 +12202,13 @@ internal fun PlayerCore(
             if (buffering) {
                 if (isTv) {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = AccentStore.current.color,
+                        color = AccentStore.currentOnDark.color,
                         strokeWidth = du(3f),
                         modifier = Modifier.align(Alignment.Center).size(du(48f))
                     )
                 } else {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
+                        color = AccentStore.currentOnDark.color,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
@@ -12415,13 +12421,13 @@ internal fun PlayerCore(
             ) {
                 if (isTv) {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = AccentStore.current.color,
+                        color = AccentStore.currentOnDark.color,
                         strokeWidth = du(3f),
                         modifier = Modifier.size(du(48f))
                     )
                 } else {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary
+                        color = AccentStore.currentOnDark.color
                     )
                 }
                 if (switchStillLoading) {
@@ -12476,7 +12482,7 @@ internal fun PlayerCore(
                             startAtMs = saved.positionMs
                             resumePrompt = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentStore.currentOnDark.color, contentColor = AccentStore.onColorOnDark),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(56.dp)
@@ -12485,7 +12491,7 @@ internal fun PlayerCore(
                             // player shows; a lost single-shot
                             // race left the remote nowhere.
                             .then(if (isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = AccentStore.onColorOnDark)
                     ) {
                         Text("Resume from ${fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                     }
@@ -12501,7 +12507,7 @@ internal fun PlayerCore(
                         Text("Start over", fontSize = 18.sp, color = Color.White)
                     }
                     TextButton(shape = RoundedCornerShape(12.dp), onClick = onBack) {
-                        Text("Back", color = MaterialTheme.colorScheme.primary, fontSize = 16.sp)
+                        Text("Back", color = AccentStore.currentOnDark.color, fontSize = 16.sp)
                     }
                 }
             }
@@ -13771,7 +13777,7 @@ internal fun PlayerCore(
                 ) {
                     if (buffering) {
                         com.xanyme.app.ui.theme.MotionProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
+                            color = AccentStore.currentOnDark.color,
                             modifier = Modifier.size(36.dp)
                         )
                     } else {
@@ -13900,8 +13906,8 @@ internal fun PlayerCore(
                 Button(
                     onClick = { openUnlockDoor() },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = AccentStore.currentOnDark.color,
+                        contentColor = AccentStore.onColorOnDark
                     ),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
@@ -13913,7 +13919,7 @@ internal fun PlayerCore(
                         .tvFocus(
                             isTv,
                             RoundedCornerShape(20.dp),
-                            ringColor = MaterialTheme.colorScheme.onPrimary
+                            ringColor = AccentStore.onColorOnDark
                         )
                 ) {
                     Text(
@@ -13983,7 +13989,18 @@ internal fun PlayerCore(
         // PENDING identity: serving identity only
         // arrives on success, so keying the tap on it
         // made every loading/error tap dead.
-        fun pickPendingServer(name: String) {
+        fun pickPendingServer(
+            row: ExtensionBridge.PendingServerRow
+        ) {
+            val slotId = pendingRowIdentity(row)
+            // What the bridge is asked for: the exact
+            // slot when known, else the row's exact
+            // name (its name peek finds the failed
+            // queue entry). The synthesised busy
+            // identity ("name:...") matches neither
+            // and always answered STALE — a dead
+            // Retry on dropped-only rows.
+            val fetchSlotId = row.slotId.ifBlank { row.name }
             val sid = pendingSourceId
             val epUrl = pendingEpisodeUrl
             if (sid == 0L || epUrl.isBlank()) {
@@ -13997,9 +14014,9 @@ internal fun PlayerCore(
             // every impatient tap; the in-flight
             // pick keeps its original clock instead.
             // A different server still supersedes.
-            if (pendingPickBusy == name &&
+            if (pendingPickBusy == slotId &&
                 pendingPickIdentity ==
-                    "$sid|$epUrl|$name" &&
+                    "$sid|$epUrl|$slotId" &&
                 pendingPickJob?.isActive == true
             ) {
                 return
@@ -14020,8 +14037,8 @@ internal fun PlayerCore(
             resolveJobKind = ""
             externalPrepareToken++
             externalPreparing = false
-            pendingPickBusy = name
-            pendingPickIdentity = "$sid|$epUrl|$name"
+            pendingPickBusy = slotId
+            pendingPickIdentity = "$sid|$epUrl|$slotId"
             playerNote = "Trying that server…"
             if (wasEmpty) {
                 loading = true
@@ -14029,7 +14046,12 @@ internal fun PlayerCore(
             pendingPickJob = scope.launch {
                 val thisPickJob = coroutineContext[Job]
                 var played = false
-                fun pickFailed() {
+                // The plain reason, shown as-is: the
+                // bridge's ManualPickResult reason (or
+                // plainUserReason for a throw) — never
+                // a generic shrug, never a server name
+                // outside Quality.
+                fun pickFailed(reason: String = "") {
                     if (pickGeneration !=
                         sourceGeneration
                     ) {
@@ -14037,23 +14059,25 @@ internal fun PlayerCore(
                     }
                     finishResolve(pickGeneration)
                     sourceSwitching = false
+                    val plain = reason.trim().ifBlank {
+                        "That server didn't answer"
+                    }
                     if (videos.isEmpty()) {
                         loading = false
                         loadError = StageException(
                             "Loading videos",
-                            "Couldn't play this episode."
+                            "Couldn't play this episode.",
+                            plain
                         )
-                        playerNote =
-                            "That server didn't answer — " +
-                                "try another in Quality"
+                        playerNote = plain +
+                            " — try another in Quality"
                     } else {
-                        playerNote =
-                            "That server didn't answer — " +
-                                "the servers here still play"
+                        playerNote = plain +
+                            " — the servers here still play"
                     }
                 }
                 try {
-                    val fetched = kotlinx.coroutines
+                    val result = kotlinx.coroutines
                         .withTimeoutOrNull(
                             com.xanyme.app.data
                                 .StreamWalkPolicy
@@ -14062,10 +14086,7 @@ internal fun PlayerCore(
                             ExtensionBridge
                                 .fetchPendingManual(
                                     sid, epUrl,
-                                    pendingSlotIds[name]
-                                        ?.takeIf {
-                                            it.isNotBlank()
-                                        } ?: name,
+                                    fetchSlotId,
                                     mediaId
                                 )
                         }
@@ -14077,9 +14098,49 @@ internal fun PlayerCore(
                         // this result never plays.
                         return@launch
                     }
+                    val fetched = result?.videos
                     when {
+                        result == null -> pickFailed(
+                            "That server took too long " +
+                                "to answer"
+                        )
+                        result.state !=
+                            com.xanyme.app.data.ManualPickState.PLAYABLE ->
+                            pickFailed(
+                                result.reason.ifBlank {
+                                    when (result.state) {
+                                        com.xanyme.app.data.ManualPickState
+                                            .RATE_LIMITED ->
+                                            "Server asked us " +
+                                                "to wait"
+                                        com.xanyme.app.data.ManualPickState
+                                            .DEADLINE_DEFERRED ->
+                                            "That server " +
+                                                "wasn't tried " +
+                                                "in time"
+                                        com.xanyme.app.data.ManualPickState
+                                            .NOT_TRIED ->
+                                            "That server " +
+                                                "wasn't tried yet"
+                                        com.xanyme.app.data.ManualPickState
+                                            .STALE ->
+                                            "That server list " +
+                                                "changed — " +
+                                                "open Quality " +
+                                                "again"
+                                        else ->
+                                            "That server " +
+                                                "didn't answer"
+                                    }
+                                }
+                            )
                         fetched.isNullOrEmpty() ->
-                            pickFailed()
+                            pickFailed(
+                                result.reason.ifBlank {
+                                    "That server gave no " +
+                                        "playable video"
+                                }
+                            )
                         else -> {
                             val baseUrl = (LoadedExtensions
                                 .byId(sid) as?
@@ -14092,7 +14153,26 @@ internal fun PlayerCore(
                                     .preferredSubType(context)
                             ).links
                             if (incoming.isEmpty()) {
-                                pickFailed()
+                                // Videos arrived but none
+                                // converted to a playable
+                                // link: mark that exact
+                                // slot unusable in the
+                                // bridge and say so plainly.
+                                val unusableReason =
+                                    result.reason.ifBlank {
+                                        "That server gave " +
+                                            "no playable video"
+                                    }
+                                ExtensionBridge
+                                    .noteManualPickUnusable(
+                                        sid, epUrl,
+                                        result.slotId
+                                            .ifBlank {
+                                                fetchSlotId
+                                            },
+                                        unusableReason
+                                    )
+                                pickFailed(unusableReason)
                             } else {
                                 val playingBeforePick =
                                     currentIndex
@@ -14247,7 +14327,9 @@ internal fun PlayerCore(
                                         playerNote = "Playing"
                                     }
                                 } else {
-                                    pickFailed()
+                                    pickFailed(
+                                        result.reason
+                                    )
                                 }
                             }
                         }
@@ -14258,11 +14340,12 @@ internal fun PlayerCore(
                     if (pickGeneration ==
                         sourceGeneration
                     ) {
-                        // Plain words; the detail is in
+                        // Plain words from the throw
+                        // itself; the detail is in
                         // Diagnostics. Nothing-playing
                         // lands on the plain error
                         // surface, playing keeps playing.
-                        pickFailed()
+                        pickFailed(t.plainUserReason())
                     }
                 } finally {
                     // Busy clears unless a NEWER pick
@@ -14272,18 +14355,18 @@ internal fun PlayerCore(
                     if (pendingPickJob === thisPickJob) {
                         pendingPickJob = null
                         pendingPickIdentity = null
-                        if (pendingPickBusy == name) {
+                        if (pendingPickBusy == slotId) {
                             pendingPickBusy = null
                         }
                     }
                     if (pickGeneration ==
                         sourceGeneration
                     ) {
-                        pendingServerNames =
-                            unionPendingNames(
+                        pendingServerRows =
+                            unionPendingRows(
                                 sid, epUrl,
                                 ExtensionBridge
-                                    .pendingServerNames(
+                                    .pendingServerRows(
                                         sid, epUrl
                                     )
                             )
@@ -14586,7 +14669,16 @@ internal fun PlayerCore(
                                 " (" + n + ")"
                         }
                         seen[dropped.label] = n
-                        label to dropped.shortReason.ifBlank { dropped.reason }
+                        // Label + reason + exact slot:
+                        // the slot rides to the panel so
+                        // Retry extracts this server,
+                        // same-named twins distinct.
+                        Triple(
+                            label,
+                            dropped.shortReason
+                                .ifBlank { dropped.reason },
+                            dropped.slotId
+                        )
                     }
                 }
                 PlayerSettingsPanel(
@@ -14661,19 +14753,23 @@ internal fun PlayerCore(
                     // DroppedHoster, so no blank filter
                     // may silently drop a server here).
                     // No dropped paragraph (REA §5):
-                    // failed servers are rows under
-                    // DIDN'T ANSWER, counts once in
-                    // the status pill.
+                    // failed servers are rows inside
+                    // their type section, counted once
+                    // in the status pill.
                     qualityDroppedServers =
                         qualityDroppedPairs.map { it.first },
+                    qualityDroppedSlotIds =
+                        qualityDroppedPairs.map { it.third },
                     qualityDroppedReasons =
-                        qualityDroppedPairs.toMap(),
+                        qualityDroppedPairs.associate {
+                            it.first to it.second
+                        },
                     // Fresh Quality union per serving
                     // source + episode: a source switch
                     // never carries the old source's rows.
                     qualityUnionKey = pendingIdentityKey
                         ?: "$servingSourceId|$servingEpisodeUrl",
-                    qualityPendingServers = pendingServerNames,
+                    qualityPendingRows = pendingServerRows,
                     qualityPendingBusy = pendingPickBusy,
                     onPendingServer = { pickPendingServer(it) },
                     currentQuality = qualityRowIdx
@@ -14793,15 +14889,11 @@ internal fun PlayerCore(
                     onVariant = { selectVariant(it) },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
-                    // Hard suppression (effective type):
-                    // built-in subs offer no soft choice.
-                    subtitleOptions = if (
-                        currentEffectiveType == "hard"
-                    ) {
-                        emptyList()
-                    } else {
-                        subtitleOptions
-                    },
+                    // Every real track shows, hard
+                    // servers included (show-fully);
+                    // the note still says subs are
+                    // built in when none exist.
+                    subtitleOptions = subtitleOptions,
                     // Server identity for the empty-subtitle
                     // note (1.22.16; reviewer P1): the
                     // effective type — the one truth the
@@ -15178,8 +15270,16 @@ internal fun PlayerCore(
                             )
                             appendLine(
                                 "Pending servers: " +
-                                    pendingServerNames
-                                        .joinToString(", ")
+                                    pendingServerRows
+                                        .joinToString(", ") {
+                                            it.name + " [" +
+                                                it.type + "]" +
+                                                if (it.failed) {
+                                                    " failed"
+                                                } else {
+                                                    ""
+                                                }
+                                        }
                             )
                             appendLine(
                                 "Failed servers: " +
@@ -15206,15 +15306,11 @@ internal fun PlayerCore(
                 )
             }
         }
-        // Loading Back/Source/Servers bar (row 193 +
-        // 1.23.20): the full chrome is hidden while
-        // loading (chromeWanted carries !loading), so
-        // this bar is the reachable layer for the whole
-        // resolve, phone tap and TV D-pad alike. Back,
-        // a labelled Source door, and a Servers door
-        // into the Quality/Server tab — where every
-        // server lives; no server names/buttons on the
-        // loading screen itself (owner).
+        // Loading bar (1.23.25 clean loading): Back
+        // ONLY, phone and TV — no Source pill, no
+        // Servers pill, no server names/buttons on the
+        // loading screen itself (owner). Playing chrome
+        // and the error surfaces keep their doors.
         // It also covers a switch whose chrome auto-hid;
         },
         {
@@ -15236,30 +15332,12 @@ internal fun PlayerCore(
             externalMessage == null &&
             externalPickerChoices == null && !screenLocked && !inPip
         ) {
-            val canPickSource = switchLoader != null &&
-                sourceOptions.isNotEmpty()
-            // Clean loading bar (Patch A): the door stays
-            // reachable, but no source name rides it while
-            // loading/switching/buffering — "Source" /
-            // "Source: Auto" / "Switching…" only. The
-            // playing chrome's Source door and the picker
-            // still name the current/chosen source.
-            val sourceDoorLabel = when {
-                sourceSwitching -> "Switching…"
-                activeSourceKeyState == "auto" -> "Source: Auto"
-                else -> "Source"
-            }
-            // Claim TV focus while the viewer is interacting
-            // (controls up / panel just closed) OR while
-            // BUFFERING with controls hidden (reviewer P2):
-            // the door bar is shown then, but focus stayed
-            // parked on the anchor, so the visible Back/
-            // Source doors were unreachable by D-pad and
-            // Left/Right seeked behind them. A buffering
-            // stall is exactly when the viewer reaches for
-            // Source. Loading/switching keep the old rule
-            // (no steal from hidden-controls seeking when
-            // the picture is actually playing).
+            // Claim TV focus for Back while the viewer
+            // is interacting (controls up / panel just
+            // closed) OR while BUFFERING with controls
+            // hidden: the bar is shown then, and Back
+            // must be D-pad reachable, never parked on
+            // the anchor behind it.
             val claimDoor = isTv &&
                 (controlsVisible || buffering || loading) &&
                 !sourcesOpen && !settingsOpen && !episodesOpen
@@ -15278,34 +15356,9 @@ internal fun PlayerCore(
                         icon = Icons.Filled.ArrowBack,
                         onClick = { onBack() },
                         isFirst = true,
-                        isLast = !canPickSource && localMode,
-                        claimFocus = claimDoor &&
-                            !canPickSource && localMode
+                        isLast = true,
+                        claimFocus = claimDoor
                     )
-                    if (canPickSource) {
-                        TvControlPill(
-                            label = sourceDoorLabel,
-                            icon = Icons.Filled.SwapHoriz,
-                            onClick = { sourcesOpen = true },
-                            isFirst = false,
-                            isLast = localMode,
-                            claimFocus = claimDoor
-                        )
-                    }
-                    if (!localMode) {
-                        TvControlPill(
-                            label = "Servers",
-                            icon = Icons.Filled.HighQuality,
-                            onClick = {
-                                settingsSection = "server"
-                                settingsOpen = true
-                            },
-                            isFirst = false,
-                            isLast = true,
-                            claimFocus = claimDoor &&
-                                !canPickSource
-                        )
-                    }
                 } else {
                     val door: @Composable (
                         androidx.compose.ui.graphics.vector
@@ -15376,23 +15429,6 @@ internal fun PlayerCore(
                     }
                     door(Icons.Filled.ArrowBack, "Back") {
                         onBack()
-                    }
-                    if (canPickSource) {
-                        Spacer(modifier = Modifier.width(10.dp))
-                        door(
-                            Icons.Filled.SwapHoriz,
-                            sourceDoorLabel
-                        ) { sourcesOpen = true }
-                    }
-                    if (!localMode) {
-                        Spacer(modifier = Modifier.width(10.dp))
-                        door(
-                            Icons.Filled.HighQuality,
-                            "Servers"
-                        ) {
-                            settingsSection = "server"
-                            settingsOpen = true
-                        }
                     }
                 }
             }
@@ -15617,15 +15653,15 @@ internal fun PlayerCore(
                         positionMs = endMs
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = AccentStore.currentOnDark.color,
+                        contentColor = AccentStore.onColorOnDark
                     ),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(52.dp)
                         .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
                         .tvInitialFocusIf(isTv)
-                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                 ) {
                     Text(
                         iv.label,
@@ -15679,30 +15715,26 @@ internal fun PlayerCore(
                         .width(minOf(du(420f), (LocalTvSafeFrame.current.widthDp * 0.6f).dp))
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
                         .background(Color.Black.copy(alpha = 0.85f))
-                        .border(du(2f), AccentStore.current.color, androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
+                        .border(du(2f), AccentStore.currentOnDark.color, androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
                         .padding(du(20f))
                 } else {
                     Modifier
                         .width(320.dp)
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surface)
+                        .background(PlayerOverlayColors.Surface)
                         .padding(20.dp)
                 }
             ) {
                 Text(
                     "Up next",
                     // TV card is black in both themes.
-                    color = if (isTv) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PlayerOverlayColors.Muted,
                     fontSize = if (isTv) su(16f) else 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
                 Text(
                     "Episode ${episodeNumbers.firstOrNull { it > episodeNumber } ?: (episodeNumber + 1)}",
-                    color = if (isTv) {
-                        Color.White
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = if (isTv) su(16f) else 20.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     modifier = Modifier.padding(top = 4.dp)
@@ -15713,7 +15745,7 @@ internal fun PlayerCore(
                     } else {
                         "Playing in $nextCountdown s — Back cancels."
                     },
-                    color = if (isTv) Color.White.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = PlayerOverlayColors.Muted,
                     fontSize = if (isTv) su(13f) else 14.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
@@ -15750,8 +15782,8 @@ internal fun PlayerCore(
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = AccentStore.currentOnDark.color,
+                            contentColor = AccentStore.onColorOnDark
                         ),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -15763,7 +15795,7 @@ internal fun PlayerCore(
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = MaterialTheme.colorScheme.onPrimary)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                     ) {
                         Text(
                             "Play now",

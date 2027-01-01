@@ -72,10 +72,10 @@ class SharedPathFingerprintGuardTest {
     @Test fun pendingUnionAndFailedRetainedFingerprint() {
         assertHas(
             "src/main/java/com/xanyme/app/data/ExtensionBridge.kt",
-            "fun markFailed(hoster: Hoster)",
+            "fun markFailed(",
             "fun pickableSnapshot(): List<Hoster>",
             "Union only (vanish fix)",
-            "pending.markFailed(next)",
+            "pending.markFailed(",
             // Rows 653/670/689: parallel walk, same
             // invariant — any 429 stops launching.
             "429 hard stop (1.23.18): no new",
@@ -83,20 +83,22 @@ class SharedPathFingerprintGuardTest {
         )
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerScreen.kt",
-            "Union-only pending rows (vanish fix)",
+            "unionPendingServerRows(",
             // Owner 1.23.20: no server names/buttons on
             // loading/error; Servers door into the tab,
             // ONE hand-pick road for every state.
             "onOpenServers",
-            "fun pickPendingServer(name: String)",
+            "fun pickPendingServer(",
             "MANUAL_PENDING_TOTAL_MS"
         )
         assertHas(
             "src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt",
             "effectiveCurrentQuality",
-            // Merged Server tab (1.23.22): failed rows
-            // under DIDN'T ANSWER carry a Retry chip.
-            "if (busy) null else \"Retry\""
+            // Typed type sections: failed rows carry
+            // a Retry chip and resolve their exact
+            // slot on tap.
+            "row.failed -> \"Retry\"",
+            "resolveDroppedRetryRow("
         )
     }
 

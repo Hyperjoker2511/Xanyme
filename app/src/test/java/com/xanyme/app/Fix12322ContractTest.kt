@@ -399,9 +399,9 @@ class Fix12322ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        assertTrue(gradle.contains("versionCode = 154"))
+        assertTrue(gradle.contains("versionCode = 157"))
         assertTrue(
-            gradle.contains("versionName = \"1.23.23\"")
+            gradle.contains("versionName = \"1.23.26\"")
         )
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -48,8 +49,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +77,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -1201,12 +1202,8 @@ fun SourceBrowseScreen(
             actionNote = actionNote,
             searchText = searchText,
             onSearchChange = { searchText = it },
-            activeQuery = activeQuery,
             tab = tab,
             onTabChange = { onTabSelected(it) },
-            itemCount = items.size,
-            hasNext = hasNext,
-            loading = loading,
             sidePad = sidePad,
             isTv = isTv,
             searchModifier = searchFocus,
@@ -1227,7 +1224,7 @@ fun SourceBrowseScreen(
                     modifier = Modifier.fillMaxSize()
                         .padding(
                             start = sidePad, end = sidePad,
-                            top = 16.dp,
+                            top = 8.dp,
                             bottom = if (isTv) 0.dp else navClearance
                         ),
                     columns = if (isTv) 6 else 3,
@@ -1488,7 +1485,6 @@ fun SourceBrowseScreen(
     if (filterSheetOpen) {
         filterList?.let { filters ->
             SourceFilterSheet(
-                sourceName = source.name,
                 filters = filters,
                 isTv = isTv,
                 onApply = { applyFilterSheet() },
@@ -1503,80 +1499,58 @@ fun SourceBrowseScreen(
 /**
  * The source page's header, extracted as a seam so the proof
  * tests compose the PRODUCTION header (the BrowseBody lesson:
- * a header no harness composes is a header nobody measures —
- * this one's "~220dp" lived only in comments until the owner's
- * photo convicted it).
+ * a header no harness composes is a header nobody measures).
  *
- * TV shape (screen-waste fix, 2026-12-02): ONE row, in the
- * spirit of the owner's Browse ruling (one slim row of controls,
- * the results own the rest of the screen). The shipped TV header
- * stacked THREE blocks — name/status row (~71dp), a 64dp search
- * field in 24dp of vertical padding (88), and the 52dp chips row
- * in its padding (60) — ~220dp, 41% of the 540dp screen, before
- * the grid saw a pixel. The grid's viewport was the remaining
- * ~248dp: exactly ONE poster row fit and the rest of the screen
- * read as dead space (owner: "Wasting so much screen"). The
- * one-row header is 72dp (12 top + the 52dp row the chips and
- * the slimmed search field share + 8 bottom): name + status
- * stacked at the left, Popular/Latest, the in-source search as
- * a compact 52dp field, the count with its end-of-list marker,
- * and Back. Every function the stacked header carried is on
- * the row; while searching, the chips give their place to the
- * results line, exactly as the shipped layout behaved. The
- * grid viewport grows ~248 → ~396dp, and the compact rule
- * answers with 6 across × 124dp and a second row half on
- * screen — no dead band. (Two FULL rows cannot exist at
- * 960×540 under the 72dp TopBar: even the 100dp-floor card
- * makes a 220dp row, and 16 + 220 + 24 + 220 = 480 > 468 —
- * the arithmetic is pinned in SourceBrowseHeaderProofTest.)
+ * One clean compact row on BOTH faces (owner declutter,
+ * 1.23.25: "Search/filter/Latest/Popular/source name all
+ * clutter very — one clean compact header row, posters
+ * first"). The row carries only: the source name small
+ * (with a bare status dot — no avatar repeating its
+ * initial, no status chip, no count/end line repeating
+ * the grid footer, no results line repeating the
+ * query already in the field), Popular/Latest, Search and
+ * Filters (genre/type — the source's own filter list).
+ * Posters start immediately below: TV header 64dp
+ * (8 + the 52dp row + 4), phone 60dp (6 + 52 + 2) against
+ * the phone's old two stacked rows (~120dp, first poster
+ * ~136dp down).
  *
- * Phone keeps the shipped stacked shape verbatim: the
- * conviction was the TV's fixed 540dp height taxing a
- * height-sized grid, not the phone's taller scrolling page.
+ * TV: name, Popular, Latest, the search field flexing
+ * between them, labelled Filters — one D-pad row, initial
+ * focus still the search field, Left walks Latest ->
+ * Popular, Right reaches Filters, Down the posters. No
+ * Back button: the remote's Back is the door (the screen
+ * BackHandler clears search/filters first, then exits).
+ * The chips stay on the row while searching; tapping one
+ * clears the search/filters (screen side), so the tab
+ * doors never vanish.
+ *
+ * Phone: Back, name, the Popular/Latest segmented
+ * control, a 48dp Search door and the 48dp Filters door.
+ * A readable search FIELD cannot share 360dp with the
+ * name, both tab labels and Filters, so tapping Search
+ * opens the field full-width in the SAME row (segmented
+ * and name give their place, the row height never moves,
+ * posters never jump); its close arrow clears the query
+ * and returns the row. A restored visit with a standing
+ * query — and Seanime, which is search-only — starts
+ * with the field open, so the query is always visible.
+ * Opening by tap focuses the field; a restored open
+ * field does not pop the keyboard over the posters.
+ *
+ * The one conditional line under the row is the poster
+ * action outcome (Play / Add to Library) in plain words —
+ * feedback, never decoration; it costs nothing at rest.
+ * Health itself lives in Sources/Manage and Diagnostics;
+ * here only the dot (red = check failed) rides the name.
  */
-/** Source avatar: the source's initial in an accent
- *  ring — compact identity beside the name, both
- *  faces, no artwork fetch. */
-@Composable
-internal fun SourceHeaderAvatar(
-    sourceName: String,
-    isTv: Boolean
-) {
-    Box(
-        modifier = Modifier
-            .size(if (isTv) 40.dp else 36.dp)
-            .clip(CircleShape)
-            .background(
-                MaterialTheme.colorScheme.primary
-                    .copy(alpha = 0.16f)
-            )
-            .border(
-                1.dp,
-                MaterialTheme.colorScheme.primary
-                    .copy(alpha = 0.45f),
-                CircleShape
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            sourceName.trim().firstOrNull()
-                ?.uppercase() ?: "S",
-            color = MaterialTheme.colorScheme.primary,
-            fontSize = if (isTv) 17.sp else 15.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1
-        )
-    }
-}
 
-/** Status chip: dot + plain words in one pill —
- *  Working / Checking / Check failed / the action
- *  note — compact, ellipsised, never a banner. */
+/** Bare health dot beside the source name: colour only,
+ *  the words ride its content description. */
 @Composable
-internal fun SourceStatusChip(
-    text: String,
+internal fun SourceStatusDot(
     health: SourceStatus,
-    modifier: Modifier = Modifier
+    statusText: String
 ) {
     val dotColor = when (health) {
         is SourceStatus.Working ->
@@ -1585,34 +1559,159 @@ internal fun SourceStatusChip(
             MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(
-                MaterialTheme.colorScheme.surfaceVariant
-                    .copy(alpha = 0.65f)
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(dotColor)
+            .semantics { contentDescription = statusText }
+    )
+}
+
+/** The in-source search field, one shape on both faces:
+ *  52dp, plain "Search" placeholder (the name beside it
+ *  already says where), clear-X only while text stands. */
+@Composable
+private fun SourceSearchField(
+    searchText: String,
+    onSearchChange: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = searchText,
+        onValueChange = onSearchChange,
+        placeholder = {
+            Text(
+                "Search",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+        },
+        leadingIcon = {
+            Icon(Icons.Filled.Search, contentDescription = null)
+        },
+        trailingIcon = {
+            if (searchText.isNotEmpty()) {
+                IconButton(onClick = { onSearchChange("") }) {
+                    Icon(
+                        Icons.Filled.Clear,
+                        contentDescription = "Clear search"
+                    )
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.height(52.dp)
+    )
+}
+
+/** Filters door (genre/type/sort — the source's own
+ *  list, rendered generically in the sheet/panel):
+ *  labelled on TV, a 48dp icon door on phone so the row
+ *  keeps its width; the dot means filters are applied. */
+@Composable
+private fun SourceFiltersButton(
+    isTv: Boolean,
+    filtersActive: Boolean,
+    onOpenFilters: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box {
+        if (isTv) {
+            OutlinedButton(
+                shape = RoundedCornerShape(12.dp),
+                onClick = onOpenFilters,
+                modifier = modifier
+                    .height(48.dp)
+                    .tvFocus(true, RoundedCornerShape(12.dp))
+            ) {
+                Icon(
+                    Icons.Filled.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Filters", fontSize = 15.sp)
+            }
+        } else {
+            OutlinedButton(
+                shape = RoundedCornerShape(12.dp),
+                onClick = onOpenFilters,
+                contentPadding = PaddingValues(0.dp),
+                modifier = modifier.width(48.dp).height(48.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Tune,
+                    contentDescription = "Filters",
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        if (filtersActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+        }
+    }
+}
+
+/** Phone Popular/Latest segmented control: both plain
+ *  labels always visible, 48dp targets, always tappable
+ *  (while searching/filtering the tap clears back to the
+ *  plain catalogue — screen side). */
+@Composable
+private fun SourceTabSegmented(
+    tab: Int,
+    searching: Boolean,
+    filtersActive: Boolean,
+    onTabChange: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text,
-            color = if (health is SourceStatus.Failed) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            fontSize = 12.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        for ((index, label) in
+            listOf("Popular", "Latest").withIndex()
+        ) {
+            val selected = tab == index &&
+                !searching && !filtersActive
+            Box(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            androidx.compose.ui.graphics.Color
+                                .Transparent
+                        }
+                    )
+                    .clickable { onTabChange(index) }
+                    .padding(horizontal = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    label,
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -1623,12 +1722,8 @@ internal fun SourceBrowseHeader(
     actionNote: String?,
     searchText: String,
     onSearchChange: (String) -> Unit,
-    activeQuery: String,
     tab: Int,
     onTabChange: (Int) -> Unit,
-    itemCount: Int,
-    hasNext: Boolean,
-    loading: Boolean,
     sidePad: Dp,
     isTv: Boolean,
     searchModifier: Modifier,
@@ -1639,376 +1734,225 @@ internal fun SourceBrowseHeader(
     onOpenFilters: () -> Unit = {},
     filtersModifier: Modifier = Modifier
 ) {
-    // One small plain line (owner, 1.22.27): the failed
-    // check's full reason used to wrap into a huge banner
-    // over this page on phone. The detail lives in Manage
-    // (Test again) and Diagnostics, not here.
+    // Health words for the dot's content description
+    // only — no chip, no banner on this page (the detail
+    // lives in Manage and Diagnostics).
     val statusText = when (health) {
-        is SourceStatus.Working -> if (health.proof.startsWith("Working ·")) health.proof else "Working"
+        is SourceStatus.Working -> "Working"
         is SourceStatus.NotProven -> health.reason
         is SourceStatus.Failed -> "Check failed"
         SourceStatus.Testing -> "Checking…"
         SourceStatus.Unknown -> "Not checked yet"
     }
-    // The count + end state, always on screen (investigation
-    // #4): the grid's own end line sits below the last focusable
-    // card, where D-pad scrolling can never reveal it — the
-    // list just "stopped". Here the viewer can see how many
-    // there are and that the end is real.
-    val endMarker =
-        if (!hasNext && itemCount > 0 && !loading) "  ·  End of list" else ""
     val searching = searchText.isNotBlank()
-    val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
+    // Phone search field open in the row: a standing
+    // query (session restore) or a search-only source
+    // starts open; otherwise the Search door opens it.
+    var searchOpen by remember {
+        mutableStateOf(searching || !showTabs)
+    }
+    val phoneSearchFocus = remember { FocusRequester() }
+    val headerScope = rememberCoroutineScope()
 
     Column(modifier = Modifier.testTag("source_header")) {
         if (isTv) {
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .padding(start = sidePad, end = sidePad, top = 12.dp, bottom = 8.dp),
+                    .padding(
+                        start = sidePad, end = sidePad,
+                        top = 8.dp, bottom = 4.dp
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SourceHeaderAvatar(sourceName, isTv = true)
-                Column(modifier = Modifier.width(190.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement =
+                        Arrangement.spacedBy(8.dp)
+                ) {
+                    SourceStatusDot(health, statusText)
                     Text(
                         sourceName,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        fontSize = 24.sp,
+                        color = MaterialTheme.colorScheme
+                            .onBackground,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    SourceStatusChip(
-                        text = statusText,
-                        health = health,
-                        modifier = Modifier.padding(top = 3.dp)
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 200.dp)
                     )
                 }
-                if (!searching && showTabs) {
-                    // While filters own the list neither
-                    // chip is the standing page; tapping
-                    // one clears the filters (screen side).
+                if (showTabs) {
                     com.xanyme.app.ui.components.TvChip(
                         label = "Popular",
-                        selected = tab == 0 && !filtersActive,
+                        selected = tab == 0 &&
+                            !searching && !filtersActive,
                         isTv = true,
                         onClick = { onTabChange(0) }
                     )
                     com.xanyme.app.ui.components.TvChip(
                         label = "Latest",
-                        selected = tab == 1 && !filtersActive,
+                        selected = tab == 1 &&
+                            !searching && !filtersActive,
                         isTv = true,
                         onClick = { onTabChange(1) }
                     )
                 }
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Search in $sourceName…") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchText.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Filled.Clear, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(52.dp).then(searchModifier)
+                SourceSearchField(
+                    searchText = searchText,
+                    onSearchChange = onSearchChange,
+                    modifier = Modifier.weight(1f)
+                        .then(searchModifier)
                 )
-                if (!searching) {
-                    Text(
-                        text = "$itemCount anime$endMarker",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                        maxLines = 1
-                    )
-                } else if (activeQuery.isNotBlank()) {
-                    Text(
-                        text = "Results for '$activeQuery'  ·  $itemCount anime$endMarker",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(170.dp)
-                    )
-                }
                 if (showFilters) {
-                    // Labelled Filters door on the one TV
-                    // row (48dp+ target, dot when filters
-                    // are applied) — genre/type filtering
-                    // is the source's own list, rendered
-                    // generically in the side panel.
-                    Box {
-                        OutlinedButton(
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = onOpenFilters,
-                            modifier = Modifier
-                                .height(48.dp)
-                                .then(filtersModifier)
-                                .tvFocus(
-                                    true,
-                                    RoundedCornerShape(12.dp)
-                                )
-                        ) {
-                            Icon(
-                                Icons.Filled.Tune,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Filters", fontSize = 15.sp)
-                        }
-                        if (filtersActive) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        MaterialTheme
-                                            .colorScheme.primary
-                                    )
-                            )
-                        }
-                    }
+                    SourceFiltersButton(
+                        isTv = true,
+                        filtersActive = filtersActive,
+                        onOpenFilters = onOpenFilters,
+                        modifier = filtersModifier
+                    )
                 }
-                OutlinedButton(shape = RoundedCornerShape(12.dp),
-                    onClick = onBack,
-                    modifier = Modifier.tvFocus(true, RoundedCornerShape(12.dp))
-                ) { Text("Back") }
             }
-            // Outcome of a poster action (Play / Add to Library),
-            // in plain words under the header — never a silent
-            // failure. Conditional: costs nothing at rest.
-            actionNote?.let { note ->
-                Text(
-                    note,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(start = sidePad, end = sidePad, bottom = 4.dp)
-                )
-            }
-        } else {
-            // Phone compact header (1.23.18): Row 1
-            // 48dp Back + title + Working/status +
-            // count; Row 2 search 52dp flexible +
-            // Popular/Latest segmented 48dp. Same
-            // height while searching (segmented stays
-            // tappable — its tap clears the search), long
-            // names ellipsise, every
-            // target ≥48dp, first poster ~136dp.
-            // TV branch above is byte-untouched.
+        } else if (searchOpen) {
+            // Phone, searching: the field owns the row —
+            // close (clears + returns the row; on a
+            // search-only source it is the Back door),
+            // the field flexing, Filters still reachable
+            // so genre + query combine without closing.
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // 48dp target + 8dp top padding (P2):
-                    // height(48) with top padding left the
-                    // Back button 40dp of touch height.
-                    .height(56.dp)
+                modifier = Modifier.fillMaxWidth()
                     .padding(
                         start = sidePad, end = sidePad,
-                        top = 8.dp
+                        top = 6.dp, bottom = 2.dp
                     ),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        if (showTabs) {
+                            onSearchChange("")
+                            searchOpen = false
+                        } else {
+                            onBack()
+                        }
+                    },
+                    modifier = Modifier.width(48.dp).height(48.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = if (showTabs) {
+                            "Close search"
+                        } else {
+                            "Back"
+                        }
+                    )
+                }
+                SourceSearchField(
+                    searchText = searchText,
+                    onSearchChange = onSearchChange,
+                    modifier = Modifier.weight(1f)
+                        .focusRequester(phoneSearchFocus)
+                        .then(searchModifier)
+                )
+                if (showFilters) {
+                    SourceFiltersButton(
+                        isTv = false,
+                        filtersActive = filtersActive,
+                        onOpenFilters = onOpenFilters,
+                        modifier = filtersModifier
+                    )
+                }
+            }
+        } else {
+            // Phone at rest: Back, small name, segmented
+            // Popular/Latest, Search door, Filters door.
+            // Fixed 52dp row height, exactly the open
+            // search row's, so posters never jump.
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(
+                        start = sidePad, end = sidePad,
+                        top = 6.dp, bottom = 2.dp
+                    )
+                    .height(52.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier
-                        .width(48.dp).height(48.dp)
+                    modifier = Modifier.width(48.dp).height(48.dp)
                 ) {
                     Icon(
                         Icons.Filled.ArrowBack,
                         contentDescription = "Back"
                     )
                 }
-                SourceHeaderAvatar(sourceName, isTv = false)
-                Spacer(modifier = Modifier.width(10.dp))
+                SourceStatusDot(health, statusText)
                 Text(
                     sourceName,
-                    color = MaterialTheme.colorScheme
-                        .onBackground,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
-                )
-                SourceStatusChip(
-                    text = actionNote ?: statusText,
-                    health = health,
-                    modifier = Modifier
-                        .width(112.dp)
-                        .padding(start = 8.dp)
-                )
-                Text(
-                    text = "$itemCount" +
-                        if (endMarker.isNotBlank()) {
-                            " · End"
-                        } else {
-                            ""
-                        },
-                    color = MaterialTheme.colorScheme
-                        .onSurfaceVariant,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = sidePad, end = sidePad,
-                        top = 8.dp, bottom = 4.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement =
-                    Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = onSearchChange,
-                    placeholder = {
-                        Text(
-                            "Search in $sourceName…",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Search,
-                            contentDescription = null
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchText.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    onSearchChange("")
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Filled.Clear,
-                                    contentDescription = "Clear"
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .then(searchModifier)
+                        .padding(start = 2.dp, end = 4.dp)
                 )
                 if (showTabs) {
-                    Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                MaterialTheme.colorScheme
-                                    .surfaceVariant
-                            )
-                            .padding(0.dp),
-                        horizontalArrangement =
-                            Arrangement.spacedBy(0.dp)
-                    ) {
-                        for ((index, label) in
-                            listOf("Popular", "Latest")
-                                .withIndex()
-                        ) {
-                            val selected = tab == index &&
-                                !searching && !filtersActive
-                            Box(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(
-                                        RoundedCornerShape(9.dp)
-                                    )
-                                    .background(
-                                        if (selected) {
-                                            MaterialTheme
-                                                .colorScheme
-                                                .primary
-                                        } else {
-                                            androidx.compose.ui
-                                                .graphics.Color
-                                                .Transparent
-                                        }
-                                    )
-                                    // Always tappable: while
-                                    // searching/filtering the
-                                    // tap clears back to the
-                                    // plain catalogue.
-                                    .clickable {
-                                        onTabChange(index)
-                                    }
-                                    .padding(
-                                        horizontal = 14.dp
-                                    ),
-                                contentAlignment =
-                                    Alignment.Center
-                            ) {
-                                Text(
-                                    label,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    color = if (selected) {
-                                        MaterialTheme
-                                            .colorScheme
-                                            .onPrimary
-                                    } else {
-                                        MaterialTheme
-                                            .colorScheme
-                                            .onSurfaceVariant
-                                    }
-                                )
+                    SourceTabSegmented(
+                        tab = tab,
+                        searching = searching,
+                        filtersActive = filtersActive,
+                        onTabChange = onTabChange
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        searchOpen = true
+                        // Focus only on the tap that opens
+                        // it — a restored open field never
+                        // pops the keyboard by itself.
+                        headerScope.launch {
+                            delay(60)
+                            runCatching {
+                                phoneSearchFocus.requestFocus()
                             }
                         }
-                    }
+                    },
+                    modifier = Modifier.width(48.dp).height(48.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Search,
+                        contentDescription = "Search"
+                    )
                 }
                 if (showFilters) {
-                    // 48dp Filters door beside the
-                    // segmented control; dot = filters
-                    // applied. Icon-only so the search
-                    // field keeps its width (compact,
-                    // never small targets).
-                    Box {
-                        OutlinedButton(
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = onOpenFilters,
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier
-                                .width(48.dp).height(48.dp)
-                                .then(filtersModifier)
-                        ) {
-                            Icon(
-                                Icons.Filled.Tune,
-                                contentDescription = "Filters",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        if (filtersActive) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(5.dp)
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        MaterialTheme
-                                            .colorScheme.primary
-                                    )
-                            )
-                        }
-                    }
+                    SourceFiltersButton(
+                        isTv = false,
+                        filtersActive = filtersActive,
+                        onOpenFilters = onOpenFilters,
+                        modifier = filtersModifier
+                    )
                 }
             }
+        }
+        // Poster-action outcome, plain words, only when
+        // there is one — never a silent failure, never a
+        // standing banner.
+        actionNote?.let { note ->
+            Text(
+                note,
+                color = MaterialTheme.colorScheme
+                    .onSurfaceVariant,
+                fontSize = 13.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(
+                    start = sidePad, end = sidePad,
+                    top = 2.dp, bottom = 6.dp
+                )
+            )
         }
     }
 }
@@ -2045,8 +1989,8 @@ internal fun SourceResultsGrid(
     // ~248dp, where the rule landed on 7 across × 102dp (art
     // 153, row 223) — one full row and a 9dp sliver, the rest
     // of the screen dead (owner: "Wasting so much screen").
-    // Under the slim one-row header (72dp, see
-    // SourceBrowseHeader) the viewport is ~396dp and the same
+    // Under the one-row header (64dp, see
+    // SourceBrowseHeader) the viewport is ~404dp and the same
     // rule lands on 6 across × 124dp (art 186, row 256) with
     // the second row half on screen.
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
@@ -2107,10 +2051,13 @@ internal fun SourceResultsGrid(
         // put the outer columns under the TV's crop.
         contentPadding = PaddingValues(
             start = sourceSidePad, end = sourceSidePad,
+            // Posters immediately below the one header
+            // row (declutter 1.23.25); glow room keeps
+            // its full shadow space when opted in.
             top = if (isTv) {
-                if (sourceGlowRoom) 24.dp else 16.dp
+                if (sourceGlowRoom) 24.dp else 8.dp
             } else {
-                ad.dp(if (sourceGlowRoom) 22f else 16f)
+                ad.dp(if (sourceGlowRoom) 22f else 8f)
             },
             bottom = if (isTv) {
                 if (sourceGlowRoom) 24.dp else 16.dp
@@ -2129,7 +2076,10 @@ internal fun SourceResultsGrid(
             if (isTv) {
                 24.dp
             } else {
-                ad.dp(if (sourceGlowRoom) 18f else 12f)
+                // Breathing room between poster rows;
+                // columns/card width unchanged, so
+                // posters stay big.
+                ad.dp(if (sourceGlowRoom) 20f else 16f)
             }
         ),
         modifier = Modifier.fillMaxSize()
@@ -2209,7 +2159,7 @@ internal fun SourceResultsGrid(
                     fontSize = 15.sp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 24.dp),
+                        .padding(vertical = 16.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             }
@@ -2230,7 +2180,6 @@ internal fun SourceResultsGrid(
  */
 @Composable
 private fun SourceFilterSheet(
-    sourceName: String,
     filters: AnimeFilterList,
     isTv: Boolean,
     onApply: () -> Unit,
@@ -2262,7 +2211,6 @@ private fun SourceFilterSheet(
                     .padding(vertical = 16.dp)
             ) {
                 FilterSheetContent(
-                    sourceName = sourceName,
                     filters = filters,
                     isTv = true,
                     tick = tick,
@@ -2280,7 +2228,6 @@ private fun SourceFilterSheet(
             onDismiss = onCancel
         ) {
             FilterSheetContent(
-                sourceName = sourceName,
                 filters = filters,
                 isTv = false,
                 tick = tick,
@@ -2299,7 +2246,6 @@ private fun SourceFilterSheet(
 
 @Composable
 private fun FilterSheetContent(
-    sourceName: String,
     filters: AnimeFilterList,
     isTv: Boolean,
     tick: Int,
@@ -2324,17 +2270,8 @@ private fun FilterSheetContent(
             fontSize = if (isTv) 22.sp else 19.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(
-                start = 20.dp, end = 20.dp, top = 8.dp
-            )
-        )
-        Text(
-            sourceName,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(
-                start = 20.dp, end = 20.dp, bottom = 8.dp
+                start = 20.dp, end = 20.dp,
+                top = 8.dp, bottom = 8.dp
             )
         )
         LazyColumn(

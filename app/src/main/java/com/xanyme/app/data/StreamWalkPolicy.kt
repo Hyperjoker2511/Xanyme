@@ -220,31 +220,39 @@ object StreamWalkPolicy {
         else RESOLVE_SHARE_BACKGROUND_MS
 
     /**
-     * Resolve share drawn from the WALK deadline, not
-     * only from what one candidate's extraction left
-     * behind (resolve-share starvation): a slow
-     * extraction that ate its whole candidate leg used
-     * to leave resolveVideo 0ms, so a server whose
-     * stated link needs resolving died although the
-     * walk still held room. The share is the usual cap
-     * (8s manual / 5s background), bounded by the
-     * larger of candidate-remaining and walk-remaining
-     * minus the post-processing reserve. It never
-     * exceeds the cap and never crosses the walk
-     * deadline, so siblings already launched keep
-     * their road and first play stays bounded. Pure.
+     * Resolve share drawn ONLY from what this
+     * candidate's own budget still holds (1.23.25):
+     * the usual cap (8s manual / 5s background),
+     * bounded by candidate-remaining. It never draws
+     * on the wider walk deadline — a candidate that
+     * ate its whole budget defers its unresolved
+     * links to a tap instead of borrowing sibling
+     * time and overrunning its own bound. Pure.
      */
-    fun resolveShareFromWalkMs(
+    fun candidateResolveShareMs(
         manual: Boolean,
-        candidateRemainingMs: Long,
-        walkRemainingMs: Long
-    ): Long {
-        val room = maxOf(
-            candidateRemainingMs, walkRemainingMs
-        ) - POST_PROCESS_RESERVE_MS
-        return minOf(resolveShareMs(manual), room)
-            .coerceAtLeast(0L)
-    }
+        candidateRemainingMs: Long
+    ): Long = minOf(
+        resolveShareMs(manual),
+        candidateRemainingMs.coerceAtLeast(0L)
+    )
+
+    /**
+     * Resolve-loop sweep decision (1.23.25): stop
+     * resolving further variants when the candidate
+     * budget is spent, or — on the play road only —
+     * once something playable already landed. The
+     * caller then lets stated links ride and defers
+     * the rest (deadlineDeferred, never failed).
+     * The drain road (playRoad false) resolves every
+     * variant until the budget itself is spent. Pure.
+     */
+    fun resolveSweepDue(
+        playRoad: Boolean,
+        playable: Boolean,
+        candidateRemainingMs: Long
+    ): Boolean = candidateRemainingMs <= 0L ||
+        (playRoad && playable)
 
     /** Extraction leg inside a candidate budget:
      *  the reserve is subtracted only when post-
@@ -591,52 +599,173 @@ object StreamWalkPolicy {
             outcome.take(80)
 
     /** Stated stream type of a server/video name, or ""
-     *  when the name states none. Ordering + non-crossing
-     *  only; the player's parse stays display truth. */
+     *  when the name states none. A generic "Sub" is
+     *  its OWN type ("sub", 1.23.25), never silently
+     *  read as soft-sub: same-named Sub / Soft / Dub
+     *  twins are different servers and must stay
+     *  tellable apart. Ordering + non-crossing only;
+     *  the player's parse stays display truth. */
     fun statedType(text: String): String {
         val lower = text.lowercase()
         val hard = Regex("""\b(h-?sub|hard\s?-?sub)""")
             .containsMatchIn(lower)
         val dub = Regex("""\bdub(bed)?\b""")
             .containsMatchIn(lower)
-        val soft = Regex(
-            """\b(soft\s?-?sub|sub(bed|s)?)\b"""
-        ).containsMatchIn(lower)
+        val soft = Regex("""\bsoft\s?-?sub\b""")
+            .containsMatchIn(lower)
+        val sub = Regex("""\b(sub|subbed|subs)\b""")
+            .containsMatchIn(lower)
         // Both sides stated ("Sub/Dub · Server", a
         // Seanime both-provider, a dual hoster) is
         // MIXED, never whichever word matched first:
         // reading it as Dub made the walk skip it for a
         // Sub viewer (and vice versa) though it carries
         // their side. Unstated = always may try.
-        if (dub && (hard || soft)) return ""
+        if (dub && (hard || soft || sub)) return ""
         return when {
             hard -> "hard"
             dub -> "dub"
             soft -> "soft"
+            sub -> "sub"
             else -> ""
         }
     }
 
-    /** Stated type of one hoster (1.22.46): the
-     *  hoster NAME's stated type wins; carried video
-     *  titles only speak when the name states none,
-     *  and titles stating BOTH sides read unstated
-     *  (mixed) instead of whichever word a joined
-     *  string happened to match first — the old
-     *  hoster+all-titles join read a mixed Dub/Soft
-     *  hoster as Dub (dub checked before soft) and
-     *  the walk then skipped its Soft sibling. */
+    /** One stated type value as a source wrote it
+     *  ("soft-sub", "Dubbed", "subtitle") read to the
+     *  canonical type, or "" when it names none. */
+    private fun canonicalStatedType(value: String): String =
+        when (
+            value.trim().lowercase()
+                .replace(Regex("[\\s_-]+"), "-")
+        ) {
+            "hard", "hard-sub", "h-sub", "hsub" -> "hard"
+            "soft", "soft-sub", "s-sub", "ssub" -> "soft"
+            "dub", "dubbed" -> "dub"
+            "sub", "subs", "subbed", "subtitle",
+            "subtitles", "subtitled" -> "sub"
+            else -> ""
+        }
+
+    /**
+     * Type a structured string states EXPLICITLY
+     * (1.23.25): the whole value is a type, or a
+     * type/kind/category key names one — internalData
+     * ("type=dub") and memo JSON
+     * ({"type":"soft-sub"}) alike. Arbitrary opaque
+     * ids are never mined: a slug segment that happens
+     * to read "sub" is not evidence. Pure.
+     */
+    fun statedTypeFromKeyedText(text: String): String {
+        val raw = text.trim()
+        if (raw.isBlank()) return ""
+        canonicalStatedType(raw).takeIf {
+            it.isNotBlank()
+        }?.let { return it }
+        val keyed = Regex(
+            """(?:stream[_ -]?type|audio[_ -]?type|""" +
+                """sub(?:title)?[_ -]?type|type|kind|""" +
+                """category|version)\s*["']?\s*[:=]\s*""" +
+                """["']?([a-z][a-z _-]{0,20})""",
+            RegexOption.IGNORE_CASE
+        ).findAll(raw)
+        for (match in keyed) {
+            val type = canonicalStatedType(
+                match.groupValues[1]
+            )
+            if (type.isNotBlank()) return type
+        }
+        return ""
+    }
+
+    /**
+     * Status words a source stated for one server
+     * (1.23.25), verbatim-ish, or "" when it stated
+     * none: a status/state/health/availability key in
+     * internalData or memo, a bracketed/dashed status
+     * segment in the hoster name ("Vid [Working]"),
+     * else a non-idle hoster status name. Nothing is
+     * invented from silence. Pure.
+     */
+    fun hosterStatusText(
+        hosterName: String,
+        internalData: String = "",
+        memoText: String = "",
+        statusName: String = ""
+    ): String {
+        fun keyed(text: String): String {
+            val match = Regex(
+                """(?:status|state|health|availability)""" +
+                    """\s*["']?\s*[:=]\s*["']?""" +
+                    """([a-z][a-z _-]{0,30})""",
+                RegexOption.IGNORE_CASE
+            ).find(text) ?: return ""
+            return match.groupValues[1].trim()
+                .trimEnd('.', ',', ';')
+                .take(40)
+        }
+        keyed(memoText).takeIf { it.isNotBlank() }
+            ?.let { return it }
+        keyed(internalData).takeIf { it.isNotBlank() }
+            ?.let { return it }
+        val statusWords = Regex(
+            """\b(working|broken|dead|online|offline|""" +
+                """ready|error|loading|slow|fast|down|up)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val segment = Regex(
+            """[\[(]([^\])]{1,40})[\])]|""" +
+                """[-–—:]\s*([^-–—:]{1,40})$"""
+        ).findAll(hosterName)
+            .map {
+                it.groupValues[1].ifBlank {
+                    it.groupValues[2]
+                }.trim()
+            }
+            .firstOrNull {
+                statusWords.containsMatchIn(it)
+            }
+        if (!segment.isNullOrBlank()) return segment
+        val status = statusName.trim()
+        return if (status.isBlank() ||
+            status.equals("IDLE", ignoreCase = true)
+        ) {
+            ""
+        } else {
+            status.lowercase()
+                .replaceFirstChar { it.uppercase() }
+        }
+    }
+
+    /** Stated type of one hoster (1.22.46, widened
+     *  1.23.25): a structured type in internalData /
+     *  memo wins, then the hoster NAME's stated type;
+     *  carried video titles only speak when neither
+     *  states one, and titles stating BOTH sides read
+     *  unstated (mixed) instead of whichever word a
+     *  joined string happened to match first. A
+     *  specific soft/hard title outranks a generic
+     *  sub title on the same side. */
     fun statedTypeOf(
         hosterName: String,
-        videoTitles: List<String> = emptyList()
+        videoTitles: List<String> = emptyList(),
+        internalData: String = "",
+        memoText: String = ""
     ): String {
+        val keyed = statedTypeFromKeyedText(memoText)
+            .ifBlank {
+                statedTypeFromKeyedText(internalData)
+            }
+        if (keyed.isNotBlank()) return keyed
         val fromName = statedType(hosterName)
         if (fromName.isNotBlank()) return fromName
         val types = videoTitles.map { statedType(it) }
             .filter { it.isNotBlank() }
         if (types.isEmpty()) return ""
         val sides = types.map { sideOf(it) }.toSet()
-        return if (sides.size > 1) "" else types.first()
+        if (sides.size > 1) return ""
+        return types.firstOrNull { it != "sub" }
+            ?: types.first()
     }
 
     /** Canonical language for a name token or a viewer
@@ -861,7 +990,8 @@ object StreamWalkPolicy {
     fun hosterIdentity(
         hosterName: String,
         videoTitles: List<String> = emptyList(),
-        internalData: String = ""
+        internalData: String = "",
+        memoText: String = ""
     ): HosterIdentity {
         val raw = hosterName.trim()
         val language = firstStatedLanguage(raw)
@@ -881,7 +1011,10 @@ object StreamWalkPolicy {
                 hosterName, videoTitles, internalData
             ),
             statedLanguage = plainLanguageName(language),
-            statedType = statedTypeOf(hosterName, videoTitles)
+            statedType = statedTypeOf(
+                hosterName, videoTitles, internalData,
+                memoText
+            )
         )
     }
 
@@ -1284,7 +1417,9 @@ object StreamWalkPolicy {
                 hosterName, videoTitles
             )
             val side = sideOf(
-                statedTypeOf(hosterName, videoTitles)
+                statedTypeOf(
+                    hosterName, videoTitles, internalData
+                )
             ).ifBlank { "-" }
             return "$root|$familySegment|$language|$side"
         }
@@ -1331,7 +1466,9 @@ object StreamWalkPolicy {
                     .joinToString("+").ifBlank { "-" }
         }
         val side = sideOf(
-            statedTypeOf(hosterName, videoTitles)
+            statedTypeOf(
+                hosterName, videoTitles, internalData
+            )
         ).ifBlank { "-" }
         return "host:$root|$family|$language|$side"
     }
@@ -1471,26 +1608,44 @@ object StreamWalkPolicy {
 
     /**
      * Identity of one pending/failed server (gate
-     * P1-2): name + address + internal data PLUS the
-     * typed identity and every language the carried
-     * titles / internal data state. Name|url|internal
-     * alone collided two same-named servers at one
-     * address whose carried titles state Japanese vs
-     * English — one language's pending/failed row
-     * swallowed the other's. Pure.
+     * P1-2, widened 1.23.25): name + address + internal
+     * data PLUS the typed identity, every language the
+     * carried titles / internal data state, the stated
+     * type parsed from name / internalData / memo, a
+     * memo fingerprint, and the ORIGINAL hoster index
+     * where the caller knows it. Same-named Sub / Soft
+     * / Dub twins at one address — differing only in
+     * stated type, memo, or list position — are
+     * different rows and never collapse into one slot.
+     * Pure.
      */
     fun hosterPendingKey(
         hosterName: String,
         hosterUrl: String,
         internalData: String,
-        carriedTitles: List<String>
+        carriedTitles: List<String>,
+        hosterIndex: Int = -1,
+        memoText: String = ""
     ): String {
         val identity = hosterIdentity(
-            hosterName, carriedTitles, internalData
+            hosterName, carriedTitles, internalData,
+            memoText
         )
+        val memoMark = if (memoText.isBlank()) {
+            "-"
+        } else {
+            (memoText.hashCode().toLong()
+                and 0x7fffffffL).toString(16)
+        }
         return hosterName.trim().lowercase() + "|" +
             hosterUrl.trim() + "|" + internalData +
             "|id:" + identity.key +
+            "|type:" + statedTypeOf(
+                hosterName, carriedTitles, internalData,
+                memoText
+            ).ifBlank { "-" } +
+            "|idx:" + hosterIndex +
+            "|memo:" + memoMark +
             "|langs:" + languageSegment(
                 hosterName, carriedTitles
             ) +
@@ -1686,6 +1841,8 @@ object StreamWalkPolicy {
         return when {
             type == "hard" || type == "dub" -> 2
             type == "soft" -> 0
+            type == "sub" &&
+                carriesSubtitleTracks -> 0
             Regex("""\bsoft\b""").containsMatchIn(bare) -> 0
             carriesSubtitleTracks -> 0
             Regex("""\bhard\b""").containsMatchIn(bare) -> 2
@@ -2226,13 +2383,20 @@ object StreamWalkPolicy {
     fun typeRank(statedType: String, preferredType: String?): Int =
         when (preferredType?.lowercase()) {
             "dub" -> when (statedType) {
-                "dub" -> 0; "soft" -> 1; "hard" -> 2; else -> 3
+                "dub" -> 0; "soft", "sub" -> 1
+                "hard" -> 2; else -> 3
             }
             "soft" -> when (statedType) {
-                "soft" -> 0; "hard" -> 1; "dub" -> 2; else -> 3
+                "soft" -> 0; "sub" -> 1; "hard" -> 2
+                "dub" -> 3; else -> 4
+            }
+            "sub" -> when (statedType) {
+                "sub" -> 0; "soft" -> 1; "hard" -> 2
+                "dub" -> 3; else -> 4
             }
             "hard" -> when (statedType) {
-                "hard" -> 0; "soft" -> 1; "dub" -> 2; else -> 3
+                "hard" -> 0; "soft", "sub" -> 1
+                "dub" -> 2; else -> 3
             }
             else -> 0
         }
@@ -2259,7 +2423,7 @@ object StreamWalkPolicy {
         firstStatedType: String
     ): String {
         val pref = preferredType?.lowercase()
-        return if (pref in setOf("hard", "soft", "dub")) {
+        return if (pref in setOf("hard", "soft", "sub", "dub")) {
             pref!!
         } else {
             firstStatedType
@@ -2485,7 +2649,9 @@ object StreamWalkPolicy {
         hosterUrl: String,
         carriedVideoUrls: List<String> = emptyList(),
         videoTitles: List<String> = emptyList(),
-        uniqueId: String = ""
+        uniqueId: String = "",
+        internalData: String = "",
+        memoText: String = ""
     ): String {
         val host = urlHost(hosterUrl)
             .ifBlank {
@@ -2496,8 +2662,12 @@ object StreamWalkPolicy {
         val family = serverFamily(hosterName)
         val root = hostRoot(host).ifBlank { "src$sourceId" }
         val language = languageSegment(hosterName, videoTitles)
-        val side = sideOf(statedTypeOf(hosterName, videoTitles))
-            .ifBlank { "-" }
+        val side = sideOf(
+            statedTypeOf(
+                hosterName, videoTitles, internalData,
+                memoText
+            )
+        ).ifBlank { "-" }
         val familySegment = if (family.isNotBlank()) {
             family
         } else {
@@ -2892,7 +3062,7 @@ object StreamWalkPolicy {
      *  Crossing means sub<->dub, never hard<->soft. */
     fun sideOf(type: String): String = when (type) {
         "dub" -> "dub"
-        "hard", "soft" -> "sub"
+        "hard", "soft", "sub" -> "sub"
         else -> ""
     }
 

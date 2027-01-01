@@ -398,9 +398,9 @@ class Fix12318ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        assertTrue(gradle.contains("versionCode = 154"))
+        assertTrue(gradle.contains("versionCode = 157"))
         assertTrue(
-            gradle.contains("versionName = \"1.23.23\"")
+            gradle.contains("versionName = \"1.23.26\"")
         )
     }
 
@@ -707,9 +707,18 @@ class Fix12318ContractTest {
         val panels = src(
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
-        assertTrue(panels.contains("droppedRetryPick"))
+        // Dropped-only Retry resolves the exact slot
+        // (slotless: name+type/language occurrence).
+        assertTrue(
+            panels.contains("resolveDroppedRetryRow(")
+        )
+        assertTrue(
+            panels.contains("qualityDroppedSlotIds")
+        )
         assertTrue(panels.contains("onDoorChanged(playerSheetDoorForGroup(group))"))
-        // P2 ledger global + header Back target.
+        // P2 ledger global + header Back target
+        // (declutter 1.23.25: one 52dp row, Back is a
+        // 48dp target inside it).
         val net = src(
             "eu/kanade/tachiyomi/network/NetworkHelper.kt"
         )
@@ -719,6 +728,11 @@ class Fix12318ContractTest {
             "com/xanyme/app/ui/screens/" +
                 "SourceBrowseScreen.kt"
         )
-        assertTrue(browse.contains(".height(56.dp)"))
+        assertTrue(browse.contains(".height(52.dp)"))
+        assertTrue(
+            browse.contains(
+                "Modifier.width(48.dp).height(48.dp)"
+            )
+        )
     }
 }

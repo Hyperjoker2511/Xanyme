@@ -20,6 +20,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.decode.DataSource
@@ -67,6 +68,14 @@ import org.robolectric.annotation.GraphicsMode
  * against the shipped ~220dp. The grid viewport grows to
  * ~396dp; the unchanged compact rule answers 6 across × 124dp
  * with the second row half on screen. No dead band.
+ *
+ * Declutter (owner, 1.23.25): the row now carries ONLY
+ * the small name (+ status dot), Popular/Latest, Search
+ * and Filters — avatar, status chip, count/end line,
+ * results line and the TV Back button are gone, header
+ * 64dp TV / 60dp phone, posters immediately below. On
+ * phone the search field opens full-width in the same
+ * row from its Search door (height never moves).
  *
  * Why the target is NOT two full rows — the arithmetic is
  * pinned here so nobody re-promises it: a poster row costs
@@ -162,7 +171,6 @@ class SourceBrowseHeaderProofTest {
         val items = (1..20).map { fakeAnime(it) }
         val gridState = LazyGridState()
         var searchText by mutableStateOf("")
-        var activeQuery by mutableStateOf("")
         var tab by mutableStateOf(0)
         composeRule.setContent {
             XanymeTheme(darkTheme = true) {
@@ -174,16 +182,13 @@ class SourceBrowseHeaderProofTest {
                             actionNote = null,
                             searchText = searchText,
                             onSearchChange = { searchText = it },
-                            activeQuery = activeQuery,
                             tab = tab,
                             onTabChange = { tab = it },
-                            itemCount = 20,
-                            hasNext = false,
-                            loading = false,
                             sidePad = 48.dp,
                             isTv = true,
                             searchModifier = Modifier,
-                            onBack = {}
+                            onBack = {},
+                            showFilters = true
                         )
                         SourceResultsGrid(
                             items = items,
@@ -209,21 +214,24 @@ class SourceBrowseHeaderProofTest {
         val grid = composeRule.onNodeWithTag("source_grid").getBoundsInRoot()
         val headerDp = (grid.top - header.top).value
         println("PROOF sourcepage headerDp=$headerDp grid=$grid")
-        // The whole fix in one number: the header is ONE row
-        // now (design 72dp), not the shipped ~220dp stack.
-        assertTrue("header still eats the screen: ${headerDp}dp", headerDp <= 80f)
+        // The whole fix in one number: the header is ONE
+        // clean row (design 64dp), not the shipped ~220dp
+        // stack.
+        assertTrue("header still eats the screen: ${headerDp}dp", headerDp <= 68f)
 
-        // Every function the stacked header carried is on the
-        // row: name, status, both tabs, the count with its
-        // end-of-list marker, the in-source search, Back.
+        // Only the decluttered row remains: small name,
+        // both tabs, Search, Filters. The avatar, status
+        // chip words, count/end line and Back button are
+        // gone (remote Back is the TV door).
         composeRule.onNodeWithText("AniDB").assertExists()
-        composeRule.onNodeWithText("Working").assertExists()
         composeRule.onNodeWithText("Popular").assertExists()
         composeRule.onNodeWithText("Latest").assertExists()
-        composeRule.onNodeWithText("20 anime", substring = true).assertExists()
-        composeRule.onNodeWithText("End of list", substring = true).assertExists()
-        composeRule.onNodeWithText("Search in AniDB…").assertExists()
-        composeRule.onNodeWithText("Back").assertExists()
+        composeRule.onNodeWithText("Search").assertExists()
+        composeRule.onNodeWithText("Filters").assertExists()
+        composeRule.onNodeWithText("Working").assertDoesNotExist()
+        composeRule.onNodeWithText("20 anime", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("End of list", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Back").assertDoesNotExist()
 
         // First row: the compact rule's 6 across at this
         // viewport, titles whole inside the grid.
@@ -255,14 +263,109 @@ class SourceBrowseHeaderProofTest {
             artVisible >= 80f
         )
 
-        // While searching, the chips give their place to the
-        // results line — the shipped behaviour, preserved on
-        // the slim row.
+        // While searching, the tab doors STAY on the row
+        // (tapping one clears the search) and no results
+        // line repeats the query standing in the field.
         searchText = "naruto"
-        activeQuery = "naruto"
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Popular").assertExists()
+        composeRule.onNodeWithText("Latest").assertExists()
+        composeRule.onNodeWithText("naruto").assertExists()
+        composeRule.onNodeWithText("Results for", substring = true).assertDoesNotExist()
+        println("PROOF sourcepage searching keeps tabs, no duplicate results line")
+    }
+
+    // Phone declutter (1.23.25): ONE row — Back, small
+    // name, Popular/Latest segmented, Search door,
+    // Filters door — 60dp, posters immediately below
+    // (the old phone header stacked two rows, ~120dp).
+    // Tapping Search opens the field full-width in the
+    // SAME row: height unchanged, posters never jump;
+    // closing returns the segmented row.
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-xhdpi")
+    fun sourcePage_phone_oneCleanRow_searchOpensInRow() {
+        val items = (1..12).map { fakeAnime(it) }
+        val gridState = LazyGridState()
+        var searchText by mutableStateOf("")
+        var tab by mutableStateOf(0)
+        composeRule.setContent {
+            XanymeTheme(darkTheme = true) {
+                Box(Modifier.width(411.dp).height(700.dp).background(BackgroundDark)) {
+                    Column(Modifier.fillMaxSize()) {
+                        SourceBrowseHeader(
+                            sourceName = "AniDB",
+                            health = SourceStatus.Working("proof"),
+                            actionNote = null,
+                            searchText = searchText,
+                            onSearchChange = { searchText = it },
+                            tab = tab,
+                            onTabChange = { tab = it },
+                            sidePad = 20.dp,
+                            isTv = false,
+                            searchModifier = Modifier,
+                            onBack = {},
+                            showFilters = true
+                        )
+                        SourceResultsGrid(
+                            items = items,
+                            gridState = gridState,
+                            sidePad = 20.dp,
+                            isTv = false,
+                            loadingMore = false,
+                            moreError = null,
+                            hasNext = false,
+                            sourceName = "AniDB",
+                            onOpenShow = {},
+                            onLongClick = {},
+                            onRetryMore = {},
+                            onEndReached = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val header = composeRule.onNodeWithTag("source_header").getBoundsInRoot()
+        val grid = composeRule.onNodeWithTag("source_grid").getBoundsInRoot()
+        val headerDp = (grid.top - header.top).value
+        println("PROOF sourcepage phone headerDp=$headerDp")
+        assertTrue("phone header still stacked: ${headerDp}dp", headerDp <= 64f)
+        composeRule.onNodeWithText("AniDB").assertExists()
+        composeRule.onNodeWithText("Popular").assertExists()
+        composeRule.onNodeWithText("Latest").assertExists()
+        composeRule.onNodeWithContentDescription("Search").assertExists()
+        composeRule.onNodeWithContentDescription("Filters").assertExists()
+        composeRule.onNodeWithText("Working").assertDoesNotExist()
+        // First poster starts right under the row.
+        val art1 = composeRule.onNodeWithContentDescription(
+            "Source Proof Anime 1 With a Long Title", useUnmergedTree = true
+        ).getBoundsInRoot()
+        println("PROOF sourcepage phone firstPosterTop=${art1.top}")
+        assertTrue(
+            "first poster not immediately below header: top=${art1.top}",
+            art1.top.value <= 76f
+        )
+
+        // Search opens in the same row, same height.
+        composeRule.onNodeWithContentDescription("Search").performClick()
+        composeRule.waitForIdle()
+        val openHeader = composeRule.onNodeWithTag("source_header").getBoundsInRoot()
+        val openGrid = composeRule.onNodeWithTag("source_grid").getBoundsInRoot()
+        val openDp = (openGrid.top - openHeader.top).value
+        println("PROOF sourcepage phone searchOpen headerDp=$openDp")
+        assertTrue("search row grew: ${openDp}dp", openDp <= 64f)
+        composeRule.onNodeWithText("Search").assertExists()
+        composeRule.onNodeWithContentDescription("Close search").assertExists()
+        composeRule.onNodeWithContentDescription("Filters").assertExists()
         composeRule.onNodeWithText("Popular").assertDoesNotExist()
-        composeRule.onNodeWithText("Results for 'naruto'", substring = true).assertExists()
-        println("PROOF sourcepage searching state swaps chips for the results line")
+
+        // Closing returns the one clean row.
+        composeRule.onNodeWithContentDescription("Close search").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Popular").assertExists()
+        composeRule.onNodeWithText("Latest").assertExists()
+        println("PROOF sourcepage phone search opens/closes in-row")
     }
 }

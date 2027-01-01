@@ -239,7 +239,13 @@ class PatchAContractTest {
         )
         assertTrue(engine.contains("videos\""))
         assertTrue(panels.contains("buildServerTabBlocks("))
-        assertTrue(panels.contains("block.sectionHeader"))
+        // Section headers are the typed type sections
+        // above each group, not a per-block header.
+        assertTrue(panels.contains("qualitySections"))
+        assertTrue(
+            panels.contains("qualityTypeSectionLabel(")
+        )
+        assertFalse(panels.contains("block.sectionHeader"))
         assertTrue(panels.contains("resolutionChip") || panels.contains("Playing"))
         assertTrue(panels.contains("PlayerSettingsGroupHeader("))
         assertTrue(panels.contains("\" videos\"") || panels.contains(" videos"))

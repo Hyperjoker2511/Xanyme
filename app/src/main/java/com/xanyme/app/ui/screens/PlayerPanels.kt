@@ -170,6 +170,7 @@ import com.xanyme.app.data.plainUserReason
 import com.xanyme.app.data.userReason
 import com.xanyme.app.isTv
 import com.xanyme.app.ui.theme.AccentStore
+import com.xanyme.app.ui.theme.PlayerOverlayColors
 import com.xanyme.app.ui.tv.LocalTvSafeFrame
 import com.xanyme.app.ui.tv.TvColors
 import com.xanyme.app.ui.tv.TvPlayerChrome
@@ -249,7 +250,7 @@ internal fun ExternalPlayerDialog(
         ) {
             Text(
                 title,
-                color = Color(0xFF141419),
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = 20.sp,
                 fontWeight = androidx.compose.ui.text.font
                     .FontWeight.Medium
@@ -266,9 +267,9 @@ internal fun ExternalPlayerDialog(
                 onClick = onPrimary,
                 colors = ButtonDefaults.buttonColors(
                     containerColor =
-                        MaterialTheme.colorScheme.primary,
+                        AccentStore.currentOnDark.color,
                     contentColor =
-                        MaterialTheme.colorScheme.onPrimary
+                        AccentStore.onColorOnDark
                 ),
                 shape = androidx.compose.foundation.shape
                     .RoundedCornerShape(12.dp),
@@ -287,7 +288,7 @@ internal fun ExternalPlayerDialog(
                             .RoundedCornerShape(12.dp),
                         focusedScale = 1.05f,
                         ringColor =
-                            MaterialTheme.colorScheme.onPrimary
+                            AccentStore.onColorOnDark
                     )
             ) {
                 Text(
@@ -315,14 +316,14 @@ internal fun ExternalPlayerDialog(
                     Text(
                         secondaryLabel,
                         fontSize = 18.sp,
-                        color = Color(0xFF141419)
+                        color = PlayerOverlayColors.OnSurface
                     )
                 }
             }
             TextButton(shape = RoundedCornerShape(12.dp), onClick = onBack) {
                 Text(
                     "Back",
-                    color = MaterialTheme.colorScheme.primary,
+                    color = AccentStore.currentOnDark.color,
                     fontSize = 16.sp
                 )
             }
@@ -370,7 +371,7 @@ internal fun ExternalPlayerPickerDialog(
         ) {
             Text(
                 "Play with",
-                color = Color(0xFF141419),
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = 24.sp,
                 fontWeight = androidx.compose.ui.text.font
                     .FontWeight.Bold
@@ -437,7 +438,7 @@ internal fun ExternalPlayerPickerDialog(
                             Text(
                                 choice.label,
                                 fontSize = 18.sp,
-                                color = Color(0xFF141419)
+                                color = PlayerOverlayColors.OnSurface
                             )
                             if (!choice.known && isHls) {
                                 Text(
@@ -462,7 +463,7 @@ internal fun ExternalPlayerPickerDialog(
             ) {
                 Text(
                     "Watch in Xanyme",
-                    color = MaterialTheme.colorScheme.primary,
+                    color = AccentStore.currentOnDark.color,
                     fontSize = 16.sp
                 )
             }
@@ -526,15 +527,15 @@ internal fun PlayerSpeedSegmented(
                 ),
                 colors = SegmentedButtonDefaults.colors(
                     activeContainerColor =
-                        AccentStore.current.color,
-                    activeContentColor = AccentStore.onColor,
+                        AccentStore.currentOnDark.color,
+                    activeContentColor = AccentStore.onColorOnDark,
                     inactiveContainerColor =
-                        Color.Black.copy(alpha = 0.06f),
-                    inactiveContentColor = Color(0xFF141419),
+                        Color.White.copy(alpha = 0.06f),
+                    inactiveContentColor = PlayerOverlayColors.OnSurface,
                     activeBorderColor =
-                        AccentStore.current.color,
+                        AccentStore.currentOnDark.color,
                     inactiveBorderColor =
-                        Color.Black.copy(alpha = 0.18f)
+                        Color.White.copy(alpha = 0.18f)
                 )
             ) {
                 Text(
@@ -584,7 +585,7 @@ internal fun VolumePercentControl(
             isTv = isTv,
             containerColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBg,
-            contentColor = Color.Black.copy(alpha = 0.88f),
+            contentColor = Color.White.copy(alpha = 0.88f),
             borderColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBorder,
             modifier = Modifier
@@ -607,16 +608,16 @@ internal fun VolumePercentControl(
             valueRange = 0f..200f,
             steps = 39,
             colors = SliderDefaults.colors(
-                thumbColor = AccentStore.current.color,
-                activeTrackColor = AccentStore.current.color,
+                thumbColor = AccentStore.currentOnDark.color,
+                activeTrackColor = AccentStore.currentOnDark.color,
                 inactiveTrackColor =
-                    Color.Black.copy(alpha = 0.22f)
+                    Color.White.copy(alpha = 0.22f)
             ),
             modifier = Modifier.weight(1f)
         )
         Text(
             "$shown%",
-            color = Color(0xFF141419),
+            color = PlayerOverlayColors.OnSurface,
             fontSize = if (isTv) su(16f) else 16.sp,
             fontWeight = androidx.compose.ui.text.font
                 .FontWeight.SemiBold,
@@ -632,7 +633,7 @@ internal fun VolumePercentControl(
             isTv = isTv,
             containerColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBg,
-            contentColor = Color.Black.copy(alpha = 0.88f),
+            contentColor = Color.White.copy(alpha = 0.88f),
             borderColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBorder,
             modifier = Modifier
@@ -691,7 +692,7 @@ internal fun PlayerSettingsPanel(
     qualityPreferredLanguage: String = "",
     qualityPreferredResolution: Int = 1080,
     // Plain reason per failed server, keyed by its
-    // row label/name: DIDN'T ANSWER rows say why.
+    // row label/name: failed rows say why.
     qualityDroppedReasons: Map<String, String> = emptyMap(),
     // Union identity (serving source + episode): a
     // source switch starts a fresh Quality union, the
@@ -699,14 +700,23 @@ internal fun PlayerSettingsPanel(
     // source's panel.
     qualityUnionKey: String = "",
     // No dropped-servers paragraph (REA §5): failed
-    // servers are tappable rows under DIDN'T ANSWER,
-    // never a joined note naming them all again.
+    // servers are tappable rows inside their type
+    // section, never a joined note naming them all.
     qualityDroppedServers: List<String> = emptyList(),
-    // Pending/skipped servers, tappable: a hand pick
-    // extracts exactly that server and plays it.
-    qualityPendingServers: List<String> = emptyList(),
+    // Exact pending slot per dropped server, parallel
+    // to [qualityDroppedServers] (blank = unknown):
+    // its Retry extracts that slot, twins distinct.
+    qualityDroppedSlotIds: List<String> = emptyList(),
+    // Pending/failed servers as typed rows, tappable:
+    // a hand pick extracts exactly that slot and plays
+    // it. Busy is keyed by slotId, never display name.
+    qualityPendingRows:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow> =
+        emptyList(),
     qualityPendingBusy: String? = null,
-    onPendingServer: (String) -> Unit = {},
+    onPendingServer:
+        (com.xanyme.app.data.ExtensionBridge.PendingServerRow) ->
+        Unit = {},
     currentQuality: Int,
     onQuality: (Int) -> Unit,
     // Resolution variants of the PLAYING stream (HLS master
@@ -833,31 +843,16 @@ internal fun PlayerSettingsPanel(
     onCopyLatestReport: () -> String = { "" },
     onActivity: () -> Unit = {}
 ) {
-    // Locked Quality section: later discovery updates
-    // badges/details only, never drops rows under D-pad/finger.
-    // Composite key prevents a new server/group/resolution at
-    // a reused linkIndex from being shadowed by an older row.
+    // Show-fully Quality (1.23.25): every row the
+    // caller hands in renders — no locked-section
+    // union/distinct hides or shrinks a server/quality.
+    // Identity carries the link index so exact
+    // duplicate rows stay distinct rows.
     fun qualityRowIdentity(
         row: com.xanyme.app.data.StreamEngine.QualityPanelRow
     ): String = com.xanyme.app.data.StreamEngine
-        .qualityContentId(row)
-    val lockedQuality = remember(
-        episodeLabel, initialExpanded, qualityUnionKey
-    ) {
-        com.xanyme.app.data.StreamEngine.LockedQualitySection(
-            qualityRows,
-            ::qualityRowIdentity
-        )
-    }
-    val effectiveQualityRows = remember(lockedQuality, qualityRows) {
-        if (lockedQuality.rowCount == 0 && qualityRows.isNotEmpty()) {
-            lockedQuality.reopen(qualityRows)
-        }
-        lockedQuality.onLaterDiscovery(
-            qualityRows,
-            qualityRows.associate { qualityRowIdentity(it) to it.badge }
-        )
-    }
+        .qualityContentId(row) + "|" + row.linkIndex
+    val effectiveQualityRows = qualityRows
     // Same server across the pending/failed lists:
     // exact label, or one side carrying the plain
     // language the other side's raw name lacks
@@ -918,53 +913,62 @@ internal fun PlayerSettingsPanel(
         qualityDroppedReasons.entries.firstOrNull {
             sameServerRow(it.key, name)
         }?.value?.takeIf { it.isNotBlank() }
-    // Keep failed servers retryable under "DIDN'T ANSWER" without
-    // showing the exact same server a second time under "STILL CHECKING".
-    val untriedPendingServers = remember(
-        qualityPendingServers, qualityDroppedServers,
-        effectiveQualityRows
+    // Every pending/failed server stays visible in
+    // its type group (1.23.25 show-fully): no
+    // already-working hiding, no pending/failed
+    // burial. Dropped-only failures (no typed pending
+    // row carries them) stay visible too, count-aware
+    // so a failure already shown as a failed pending
+    // row is not doubled.
+    val pendingRows = qualityPendingRows
+    val untriedPendingRows = pendingRows.filter { !it.failed }
+    val failedPendingRows = pendingRows.filter { it.failed }
+    // Dropped-only rows carry (name, slotId): a known
+    // slot is already shown only when the pending row
+    // with THAT slot is shown — a same-named twin's
+    // pending row never hides this failure. Slotless
+    // rows match count-aware by name + language +
+    // type, as before.
+    val droppedOnlyServers = remember(
+        qualityDroppedServers, qualityDroppedSlotIds,
+        pendingRows
     ) {
-        // A pending server that answered is a working
-        // row now — it leaves STILL CHECKING (the union
-        // list itself never shrinks, but showing it in
-        // both places is a duplicate, not retention).
-        // Language-aware: Japanese pending never hides
-        // behind the same server's English — or bare,
-        // language-unstated — working row, and a bare
-        // pending row never hides behind a language-
-        // stated working row either.
-        fun alreadyWorking(pending: String): Boolean =
-            effectiveQualityRows.any { row ->
-                val server = row.server.trim()
-                    .ifBlank { "Server" }
-                val rowLangs = com.xanyme.app.data
-                    .StreamWalkPolicy
-                    .statedLanguages(
-                        row.group + " " + row.language +
-                            " " + row.detail + " " + server
-                    )
-                val pendingLangs = com.xanyme.app.data
-                    .StreamWalkPolicy
-                    .statedLanguages(pending)
-                serverLanguagesAgree(
-                    pendingLangs, rowLangs
-                ) && sameServerRow(pending, server)
+        val unmatchedPending = pendingRows.toMutableList()
+        qualityDroppedServers.mapIndexed { index, dropped ->
+            dropped to qualityDroppedSlotIds
+                .getOrElse(index) { "" }
+        }.filter { (dropped, slotId) ->
+            val hit = if (slotId.isNotBlank()) {
+                unmatchedPending.indexOfFirst { row ->
+                    row.slotId == slotId
+                }
+            } else {
+                unmatchedPending.indexOfFirst { row ->
+                    sameServerRow(row.name, dropped) &&
+                        serverLanguagesAgree(
+                            row.name, dropped
+                        ) &&
+                        run {
+                            val droppedType =
+                                qualityTypeSectionOf(
+                                    "", dropped
+                                )
+                            val rowType =
+                                qualityTypeSectionOf(
+                                    row.type, row.name
+                                )
+                            droppedType.isBlank() ||
+                                rowType.isBlank() ||
+                                droppedType == rowType
+                        }
+                }
             }
-        // Count-aware (gate P1-7): only the pending
-        // row each dropped row's retry actually
-        // resolves is hidden under DIDN'T ANSWER; a
-        // second same-named pending server with no
-        // dropped twin stays under STILL CHECKING.
-        val retryPicks = qualityDroppedServers.indices
-            .mapNotNull { di ->
-                com.xanyme.app.data.StreamWalkPolicy
-                    .droppedRetryPick(
-                        qualityDroppedServers, di,
-                        qualityPendingServers
-                    )
-            }.toSet()
-        qualityPendingServers.filterNot { pending ->
-            pending in retryPicks || alreadyWorking(pending)
+            if (hit >= 0) {
+                unmatchedPending.removeAt(hit)
+                false
+            } else {
+                true
+            }
         }
     }
     // Working servers counted per language group: the
@@ -982,13 +986,14 @@ internal fun PlayerSettingsPanel(
     }
     val serverStatusSummary = remember(
         workingServerCount,
-        untriedPendingServers.size,
-        qualityDroppedServers.size
+        untriedPendingRows.size,
+        failedPendingRows.size,
+        droppedOnlyServers.size
     ) {
         com.xanyme.app.data.Diagnostics.serverStatusSummary(
             workingServerCount,
-            untriedPendingServers.size,
-            qualityDroppedServers.size
+            untriedPendingRows.size,
+            failedPendingRows.size + droppedOnlyServers.size
         )
     }
     // Frozen visible order (1.23.16, row 632): the
@@ -1016,13 +1021,7 @@ internal fun PlayerSettingsPanel(
         fun typeRankOf(
             row: com.xanyme.app.data.StreamEngine.QualityPanelRow
         ): Int = subTypeRank(
-            when {
-                row.group.contains("Hard sub") -> "hard"
-                row.group.contains("Soft sub") -> "soft"
-                row.group.contains("Sub ·") -> "soft"
-                row.group.contains("Dub") -> "dub"
-                else -> ""
-            },
+            qualityTypeSectionOf(row.group),
             qualityPreferredType
         )
         fun preferredServerRank(
@@ -1220,26 +1219,17 @@ internal fun PlayerSettingsPanel(
     // audio and subtitle choices themselves are shown
     // for EVERY server — Off/Auto and every real track
     // the source gave are never hidden by type.
-    // Pending (tap-to-load) and failed servers are
-    // always visible under their own big headers in
-    // Quality — no collapse row hides them, and
-    // nothing auto-collapses rows away mid-scroll.
-    // Unknown-language subtitle tracks collapse into
-    // one grouped row (REA §8) until tapped open.
-    var showUnknownSubs by remember(group) {
-        mutableStateOf(false)
-    }
+    // Pending (tap-to-load), failed and working
+    // servers are always visible inside their type
+    // group in Quality — no collapse row hides them,
+    // and nothing auto-collapses rows away mid-scroll.
+    // Every audio/subtitle track lists verbatim,
+    // unknown-language tracks included, directly.
     // One unfolded summary row at a time inside a
     // group (fit, decoder, subtitle size, ...).
     var expanded by remember(group) {
         mutableStateOf<String?>(null)
     }
-    // Server row a tap just expanded: scroll its
-    // block into view once (scroll only — TV focus
-    // stays on the row the viewer tapped).
-    var pendingExpandScrollKey by remember(
-        episodeLabel, qualityUnionKey
-    ) { mutableStateOf<String?>(null) }
     // One 0-200% volume truth for slider, stepper and
     // the boost pills: ONE atomic pick, never two
     // callbacks capturing the stale other leg.
@@ -1251,13 +1241,10 @@ internal fun PlayerSettingsPanel(
             onBoost(boostMbForPercent(picked))
         }
     }
-    // Quality group: section -> server row (name
-    // once, Sub/Dub pill) -> quality rows inside
-    // that server. The playing server starts
-    // expanded; tapping another multi-quality server
-    // expands it instead, a single-quality server
-    // plays directly. Expansion never claims focus —
-    // the D-pad stays exactly where the viewer left it.
+    // Quality group: type section -> server row
+    // (name once, type pill) -> EVERY quality row
+    // inline under every server, always expanded —
+    // nothing hides behind an expand tap.
     val serverBlocks = remember(
         qualityEntries, effectiveQualityRows
     ) {
@@ -1269,12 +1256,6 @@ internal fun PlayerSettingsPanel(
         block ->
         block.rows.any { it.index == effectiveCurrentQuality }
     }
-    var expandedServerKey by remember(
-        episodeLabel, qualityUnionKey,
-        playingServerBlock?.key
-    ) { mutableStateOf<String?>(null) }
-    val effectiveExpandedServerKey =
-        expandedServerKey ?: playingServerBlock?.key
     val serverQualities = remember(
         serverBlocks, variantOptions,
         effectiveCurrentQuality, isTv,
@@ -1290,11 +1271,7 @@ internal fun PlayerSettingsPanel(
                         linkIndex = row.linkIndex,
                         isCurrent =
                             pos == effectiveCurrentQuality,
-                        detail = if (isTv) {
-                            row.detail.ifBlank { null }
-                        } else {
-                            plainPhoneQualityDetail(row.detail)
-                        },
+                        detail = row.detail.ifBlank { null },
                         isMasterAuto = row.isMasterAuto
                     )
                 },
@@ -1305,14 +1282,8 @@ internal fun PlayerSettingsPanel(
                             selected = variant.selected,
                             playingNow = variant.playingNow,
                             detail = run {
-                                val base = if (isTv) {
-                                    variant.detail
-                                        .ifBlank { null }
-                                } else {
-                                    plainPhoneVariantDetail(
-                                        variant.detail
-                                    )
-                                }
+                                val base = variant.detail
+                                    .ifBlank { null }
                                 if (variant.height <= 0) {
                                     listOfNotNull(
                                         base,
@@ -1331,33 +1302,31 @@ internal fun PlayerSettingsPanel(
         }
     }
     val otherServerCount =
-        untriedPendingServers.size +
-            qualityDroppedServers.size
+        pendingRows.size + droppedOnlyServers.size
     // Single guaranteed focus claimant in Quality
     // so TV D-pad always lands on a real row: the
-    // ticked quality of the expanded playing server,
-    // else its server row, else the first server,
-    // else the first pending/failed/close row.
+    // ticked quality of the playing server (all rows
+    // inline), else its server row, else the first
+    // server/pending/failed/close row in display order.
     val serverClaimantKey: String = run {
         val playing = playingServerBlock
         val planned = playing?.let { serverQualities[it.key] }
         when {
             playing != null && planned != null &&
-                planned.size > 1 &&
-                effectiveExpandedServerKey == playing.key ->
+                planned.isNotEmpty() ->
                 "srvq:" + playing.key + ":" +
                     (planned.firstOrNull { it.selected }
                         ?: planned.first()).key
             playing != null -> "server:row:" + playing.key
             serverBlocks.isNotEmpty() ->
                 "server:row:" + serverBlocks.first().key
-            untriedPendingServers.isNotEmpty() ->
+            pendingRows.isNotEmpty() ->
                 serverPendingRowKey(
-                    0, untriedPendingServers.first()
+                    0, pendingRowIdentity(pendingRows.first())
                 )
-            qualityDroppedServers.isNotEmpty() ->
+            droppedOnlyServers.isNotEmpty() ->
                 serverDroppedRowKey(
-                    0, qualityDroppedServers.first()
+                    0, droppedOnlyServers.first().first
                 )
             else -> "server:close"
         }
@@ -1484,7 +1453,7 @@ internal fun PlayerSettingsPanel(
                         .width(44.dp)
                         .height(5.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color.Black.copy(alpha = 0.28f))
+                        .background(Color.White.copy(alpha = 0.28f))
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -1505,7 +1474,7 @@ internal fun PlayerSettingsPanel(
                             .size(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                Color.Black.copy(alpha = 0.08f)
+                                Color.White.copy(alpha = 0.08f)
                             )
                             .clickable { backToList() },
                         contentAlignment = Alignment.Center
@@ -1513,7 +1482,7 @@ internal fun PlayerSettingsPanel(
                         Icon(
                             Icons.Filled.ArrowBack,
                             contentDescription = "Back to settings list",
-                            tint = Color(0xFF141419),
+                            tint = PlayerOverlayColors.OnSurface,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1521,7 +1490,7 @@ internal fun PlayerSettingsPanel(
                 }
                 Text(
                     title,
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = if (isTv) su(24f) else 22.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     maxLines = 1,
@@ -1576,10 +1545,43 @@ internal fun PlayerSettingsPanel(
                 serverStatusSummary.isNotBlank()
             val showWavySlot =
                 !tracksReady || qualityPendingBusy != null
+            // Type sections in display order, every
+            // server inside its group: working blocks,
+            // then pending (Tap to load), then failed
+            // (reason + Retry), then dropped-only
+            // failures — nothing buried under separate
+            // tap-to-load / didn't-answer headers.
+            val qualitySections = QUALITY_TYPE_SECTIONS
+                .mapNotNull { section ->
+                    val blocks = serverBlocks.filter {
+                        qualityTypeSectionOf(it.group) ==
+                            section
+                    }
+                    val pending = pendingRows.filter {
+                        qualityTypeSectionOf(
+                            it.type, it.name
+                        ) == section
+                    }
+                    val dropped = droppedOnlyServers
+                        .withIndex()
+                        .filter {
+                            qualityTypeSectionOf(
+                                "", it.value.first
+                            ) == section
+                        }
+                    if (blocks.isEmpty() &&
+                        pending.isEmpty() &&
+                        dropped.isEmpty()
+                    ) {
+                        null
+                    } else {
+                        Triple(section, blocks, pending) to
+                            dropped
+                    }
+                }
             // Item keys in exact Quality render order,
             // so the playing row scrolls into view on
-            // entry on BOTH faces and an expanded
-            // server block scrolls into view on tap.
+            // entry on BOTH faces.
             val serverItemKeys = buildList {
                 add("server:quality-head")
                 add("server:source-head")
@@ -1588,27 +1590,35 @@ internal fun PlayerSettingsPanel(
                 if (isTv) add("server:stream-info")
                 add("server:status")
                 add("server:wavy")
-                var lastSection: String? = null
-                for (block in serverBlocks) {
-                    if (block.sectionHeader != lastSection) {
-                        add(
-                            "srvsec:" + block.sectionHeader +
-                                ":" + block.key
-                        )
-                        lastSection = block.sectionHeader
+                for ((sectionData, dropped) in
+                    qualitySections) {
+                    val (section, blocks, pending) =
+                        sectionData
+                    add("srvsec:" + section)
+                    for (block in blocks) {
+                        add("server:row:" + block.key)
+                        serverQualities[block.key]
+                            .orEmpty().forEach {
+                                add(
+                                    "srvq:" + block.key +
+                                        ":" + it.key
+                                )
+                            }
                     }
-                    add("server:row:" + block.key)
-                    val planned =
-                        serverQualities[block.key].orEmpty()
-                    if (effectiveExpandedServerKey ==
-                        block.key && planned.size > 1
-                    ) {
-                        planned.forEach {
-                            add(
-                                "srvq:" + block.key +
-                                    ":" + it.key
+                    pending.forEach { row ->
+                        add(
+                            serverPendingRowKey(
+                                0, pendingRowIdentity(row)
                             )
-                        }
+                        )
+                    }
+                    dropped.forEach { entry ->
+                        add(
+                            serverDroppedRowKey(
+                                entry.index,
+                                entry.value.first
+                            )
+                        )
                     }
                 }
                 if (serverBlocks.isEmpty() &&
@@ -1616,20 +1626,6 @@ internal fun PlayerSettingsPanel(
                 ) {
                     add("server:loading")
                     add("server:close")
-                }
-                if (untriedPendingServers.isNotEmpty()) {
-                    add("server:pending-head")
-                    untriedPendingServers.forEachIndexed {
-                        index, name ->
-                        add(serverPendingRowKey(index, name))
-                    }
-                }
-                if (qualityDroppedServers.isNotEmpty()) {
-                    add("server:dropped-head")
-                    qualityDroppedServers.forEachIndexed {
-                        index, name ->
-                        add(serverDroppedRowKey(index, name))
-                    }
                 }
             }
             LaunchedEffect(
@@ -1654,27 +1650,6 @@ internal fun PlayerSettingsPanel(
                         )
                     }
                     serverScrolledEntry = groupEntry
-                }
-            }
-            // Expand-on-tap: bring the tapped server's
-            // block into view (scroll only, no focus
-            // steal — the D-pad/finger stays put).
-            LaunchedEffect(
-                pendingExpandScrollKey,
-                effectiveExpandedServerKey
-            ) {
-                val pending = pendingExpandScrollKey
-                    ?: return@LaunchedEffect
-                if (effectiveExpandedServerKey == pending) {
-                    val targetIdx = serverItemKeys
-                        .indexOf("server:row:" + pending)
-                    if (targetIdx >= 0) {
-                        runCatching {
-                            panelListState
-                                .animateScrollToItem(targetIdx)
-                        }
-                    }
-                    pendingExpandScrollKey = null
                 }
             }
             val frozenAudioKeys = remember(
@@ -1721,7 +1696,7 @@ internal fun PlayerSettingsPanel(
                                                 " \u00b7 ${it}p"
                                             } ?: "")
                                     } else if (
-                                        untriedPendingServers
+                                        untriedPendingRows
                                             .isNotEmpty()
                                     ) {
                                         "Tap to load"
@@ -1733,13 +1708,8 @@ internal fun PlayerSettingsPanel(
                                     }
                                 }
                                 "audio" ->
-                                    (if (isTv) {
-                                        currentAudioLabel
-                                    } else {
-                                        plainPhoneAudioLabel(
-                                            currentAudioLabel
-                                        )
-                                    }) + if (boostMb > 0) {
+                                    currentAudioLabel +
+                                    if (boostMb > 0) {
                                         " \u00b7 " +
                                             volumeBoostValueLabel(
                                                 boostMb
@@ -1979,20 +1949,18 @@ internal fun PlayerSettingsPanel(
                 if (group == "quality") {
                 // ---------- QUALITY ----------
                 // Choose video quality: source, counts
-                // once, then Dub/Sub/Hard/Soft section ->
-                // big server row (name once, Sub/Dub pill
-                // verbatim) -> Auto + heights inside that
-                // server. Single-quality plays directly;
-                // multi-quality expands in place and
-                // scrolls into view. Pending tap-to-load
-                // and failed servers always visible under
-                // their own headers, stable frozen order,
-                // only the tapped server ever loads.
+                // once, then Sub/Soft/Dub/Hard/Not
+                // stated section -> big server row (name
+                // once, type pill) -> Auto + EVERY
+                // quality row inline under every server.
+                // Pending tap-to-load and failed servers
+                // sit in their type group too; only the
+                // tapped server ever loads.
                 run {
                     item(key = "server:quality-head") {
                         Text(
                             "Choose video quality",
-                            color = Color(0xFF141419),
+                            color = PlayerOverlayColors.OnSurface,
                             fontSize = if (isTv) su(20f) else 20.sp,
                             fontWeight = androidx.compose.ui
                                 .text.font.FontWeight.Bold,
@@ -2059,7 +2027,7 @@ internal fun PlayerSettingsPanel(
                                     containerColor = com.xanyme
                                         .app.ui.theme
                                         .PlayerOverlayColors.PillBg,
-                                    contentColor = Color(0xFF141419)
+                                    contentColor = PlayerOverlayColors.OnSurface
                                         .copy(alpha = 0.88f),
                                     borderColor = com.xanyme
                                         .app.ui.theme
@@ -2083,8 +2051,10 @@ internal fun PlayerSettingsPanel(
                         ) {
                           if (showServerStatusSlot) {
                             val noneWorking =
-                                qualityDroppedServers
-                                    .isNotEmpty() &&
+                                (failedPendingRows
+                                    .isNotEmpty() ||
+                                    droppedOnlyServers
+                                        .isNotEmpty()) &&
                                     workingServerCount == 0
                             com.xanyme.app.ui.components
                                 .XanymeBadgePill(
@@ -2107,7 +2077,7 @@ internal fun PlayerSettingsPanel(
                                                 .theme.SemanticColors
                                                 .Error
                                         } else {
-                                            Color.Black.copy(
+                                            Color.White.copy(
                                                 alpha = 0.82f
                                             )
                                         },
@@ -2131,8 +2101,8 @@ internal fun PlayerSettingsPanel(
                         ) {
                           if (showWavySlot) {
                             LinearWavyProgressIndicator(
-                                color = AccentStore.current.color,
-                                trackColor = Color(0xFF141419)
+                                color = AccentStore.currentOnDark.color,
+                                trackColor = PlayerOverlayColors.OnSurface
                                     .copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2141,41 +2111,29 @@ internal fun PlayerSettingsPanel(
                           }
                         }
                     }
-                    var lastServerSection: String? = null
-                    for (block in serverBlocks) {
-                        if (block.sectionHeader !=
-                            lastServerSection
-                        ) {
-                            lastServerSection =
-                                block.sectionHeader
-                            item(
-                                key = "srvsec:" +
-                                    block.sectionHeader +
-                                    ":" + block.key
-                            ) {
-                                // Dub / Sub / Hard sub /
-                                // Soft sub stay distinct
-                                // clear headers, both faces.
-                                PlayerSettingsGroupHeader(
-                                    qualitySectionHeaderLabel(
-                                        block.sectionHeader
-                                    ),
-                                    isTv,
-                                    big = true
-                                )
-                            }
+                    for ((sectionData, dropped) in
+                        qualitySections) {
+                        val (section, blocks, pending) =
+                            sectionData
+                        item(key = "srvsec:" + section) {
+                            // Sub / Soft sub / Dub /
+                            // Hard sub / Not stated stay
+                            // distinct clear headers.
+                            PlayerSettingsGroupHeader(
+                                qualityTypeSectionLabel(
+                                    section
+                                ),
+                                isTv,
+                                big = true
+                            )
                         }
+                        for (block in blocks) {
                         val planned =
                             serverQualities[block.key]
                                 .orEmpty()
                         val isCurrentBlock =
                             block.key ==
                                 playingServerBlock?.key
-                        val singleQuality =
-                            planned.size <= 1
-                        val blockExpanded =
-                            effectiveExpandedServerKey ==
-                                block.key && !singleQuality
                         val rowKey =
                             "server:row:" + block.key
                         item(key = rowKey) {
@@ -2184,22 +2142,15 @@ internal fun PlayerSettingsPanel(
                                 .hosterDisplayLabel(
                                     block.server
                                 )
-                            val displayServer = if (isTv) {
-                                plainServer
-                            } else {
-                                cleanPhoneServerName(
-                                    plainServer
-                                )
-                            }
                             val serverLanguage =
                                 block.language.trim()
                             val serverLabel = when {
                                 serverLanguage.isBlank() ->
-                                    displayServer
+                                    plainServer
                                 else -> {
                                     val bare =
                                         qualityServerWithoutLanguage(
-                                            displayServer,
+                                            plainServer,
                                             serverLanguage
                                         )
                                     if (bare.isBlank()) {
@@ -2210,10 +2161,14 @@ internal fun PlayerSettingsPanel(
                                     }
                                 }
                             }
+                            // Full server truth, wrapped
+                            // whole: every height, then
+                            // every row's detail verbatim
+                            // (bitrate, audio languages,
+                            // subtitle languages).
                             val heights = planned
                                 .mapNotNull { it.height }
                                 .filter { it > 0 }
-                                .distinct()
                                 .sortedDescending()
                             PlayerSettingsRow(
                                 label = serverLabel,
@@ -2223,24 +2178,18 @@ internal fun PlayerSettingsPanel(
                                     }?.joinToString(
                                         " \u00b7 "
                                     ) { "${it}p" },
-                                    // Full what server gives:
-                                    // audio/subtitle languages
-                                    // verbatim from its rows,
-                                    // nothing hidden.
                                     block.rows.map {
                                         it.value.detail
                                     }.filter {
                                         it.isNotBlank()
-                                    }.distinct()
-                                        .joinToString(" \u00b7 ")
+                                    }.joinToString(" \u00b7 ")
                                         .ifBlank { null },
-                                    when {
-                                        singleQuality -> null
-                                        blockExpanded ->
-                                            "Tap to hide"
-                                        else ->
-                                            "Tap to choose quality"
-                                    }
+                                    planned.mapNotNull {
+                                        it.detail
+                                    }.filter {
+                                        it.isNotBlank()
+                                    }.joinToString(" \u00b7 ")
+                                        .ifBlank { null }
                                 ).joinToString(" \u00b7 ")
                                     .ifBlank { null },
                                 selected = isCurrentBlock,
@@ -2250,154 +2199,329 @@ internal fun PlayerSettingsPanel(
                                 onClick = {
                                     focusRestore
                                         .onRowSelected(rowKey)
-                                    if (singleQuality) {
-                                        // One quality:
-                                        // play it directly,
-                                        // never an empty
-                                        // expand step.
-                                        val best = block.rows
-                                            .maxWithOrNull(
-                                                compareBy(
-                                                    {
-                                                        it.value
-                                                            .resolution
-                                                    },
-                                                    { -it.index }
-                                                )
+                                    // Server row plays its
+                                    // best quality directly;
+                                    // every quality row is
+                                    // already inline below.
+                                    val best = block.rows
+                                        .maxWithOrNull(
+                                            compareBy(
+                                                {
+                                                    it.value
+                                                        .resolution
+                                                },
+                                                { -it.index }
                                             )
-                                        if (best != null) {
-                                            onQuality(
-                                                best.value
-                                                    .linkIndex
-                                            )
-                                        }
-                                    } else {
-                                        expandedServerKey =
-                                            if (blockExpanded) {
-                                                ""
-                                            } else {
-                                                block.key
-                                            }
-                                        if (!blockExpanded) {
-                                            pendingExpandScrollKey =
-                                                block.key
-                                        }
-                                        onActivity()
+                                        )
+                                    if (best != null) {
+                                        onQuality(
+                                            best.value
+                                                .linkIndex
+                                        )
                                     }
                                 },
                                 focusKey = rowKey,
                                 focusRestore = focusRestore,
                                 focusGate = gateFor(rowKey),
-                                reserveDetailHeight = true,
+                                wrapDetail = true,
                                 trailingChip =
                                     subDubPill(block.group),
                                 playing = isCurrentBlock,
                                 big = true
                             )
                         }
-                        if (blockExpanded) {
-                            items(
-                                planned.size,
-                                key = { qi ->
-                                    "srvq:" + block.key +
-                                        ":" + planned[qi].key
-                                }
-                            ) { qi ->
-                                val quality = planned[qi]
-                                val qualityKey =
-                                    "srvq:" + block.key +
-                                        ":" + quality.key
-                                Box(
-                                    modifier = Modifier
-                                        .padding(
-                                            start = if (isTv) {
-                                                du(24f)
-                                            } else {
-                                                24.dp
-                                            }
-                                        )
-                                ) {
-                                    PlayerSettingsRow(
-                                        label = quality.label,
-                                        detail = when (
-                                            quality.action
-                                        ) {
-                                            ServerQualityAction
-                                                .AUTO_VARIANT -> {
-                                                val playingLabel =
-                                                    variantOptions
-                                                        .firstOrNull {
-                                                            it.playingNow
-                                                        }?.label
+                        // Every quality row inline,
+                        // always expanded, all servers.
+                        items(
+                            planned.size,
+                            key = { qi ->
+                                "srvq:" + block.key +
+                                    ":" + planned[qi].key
+                            }
+                        ) { qi ->
+                            val quality = planned[qi]
+                            val qualityKey =
+                                "srvq:" + block.key +
+                                    ":" + quality.key
+                            Box(
+                                modifier = Modifier
+                                    .padding(
+                                        start = if (isTv) {
+                                            du(24f)
+                                        } else {
+                                            24.dp
+                                        }
+                                    )
+                            ) {
+                                PlayerSettingsRow(
+                                    label = quality.label,
+                                    detail = when (
+                                        quality.action
+                                    ) {
+                                        ServerQualityAction
+                                            .AUTO_VARIANT -> {
+                                            val playingLabel =
+                                                variantOptions
+                                                    .firstOrNull {
+                                                        it.playingNow
+                                                    }?.label
+                                            listOfNotNull(
                                                 "Best for your " +
-                                                    "connection" +
-                                                    (playingLabel
-                                                        ?.let {
-                                                            " \u00b7 " +
-                                                                "Playing " +
-                                                                (if (isTv) {
-                                                                    it
-                                                                } else {
-                                                                    plainPhoneVariantLabel(
-                                                                        it
-                                                                    )
-                                                                }) +
-                                                                " now"
-                                                        } ?: "")
-                                            }
-                                            ServerQualityAction
-                                                .AUTO_LINK ->
+                                                    "connection",
+                                                playingLabel?.let {
+                                                    "Playing " +
+                                                        it +
+                                                        " now"
+                                                },
+                                                quality.detail
+                                            ).joinToString(
+                                                " \u00b7 "
+                                            )
+                                        }
+                                        ServerQualityAction
+                                            .AUTO_LINK ->
+                                            listOfNotNull(
                                                 "Best quality" +
                                                     (quality.height
                                                         ?.let {
                                                             " \u00b7 " +
                                                                 "${it}p"
-                                                        } ?: "")
-                                            else ->
+                                                        } ?: ""),
                                                 quality.detail
-                                        },
-                                        selected =
-                                            quality.selected,
-                                        isTv = isTv,
-                                        claimFocus = quick &&
-                                            serverClaimantKey ==
-                                            qualityKey,
-                                        onClick = {
-                                            focusRestore
-                                                .onRowSelected(
-                                                    qualityKey
+                                            ).joinToString(
+                                                " \u00b7 "
+                                            )
+                                        else ->
+                                            quality.detail
+                                    },
+                                    selected =
+                                        quality.selected,
+                                    isTv = isTv,
+                                    claimFocus = quick &&
+                                        serverClaimantKey ==
+                                        qualityKey,
+                                    onClick = {
+                                        focusRestore
+                                            .onRowSelected(
+                                                qualityKey
+                                            )
+                                        when (quality.action) {
+                                            ServerQualityAction
+                                                .AUTO_VARIANT ->
+                                                onVariant(0)
+                                            ServerQualityAction
+                                                .VARIANT ->
+                                                onVariant(
+                                                    quality.height
+                                                        ?: 0
                                                 )
-                                            when (quality.action) {
-                                                ServerQualityAction
-                                                    .AUTO_VARIANT ->
-                                                    onVariant(0)
-                                                ServerQualityAction
-                                                    .VARIANT ->
-                                                    onVariant(
-                                                        quality.height
-                                                            ?: 0
-                                                    )
-                                                ServerQualityAction
-                                                    .AUTO_LINK,
-                                                ServerQualityAction
-                                                    .LINK ->
-                                                    onQuality(
-                                                        quality
-                                                            .linkIndex
-                                                    )
-                                            }
-                                        },
-                                        focusKey = qualityKey,
-                                        focusRestore =
-                                            focusRestore,
-                                        focusGate =
-                                            gateFor(qualityKey),
-                                        reserveDetailHeight = true,
-                                        playing = quality.playing,
-                                        big = true
-                                    )
-                                }
+                                            ServerQualityAction
+                                                .AUTO_LINK,
+                                            ServerQualityAction
+                                                .LINK ->
+                                                onQuality(
+                                                    quality
+                                                        .linkIndex
+                                                )
+                                        }
+                                    },
+                                    focusKey = qualityKey,
+                                    focusRestore =
+                                        focusRestore,
+                                    focusGate =
+                                        gateFor(qualityKey),
+                                    wrapDetail = true,
+                                    playing = quality.playing,
+                                    big = true
+                                )
                             }
+                        }
+                        }
+                        // Pending/failed servers in this
+                        // type group: tap-to-load only,
+                        // only the tapped slot loads.
+                        items(
+                            pending.size,
+                            key = { pi ->
+                                serverPendingRowKey(
+                                    0,
+                                    pendingRowIdentity(
+                                        pending[pi]
+                                    )
+                                )
+                            },
+                            contentType = { "server_slot" }
+                        ) { pi ->
+                            val row = pending[pi]
+                            val busy =
+                                qualityPendingBusy ==
+                                    pendingRowIdentity(row)
+                            val pendingRowKey =
+                                serverPendingRowKey(
+                                    0, pendingRowIdentity(row)
+                                )
+                            // Verdict first: a bare
+                            // status ("Error") never
+                            // hides a rate-limit wait
+                            // or the failure reason.
+                            val waitReason = row.failed &&
+                                !row.verdict.retryable &&
+                                plainTypedServerFailure(
+                                    row.verdict.shortReason,
+                                    row.verdict.neverAsked,
+                                    row.verdict.httpStatus
+                                ) in setOf(
+                                    "Server asked us to wait",
+                                    "Rate-limited \u2014 wait"
+                                )
+                            PlayerSettingsRow(
+                                label = row.name,
+                                selected = busy,
+                                detail = when {
+                                    busy ->
+                                        "Loading this server\u2026"
+                                    row.failed ->
+                                        failedServerRowDetail(
+                                            row.verdict
+                                                .shortReason,
+                                            row.statusText,
+                                            row.verdict
+                                                .neverAsked,
+                                            row.verdict
+                                                .httpStatus
+                                        )
+                                    row.statusText
+                                        .isNotBlank() ->
+                                        row.statusText
+                                    else -> "Tap to load"
+                                },
+                                isTv = isTv,
+                                claimFocus = quick &&
+                                    serverClaimantKey ==
+                                    pendingRowKey,
+                                onClick = {
+                                    // 429: no retry tap —
+                                    // wait plainly, never
+                                    // hammer the server.
+                                    if (!waitReason) {
+                                        focusRestore
+                                            .onRowSelected(
+                                                pendingRowKey
+                                            )
+                                        onPendingServer(row)
+                                    }
+                                },
+                                focusKey = pendingRowKey,
+                                focusRestore = focusRestore,
+                                focusGate =
+                                    gateFor(pendingRowKey),
+                                wrapDetail = true,
+                                trailingChip = when {
+                                    busy || waitReason -> null
+                                    row.failed -> "Retry"
+                                    else -> "Try now"
+                                },
+                                big = true
+                            )
+                        }
+                        // Dropped-only failures in this
+                        // type group, reason + Retry.
+                        items(
+                            dropped.size,
+                            key = { di ->
+                                serverDroppedRowKey(
+                                    dropped[di].index,
+                                    dropped[di].value.first
+                                )
+                            },
+                            contentType = { "server_slot" }
+                        ) { di ->
+                            val droppedEntry = dropped[di]
+                            val droppedName =
+                                droppedEntry.value.first
+                            val droppedSlotId =
+                                droppedEntry.value.second
+                            val reason =
+                                plainTypedServerFailure(
+                                    droppedReasonFor(
+                                        droppedName
+                                    )
+                                )
+                            val waitReason = reason in
+                                setOf(
+                                    "Server asked us to wait",
+                                    "Rate-limited \u2014 wait"
+                                )
+                            val droppedRowKey =
+                                serverDroppedRowKey(
+                                    droppedEntry.index,
+                                    droppedName
+                                )
+                            PlayerSettingsRow(
+                                label = com.xanyme.app.data
+                                    .StreamWalkPolicy
+                                    .hosterDisplayLabel(
+                                        droppedName
+                                    ),
+                                selected = false,
+                                detail = reason,
+                                isTv = isTv,
+                                claimFocus = quick &&
+                                    serverClaimantKey ==
+                                    droppedRowKey,
+                                onClick = {
+                                    if (!waitReason) {
+                                        focusRestore
+                                            .onRowSelected(
+                                                droppedRowKey
+                                            )
+                                        // Exact slot when
+                                        // known; slotless
+                                        // resolves by name
+                                        // + type/language
+                                        // to its pending
+                                        // row (twins by
+                                        // occurrence) —
+                                        // never a dead
+                                        // synthesised name
+                                        // identity.
+                                        onPendingServer(
+                                            resolveDroppedRetryRow(
+                                                droppedName =
+                                                    droppedName,
+                                                droppedSlotId =
+                                                    droppedSlotId,
+                                                droppedNames =
+                                                    droppedOnlyServers
+                                                        .map {
+                                                            it.first
+                                                        },
+                                                droppedIndex =
+                                                    droppedEntry
+                                                        .index,
+                                                pendingRows =
+                                                    pendingRows,
+                                                reason =
+                                                    droppedReasonFor(
+                                                        droppedName
+                                                    ) ?: reason
+                                            )
+                                        )
+                                    }
+                                },
+                                focusKey = droppedRowKey,
+                                focusRestore = focusRestore,
+                                focusGate =
+                                    gateFor(droppedRowKey),
+                                wrapDetail = true,
+                                trailingChip =
+                                    if (waitReason) {
+                                        null
+                                    } else {
+                                        "Retry"
+                                    },
+                                big = true
+                            )
                         }
                     }
                     if (serverBlocks.isEmpty() &&
@@ -2426,162 +2550,6 @@ internal fun PlayerSettingsPanel(
                                 focusRestore = focusRestore,
                                 focusGate =
                                     gateFor("server:close")
-                            )
-                        }
-                    }
-                    // Pending servers are ALWAYS visible:
-                    // tap-to-load only, only the tapped
-                    // server loads, nothing auto-opens.
-                    if (untriedPendingServers.isNotEmpty()) {
-                        item(key = "server:pending-head") {
-                            PlayerSettingsGroupHeader(
-                                "TAP TO LOAD", isTv,
-                                big = true
-                            )
-                        }
-                        items(
-                            untriedPendingServers.size,
-                            key = { pi ->
-                                serverPendingRowKey(
-                                    pi,
-                                    untriedPendingServers[pi]
-                                )
-                            },
-                            contentType = { "server_slot" }
-                        ) { pi ->
-                            val pendingName =
-                                untriedPendingServers[pi]
-                            val busy =
-                                qualityPendingBusy ==
-                                    pendingName
-                            val pendingRowKey =
-                                serverPendingRowKey(
-                                    pi, pendingName
-                                )
-                            PlayerSettingsRow(
-                                label = pendingName,
-                                selected = busy,
-                                detail = if (busy) {
-                                    "Loading this server\u2026"
-                                } else {
-                                    "Tap to load"
-                                },
-                                isTv = isTv,
-                                claimFocus = quick &&
-                                    serverClaimantKey ==
-                                    pendingRowKey,
-                                onClick = {
-                                    focusRestore
-                                        .onRowSelected(
-                                            pendingRowKey
-                                        )
-                                    onPendingServer(
-                                        pendingName
-                                    )
-                                },
-                                focusKey = pendingRowKey,
-                                focusRestore = focusRestore,
-                                focusGate =
-                                    gateFor(pendingRowKey),
-                                reserveDetailHeight = true,
-                                trailingChip =
-                                    if (busy) null else "Try now",
-                                big = true
-                            )
-                        }
-                    }
-                    if (qualityDroppedServers.isNotEmpty()) {
-                        item(key = "server:dropped-head") {
-                            PlayerSettingsGroupHeader(
-                                "DIDN'T ANSWER", isTv,
-                                big = true
-                            )
-                        }
-                        items(
-                            qualityDroppedServers.size,
-                            key = { di ->
-                                serverDroppedRowKey(
-                                    di,
-                                    qualityDroppedServers[di]
-                                )
-                            },
-                            contentType = { "server_slot" }
-                        ) { di ->
-                            val droppedName =
-                                qualityDroppedServers[di]
-                            // Retry resolves only a
-                            // language-agreeing pending
-                            // row, Nth duplicate to Nth
-                            // pending: display suffixes
-                            // never make Retry untappable.
-                            val pickLabel = com.xanyme.app
-                                .data.StreamWalkPolicy
-                                .droppedRetryPick(
-                                    qualityDroppedServers,
-                                    di,
-                                    qualityPendingServers
-                                )
-                            val busy =
-                                qualityPendingBusy != null &&
-                                    sameServerRow(
-                                        qualityPendingBusy,
-                                        droppedName
-                                    )
-                            val droppedRowKey =
-                                serverDroppedRowKey(
-                                    di, droppedName
-                                )
-                            PlayerSettingsRow(
-                                label = com.xanyme.app.data
-                                    .StreamWalkPolicy
-                                    .hosterDisplayLabel(
-                                        droppedName
-                                    ),
-                                selected = busy,
-                                detail = if (busy) {
-                                    "Loading this server\u2026"
-                                } else {
-                                    plainTypedServerFailure(
-                                        droppedReasonFor(
-                                            droppedName
-                                        )
-                                    )
-                                },
-                                isTv = isTv,
-                                claimFocus = quick &&
-                                    serverClaimantKey ==
-                                    droppedRowKey,
-                                onClick = {
-                                    // 429: no retry tap —
-                                    // wait plainly, never
-                                    // hammer the server.
-                                    if (plainTypedServerFailure(
-                                            droppedReasonFor(
-                                                droppedName
-                                            )
-                                        ) !in setOf("Server asked us to wait", "Rate-limited — wait")
-                                    ) {
-                                        focusRestore
-                                            .onRowSelected(
-                                                droppedRowKey
-                                            )
-                                        onPendingServer(
-                                            pickLabel
-                                                ?: droppedName
-                                        )
-                                    }
-                                },
-                                focusKey = droppedRowKey,
-                                focusRestore = focusRestore,
-                                focusGate =
-                                    gateFor(droppedRowKey),
-                                reserveDetailHeight = true,
-                                trailingChip =
-                                    if (busy || plainTypedServerFailure(
-                                            droppedReasonFor(droppedName)
-                                        ) in setOf("Server asked us to wait", "Rate-limited — wait")
-                                    ) null else "Retry",
-                                big = true
                             )
                         }
                     }
@@ -2638,7 +2606,7 @@ internal fun PlayerSettingsPanel(
                                 ) {
                                     Text(
                                         "Volume boost",
-                                        color = Color(0xFF141419),
+                                        color = PlayerOverlayColors.OnSurface,
                                         fontSize = if (isTv) {
                                             su(17f)
                                         } else {
@@ -2653,7 +2621,7 @@ internal fun PlayerSettingsPanel(
                                         volumeBoostValueLabel(
                                             boostMb
                                         ),
-                                        color = Color(0xFF55555F),
+                                        color = PlayerOverlayColors.Muted,
                                         fontSize = if (isTv) {
                                             su(15f)
                                         } else {
@@ -2689,7 +2657,7 @@ internal fun PlayerSettingsPanel(
                                                 containerColor =
                                                     if (pillSelected) {
                                                         AccentStore
-                                                            .current.color
+                                                            .currentOnDark.color
                                                     } else {
                                                         com.xanyme.app
                                                             .ui.theme
@@ -2698,9 +2666,9 @@ internal fun PlayerSettingsPanel(
                                                     },
                                                 contentColor =
                                                     if (pillSelected) {
-                                                        AccentStore.onColor
+                                                        AccentStore.onColorOnDark
                                                     } else {
-                                                        Color.Black.copy(
+                                                        Color.White.copy(
                                                             alpha = 0.88f
                                                         )
                                                     },
@@ -2754,9 +2722,7 @@ internal fun PlayerSettingsPanel(
                                             1
                                         }
                                     }.thenBy {
-                                        plainPhoneAudioLabel(
-                                            it.label
-                                        ).lowercase()
+                                        it.label.lowercase()
                                     }
                                 )
                             firstSort.forEach {
@@ -2851,21 +2817,20 @@ internal fun PlayerSettingsPanel(
                         ) { i ->
                             val option = sortedAudioOptions[i]
                             PlayerSettingsRow(
-                                label = if (isTv) {
-                                    option.label
-                                } else {
-                                    plainPhoneAudioLabel(
-                                        option.label
-                                    )
-                                },
-                                detail = when {
-                                    option.selected ->
+                                // Every audio track
+                                // verbatim, full detail.
+                                label = option.label,
+                                detail = listOfNotNull(
+                                    if (option.selected) {
                                         "Playing now"
-                                    isTv -> option.format?.let {
+                                    } else {
+                                        null
+                                    },
+                                    option.format?.let {
                                         audioFormatDetail(it)
                                     }
-                                    else -> null
-                                },
+                                ).joinToString(" \u00b7 ")
+                                    .ifBlank { null },
                                 selected = option.selected,
                                 isTv = isTv,
                                 claimFocus = quick &&
@@ -2881,6 +2846,7 @@ internal fun PlayerSettingsPanel(
                                 focusKey = option.key,
                                 focusRestore = focusRestore,
                                 focusGate = gateFor(option.key),
+                                wrapDetail = true,
                                 playing = option.selected
                             )
                         }
@@ -2976,16 +2942,12 @@ internal fun PlayerSettingsPanel(
                                 )
                             }
                         }
-                        // Source default first, ticked
-                        // (1.23.22): "Auto \u00b7 English
-                        // (source default)", then Off, then
-                        // ONE row per language A-Z — the
-                        // best track of each language
-                        // (selected, then plain in-stream
-                        // before SDH/Forced/external).
-                        // Unknown-language tracks group
-                        // into one row below instead of
-                        // identical repeats. No count note.
+                        // Source default first, ticked,
+                        // then Off, then EVERY subtitle
+                        // track verbatim — one row per
+                        // track, unknown-language tracks
+                        // shown directly, no one-per-
+                        // language collapse.
                         fun subLanguageOf(
                             option: TrackOption
                         ): String? =
@@ -2996,31 +2958,6 @@ internal fun PlayerSettingsPanel(
                             ) ?: canonicalLanguageName(
                                 option.label
                             )
-                        val languageSubOptions =
-                            oneRowPerLanguage(
-                                subtitleOptions,
-                                languageOf = ::subLanguageOf,
-                                selectedOf = { it.selected },
-                                rankOf = { option ->
-                                    when {
-                                        option.label
-                                            .contains("SDH") ||
-                                            option.label
-                                                .contains(
-                                                    "Forced"
-                                                ) -> 2
-                                        option.format?.id
-                                            ?.startsWith(
-                                                "external:"
-                                            ) == true -> 1
-                                        else -> 0
-                                    }
-                                }
-                            )
-                        val unknownSubOptions =
-                            subtitleOptions.filter {
-                                subLanguageOf(it) == null
-                            }
                         val playingSubOption =
                             subtitleOptions.firstOrNull {
                                 it.selected
@@ -3104,38 +3041,43 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                         items(
-                            languageSubOptions.size,
+                            subtitleOptions.size,
                             key = {
-                                languageSubOptions[it]
-                                    .second.key
+                                subtitleOptions[it].key
                             }
                         ) { i ->
-                            val (language, option) =
-                                languageSubOptions[i]
+                            val option = subtitleOptions[i]
                             PlayerSettingsRow(
-                                label = language,
-                                detail = when {
-                                    option.selected &&
-                                        subtitleMode != "off" ->
+                                label = option.label,
+                                detail = listOfNotNull(
+                                    if (option.selected &&
+                                        subtitleMode != "off"
+                                    ) {
                                         "Playing now"
-                                    option.format?.id
-                                        ?.startsWith("external:") == true ->
+                                    } else {
+                                        null
+                                    },
+                                    subLanguageOf(option)
+                                        ?: "Language not stated",
+                                    if (option.format?.id
+                                            ?.startsWith(
+                                                "external:"
+                                            ) == true
+                                    ) {
                                         "External subtitle file"
-                                    option.label.contains("SDH") ->
-                                        if (isTv) {
-                                            "In stream \u00b7 SDH"
-                                        } else {
-                                            "SDH"
+                                    } else {
+                                        "In stream"
+                                    },
+                                    option.format?.label
+                                        ?.takeIf {
+                                            it.isNotBlank() &&
+                                                it != option.label
+                                        },
+                                    option.format?.language
+                                        ?.takeIf {
+                                            it.isNotBlank()
                                         }
-                                    option.label.contains("Forced") ->
-                                        if (isTv) {
-                                            "In stream \u00b7 Forced"
-                                        } else {
-                                            "Forced"
-                                        }
-                                    isTv -> "In stream"
-                                    else -> null
-                                },
+                                ).joinToString(" \u00b7 "),
                                 // Ticked = the viewer's own
                                 // pick. In Auto the tick sits
                                 // on the source-default row
@@ -3154,102 +3096,10 @@ internal fun PlayerSettingsPanel(
                                 focusKey = option.key,
                                 focusRestore = focusRestore,
                                 focusGate = gateFor(option.key),
+                                wrapDetail = true,
                                 playing = option.selected &&
                                     subtitleMode != "off"
                             )
-                        }
-                        // Unknown-language tracks: one
-                        // grouped row, tap to open; a
-                        // playing unknown track ticks the
-                        // group so playing is never hidden.
-                        if (unknownSubOptions.isNotEmpty()) {
-                            item(key = "sub:unknown-group") {
-                                val unknownPlaying =
-                                    unknownSubOptions.any {
-                                        it.selected
-                                    } && subtitleMode != "off"
-                                PlayerSettingsRow(
-                                    label = "Other languages",
-                                    detail = when {
-                                        unknownPlaying &&
-                                            !showUnknownSubs ->
-                                            "Playing now · " +
-                                                "tap to show"
-                                        showUnknownSubs ->
-                                            "Tap to hide"
-                                        else ->
-                                            unknownSubOptions
-                                                .size
-                                                .toString() +
-                                                " tracks · " +
-                                                "tap to show"
-                                    },
-                                    selected = unknownPlaying,
-                                    isTv = isTv,
-                                    claimFocus = quick &&
-                                        manualSubPick &&
-                                        unknownPlaying,
-                                    onClick = {
-                                        showUnknownSubs =
-                                            !showUnknownSubs
-                                    },
-                                    focusKey =
-                                        "sub:unknown-group",
-                                    focusRestore =
-                                        focusRestore,
-                                    focusGate = gateFor(
-                                        "sub:unknown-group"
-                                    ),
-                                    playing = unknownPlaying
-                                )
-                            }
-                            if (showUnknownSubs) {
-                                items(
-                                    unknownSubOptions.size,
-                                    key = {
-                                        unknownSubOptions[it]
-                                            .key
-                                    }
-                                ) { i ->
-                                    val option =
-                                        unknownSubOptions[i]
-                                    PlayerSettingsRow(
-                                        label = option.label,
-                                        detail = if (
-                                            option.selected &&
-                                            subtitleMode !=
-                                            "off"
-                                        ) {
-                                            "Playing now"
-                                        } else {
-                                            null
-                                        },
-                                        selected =
-                                            option.selected &&
-                                                subtitleMode !=
-                                                "off",
-                                        isTv = isTv,
-                                        claimFocus = false,
-                                        onClick = {
-                                            focusRestore
-                                                .onRowSelected(
-                                                    option.key
-                                                )
-                                            onSubtitle(option)
-                                        },
-                                        focusKey = option.key,
-                                        focusRestore =
-                                            focusRestore,
-                                        focusGate = gateFor(
-                                            option.key
-                                        ),
-                                        playing =
-                                            option.selected &&
-                                                subtitleMode !=
-                                                "off"
-                                    )
-                                }
-                            }
                         }
                         if (subtitleOptions.isNotEmpty()) {
                             item(key = "sub:secondary") {
@@ -3299,14 +3149,14 @@ internal fun PlayerSettingsPanel(
                                         label = syncLabel,
                                         isTv = isTv,
                                         containerColor = if (isResetActive) {
-                                            AccentStore.current.color
+                                            AccentStore.currentOnDark.color
                                         } else {
                                             com.xanyme.app.ui.theme.PlayerOverlayColors.PillBg
                                         },
                                         contentColor = if (isResetActive) {
-                                            AccentStore.onColor
+                                            AccentStore.onColorOnDark
                                         } else {
-                                            Color.Black.copy(alpha = 0.88f)
+                                            Color.White.copy(alpha = 0.88f)
                                         },
                                         borderColor = if (isResetActive) {
                                             null
@@ -4364,9 +4214,9 @@ internal fun PlayerSettingsIconTile(
             .background(
                 when {
                     isTv && focused ->
-                        AccentStore.onColor.copy(alpha = 0.16f)
-                    plain -> Color.Black.copy(alpha = 0.04f)
-                    else -> AccentStore.current.color
+                        AccentStore.onColorOnDark.copy(alpha = 0.16f)
+                    plain -> Color.White.copy(alpha = 0.04f)
+                    else -> AccentStore.currentOnDark.color
                         .copy(alpha = 0.16f)
                 }
             ),
@@ -4376,9 +4226,9 @@ internal fun PlayerSettingsIconTile(
             playerSettingsRowIcon(label),
             contentDescription = null,
             tint = when {
-                isTv && focused -> AccentStore.onColor
-                plain -> Color.Black.copy(alpha = 0.55f)
-                else -> AccentStore.current.color
+                isTv && focused -> AccentStore.onColorOnDark
+                plain -> Color.White.copy(alpha = 0.55f)
+                else -> AccentStore.currentOnDark.color
             },
             modifier = Modifier.size(
                 if (isTv) du(20f) else 20.dp
@@ -4456,17 +4306,17 @@ internal fun PlayerSettingsSummaryRow(
             )
             .background(
                 if (isTv && focused) {
-                    AccentStore.current.color
+                    AccentStore.currentOnDark.color
                 } else {
-                    Color.Black.copy(alpha = 0.055f)
+                    Color.White.copy(alpha = 0.055f)
                 }
             )
             .border(
                 if (isTv && focused) du(2.5f) else 1.dp,
                 if (isTv && focused) {
-                    AccentStore.onColor
+                    AccentStore.onColorOnDark
                 } else {
-                    Color.Black.copy(alpha = 0.08f)
+                    Color.White.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4478,9 +4328,9 @@ internal fun PlayerSettingsSummaryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         val main = if (isTv && focused) {
-            AccentStore.onColor
+            AccentStore.onColorOnDark
         } else {
-            Color(0xFF141419)
+            PlayerOverlayColors.OnSurface
         }
         PlayerSettingsIconTile(label, isTv, focused)
         Spacer(modifier = Modifier.width(12.dp))
@@ -4501,10 +4351,10 @@ internal fun PlayerSettingsSummaryRow(
                     .clip(RoundedCornerShape(percent = 50))
                     .background(
                         if (isTv && focused) {
-                            AccentStore.onColor
+                            AccentStore.onColorOnDark
                                 .copy(alpha = 0.16f)
                         } else {
-                            Color.Black.copy(alpha = 0.08f)
+                            Color.White.copy(alpha = 0.08f)
                         }
                     )
                     .padding(
@@ -4514,9 +4364,9 @@ internal fun PlayerSettingsSummaryRow(
                 Text(
                     value,
                     color = if (isTv && focused) {
-                        AccentStore.onColor
+                        AccentStore.onColorOnDark
                     } else {
-                        Color(0xFF55555F)
+                        PlayerOverlayColors.Muted
                     },
                     fontSize = if (isTv) su(14f) else 14.sp,
                     maxLines = 1,
@@ -4529,9 +4379,9 @@ internal fun PlayerSettingsSummaryRow(
             Text(
                 if (expanded) "\u25be" else "\u203a",
                 color = if (isTv && focused) {
-                    AccentStore.onColor
+                    AccentStore.onColorOnDark
                 } else {
-                    Color(0xFF777780)
+                    PlayerOverlayColors.Muted
                 },
                 fontSize = if (isTv) su(18f) else 18.sp,
                 modifier = Modifier.padding(start = 8.dp)
@@ -4581,12 +4431,12 @@ internal fun PlayerSettingsGroupHeader(
                 .width(3.dp)
                 .height(if (isTv) du(16f) else 16.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(AccentStore.current.color)
+                .background(AccentStore.currentOnDark.color)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text,
-            color = Color(0xFFB9B9C4),
+            color = PlayerOverlayColors.Muted,
             fontSize = when {
                 big && isTv -> su(15f)
                 big -> 15.sp
@@ -4653,17 +4503,17 @@ internal fun PlayerSettingsToggleRow(
             )
             .background(
                 if (isTv && focused) {
-                    AccentStore.current.color
+                    AccentStore.currentOnDark.color
                 } else {
-                    Color.Black.copy(alpha = 0.055f)
+                    Color.White.copy(alpha = 0.055f)
                 }
             )
             .border(
                 if (isTv && focused) du(2.5f) else 1.dp,
                 if (isTv && focused) {
-                    AccentStore.onColor
+                    AccentStore.onColorOnDark
                 } else {
-                    Color.Black.copy(alpha = 0.08f)
+                    Color.White.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4679,9 +4529,9 @@ internal fun PlayerSettingsToggleRow(
         Text(
             label,
             color = if (isTv && focused) {
-                AccentStore.onColor
+                AccentStore.onColorOnDark
             } else {
-                Color(0xFF141419)
+                PlayerOverlayColors.OnSurface
             },
             fontSize = if (isTv) su(17f) else 17.sp,
             fontWeight = androidx.compose.ui.text.font
@@ -4698,9 +4548,9 @@ internal fun PlayerSettingsToggleRow(
                 .clip(RoundedCornerShape(15.dp))
                 .background(
                     if (checked) {
-                        AccentStore.current.color
+                        AccentStore.currentOnDark.color
                     } else {
-                        Color(0xFF3A3A42)
+                        PlayerOverlayColors.SurfaceRaised
                     }
                 )
                 .padding(3.dp),
@@ -4719,7 +4569,7 @@ internal fun PlayerSettingsToggleRow(
                     )
                     .background(
                         if (checked) {
-                            AccentStore.onColor
+                            AccentStore.onColorOnDark
                         } else {
                             Color.White
                         }
@@ -4749,6 +4599,9 @@ internal fun PlayerSettingsRow(
     focusGate: FocusGate? = null,
     onUpKey: (() -> Unit)? = null,
     reserveDetailHeight: Boolean = false,
+    // Show-fully rows (server/quality/track): label
+    // and detail wrap whole, never ellipsised away.
+    wrapDetail: Boolean = false,
     trailingChip: String? = null,
     playing: Boolean = false,
     plain: Boolean = false,
@@ -4842,22 +4695,22 @@ internal fun PlayerSettingsRow(
             .background(
                 when {
                     isTv && focused ->
-                        AccentStore.current.color
+                        AccentStore.currentOnDark.color
                     plain -> Color.Transparent
-                    selected -> AccentStore.current.color
+                    selected -> AccentStore.currentOnDark.color
                         .copy(alpha = 0.14f)
-                    else -> Color.Black.copy(alpha = 0.055f)
+                    else -> Color.White.copy(alpha = 0.055f)
                 }
             )
             .border(
                 // TV focus ring: thicker, unmistakable.
                 if (isTv && focused) du(2.5f) else 1.dp,
                 when {
-                    isTv && focused -> AccentStore.onColor
-                    plain -> Color.Black.copy(alpha = 0.08f)
-                    selected -> AccentStore.current.color
+                    isTv && focused -> AccentStore.onColorOnDark
+                    plain -> Color.White.copy(alpha = 0.08f)
+                    selected -> AccentStore.currentOnDark.color
                         .copy(alpha = 0.55f)
-                    else -> Color.Black.copy(alpha = 0.08f)
+                    else -> Color.White.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4869,7 +4722,11 @@ internal fun PlayerSettingsRow(
                     isTv -> du(12f)
                     else -> 12.dp
                 },
-                vertical = if (isTv) 0.dp else 8.dp
+                vertical = if (isTv && !wrapDetail) {
+                    0.dp
+                } else {
+                    8.dp
+                }
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -4879,9 +4736,9 @@ internal fun PlayerSettingsRow(
             Text(
                 label,
                 color = when {
-                    isTv && focused -> AccentStore.onColor
-                    plain -> Color.Black.copy(alpha = 0.78f)
-                    else -> Color(0xFF141419)
+                    isTv && focused -> AccentStore.onColorOnDark
+                    plain -> Color.White.copy(alpha = 0.78f)
+                    else -> PlayerOverlayColors.OnSurface
                 },
                 fontSize = if (isTv) su(17f) else 17.sp,
                 fontWeight = if (selected || playing) {
@@ -4891,7 +4748,11 @@ internal fun PlayerSettingsRow(
                     androidx.compose.ui.text.font
                         .FontWeight.Medium
                 },
-                maxLines = if (reserveDetailHeight) 1 else 2,
+                maxLines = when {
+                    wrapDetail -> Int.MAX_VALUE
+                    reserveDetailHeight -> 1
+                    else -> 2
+                },
                 overflow = androidx.compose.ui.text.style
                     .TextOverflow.Ellipsis
             )
@@ -4899,13 +4760,17 @@ internal fun PlayerSettingsRow(
                 Text(
                     detail,
                     color = if (isTv && focused) {
-                        AccentStore.onColor.copy(alpha = 0.75f)
+                        AccentStore.onColorOnDark.copy(alpha = 0.75f)
                     } else {
-                        Color(0xFF666670)
+                        PlayerOverlayColors.Muted
                     },
                     fontSize = if (isTv) su(13f) else 14.sp,
                     lineHeight = if (isTv) su(17f) else 19.sp,
-                    maxLines = 1,
+                    maxLines = if (wrapDetail) {
+                        Int.MAX_VALUE
+                    } else {
+                        1
+                    },
                     overflow = androidx.compose.ui.text.style
                         .TextOverflow.Ellipsis,
                     modifier = if (isTv) {
@@ -4923,10 +4788,10 @@ internal fun PlayerSettingsRow(
                     .clip(RoundedCornerShape(8.dp))
                     .background(
                         if (isTv && focused) {
-                            AccentStore.onColor
+                            AccentStore.onColorOnDark
                                 .copy(alpha = 0.16f)
                         } else {
-                            Color.Black.copy(alpha = 0.09f)
+                            Color.White.copy(alpha = 0.09f)
                         }
                     )
                     .padding(
@@ -4936,9 +4801,9 @@ internal fun PlayerSettingsRow(
                 Text(
                     trailingChip,
                     color = if (isTv && focused) {
-                        AccentStore.onColor
+                        AccentStore.onColorOnDark
                     } else {
-                        Color(0xFFD8D8E0)
+                        PlayerOverlayColors.OnSurface
                     },
                     fontSize = if (isTv) su(13f) else 13.sp,
                     fontWeight = androidx.compose.ui.text.font
@@ -4954,9 +4819,9 @@ internal fun PlayerSettingsRow(
                     .clip(RoundedCornerShape(percent = 50))
                     .background(
                         if (isTv && focused) {
-                            AccentStore.onColor
+                            AccentStore.onColorOnDark
                         } else {
-                            AccentStore.current.color
+                            AccentStore.currentOnDark.color
                         }
                     )
                     .padding(
@@ -4966,9 +4831,9 @@ internal fun PlayerSettingsRow(
                 Text(
                     "Playing",
                     color = if (isTv && focused) {
-                        AccentStore.current.color
+                        AccentStore.currentOnDark.color
                     } else {
-                        AccentStore.onColor
+                        AccentStore.onColorOnDark
                     },
                     fontSize = if (isTv) su(13f) else 13.sp,
                     fontWeight = androidx.compose.ui.text.font
@@ -4982,9 +4847,9 @@ internal fun PlayerSettingsRow(
                 Icons.Filled.Check,
                 contentDescription = "Selected",
                 tint = if (isTv && focused) {
-                    AccentStore.onColor
+                    AccentStore.onColorOnDark
                 } else {
-                    AccentStore.current.color
+                    AccentStore.currentOnDark.color
                 },
                 modifier = Modifier.size(
                     if (isTv) du(20f) else 20.dp
@@ -5048,7 +4913,7 @@ internal fun TvChromeTopBar(
     onPrevEpisode: (() -> Unit)? = null,
     onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
-    val accent = AccentStore.current.color
+    val accent = AccentStore.currentOnDark.color
         // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
         // 1.17.1 (Defect 1): every edge is at least the safe
         // frame's inset — at the reference scale the design's
@@ -5075,7 +4940,7 @@ internal fun TvChromeTopBar(
                 Text(
                     title.ifBlank { episodeLabel },
                     // Over the black top scrim in both themes.
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = su(26f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     maxLines = 2,
@@ -5084,7 +4949,7 @@ internal fun TvChromeTopBar(
                 Spacer(modifier = Modifier.height(du(4f)))
                 Text(
                     episodeLabel,
-                    color = Color.Black.copy(alpha = 0.7f),
+                    color = Color.White.copy(alpha = 0.7f),
                     fontSize = su(16f)
                 )
                 // Sleep timer (1.16.0): the remaining time sits
@@ -5095,7 +4960,7 @@ internal fun TvChromeTopBar(
                     Spacer(modifier = Modifier.height(du(4f)))
                     Text(
                         sleepLabel,
-                        color = Color.Black.copy(alpha = 0.7f),
+                        color = Color.White.copy(alpha = 0.7f),
                         fontSize = su(13f)
                     )
                 }
@@ -5238,7 +5103,7 @@ internal fun TvChromeBottomBar(
     skipActive: Boolean = false,
     onPillRowFocusChanged: (Boolean) -> Unit = {}
 ) {
-    val accent = AccentStore.current.color
+    val accent = AccentStore.currentOnDark.color
     // Seek Down lands on the pill row through its restorer
     // (last-used pill), never geometric search.
     val pillRowRequester = remember { FocusRequester() }
@@ -5278,7 +5143,7 @@ internal fun TvChromeBottomBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     fmt(positionMs),
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = su(14f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                 )
@@ -5323,7 +5188,7 @@ internal fun TvChromeBottomBar(
                     } else {
                         fmt(durationMs)
                     },
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = su(14f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                 )
@@ -5462,7 +5327,7 @@ internal fun TvSeekBar(
             val corner = androidx.compose.ui.geometry.CornerRadius(trackPx / 2f, trackPx / 2f)
             // Remainder (white 24%).
             drawRoundRect(
-                color = Color.Black.copy(alpha = 0.24f),
+                color = Color.White.copy(alpha = 0.24f),
                 topLeft = androidx.compose.ui.geometry.Offset(0f, cy - trackPx / 2f),
                 size = androidx.compose.ui.geometry.Size(w, trackPx),
                 cornerRadius = corner
@@ -5470,7 +5335,7 @@ internal fun TvSeekBar(
             // Buffered-ahead (white 45%), playhead → bufferedPosition.
             if (bufferedFrac > playedFrac) {
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = 0.45f),
+                    color = Color.White.copy(alpha = 0.45f),
                     topLeft = androidx.compose.ui.geometry.Offset(playedFrac * w, cy - trackPx / 2f),
                     size = androidx.compose.ui.geometry.Size((bufferedFrac - playedFrac) * w, trackPx),
                     cornerRadius = corner
@@ -5497,12 +5362,12 @@ internal fun TvSeekBar(
                 // playhead reads as a lit spot at TV
                 // distance, not a hairline circle.
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.22f),
+                    color = Color.White.copy(alpha = 0.22f),
                     radius = (overlayR * 1.3f).toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy)
                 )
                 drawCircle(
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     radius = overlayR.toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = ringW.toPx())
@@ -5545,8 +5410,8 @@ internal fun TvControlPill(
     claimFocus: Boolean = false
 ) {
     var focused by remember(label) { mutableStateOf(false) }
-    val accent = AccentStore.current.color
-    val content = if (focused) AccentStore.onColor else Color.White
+    val accent = AccentStore.currentOnDark.color
+    val content = if (focused) AccentStore.onColorOnDark else Color.White
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (focused && com.xanyme.app.ui.theme.XMotion.isOn) 1.15f else 1f,
         animationSpec = com.xanyme.app.ui.tv.TvMotion.FocusIn,
@@ -5561,7 +5426,7 @@ internal fun TvControlPill(
                 scaleY = focusScale
             }
             .clip(pillShape)
-            .background(if (focused) accent else Color.Black.copy(alpha = 0.14f))
+            .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
             .then(
                 if (focused) {
                     // 1.17.11 (focus visibility): a 3u
@@ -5655,7 +5520,7 @@ internal fun TvEpisodesPanel(
     onActivity: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
-    val accent = AccentStore.current.color
+    val accent = AccentStore.currentOnDark.color
     // AniZip thumb/synopsis per episode (1.22.10); empty
     // map = poster fallback + plain episode rows.
     var zipEpisodes by remember(mediaId) {
@@ -5725,8 +5590,8 @@ internal fun TvEpisodesPanel(
         ) {
             Text(
                 "Episodes",
-                // Panel is black in both themes.
-                color = Color(0xFF141419),
+                // Forced-dark panel in both themes.
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -5746,7 +5611,7 @@ internal fun TvEpisodesPanel(
                                     when {
                                         chipFocused -> accent
                                         selected -> accent.copy(alpha = 0.22f)
-                                        else -> Color.Black.copy(alpha = 0.14f)
+                                        else -> Color.White.copy(alpha = 0.14f)
                                     }
                                 )
                                 .then(
@@ -5766,7 +5631,7 @@ internal fun TvEpisodesPanel(
                         ) {
                             Text(
                                 "${chunk.first()}–${chunk.last()}",
-                                color = if (chipFocused) AccentStore.onColor else Color.White,
+                                color = if (chipFocused) AccentStore.onColorOnDark else Color.White,
                                 fontSize = su(14f),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                             )
@@ -5795,7 +5660,7 @@ internal fun TvEpisodesPanel(
                                     androidx.compose.foundation.shape
                                         .RoundedCornerShape(du(10f))
                                 )
-                                .background(Color(0xFF141419))
+                                .background(PlayerOverlayColors.SurfaceRaised)
                                 .background(
                                     if (closeFocused) {
                                         Color.White
@@ -5858,7 +5723,7 @@ internal fun TvEpisodesPanel(
                             // recycled rows never ghost.
                             .height(du(124f))
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
-                            .background(Color(0xFF141419))
+                            .background(PlayerOverlayColors.SurfaceRaised)
                             .background(
                                 when {
                                     // 1.17.11 (focus visibility): a
@@ -5926,7 +5791,7 @@ internal fun TvEpisodesPanel(
                             modifier = Modifier
                                 .size(width = du(112f), height = du(63f))
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(8f)))
-                                .background(Color.Black.copy(alpha = 0.12f))
+                                .background(Color.White.copy(alpha = 0.12f))
                         ) {
                             if (!thumb.isNullOrBlank()) {
                                 coil.compose.AsyncImage(
@@ -5952,7 +5817,7 @@ internal fun TvEpisodesPanel(
                                 Icon(
                                     Icons.Filled.PlayArrow,
                                     contentDescription = "Playing",
-                                    tint = Color(0xFF141419),
+                                    tint = PlayerOverlayColors.OnSurface,
                                     modifier = Modifier
                                         .align(Alignment.Center)
                                         .size(du(28f))
@@ -5984,7 +5849,7 @@ internal fun TvEpisodesPanel(
                                     color = if (rowFocused) {
                                         Color(0xFF0B0B10).copy(alpha = 0.85f)
                                     } else {
-                                        Color.Black.copy(alpha = 0.72f)
+                                        Color.White.copy(alpha = 0.72f)
                                     },
                                     fontSize = su(13.5f),
                                     lineHeight = su(18f),
@@ -6029,7 +5894,7 @@ internal fun TvSourcesPanel(
     onActivity: () -> Unit = {}
 ) {
     BackHandler { onDismiss() }
-    val accent = AccentStore.current.color
+    val accent = AccentStore.currentOnDark.color
     val activeIndex = options.indexOfFirst { it.key == activeKey }
     // Claimant (1.22.8): the active row when it can take
     // focus, else the first AVAILABLE row — never an
@@ -6078,8 +5943,8 @@ internal fun TvSourcesPanel(
         ) {
             Text(
                 "Source",
-                // Panel is black in both themes.
-                color = Color(0xFF141419),
+                // Forced-dark panel in both themes.
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -6233,7 +6098,7 @@ internal fun TvSourcesPanel(
                                 color = when {
                                     rowFocused && option.available -> Color(0xFF0B0B10)
                                     option.available -> Color.White
-                                    else -> Color.Black.copy(alpha = 0.45f)
+                                    else -> Color.White.copy(alpha = 0.45f)
                                 },
                                 fontSize = su(16f),
                                 fontWeight = if (active) {
@@ -6248,7 +6113,7 @@ internal fun TvSourcesPanel(
                                     color = if (rowFocused) {
                                         Color(0xFF0B0B10).copy(alpha = 0.7f)
                                     } else {
-                                        Color.Black.copy(alpha = 0.6f)
+                                        Color.White.copy(alpha = 0.6f)
                                     },
                                     fontSize = su(13f),
                                     modifier = Modifier.padding(top = du(2f))
@@ -6309,7 +6174,7 @@ internal fun PhoneEpisodesPanel(
         ) {
             Text(
                 "Episodes",
-                color = Color(0xFF141419),
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -6344,7 +6209,7 @@ internal fun PhoneEpisodesPanel(
                             )
                             .background(
                                 if (current) {
-                                    Color.Black.copy(alpha = 0.12f)
+                                    Color.White.copy(alpha = 0.12f)
                                 } else {
                                     Color.Transparent
                                 }
@@ -6355,7 +6220,7 @@ internal fun PhoneEpisodesPanel(
                     ) {
                         Text(
                             "Episode $n",
-                            color = Color(0xFF141419),
+                            color = PlayerOverlayColors.OnSurface,
                             fontSize = 17.sp,
                             fontWeight = if (current) {
                                 androidx.compose.ui.text.font.FontWeight.Bold
@@ -6403,7 +6268,7 @@ internal fun PhoneSourcesPanel(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight()
                 .width(340.dp)
-                .background(com.xanyme.app.ui.theme.SurfaceDark)
+                .background(PlayerOverlayColors.Surface)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
                 // Tap consumer, not a dead clickable focus
@@ -6413,7 +6278,7 @@ internal fun PhoneSourcesPanel(
         ) {
             Text(
                 "Source",
-                color = com.xanyme.app.ui.theme.TextPrimary,
+                color = PlayerOverlayColors.OnSurface,
                 fontSize = 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -6435,7 +6300,7 @@ internal fun PhoneSourcesPanel(
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                             .background(
                                 if (active) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    AccentStore.currentOnDark.color.copy(alpha = 0.22f)
                                 } else {
                                     Color.Transparent
                                 }
@@ -6454,9 +6319,9 @@ internal fun PhoneSourcesPanel(
                             Text(
                                 option.name,
                                 color = if (option.available) {
-                                    com.xanyme.app.ui.theme.TextPrimary
+                                    PlayerOverlayColors.OnSurface
                                 } else {
-                                    com.xanyme.app.ui.theme.TextPrimary
+                                    PlayerOverlayColors.OnSurface
                                         .copy(alpha = 0.45f)
                                 },
                                 fontSize = 16.sp,
@@ -6469,7 +6334,7 @@ internal fun PhoneSourcesPanel(
                             if (option.note != null) {
                                 Text(
                                     option.note,
-                                    color = com.xanyme.app.ui.theme.TextPrimary
+                                    color = PlayerOverlayColors.OnSurface
                                         .copy(alpha = 0.6f),
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(top = 2.dp)
@@ -6479,7 +6344,7 @@ internal fun PhoneSourcesPanel(
                         if (active) {
                             Text(
                                 "Playing",
-                                color = MaterialTheme.colorScheme.primary,
+                                color = AccentStore.currentOnDark.color,
                                 fontSize = 14.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                             )
@@ -6528,7 +6393,7 @@ internal fun TvSkipPill(
     controlsVisible: Boolean = true
 ) {
     var focused by remember(label) { mutableStateOf(false) }
-    val accent = AccentStore.current.color
+    val accent = AccentStore.currentOnDark.color
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
     val focusScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (focused && com.xanyme.app.ui.theme.XMotion.isOn) 1.12f else 1f,
@@ -6545,7 +6410,7 @@ internal fun TvSkipPill(
             .background(Color.Black.copy(alpha = 0.70f))
             .border(
                 if (focused) du(3.5f) else du(2f),
-                if (focused) Color.White else Color.Black.copy(alpha = 0.38f),
+                if (focused) Color.White else Color.White.copy(alpha = 0.38f),
                 shape
             )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
@@ -6578,7 +6443,7 @@ internal fun TvSkipPill(
     ) {
         Text(
             label,
-            color = Color(0xFF141419),
+            color = PlayerOverlayColors.OnSurface,
             fontSize = su(15f),
             fontWeight = if (focused) {
                 androidx.compose.ui.text.font.FontWeight.Bold
@@ -7267,7 +7132,7 @@ internal fun PlayerGestureOverlay(
             ) {
                 Text(
                     "2x",
-                    color = Color(0xFF141419),
+                    color = PlayerOverlayColors.OnSurface,
                     fontSize = 15.sp,
                     fontWeight = androidx.compose.ui.text
                         .font.FontWeight.Bold
@@ -7303,7 +7168,7 @@ internal fun PlayerGestureOverlay(
                             Icons.Filled.Pause
                         },
                         contentDescription = null,
-                        tint = Color(0xFF141419),
+                        tint = PlayerOverlayColors.OnSurface,
                         modifier = Modifier.size(30.dp)
                     )
                 } else {
@@ -7318,13 +7183,13 @@ internal fun PlayerGestureOverlay(
                                 Icons.Filled.FastRewind
                             },
                             contentDescription = null,
-                            tint = Color(0xFF141419),
+                            tint = PlayerOverlayColors.OnSurface,
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             rippleLabel,
-                            color = Color(0xFF141419),
+                            color = PlayerOverlayColors.OnSurface,
                             fontSize = 16.sp,
                             fontWeight = androidx.compose.ui
                                 .text.font.FontWeight.Bold
@@ -7362,14 +7227,14 @@ internal fun PlayerGestureOverlay(
                                 Icons.Filled.VolumeUp
                             },
                             contentDescription = null,
-                            tint = Color(0xFF141419),
+                            tint = PlayerOverlayColors.OnSurface,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text(
                         label,
-                        color = Color(0xFF141419),
+                        color = PlayerOverlayColors.OnSurface,
                         fontSize = 15.sp,
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.SemiBold
@@ -7383,7 +7248,7 @@ internal fun PlayerGestureOverlay(
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(
-                                Color.Black.copy(alpha = 0.30f)
+                                Color.White.copy(alpha = 0.30f)
                             )
                     ) {
                         Box(

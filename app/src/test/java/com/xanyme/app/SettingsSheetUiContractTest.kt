@@ -17,7 +17,7 @@ import java.io.File
  * pending/failed servers with plain retry,
  * unconditional audio /
  * subtitle choices, main Settings grouped cards +
- * search/place, source header avatar + status chip.
+ * search/place, source header one clean row.
  * Behaviour ideas only from reference apps; own code.
  */
 class SettingsSheetUiContractTest {
@@ -131,11 +131,17 @@ class SettingsSheetUiContractTest {
         // that same server always.
         assertFalse(panels.contains("server:other-servers"))
         assertFalse(panels.contains("showOtherServers"))
-        assertTrue(panels.contains("TAP TO LOAD"))
+        // Typed rows inside type sections: untried
+        // says Tap to load, failed carries Retry and
+        // resolves its exact slot; no separate
+        // tap-to-load / didn't-answer headers.
+        assertTrue(panels.contains("\"Tap to load\""))
+        assertTrue(panels.contains("qualitySections"))
         assertTrue(
-            panels.contains("pickLabel\n                                                        ?: droppedName") ||
-                panels.contains("?: droppedName")
+            panels.contains("resolveDroppedRetryRow(")
         )
+        assertFalse(panels.contains("TAP TO LOAD"))
+        assertFalse(panels.contains("pickLabel"))
         assertFalse(
             panels.contains("Pick one of")
         )
@@ -170,12 +176,20 @@ class SettingsSheetUiContractTest {
     }
 
     @Test
-    fun sourceHeaderAvatarAndStatusChip() {
+    fun sourceHeaderOneCleanRow() {
         val browse = src("SourceBrowseScreen.kt")
-        assertTrue(browse.contains("SourceHeaderAvatar("))
-        assertTrue(browse.contains("SourceStatusChip("))
-        // Compact phone header geometry kept.
-        assertTrue(browse.contains(".height(56.dp)"))
+        // Declutter (1.23.25): small name + status dot,
+        // Popular/Latest, Search, Filters in ONE row on
+        // both faces — no avatar, no status chip, no
+        // count/end or results duplicate lines.
+        assertTrue(browse.contains("SourceStatusDot("))
+        assertTrue(browse.contains("SourceTabSegmented("))
+        assertTrue(browse.contains("SourceFiltersButton("))
+        assertFalse(browse.contains("SourceHeaderAvatar("))
+        assertFalse(browse.contains("SourceStatusChip("))
+        assertFalse(browse.contains("End of list"))
+        assertFalse(browse.contains("Results for"))
+        // One 52dp row geometry on both faces.
         assertTrue(browse.contains(".height(52.dp)"))
     }
 }
