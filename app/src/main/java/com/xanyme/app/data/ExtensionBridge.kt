@@ -3055,8 +3055,8 @@ object ExtensionBridge {
                             )
                         )
                     )
-                    }
                     return rateLimited
+                    }
                 }
                 // Bounded details workers (1.23.30):
                 // at most detailsCap slots extract at
