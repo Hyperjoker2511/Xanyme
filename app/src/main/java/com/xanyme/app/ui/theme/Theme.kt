@@ -114,12 +114,16 @@ object SemanticColors {
  * Video playback stays dark even when the viewer selects Light
  * theme, so these never flip to white behind white overlay text.
  */
+// Player settings full redesign (1.23.25, owner:
+// "should not look like the current one"): light
+// sheet, white cards, dark text — same on phone+TV,
+// white default. Opaque fills keep ghost away.
 object PlayerOverlayColors {
-    val Surface = Color(0xFF101014)
-    val SurfaceRaised = Color(0xFF1B1B22)
-    val Muted = Color(0xFFA7A3B8)
-    val PillBg = Color.White.copy(alpha = 0.08f)
-    val PillBorder = Color.White.copy(alpha = 0.12f)
+    val Surface = Color(0xFFF4F4F7)
+    val SurfaceRaised = Color(0xFFFFFFFF)
+    val Muted = Color(0xFF5B5B66)
+    val PillBg = Color.Black.copy(alpha = 0.06f)
+    val PillBorder = Color.Black.copy(alpha = 0.10f)
 }
 
 // Full Bleed surfaces (DESIGN-V1 tokens): translucent white fills over

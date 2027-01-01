@@ -249,7 +249,7 @@ internal fun ExternalPlayerDialog(
         ) {
             Text(
                 title,
-                color = Color.White,
+                color = Color(0xFF141419),
                 fontSize = 20.sp,
                 fontWeight = androidx.compose.ui.text.font
                     .FontWeight.Medium
@@ -315,7 +315,7 @@ internal fun ExternalPlayerDialog(
                     Text(
                         secondaryLabel,
                         fontSize = 18.sp,
-                        color = Color.White
+                        color = Color(0xFF141419)
                     )
                 }
             }
@@ -370,7 +370,7 @@ internal fun ExternalPlayerPickerDialog(
         ) {
             Text(
                 "Play with",
-                color = Color.White,
+                color = Color(0xFF141419),
                 fontSize = 24.sp,
                 fontWeight = androidx.compose.ui.text.font
                     .FontWeight.Bold
@@ -437,7 +437,7 @@ internal fun ExternalPlayerPickerDialog(
                             Text(
                                 choice.label,
                                 fontSize = 18.sp,
-                                color = Color.White
+                                color = Color(0xFF141419)
                             )
                             if (!choice.known && isHls) {
                                 Text(
@@ -529,12 +529,12 @@ internal fun PlayerSpeedSegmented(
                         AccentStore.current.color,
                     activeContentColor = AccentStore.onColor,
                     inactiveContainerColor =
-                        Color.White.copy(alpha = 0.06f),
-                    inactiveContentColor = Color.White,
+                        Color.Black.copy(alpha = 0.06f),
+                    inactiveContentColor = Color(0xFF141419),
                     activeBorderColor =
                         AccentStore.current.color,
                     inactiveBorderColor =
-                        Color.White.copy(alpha = 0.18f)
+                        Color.Black.copy(alpha = 0.18f)
                 )
             ) {
                 Text(
@@ -584,7 +584,7 @@ internal fun VolumePercentControl(
             isTv = isTv,
             containerColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBg,
-            contentColor = Color.White.copy(alpha = 0.88f),
+            contentColor = Color.Black.copy(alpha = 0.88f),
             borderColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBorder,
             modifier = Modifier
@@ -610,13 +610,13 @@ internal fun VolumePercentControl(
                 thumbColor = AccentStore.current.color,
                 activeTrackColor = AccentStore.current.color,
                 inactiveTrackColor =
-                    Color.White.copy(alpha = 0.22f)
+                    Color.Black.copy(alpha = 0.22f)
             ),
             modifier = Modifier.weight(1f)
         )
         Text(
             "$shown%",
-            color = Color.White,
+            color = Color(0xFF141419),
             fontSize = if (isTv) su(16f) else 16.sp,
             fontWeight = androidx.compose.ui.text.font
                 .FontWeight.SemiBold,
@@ -632,7 +632,7 @@ internal fun VolumePercentControl(
             isTv = isTv,
             containerColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBg,
-            contentColor = Color.White.copy(alpha = 0.88f),
+            contentColor = Color.Black.copy(alpha = 0.88f),
             borderColor = com.xanyme.app.ui.theme
                 .PlayerOverlayColors.PillBorder,
             modifier = Modifier
@@ -1484,7 +1484,7 @@ internal fun PlayerSettingsPanel(
                         .width(44.dp)
                         .height(5.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color.White.copy(alpha = 0.28f))
+                        .background(Color.Black.copy(alpha = 0.28f))
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -1505,7 +1505,7 @@ internal fun PlayerSettingsPanel(
                             .size(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
-                                Color.White.copy(alpha = 0.08f)
+                                Color.Black.copy(alpha = 0.08f)
                             )
                             .clickable { backToList() },
                         contentAlignment = Alignment.Center
@@ -1513,7 +1513,7 @@ internal fun PlayerSettingsPanel(
                         Icon(
                             Icons.Filled.ArrowBack,
                             contentDescription = "Back to settings list",
-                            tint = Color.White,
+                            tint = Color(0xFF141419),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1521,7 +1521,7 @@ internal fun PlayerSettingsPanel(
                 }
                 Text(
                     title,
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     fontSize = if (isTv) su(24f) else 22.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     maxLines = 1,
@@ -1992,7 +1992,7 @@ internal fun PlayerSettingsPanel(
                     item(key = "server:quality-head") {
                         Text(
                             "Choose video quality",
-                            color = Color.White,
+                            color = Color(0xFF141419),
                             fontSize = if (isTv) su(20f) else 20.sp,
                             fontWeight = androidx.compose.ui
                                 .text.font.FontWeight.Bold,
@@ -2059,7 +2059,7 @@ internal fun PlayerSettingsPanel(
                                     containerColor = com.xanyme
                                         .app.ui.theme
                                         .PlayerOverlayColors.PillBg,
-                                    contentColor = Color.White
+                                    contentColor = Color(0xFF141419)
                                         .copy(alpha = 0.88f),
                                     borderColor = com.xanyme
                                         .app.ui.theme
@@ -2107,7 +2107,7 @@ internal fun PlayerSettingsPanel(
                                                 .theme.SemanticColors
                                                 .Error
                                         } else {
-                                            Color.White.copy(
+                                            Color.Black.copy(
                                                 alpha = 0.82f
                                             )
                                         },
@@ -2132,7 +2132,7 @@ internal fun PlayerSettingsPanel(
                           if (showWavySlot) {
                             LinearWavyProgressIndicator(
                                 color = AccentStore.current.color,
-                                trackColor = Color.White
+                                trackColor = Color(0xFF141419)
                                     .copy(alpha = 0.14f),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2627,7 +2627,7 @@ internal fun PlayerSettingsPanel(
                                 ) {
                                     Text(
                                         "Volume boost",
-                                        color = Color.White,
+                                        color = Color(0xFF141419),
                                         fontSize = if (isTv) {
                                             su(17f)
                                         } else {
@@ -2642,7 +2642,7 @@ internal fun PlayerSettingsPanel(
                                         volumeBoostValueLabel(
                                             boostMb
                                         ),
-                                        color = Color(0xFFC9C9D2),
+                                        color = Color(0xFF55555F),
                                         fontSize = if (isTv) {
                                             su(15f)
                                         } else {
@@ -2689,7 +2689,7 @@ internal fun PlayerSettingsPanel(
                                                     if (pillSelected) {
                                                         AccentStore.onColor
                                                     } else {
-                                                        Color.White.copy(
+                                                        Color.Black.copy(
                                                             alpha = 0.88f
                                                         )
                                                     },
@@ -3295,7 +3295,7 @@ internal fun PlayerSettingsPanel(
                                         contentColor = if (isResetActive) {
                                             AccentStore.onColor
                                         } else {
-                                            Color.White.copy(alpha = 0.88f)
+                                            Color.Black.copy(alpha = 0.88f)
                                         },
                                         borderColor = if (isResetActive) {
                                             null
@@ -4354,7 +4354,7 @@ internal fun PlayerSettingsIconTile(
                 when {
                     isTv && focused ->
                         AccentStore.onColor.copy(alpha = 0.16f)
-                    plain -> Color.White.copy(alpha = 0.04f)
+                    plain -> Color.Black.copy(alpha = 0.04f)
                     else -> AccentStore.current.color
                         .copy(alpha = 0.16f)
                 }
@@ -4366,7 +4366,7 @@ internal fun PlayerSettingsIconTile(
             contentDescription = null,
             tint = when {
                 isTv && focused -> AccentStore.onColor
-                plain -> Color.White.copy(alpha = 0.55f)
+                plain -> Color.Black.copy(alpha = 0.55f)
                 else -> AccentStore.current.color
             },
             modifier = Modifier.size(
@@ -4405,7 +4405,7 @@ internal fun PlayerSettingsSummaryRow(
         }
     }
     var focused by remember(focusKey, label) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4447,7 +4447,7 @@ internal fun PlayerSettingsSummaryRow(
                 if (isTv && focused) {
                     AccentStore.current.color
                 } else {
-                    Color.White.copy(alpha = 0.055f)
+                    Color.Black.copy(alpha = 0.055f)
                 }
             )
             .border(
@@ -4455,7 +4455,7 @@ internal fun PlayerSettingsSummaryRow(
                 if (isTv && focused) {
                     AccentStore.onColor
                 } else {
-                    Color.White.copy(alpha = 0.08f)
+                    Color.Black.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4469,7 +4469,7 @@ internal fun PlayerSettingsSummaryRow(
         val main = if (isTv && focused) {
             AccentStore.onColor
         } else {
-            Color.White
+            Color(0xFF141419)
         }
         PlayerSettingsIconTile(label, isTv, focused)
         Spacer(modifier = Modifier.width(12.dp))
@@ -4493,7 +4493,7 @@ internal fun PlayerSettingsSummaryRow(
                             AccentStore.onColor
                                 .copy(alpha = 0.16f)
                         } else {
-                            Color.White.copy(alpha = 0.08f)
+                            Color.Black.copy(alpha = 0.08f)
                         }
                     )
                     .padding(
@@ -4505,7 +4505,7 @@ internal fun PlayerSettingsSummaryRow(
                     color = if (isTv && focused) {
                         AccentStore.onColor
                     } else {
-                        Color(0xFFC9C9D2)
+                        Color(0xFF55555F)
                     },
                     fontSize = if (isTv) su(14f) else 14.sp,
                     maxLines = 1,
@@ -4520,7 +4520,7 @@ internal fun PlayerSettingsSummaryRow(
                 color = if (isTv && focused) {
                     AccentStore.onColor
                 } else {
-                    Color(0xFF8F8F9A)
+                    Color(0xFF777780)
                 },
                 fontSize = if (isTv) su(18f) else 18.sp,
                 modifier = Modifier.padding(start = 8.dp)
@@ -4613,7 +4613,7 @@ internal fun PlayerSettingsToggleRow(
         }
     }
     var focused by remember(focusKey, label) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4644,7 +4644,7 @@ internal fun PlayerSettingsToggleRow(
                 if (isTv && focused) {
                     AccentStore.current.color
                 } else {
-                    Color.White.copy(alpha = 0.055f)
+                    Color.Black.copy(alpha = 0.055f)
                 }
             )
             .border(
@@ -4652,7 +4652,7 @@ internal fun PlayerSettingsToggleRow(
                 if (isTv && focused) {
                     AccentStore.onColor
                 } else {
-                    Color.White.copy(alpha = 0.08f)
+                    Color.Black.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4670,7 +4670,7 @@ internal fun PlayerSettingsToggleRow(
             color = if (isTv && focused) {
                 AccentStore.onColor
             } else {
-                Color.White
+                Color(0xFF141419)
             },
             fontSize = if (isTv) su(17f) else 17.sp,
             fontWeight = androidx.compose.ui.text.font
@@ -4753,7 +4753,7 @@ internal fun PlayerSettingsRow(
         }
     }
     var focused by remember(focusKey, label) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4835,7 +4835,7 @@ internal fun PlayerSettingsRow(
                     plain -> Color.Transparent
                     selected -> AccentStore.current.color
                         .copy(alpha = 0.14f)
-                    else -> Color.White.copy(alpha = 0.055f)
+                    else -> Color.Black.copy(alpha = 0.055f)
                 }
             )
             .border(
@@ -4843,10 +4843,10 @@ internal fun PlayerSettingsRow(
                 if (isTv && focused) du(2.5f) else 1.dp,
                 when {
                     isTv && focused -> AccentStore.onColor
-                    plain -> Color.White.copy(alpha = 0.08f)
+                    plain -> Color.Black.copy(alpha = 0.08f)
                     selected -> AccentStore.current.color
                         .copy(alpha = 0.55f)
-                    else -> Color.White.copy(alpha = 0.08f)
+                    else -> Color.Black.copy(alpha = 0.08f)
                 },
                 shape
             )
@@ -4869,8 +4869,8 @@ internal fun PlayerSettingsRow(
                 label,
                 color = when {
                     isTv && focused -> AccentStore.onColor
-                    plain -> Color.White.copy(alpha = 0.78f)
-                    else -> Color.White
+                    plain -> Color.Black.copy(alpha = 0.78f)
+                    else -> Color(0xFF141419)
                 },
                 fontSize = if (isTv) su(17f) else 17.sp,
                 fontWeight = if (selected || playing) {
@@ -4890,7 +4890,7 @@ internal fun PlayerSettingsRow(
                     color = if (isTv && focused) {
                         AccentStore.onColor.copy(alpha = 0.75f)
                     } else {
-                        Color(0xFF9A9AA5)
+                        Color(0xFF666670)
                     },
                     fontSize = if (isTv) su(13f) else 14.sp,
                     lineHeight = if (isTv) su(17f) else 19.sp,
@@ -4915,7 +4915,7 @@ internal fun PlayerSettingsRow(
                             AccentStore.onColor
                                 .copy(alpha = 0.16f)
                         } else {
-                            Color.White.copy(alpha = 0.09f)
+                            Color.Black.copy(alpha = 0.09f)
                         }
                     )
                     .padding(
@@ -5064,7 +5064,7 @@ internal fun TvChromeTopBar(
                 Text(
                     title.ifBlank { episodeLabel },
                     // Over the black top scrim in both themes.
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     fontSize = su(26f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     maxLines = 2,
@@ -5073,7 +5073,7 @@ internal fun TvChromeTopBar(
                 Spacer(modifier = Modifier.height(du(4f)))
                 Text(
                     episodeLabel,
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = Color.Black.copy(alpha = 0.7f),
                     fontSize = su(16f)
                 )
                 // Sleep timer (1.16.0): the remaining time sits
@@ -5084,7 +5084,7 @@ internal fun TvChromeTopBar(
                     Spacer(modifier = Modifier.height(du(4f)))
                     Text(
                         sleepLabel,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = Color.Black.copy(alpha = 0.7f),
                         fontSize = su(13f)
                     )
                 }
@@ -5267,7 +5267,7 @@ internal fun TvChromeBottomBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     fmt(positionMs),
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     fontSize = su(14f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                 )
@@ -5312,7 +5312,7 @@ internal fun TvChromeBottomBar(
                     } else {
                         fmt(durationMs)
                     },
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     fontSize = su(14f),
                     fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                 )
@@ -5451,7 +5451,7 @@ internal fun TvSeekBar(
             val corner = androidx.compose.ui.geometry.CornerRadius(trackPx / 2f, trackPx / 2f)
             // Remainder (white 24%).
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.24f),
+                color = Color.Black.copy(alpha = 0.24f),
                 topLeft = androidx.compose.ui.geometry.Offset(0f, cy - trackPx / 2f),
                 size = androidx.compose.ui.geometry.Size(w, trackPx),
                 cornerRadius = corner
@@ -5459,7 +5459,7 @@ internal fun TvSeekBar(
             // Buffered-ahead (white 45%), playhead → bufferedPosition.
             if (bufferedFrac > playedFrac) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.45f),
+                    color = Color.Black.copy(alpha = 0.45f),
                     topLeft = androidx.compose.ui.geometry.Offset(playedFrac * w, cy - trackPx / 2f),
                     size = androidx.compose.ui.geometry.Size((bufferedFrac - playedFrac) * w, trackPx),
                     cornerRadius = corner
@@ -5486,12 +5486,12 @@ internal fun TvSeekBar(
                 // playhead reads as a lit spot at TV
                 // distance, not a hairline circle.
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.22f),
+                    color = Color.Black.copy(alpha = 0.22f),
                     radius = (overlayR * 1.3f).toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy)
                 )
                 drawCircle(
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     radius = overlayR.toPx(),
                     center = androidx.compose.ui.geometry.Offset(thumbX, cy),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = ringW.toPx())
@@ -5550,7 +5550,7 @@ internal fun TvControlPill(
                 scaleY = focusScale
             }
             .clip(pillShape)
-            .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
+            .background(if (focused) accent else Color.Black.copy(alpha = 0.14f))
             .then(
                 if (focused) {
                     // 1.17.11 (focus visibility): a 3u
@@ -5715,7 +5715,7 @@ internal fun TvEpisodesPanel(
             Text(
                 "Episodes",
                 // Panel is black in both themes.
-                color = Color.White,
+                color = Color(0xFF141419),
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -5735,7 +5735,7 @@ internal fun TvEpisodesPanel(
                                     when {
                                         chipFocused -> accent
                                         selected -> accent.copy(alpha = 0.22f)
-                                        else -> Color.White.copy(alpha = 0.14f)
+                                        else -> Color.Black.copy(alpha = 0.14f)
                                     }
                                 )
                                 .then(
@@ -5915,7 +5915,7 @@ internal fun TvEpisodesPanel(
                             modifier = Modifier
                                 .size(width = du(112f), height = du(63f))
                                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(8f)))
-                                .background(Color.White.copy(alpha = 0.12f))
+                                .background(Color.Black.copy(alpha = 0.12f))
                         ) {
                             if (!thumb.isNullOrBlank()) {
                                 coil.compose.AsyncImage(
@@ -5941,7 +5941,7 @@ internal fun TvEpisodesPanel(
                                 Icon(
                                     Icons.Filled.PlayArrow,
                                     contentDescription = "Playing",
-                                    tint = Color.White,
+                                    tint = Color(0xFF141419),
                                     modifier = Modifier
                                         .align(Alignment.Center)
                                         .size(du(28f))
@@ -5973,7 +5973,7 @@ internal fun TvEpisodesPanel(
                                     color = if (rowFocused) {
                                         Color(0xFF0B0B10).copy(alpha = 0.85f)
                                     } else {
-                                        Color.White.copy(alpha = 0.72f)
+                                        Color.Black.copy(alpha = 0.72f)
                                     },
                                     fontSize = su(13.5f),
                                     lineHeight = su(18f),
@@ -6068,7 +6068,7 @@ internal fun TvSourcesPanel(
             Text(
                 "Source",
                 // Panel is black in both themes.
-                color = Color.White,
+                color = Color(0xFF141419),
                 fontSize = su(24f),
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -6222,7 +6222,7 @@ internal fun TvSourcesPanel(
                                 color = when {
                                     rowFocused && option.available -> Color(0xFF0B0B10)
                                     option.available -> Color.White
-                                    else -> Color.White.copy(alpha = 0.45f)
+                                    else -> Color.Black.copy(alpha = 0.45f)
                                 },
                                 fontSize = su(16f),
                                 fontWeight = if (active) {
@@ -6237,7 +6237,7 @@ internal fun TvSourcesPanel(
                                     color = if (rowFocused) {
                                         Color(0xFF0B0B10).copy(alpha = 0.7f)
                                     } else {
-                                        Color.White.copy(alpha = 0.6f)
+                                        Color.Black.copy(alpha = 0.6f)
                                     },
                                     fontSize = su(13f),
                                     modifier = Modifier.padding(top = du(2f))
@@ -6298,7 +6298,7 @@ internal fun PhoneEpisodesPanel(
         ) {
             Text(
                 "Episodes",
-                color = Color.White,
+                color = Color(0xFF141419),
                 fontSize = 22.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
             )
@@ -6333,7 +6333,7 @@ internal fun PhoneEpisodesPanel(
                             )
                             .background(
                                 if (current) {
-                                    Color.White.copy(alpha = 0.12f)
+                                    Color.Black.copy(alpha = 0.12f)
                                 } else {
                                     Color.Transparent
                                 }
@@ -6344,7 +6344,7 @@ internal fun PhoneEpisodesPanel(
                     ) {
                         Text(
                             "Episode $n",
-                            color = Color.White,
+                            color = Color(0xFF141419),
                             fontSize = 17.sp,
                             fontWeight = if (current) {
                                 androidx.compose.ui.text.font.FontWeight.Bold
@@ -6534,7 +6534,7 @@ internal fun TvSkipPill(
             .background(Color.Black.copy(alpha = 0.70f))
             .border(
                 if (focused) du(3.5f) else du(2f),
-                if (focused) Color.White else Color.White.copy(alpha = 0.38f),
+                if (focused) Color.White else Color.Black.copy(alpha = 0.38f),
                 shape
             )
             .then(if (gate != null) Modifier.focusGate(gate) else Modifier)
@@ -6567,7 +6567,7 @@ internal fun TvSkipPill(
     ) {
         Text(
             label,
-            color = Color.White,
+            color = Color(0xFF141419),
             fontSize = su(15f),
             fontWeight = if (focused) {
                 androidx.compose.ui.text.font.FontWeight.Bold
@@ -7256,7 +7256,7 @@ internal fun PlayerGestureOverlay(
             ) {
                 Text(
                     "2x",
-                    color = Color.White,
+                    color = Color(0xFF141419),
                     fontSize = 15.sp,
                     fontWeight = androidx.compose.ui.text
                         .font.FontWeight.Bold
@@ -7292,7 +7292,7 @@ internal fun PlayerGestureOverlay(
                             Icons.Filled.Pause
                         },
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = Color(0xFF141419),
                         modifier = Modifier.size(30.dp)
                     )
                 } else {
@@ -7307,13 +7307,13 @@ internal fun PlayerGestureOverlay(
                                 Icons.Filled.FastRewind
                             },
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = Color(0xFF141419),
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             rippleLabel,
-                            color = Color.White,
+                            color = Color(0xFF141419),
                             fontSize = 16.sp,
                             fontWeight = androidx.compose.ui
                                 .text.font.FontWeight.Bold
@@ -7351,14 +7351,14 @@ internal fun PlayerGestureOverlay(
                                 Icons.Filled.VolumeUp
                             },
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = Color(0xFF141419),
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text(
                         label,
-                        color = Color.White,
+                        color = Color(0xFF141419),
                         fontSize = 15.sp,
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.SemiBold
@@ -7372,7 +7372,7 @@ internal fun PlayerGestureOverlay(
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(
-                                Color.White.copy(alpha = 0.30f)
+                                Color.Black.copy(alpha = 0.30f)
                             )
                     ) {
                         Box(
