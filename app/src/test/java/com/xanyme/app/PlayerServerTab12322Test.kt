@@ -211,8 +211,8 @@ class PlayerServerTab12322Test {
 
     @Test
     fun subDubPillVerbatim() {
-        assertEquals("Sub", subDubPill("Japanese · Hard sub"))
-        assertEquals("Sub", subDubPill("Soft sub"))
+        assertEquals("Hard sub", subDubPill("Japanese · Hard sub"))
+        assertEquals("Soft sub", subDubPill("Soft sub"))
         assertEquals("Dub", subDubPill("English · Dub"))
         assertEquals(null, subDubPill("Type not stated"))
     }
@@ -344,10 +344,14 @@ class PlayerServerTab12322Test {
             master[0].action
         )
         assertEquals(
-            ServerQualityAction.VARIANT,
+            ServerQualityAction.LINK,
             master[2].action
         )
-        assertTrue(master[2].selected)
+        assertEquals(
+            ServerQualityAction.VARIANT,
+            master[3].action
+        )
+        assertTrue(master[3].selected)
         assertEquals(
             ServerQualityAction.LINK,
             master[4].action
