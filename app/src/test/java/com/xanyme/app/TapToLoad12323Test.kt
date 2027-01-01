@@ -44,7 +44,7 @@ class TapToLoad12323Test {
         assertEquals(clean, normalizeUrlForHttp(clean))
     }
 
-    @Test fun tapOnlyAndAtomicVolumePins() {
+    @Test fun detailsFillAndAtomicVolumePins() {
         fun src(path: String): String {
             val f = File(path)
             return if (f.exists()) f.readText()
@@ -53,7 +53,8 @@ class TapToLoad12323Test {
         val bridge = src(
             "app/src/main/java/com/xanyme/app/data/ExtensionBridge.kt"
         )
-        assertTrue(bridge.contains("TAP-TO-LOAD ONLY"))
+        assertTrue(bridge.contains("DetailsScheduler("))
+        assertTrue(bridge.contains("detailsOnly = true"))
         assertTrue(bridge.contains("val parallelCap = 1"))
         val panels = src(
             "app/src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt"

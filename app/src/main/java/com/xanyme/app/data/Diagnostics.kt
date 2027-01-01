@@ -297,6 +297,13 @@ object Diagnostics {
     ): String {
         val text = (summary + " " + detail).lowercase()
         return when {
+            // Honest failover (1.23.30): a report
+            // that names what was tried / skipped
+            // and why keeps that naming as its
+            // verdict — never a generic shrug over
+            // real per-server / per-source reasons.
+            "tried " in text || "skipped " in text ->
+                failoverVerdict(summary, detail)
             isRateLimitedText(summary + " " + detail) ->
                 "Rate limited — wait, not Unlock"
             // A failed in-player switch kept the old
@@ -336,12 +343,117 @@ object Diagnostics {
                 "no playable" in text ||
                 "no servers" in text ->
                 "No playable server answered"
+            "unknown host" in text ||
+                "unable to resolve host" in text ||
+                "no address associated" in text ->
+                "Site address didn't answer (DNS) — " +
+                    "check the connection or the " +
+                    "source domain"
+            "connection refused" in text ||
+                "failed to connect" in text ||
+                "network is unreachable" in text ->
+                "Couldn't connect to the site — " +
+                    "check the connection"
+            Regex("""\bhttp(?:\s+error)?\s*[:=]?\s*404(?!\d)""")
+                .containsMatchIn(text) ||
+                "not in this source's list" in text ||
+                "couldn't find it on" in text ->
+                "Not found on this source — the " +
+                    "episode or page moved"
+            "decoder" in text || "codec" in text ->
+                "The stream's video format couldn't " +
+                    "be decoded on this device"
             "stream failing" in text ||
                 stage.contains("stream", true) ||
                 stage.contains("playing", true) ->
                 "Stream failing at the source"
-            else -> "Source problem — details below"
+            else -> specificVerdict(stage, summary, detail)
         }
+    }
+
+    /** One failover step as data (1.23.30): what
+     *  was tried or skipped, and the real reason.
+     *  [name] is a server or source name as shown
+     *  to the viewer; never a URL. */
+    data class FailoverAttempt(
+        val name: String,
+        val tried: Boolean,
+        val reason: String
+    )
+
+    /** Plain failover lines naming every tried /
+     *  skipped server or source and why (1.23.30).
+     *  Pure; empty attempts give no lines, never a
+     *  generic filler line. */
+    fun failoverLines(
+        attempts: List<FailoverAttempt>
+    ): List<String> = attempts.mapNotNull { attempt ->
+        val name = attempt.name.trim()
+            .ifBlank { return@mapNotNull null }
+        val why = attempt.reason.trim()
+            .ifBlank {
+                if (attempt.tried) {
+                    "didn't answer"
+                } else {
+                    "not tried"
+                }
+            }
+        (if (attempt.tried) "Tried " else "Skipped ") +
+            "$name — $why"
+    }
+
+    /** One-line failover summary for the error
+     *  view: the tried/skipped naming itself,
+     *  bounded; with no attempts recorded it says
+     *  exactly that instead of inventing a cause. */
+    fun failoverHeadline(
+        attempts: List<FailoverAttempt>
+    ): String {
+        val lines = failoverLines(attempts)
+        if (lines.isEmpty()) {
+            return "Nothing else was left to try " +
+                "for this episode."
+        }
+        return lines.joinToString("  •  ").take(300)
+    }
+
+    /** Verdict for a failover report: its first
+     *  named tried/skipped line, so the verdict
+     *  names a real server/source and reason. */
+    fun failoverVerdict(
+        summary: String, detail: String
+    ): String {
+        val line = (summary + "\n" + detail)
+            .lineSequence()
+            .map { it.trim().trimStart('-', '•', ' ') }
+            .firstOrNull {
+                it.startsWith("Tried ", true) ||
+                    it.startsWith("Skipped ", true)
+            }
+        return line?.take(140)
+            ?: specificVerdict("", summary, detail)
+    }
+
+    /** Last-resort verdict (1.23.30): the real
+     *  first summary line when there is one, else
+     *  the stage it failed at — never the old
+     *  generic "Source problem" catch-all. */
+    fun specificVerdict(
+        stage: String, summary: String, detail: String
+    ): String {
+        val first = summary.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?.take(140)
+        if (!first.isNullOrBlank() &&
+            !first.equals(
+                "Source problem — details below", true
+            )
+        ) {
+            return first
+        }
+        val where = stage.trim().ifBlank { "loading" }
+        return "Failed while $where — details below"
     }
 
     /** Copyable report for GitHub issue / Telegram.

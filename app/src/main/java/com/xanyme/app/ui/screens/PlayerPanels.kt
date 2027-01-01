@@ -684,6 +684,16 @@ internal fun PlayerSettingsPanel(
     variantOptions: List<VideoVariantOption> = emptyList(),
     variantManualHeight: Int = 0,
     onVariant: (Int) -> Unit = {},
+    // Stated variants per slot from the details
+    // fill (1.23.30): full stated qualities of
+    // every filled server, resolved on tap only.
+    statedVariantsBySlot:
+        Map<String, List<ServerVariantQuality>> =
+        emptyMap(),
+    // slotId, height (0 = bandwidth-only), title,
+    // bitrate (bandwidth identity, gate P2).
+    onStatedVariant: (String, Int, String, Int) -> Unit =
+        { _, _, _, _ -> },
     audioOptions: List<TrackOption>,
     onAudio: (TrackOption) -> Unit,
     subtitleOptions: List<TrackOption>,
@@ -816,9 +826,9 @@ internal fun PlayerSettingsPanel(
     onOpenDiagnostics: () -> Unit = {},
     onCopyLatestReport: () -> String = { "" },
     onActivity: () -> Unit = {},
-    // Explicit Load all servers (1.23.27): default
-    // off, nothing loads until this tap; serial in
-    // the screen, Stop cancels it. No auto drain.
+    // Details fill / Load all (1.23.30): fills
+    // automatically after the first frame; this
+    // row is manual retry / Stop.
     loadAllRunning: Boolean = false,
     // Plain Load-all progress/result counts from
     // the core road, and its refresh tick: each
@@ -832,7 +842,12 @@ internal fun PlayerSettingsPanel(
     onQualityPick: () -> Unit = {},
     // Persistent in-panel pick outcome/reason
     // (1.23.29): stays until next tap or close.
-    pickOutcomeLabel: String = ""
+    pickOutcomeLabel: String = "",
+    // Panel-local honest outcomes (1.23.30): a tap
+    // that cannot start (rate-limit wait row,
+    // busy row) still says why in-panel — never
+    // a silent no-op / revert.
+    onPickOutcome: (String) -> Unit = {}
 ) {
     // Show-fully Quality (1.23.25): every row the
     // caller hands in renders — no locked-section
@@ -893,13 +908,29 @@ internal fun PlayerSettingsPanel(
         }
     LaunchedEffect(
         qualityEntryTick, loadAllRunning, loadAllTick,
+        // Scroll settling re-runs this so a tick
+        // deferred while scrolling lands then
+        // (gate P1-1), never consumed unseen.
+        panelScrollIdle,
         freshQualitySnapshot.rows,
         freshQualitySnapshot.pending,
         freshQualitySnapshot.droppedNames
     ) {
+        val entryPending =
+            qualitySnapshotTick != qualityEntryTick
         qualitySnapshot = effectiveSnapshot
         qualitySnapshotTick = qualityEntryTick
-        qualitySnapshotLoadAllTick = loadAllTick
+        // Consume the Load-all tick only when the
+        // refresh actually landed (scroll idle or
+        // the entry fill). While scrolling the tick
+        // stays pending and the merge lands on
+        // scroll idle — the final fill included.
+        if (snapshotTickConsumed(
+                panelScrollIdle, entryPending
+            )
+        ) {
+            qualitySnapshotLoadAllTick = loadAllTick
+        }
     }
     // No Playing toast on click: the pick is not
     // playing yet; the checkmark/Now Playing row
@@ -999,7 +1030,12 @@ internal fun PlayerSettingsPanel(
     val droppedOnlyServers = remember(
         effectiveSnapshot.droppedNames,
         effectiveSnapshot.droppedSlotIds,
-        pendingRows
+        pendingRows,
+        // Ready wins over dropped for one slot:
+        // a fill landing must re-run this dedupe,
+        // or the stale dropped twin stays shown
+        // beside its ready row (gate P1-1).
+        readySlotIds
     ) {
         val unmatchedPending = pendingRows.toMutableList()
         effectiveSnapshot.droppedNames
@@ -1180,6 +1216,12 @@ internal fun PlayerSettingsPanel(
     var typeLanguageFilter by remember(initialExpanded) {
         mutableStateOf<String?>(null)
     }
+    // Fixed-slot row key of the selected server,
+    // for exact TV focus restore on Back from its
+    // qualities (1.23.30).
+    var selectedServerRowKey by remember(
+        initialExpanded
+    ) { mutableStateOf<String?>(null) }
     var selectedServerKey by remember(initialExpanded) {
         mutableStateOf<String?>(null)
     }
@@ -1203,6 +1245,7 @@ internal fun PlayerSettingsPanel(
             typeFilter = null
             typeLanguageFilter = null
             selectedServerKey = null
+            selectedServerRowKey = null
             qualityFocusClaim = "quality:now"
         }
         if (key == "subtitles") {
@@ -1225,8 +1268,7 @@ internal fun PlayerSettingsPanel(
         // the Filter row.
         qualityFocusClaim = when (qualityPage) {
             QualityPage.SERVER_QUALITIES ->
-                selectedServerKey?.let { "server:row:$it" }
-                    ?: "quality:now"
+                selectedServerRowKey ?: "quality:now"
             else -> "quality:filter"
         }
         qualityPage = QualityPage.SERVER_LIST
@@ -1368,6 +1410,7 @@ internal fun PlayerSettingsPanel(
     }
     val serverQualities = remember(
         serverBlocks, variantOptions,
+        statedVariantsBySlot,
         effectiveCurrentQuality, isTv,
         playingServerBlock?.key
     ) {
@@ -1385,7 +1428,26 @@ internal fun PlayerSettingsPanel(
                         isMasterAuto = row.isMasterAuto
                     )
                 },
-                variants = if (isPlayingBlock) {
+                variants = if (!isPlayingBlock) {
+                    // Details-filled server: every
+                    // stated quality shows; the tap
+                    // resolves that variant (1.23.30).
+                    block.rows.firstNotNullOfOrNull { row ->
+                        statedVariantsBySlot[
+                            row.value.slotId
+                        ]?.takeIf { it.isNotEmpty() }
+                    }.orEmpty()
+                } else {
+                    // Playing server: manifest variants
+                    // plus any stated variant the
+                    // manifest/links do not already
+                    // show (dedupe by height in the
+                    // plan, manifest wins).
+                    block.rows.firstNotNullOfOrNull { row ->
+                        statedVariantsBySlot[
+                            row.value.slotId
+                        ]?.takeIf { it.isNotEmpty() }
+                    }.orEmpty() +
                     variantOptions.map { variant ->
                         ServerVariantQuality(
                             height = variant.height,
@@ -1405,8 +1467,6 @@ internal fun PlayerSettingsPanel(
                             }
                         )
                     }
-                } else {
-                    emptyList()
                 }
             )
         }
@@ -1517,6 +1577,77 @@ internal fun PlayerSettingsPanel(
                         )
                     ))
         }
+    // Fixed server slots (1.23.30): ONE list, every
+    // listed server in its slot from the start —
+    // ready, checking, untried and failed alike.
+    // Details fill in place inside the slot;
+    // qualities group inside the server; order is
+    // stable extension order with failed settled
+    // at the end, settled on the frozen snapshot
+    // (entry / scroll-idle refresh), never a live
+    // re-sort under the viewer. The slot key is
+    // the slotId in every state, so a server never
+    // rekeys or ghosts as it fills.
+    fun readySlotId(block: ServerTabBlock): String =
+        block.rows.firstNotNullOfOrNull { row ->
+            row.value.slotId.takeIf {
+                it.isNotBlank()
+            }
+        } ?: ""
+    val listedSlots = remember(
+        listedBlocks, listedPending, listedDropped
+    ) {
+        var fallback = 0
+        val slots = mutableListOf<ServerListSlot>()
+        listedBlocks.forEach { block ->
+            val slotId = readySlotId(block)
+            slots += ServerListSlot.Ready(
+                block = block,
+                key = if (slotId.isNotBlank()) {
+                    serverSlotRowKey(slotId)
+                } else {
+                    "server:row:" + block.key
+                },
+                extensionIndex = serverExtensionIndex(
+                    slotId.ifBlank { block.slotId }
+                ),
+                fallbackIndex = fallback++
+            )
+        }
+        listedPending.forEach { row ->
+            slots += ServerListSlot.Pending(
+                row = row,
+                key = serverPendingRowKey(
+                    row.slotId, row.name
+                ),
+                extensionIndex = serverExtensionIndex(
+                    row.slotId, row.hosterIndex
+                ),
+                fallbackIndex = fallback++
+            )
+        }
+        listedDropped.forEach { entry ->
+            slots += ServerListSlot.Dropped(
+                name = entry.value.first,
+                slotId = entry.value.second,
+                droppedIndex = entry.index,
+                key = serverDroppedRowKey(
+                    entry.value.second,
+                    entry.value.first
+                ),
+                extensionIndex = serverExtensionIndex(
+                    entry.value.second
+                ),
+                fallbackIndex = fallback++
+            )
+        }
+        // One slot per server: dedupe by key,
+        // ready > pending > dropped already
+        // settled upstream; keep the first here.
+        orderServerSlots(
+            slots.distinctBy { it.key }
+        )
+    }
     val accounting = serverAccounting(
         readyServers = serverBlocks.size,
         notTried = pendingRows.count { !it.failed },
@@ -1530,13 +1661,16 @@ internal fun PlayerSettingsPanel(
     val serverClaimantKey: String =
         qualityFocusClaim ?: when (qualityPage) {
             QualityPage.SERVER_QUALITIES ->
+                // A real quality row always claims:
+                // selected/playing, else the first
+                // row (gate P2 — "quality:now" is
+                // not a row on this page).
                 selectedBlock?.let { block ->
-                    serverQualities[block.key]
-                        ?.firstOrNull {
-                            it.selected || it.playing
-                        }?.let {
-                            "srvq:" + block.key + ":" + it.key
-                        }
+                    serverQualitiesClaimant(
+                        block.key,
+                        serverQualities[block.key]
+                            .orEmpty()
+                    )
                 } ?: "quality:now"
             QualityPage.TYPE_FILTER ->
                 if (typeFilter == null) {
@@ -1554,19 +1688,13 @@ internal fun PlayerSettingsPanel(
                 nowPlayingText.isNotBlank() ->
                     "quality:now"
                 playingServerBlock != null ->
-                    "server:row:" + playingServerBlock.key
-                listedBlocks.isNotEmpty() ->
-                    "server:row:" + listedBlocks.first().key
-                listedPending.isNotEmpty() ->
-                    serverPendingRowKey(
-                        listedPending.first().slotId,
-                        listedPending.first().name
-                    )
-                listedDropped.isNotEmpty() ->
-                    serverDroppedRowKey(
-                        listedDropped.first().value.second,
-                        listedDropped.first().value.first
-                    )
+                    listedSlots.firstOrNull { slot ->
+                        slot is ServerListSlot.Ready &&
+                            slot.block.key ==
+                            playingServerBlock.key
+                    }?.key ?: "quality:loadall"
+                listedSlots.isNotEmpty() ->
+                    listedSlots.first().key
                 else -> "quality:loadall"
             }
         }
@@ -2241,11 +2369,12 @@ internal fun PlayerSettingsPanel(
                 // optional Filter, every named server
                 // in extension order, Load all, Source),
                 // SERVER_QUALITIES for one ready server,
-                // TYPE_FILTER. Tap-to-load only: an
-                // untried/failed tap loads that server
-                // directly; nothing loads in parallel
-                // or background. Load all is explicit
-                // and serial, Stop cancels, 429 stops.
+                // TYPE_FILTER. Details fill in the
+                // background after the first frame
+                // (bounded, per-host 1, 429 stops
+                // all); an untried/failed tap still
+                // loads that server directly, and
+                // Load all / Stop is manual retry.
                 when (qualityPage) {
                 QualityPage.TYPE_FILTER -> {
                     item(
@@ -2342,6 +2471,21 @@ internal fun PlayerSettingsPanel(
                     }
                 }
                 QualityPage.SERVER_QUALITIES -> {
+                    // Same reserved outcome slot as
+                    // the server list (1.23.30): a
+                    // quality tap's Loading / Playing /
+                    // plain failure is visible on the
+                    // page it was tapped on — never a
+                    // silent revert to the old row.
+                    item(
+                        key = "quality:pick-outcome",
+                        contentType = "yt_note"
+                    ) {
+                        PlayerSettingsNote(
+                            pickOutcomeLabel, isTv,
+                            truncate = true
+                        )
+                    }
                     val block = selectedBlock
                     if (block == null) {
                         item(
@@ -2407,6 +2551,15 @@ internal fun PlayerSettingsPanel(
                                                     ?: 0
                                             )
                                         ServerQualityAction
+                                            .STATED_VARIANT ->
+                                            onStatedVariant(
+                                                quality.slotId,
+                                                quality.height
+                                                    ?: 0,
+                                                quality.title,
+                                                quality.bitrate
+                                            )
+                                        ServerQualityAction
                                             .AUTO_LINK,
                                         ServerQualityAction
                                             .LINK ->
@@ -2465,6 +2618,16 @@ internal fun PlayerSettingsPanel(
                                     playingServerBlock?.let {
                                         selectedServerKey =
                                             it.key
+                                        selectedServerRowKey =
+                                            listedSlots
+                                                .firstOrNull { slot ->
+                                                    slot is
+                                                        ServerListSlot
+                                                            .Ready &&
+                                                        slot.block
+                                                            .key ==
+                                                        it.key
+                                                }?.key
                                         qualityPage =
                                             QualityPage
                                                 .SERVER_QUALITIES
@@ -2521,21 +2684,27 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                     }
+                    // Fixed slots (1.23.30): one
+                    // list in stable extension order,
+                    // failed at the end; details fill
+                    // in place, no live re-sort/ghost.
                     items(
-                        listedBlocks.size,
-                        key = { bi ->
-                            "server:row:" + listedBlocks[bi].key
+                        listedSlots.size,
+                        key = { si ->
+                            listedSlots[si].key
                         },
                         contentType = { "yt_server" }
-                    ) { bi ->
-                        val block = listedBlocks[bi]
+                    ) { si ->
+                        when (val slot = listedSlots[si]) {
+                            is ServerListSlot.Ready -> {
+                                val block = slot.block
                         val planned =
                             serverQualities[block.key]
                                 .orEmpty()
                         val isPlayingBlock =
                             block.key ==
                                 playingServerBlock?.key
-                        val rowKey = "server:row:" + block.key
+                        val rowKey = slot.key
                         val plainServer = com.xanyme.app
                             .data.StreamWalkPolicy
                             .hosterDisplayLabel(block.server)
@@ -2564,6 +2733,7 @@ internal fun PlayerSettingsPanel(
                                 focusRestore
                                     .onRowSelected(rowKey)
                                 selectedServerKey = block.key
+                                selectedServerRowKey = rowKey
                                 qualityPage = QualityPage
                                     .SERVER_QUALITIES
                                 qualityFocusClaim = null
@@ -2574,23 +2744,12 @@ internal fun PlayerSettingsPanel(
                             focusGate = gateFor(rowKey),
                             showChevron = true
                         )
-                    }
-                    items(
-                        listedPending.size,
-                        key = { pi ->
-                            serverPendingRowKey(
-                                listedPending[pi].slotId,
-                                listedPending[pi].name
-                            )
-                        },
-                        contentType = { "yt_server" }
-                    ) { pi ->
-                        val row = listedPending[pi]
+                            }
+                            is ServerListSlot.Pending -> {
+                                val row = slot.row
                         val busy = qualityPendingBusy ==
                             pendingRowIdentity(row)
-                        val rowKey = serverPendingRowKey(
-                            row.slotId, row.name
-                        )
+                        val rowKey = slot.key
                         val waitReason = row.failed &&
                             !row.verdict.retryable &&
                             plainTypedServerFailure(
@@ -2606,6 +2765,33 @@ internal fun PlayerSettingsPanel(
                                 row.type, row.name
                             )
                         )
+                        // Stated qualities fill the
+                        // fixed slot as details land
+                        // (1.23.30), before/without a
+                        // ready block replacing it.
+                        val statedHeights =
+                            statedVariantsBySlot[row.slotId]
+                                .orEmpty()
+                                .mapNotNull { it.height }
+                                .filter { it > 0 }
+                                .distinct()
+                                .sortedDescending()
+                        // Bandwidth-only stated
+                        // qualities show by bitrate
+                        // in the slot too (gate P2).
+                        val statedBandwidth =
+                            statedVariantsBySlot[row.slotId]
+                                .orEmpty()
+                                .filter {
+                                    it.height <= 0 &&
+                                        it.bitrate > 0
+                                }
+                                .mapNotNull {
+                                    plainBitrateLabel(
+                                        it.bitrate
+                                    )
+                                }
+                                .distinct()
                         PlayerSettingsRow(
                             label = com.xanyme.app.data
                                 .StreamWalkPolicy
@@ -2613,6 +2799,12 @@ internal fun PlayerSettingsPanel(
                             detail = dedupeDetailParts(
                                 typeLabel,
                                 qualityLanguageInName(row.name),
+                                (statedHeights.map {
+                                    "${it}p"
+                                } + statedBandwidth)
+                                    .joinToString(
+                                        " \u00b7 "
+                                    ),
                                 when {
                                     busy ->
                                         "Loading this server\u2026"
@@ -2629,6 +2821,8 @@ internal fun PlayerSettingsPanel(
                                     row.statusText
                                         .isNotBlank() ->
                                         row.statusText
+                                    loadAllRunning ->
+                                        "Checking details\u2026"
                                     else -> "Tap to load"
                                 }
                             ),
@@ -2639,12 +2833,36 @@ internal fun PlayerSettingsPanel(
                             claimFocus =
                                 serverClaimantKey == rowKey,
                             onClick = {
-                                if (!waitReason) {
-                                    focusRestore
-                                        .onRowSelected(rowKey)
-                                    onQualityPick()
-                                    onPendingServer(row)
+                                // Every tap answers
+                                // (1.23.30): a wait row
+                                // says why, a busy row
+                                // says it is loading —
+                                // never a silent no-op.
+                                when {
+                                    waitReason ->
+                                        onPickOutcome(
+                                            tapFailureOutcome(
+                                                row.name,
+                                                row.verdict
+                                                    .shortReason,
+                                                row.verdict
+                                                    .httpStatus
+                                            )
+                                        )
+                                    busy -> onPickOutcome(
+                                        "Loading " +
+                                            row.name + "\u2026"
+                                    )
+                                    else -> {
+                                        focusRestore
+                                            .onRowSelected(
+                                                rowKey
+                                            )
+                                        onQualityPick()
+                                        onPendingServer(row)
+                                    }
                                 }
+                                onActivity()
                             },
                             focusKey = rowKey,
                             focusRestore = focusRestore,
@@ -2656,22 +2874,11 @@ internal fun PlayerSettingsPanel(
                                 else -> null
                             }
                         )
-                    }
-                    items(
-                        listedDropped.size,
-                        key = { di ->
-                            serverDroppedRowKey(
-                                listedDropped[di].value.second,
-                                listedDropped[di].value.first
-                            )
-                        },
-                        contentType = { "yt_server" }
-                    ) { di ->
-                        val droppedEntry = listedDropped[di]
-                        val droppedName =
-                            droppedEntry.value.first
-                        val droppedSlotId =
-                            droppedEntry.value.second
+                            }
+                            is ServerListSlot.Dropped -> {
+                                val droppedName = slot.name
+                                val droppedSlotId =
+                                    slot.slotId
                         val reason = plainTypedServerFailure(
                             droppedReasonFor(droppedName)
                         )
@@ -2679,9 +2886,7 @@ internal fun PlayerSettingsPanel(
                             "Server asked us to wait",
                             "Rate-limited \u2014 wait"
                         )
-                        val rowKey = serverDroppedRowKey(
-                            droppedSlotId, droppedName
-                        )
+                        val rowKey = slot.key
                         PlayerSettingsRow(
                             label = com.xanyme.app.data
                                 .StreamWalkPolicy
@@ -2704,7 +2909,17 @@ internal fun PlayerSettingsPanel(
                             claimFocus =
                                 serverClaimantKey == rowKey,
                             onClick = {
-                                if (!waitReason) {
+                                if (waitReason) {
+                                    onPickOutcome(
+                                        tapFailureOutcome(
+                                            droppedName,
+                                            droppedReasonFor(
+                                                droppedName
+                                            ) ?: reason
+                                        )
+                                    )
+                                    onActivity()
+                                } else {
                                     focusRestore
                                         .onRowSelected(rowKey)
                                     onQualityPick()
@@ -2718,7 +2933,7 @@ internal fun PlayerSettingsPanel(
                                                 droppedOnlyServers
                                                     .map { it.first },
                                             droppedIndex =
-                                                droppedEntry.index,
+                                                slot.droppedIndex,
                                             pendingRows =
                                                 pendingRows,
                                             reason =
@@ -2738,11 +2953,10 @@ internal fun PlayerSettingsPanel(
                                 "Retry"
                             }
                         )
+                            }
+                        }
                     }
-                    if (listedBlocks.isEmpty() &&
-                        listedPending.isEmpty() &&
-                        listedDropped.isEmpty()
-                    ) {
+                    if (listedSlots.isEmpty()) {
                         item(
                             key = "quality:empty",
                             contentType = "yt_note"
@@ -2794,13 +3008,14 @@ internal fun PlayerSettingsPanel(
                                         .isNotBlank() ->
                                         loadAllProgressLabel
                                     loadAllRunning ->
-                                        "Loading one by one\u2026"
+                                        "Checking server " +
+                                            "details\u2026"
                                     rateLimited ->
                                         "Server asked us to " +
                                             "wait \u2014 stopped"
                                     else ->
-                                        "One by one, only " +
-                                            "when you tap"
+                                        "Retry checking " +
+                                            "server details"
                                 },
                                 // Running is label/chip
                                 // state, never a tick.
@@ -2817,7 +3032,14 @@ internal fun PlayerSettingsPanel(
                                     when {
                                         loadAllRunning ->
                                             onStopLoadAllServers()
-                                        rateLimited -> Unit
+                                        rateLimited ->
+                                            onPickOutcome(
+                                                tapFailureOutcome(
+                                                    "Checking " +
+                                                        "servers",
+                                                    "429"
+                                                )
+                                            )
                                         else ->
                                             onLoadAllServers()
                                     }

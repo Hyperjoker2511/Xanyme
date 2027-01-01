@@ -1330,11 +1330,12 @@ object StreamWalkPolicy {
             statedType.lowercase().contains("hard")
     }
 
-    /** Serial only, every road: one server at a time.
-     *  Unselected servers are never opened in parallel
-     *  or background (it can break websites / get the
-     *  app banned); only a tap or explicit serial
-     *  Load-all asks the next one. */
+    /** Play road serial only: one server at a time
+     *  while finding what plays. The separate
+     *  details fill (1.23.30) runs after playback
+     *  starts under [detailsConcurrency] +
+     *  [DetailsScheduler] (per-host 1, 429 stops
+     *  all); it never rides this cap. */
     fun parallelHosterCap(manual: Boolean, drain: Boolean): Int = 1
 
     /** Adaptive tier cap: weak safe default, powerful
@@ -1849,22 +1850,51 @@ object StreamWalkPolicy {
             }
     }
 
+    /** Details-fill concurrency (1.23.30, owner
+     *  rule superseding tap-only): every listed
+     *  server's DETAILS (quality/type/audio/
+     *  subtitle facts) fill in the background like
+     *  other apps, bounded small — weak 1, normal
+     *  2, powerful 3 max — and only the watched
+     *  server ever plays fully. Pure. */
+    fun detailsConcurrency(
+        weak: Boolean, powerful: Boolean
+    ): Int = when {
+        weak -> 1
+        powerful -> 3
+        else -> 2
+    }
+
+    /** Same-source failover bound (1.23.30):
+     *  before other sources, at most this many
+     *  untried same-source servers are tried,
+     *  serially; a 429 stops the walk at once. */
+    const val SAME_SOURCE_FAILOVER_MAX = 3
+
     /**
-     * Explicit Load-all plan (1.23.27): the listed
-     * slots in order, each exactly once, strictly
-     * serial — [next] hands out one slot at a time
-     * and only after the previous outcome is noted.
-     * A 429 stops the whole plan at once (nothing
-     * else is asked behind a rate limit); a cancel
-     * stops it too. There is no background plan:
-     * this exists only behind the viewer's explicit
-     * Load-all tap. Pure.
+     * Details-fill scheduler (1.23.30): hands out
+     * listed slots under a small concurrency cap
+     * with at most ONE in flight per host lane
+     * (the stated hoster host, else the source
+     * host — an opaque id is never guessed into
+     * its own lane). Pausing (playback buffering)
+     * launches nothing new; in-flight slots finish
+     * and release. A 429 stops ALL further
+     * launches at once; cancel does the same.
+     * Each slot is handed out exactly once, in
+     * listed order subject to the host lane. Pure.
      */
-    class LoadAllPlan(slotIds: List<String>) {
+    class DetailsScheduler(
+        slots: List<Pair<String, String>>,
+        cap: Int
+    ) {
+        private val cap = cap.coerceIn(1, 3)
         private val queue = ArrayDeque(
-            slotIds.filter { it.isNotBlank() }
-                .distinct()
+            slots.filter { it.first.isNotBlank() }
+                .distinctBy { it.first }
         )
+        private val running =
+            mutableMapOf<String, String>()
         val total: Int = queue.size
         var attempted: Int = 0
             private set
@@ -1872,19 +1902,35 @@ object StreamWalkPolicy {
             private set
         var rateLimited: Boolean = false
             private set
+        @Volatile var paused: Boolean = false
 
+        /** Next slot allowed to launch now, or
+         *  null when capped, host-blocked, paused
+         *  or stopped. A host-blocked head never
+         *  blocks a later slot on a free lane. */
         @Synchronized
-        fun next(): String? {
-            if (stopped) return null
-            val slot = queue.removeFirstOrNull()
-                ?: return null
+        fun tryAcquire(): String? {
+            if (stopped || paused ||
+                running.size >= cap
+            ) {
+                return null
+            }
+            val lanes = running.values.toSet()
+            val next = queue.firstOrNull {
+                it.second !in lanes
+            } ?: return null
+            queue.remove(next)
+            running[next.first] = next.second
             attempted++
-            return slot
+            return next.first
         }
 
-        /** Note one outcome; a 429 stops all. */
+        /** One slot finished. A 429 stops every
+         *  further launch; slots already in flight
+         *  still release normally. */
         @Synchronized
-        fun noteOutcome(rateLimited: Boolean) {
+        fun release(slotId: String, rateLimited: Boolean) {
+            running.remove(slotId)
             if (rateLimited) {
                 this.rateLimited = true
                 stopped = true
@@ -1899,7 +1945,14 @@ object StreamWalkPolicy {
         }
 
         @Synchronized
+        fun isDone(): Boolean =
+            queue.isEmpty() && running.isEmpty()
+
+        @Synchronized
         fun remaining(): Int = queue.size
+
+        @Synchronized
+        fun runningCount(): Int = running.size
     }
 
     /** Manual-tap breaker wait (1.23.27): ONLY a

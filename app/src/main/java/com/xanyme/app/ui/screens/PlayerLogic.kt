@@ -314,7 +314,13 @@ data class LoadedLinks(
     val animeTitle: String = "",
     // Caller side effects, applied by PlayerCore only when
     // this load is still the current generation.
-    val commit: (() -> Unit)? = null
+    val commit: (() -> Unit)? = null,
+    // Honest failover (1.23.30): when [videos] is
+    // empty because the next-source resolve failed,
+    // the REAL per-source reasons ride here instead
+    // of collapsing to null / a generic line.
+    val failureReason: String? = null,
+    val failureDetail: String = ""
 )
 
 private const val DEFAULT_UA =

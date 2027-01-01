@@ -421,8 +421,9 @@ class EngineFixes12323Test {
         assertTrue(
             panels.contains("contentType = { \"yt_server\" }")
         )
-        // Tap-to-load only: pending rows say so, and
-        // Load all is the explicit serial door.
+        // Pending rows stay tappable; Load all /
+        // Stop is the manual details retry door
+        // (1.23.30 auto fill supersedes tap-only).
         assertTrue(panels.contains("\"Tap to load\""))
         assertTrue(panels.contains("Load all servers"))
     }
@@ -469,10 +470,11 @@ class EngineFixes12323Test {
         )
     }
 
-    // 1.23.27 core: no background drain, no status
-    // writes onto extension objects, explicit
-    // serial Load-all only.
-    @Test fun fetchRemainingIsNoOpAndLoadAllIsExplicit() {
+    // 1.23.30: fetchRemaining stays a no-op (the
+    // player starts the details fill after the
+    // first frame), no status writes onto
+    // extension objects, bounded details fill.
+    @Test fun fetchRemainingIsNoOpAndDetailsFillBounded() {
         val bridge = src("data/ExtensionBridge.kt")
         val start = bridge.indexOf("fun fetchRemaining(")
         val end = bridge.indexOf("data class LoadAllProgress", start)
@@ -482,10 +484,11 @@ class EngineFixes12323Test {
         assertFalse(body.contains("launch"))
         assertFalse(body.contains("fetchHoster"))
         assertFalse(body.contains("async"))
-        // Explicit Load-all exists, serial via plan,
-        // stoppable through cancelDrain's job cancel.
+        // Details fill exists, bounded via the
+        // scheduler, stoppable through cancelDrain.
         assertTrue(bridge.contains("fun loadAllServers("))
-        assertTrue(bridge.contains("LoadAllPlan("))
+        assertTrue(bridge.contains("DetailsScheduler("))
+        assertTrue(bridge.contains("detailsOnly = true"))
         assertTrue(bridge.contains("fun cancelDrain("))
         assertTrue(bridge.contains("drainJob?.cancel()"))
         // Yielding to a manual tap never resumes.

@@ -1505,34 +1505,46 @@ class StreamWalkPolicyTest {
     }
 
     @Test
-    fun loadAllPlanSerialExactlyOnce429AndCancelStop() {
-        val p = StreamWalkPolicy
-        val plan = StreamWalkPolicy.LoadAllPlan(
-            listOf("a", "b", "a", "c", "")
+    fun detailsSchedulerExactlyOnce429AndCancelStop() {
+        // 1.23.30 details fill supersedes the old
+        // explicit serial Load-all plan.
+        val plan = StreamWalkPolicy.DetailsScheduler(
+            listOf(
+                "a" to "h1", "b" to "h2",
+                "a" to "h3", "c" to "h4", "" to "h5"
+            ),
+            cap = 1
         )
         assertEquals(3, plan.total)
-        assertEquals("a", plan.next())
-        plan.noteOutcome(rateLimited = false)
-        assertEquals("b", plan.next())
+        assertEquals("a", plan.tryAcquire())
+        plan.release("a", rateLimited = false)
+        assertEquals("b", plan.tryAcquire())
         // 429 stops all: c is never asked.
-        plan.noteOutcome(rateLimited = true)
+        plan.release("b", rateLimited = true)
         assertTrue(plan.stopped)
         assertTrue(plan.rateLimited)
-        assertEquals(null, plan.next())
+        assertEquals(null, plan.tryAcquire())
         assertEquals(2, plan.attempted)
         // Cancel stops the rest too.
-        val cancelled = StreamWalkPolicy.LoadAllPlan(listOf("x", "y"))
-        assertEquals("x", cancelled.next())
+        val cancelled = StreamWalkPolicy
+            .DetailsScheduler(
+                listOf("x" to "h1", "y" to "h2"),
+                cap = 1
+            )
+        assertEquals("x", cancelled.tryAcquire())
         cancelled.cancel()
-        assertEquals(null, cancelled.next())
+        assertEquals(null, cancelled.tryAcquire())
         assertEquals(0, cancelled.remaining())
         // Clean run: each exactly once, in order.
-        val clean = StreamWalkPolicy.LoadAllPlan(listOf("x", "y", "z"))
+        val clean = StreamWalkPolicy.DetailsScheduler(
+            listOf("x" to "h1", "y" to "h2", "z" to "h3"),
+            cap = 1
+        )
         val seen = mutableListOf<String>()
         while (true) {
-            val next = clean.next() ?: break
+            val next = clean.tryAcquire() ?: break
             seen += next
-            clean.noteOutcome(rateLimited = false)
+            clean.release(next, rateLimited = false)
         }
         assertEquals(listOf("x", "y", "z"), seen)
     }

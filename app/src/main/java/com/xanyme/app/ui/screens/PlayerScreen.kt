@@ -350,7 +350,14 @@ fun PlayerScreen(
                         activeKey = out.sourceId.toString()
                     }
                 )
-                is ResolveOutcome.Failure -> null
+                // Honest failover (1.23.30): the real
+                // per-source reasons ride back instead
+                // of collapsing to null.
+                is ResolveOutcome.Failure -> LoadedLinks(
+                    emptyList(),
+                    failureReason = out.reason,
+                    failureDetail = out.detail
+                )
             }
         },
         autoFailover = isAutoPick,
@@ -448,7 +455,11 @@ fun PlayerScreen(
                         animeUrl = out.anime?.url.orEmpty(),
                         animeTitle = out.anime?.title.orEmpty()
                     )
-                    is ResolveOutcome.Failure -> LoadedLinks(emptyList())
+                    is ResolveOutcome.Failure -> LoadedLinks(
+                        emptyList(),
+                        failureReason = out.reason,
+                        failureDetail = out.detail
+                    )
                 }
             }
         } else {
@@ -1066,13 +1077,28 @@ fun SessionPlayerScreen(
     // installed). Excludes every source already tried.
     val sessionNextSourceLoader: suspend () -> LoadedLinks? = {
         val resolved = resolveSession(null, sessionTriedIds)
-        resolved?.takeIf { it.videos.isNotEmpty() }?.let {
+        if (resolved != null &&
+            resolved.videos.isNotEmpty()
+        ) {
             LoadedLinks(
-                it.videos, it.dropped, it.sourceName, it.sourceId,
-                episodeUrl = it.episodeUrl,
-                animeUrl = it.animeUrl,
-                animeTitle = it.animeTitle,
-                commit = { commitSessionResolve(it, null) }
+                resolved.videos, resolved.dropped,
+                resolved.sourceName, resolved.sourceId,
+                episodeUrl = resolved.episodeUrl,
+                animeUrl = resolved.animeUrl,
+                animeTitle = resolved.animeTitle,
+                commit = {
+                    commitSessionResolve(resolved, null)
+                }
+            )
+        } else {
+            // Honest failover (1.23.30): name why
+            // the other sources could not play.
+            LoadedLinks(
+                emptyList(),
+                failureReason = resolved?.failureReason
+                    ?: "No other source has this episode.",
+                failureDetail =
+                    resolved?.failureReason.orEmpty()
             )
         }
     }
@@ -1225,7 +1251,11 @@ fun SessionPlayerScreen(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    LoadedLinks(emptyList())
+                    LoadedLinks(
+                        emptyList(),
+                        failureReason = t.plainUserReason(),
+                        failureDetail = t.fullReason()
+                    )
                 }
             }
         },
@@ -2696,6 +2726,18 @@ internal fun PlayerCore(
     var sourcesOpen by remember { mutableStateOf(false) }
     // Persistent pick outcome (1.23.29).
     var pickOutcome by remember { mutableStateOf("") }
+    // Manual pick expectation (1.23.30 gate): the
+    // tapped server/quality label + its exact link.
+    // "Playing" is claimed only on that link's
+    // first frame; an error/stall/failover before
+    // it names the plain reason in-panel — never
+    // a silent revert to the previous row.
+    var manualPickLabel by remember {
+        mutableStateOf("")
+    }
+    var manualPickUrl by remember {
+        mutableStateOf("")
+    }
     // Explicit viewer pause only (watchdog).
     var explicitUserPaused by remember {
         mutableStateOf(false)
@@ -2779,11 +2821,57 @@ internal fun PlayerCore(
     var pendingPickIdentity by remember {
         mutableStateOf<String?>(null)
     }
-    // Explicit Load all servers (1.23.27): default
-    // off, serial only on the viewer's tap, Stop
-    // cancels. No background/auto server loading.
+    // Details fill / Load all (1.23.30): fills
+    // automatically after the first frame (bounded,
+    // per-host 1, 429 stops all, buffering pauses
+    // launches); Load all / Stop is manual
+    // retry/stop. Closing the panel never stops it.
     var loadAllRunning by remember {
         mutableStateOf(false)
+    }
+    // Identity the auto fill already started for,
+    // and the identity the viewer (or a 429)
+    // stopped: auto never restarts either until
+    // the episode/source/server identity changes.
+    var detailsAutoKey by remember {
+        mutableStateOf<String?>(null)
+    }
+    var detailsStoppedKey by remember {
+        mutableStateOf<String?>(null)
+    }
+    // Re-arm tick (gate P1-4): a failed pending /
+    // stated tap cancelled the fill for its own
+    // extraction; bumping this re-fires the auto
+    // effect below so the fill resumes behind the
+    // still-playing stream instead of staying dead
+    // until an identity change. A 429 never bumps.
+    var detailsAutoRearmTick by remember {
+        mutableStateOf(0)
+    }
+    // Kills a CAS-retry wait (gate P1-4) when the
+    // fill is stopped/left/switched meanwhile.
+    var loadAllRetryToken by remember {
+        mutableStateOf(0)
+    }
+    // Stated-variant tap busy/generation (gate
+    // P2): a double-tap on the same quality is a
+    // no-op, a different quality supersedes, and
+    // a superseded resolve never prepares.
+    var statedVariantBusy by remember {
+        mutableStateOf<String?>(null)
+    }
+    var statedVariantGeneration by remember {
+        mutableStateOf(0)
+    }
+    // Honest failover record (1.23.30): every
+    // same-source server / other source tried or
+    // skipped, with its real reason, for the error
+    // view and Diagnostics. Never a generic line.
+    var failoverAttempts by remember {
+        mutableStateOf<
+            List<com.xanyme.app.data.Diagnostics
+                .FailoverAttempt>
+        >(emptyList())
     }
     var loadAllJob by remember {
         mutableStateOf<Job?>(null)
@@ -2859,6 +2947,313 @@ internal fun PlayerCore(
         pendingServerRows = unionPendingRows(
             sid, epUrl, rows
         )
+    }
+    // Stop the details fill (leave / switch /
+    // Stop row): cancel the bridge job for both
+    // identities. Panel close never calls this.
+    fun stopLoadAllAndDrain() {
+        loadAllJob?.cancel()
+        loadAllJob = null
+        loadAllRunning = false
+        // A CAS-retry wait dies with the stop: it
+        // must never restart a fill the viewer /
+        // a switch / leaving just cancelled.
+        loadAllRetryToken++
+        // A cancelled fill may restart after the
+        // next first frame (server/source switch);
+        // a viewer Stop / 429 holds via
+        // detailsStoppedKey instead.
+        detailsAutoKey = null
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            ExtensionBridge.cancelDrain(
+                servingSourceId, servingEpisodeUrl
+            )
+        }
+        if (pendingSourceId != 0L &&
+            pendingEpisodeUrl.isNotBlank() &&
+            (pendingSourceId != servingSourceId ||
+                pendingEpisodeUrl != servingEpisodeUrl)
+        ) {
+            ExtensionBridge.cancelDrain(
+                pendingSourceId, pendingEpisodeUrl
+            )
+        }
+    }
+    // A failed hand tap (pending/stated) re-arms
+    // the auto fill it cancelled (gate P1-4): the
+    // tick re-fires the auto effect, which still
+    // honours first-frame / Stop / 429 holds.
+    fun rearmDetailsAutoFill() {
+        detailsAutoKey = null
+        detailsAutoRearmTick++
+    }
+    fun stopLoadAllServers() {
+        // The viewer's Stop: auto fill stays off
+        // for this identity until it changes.
+        detailsStoppedKey = pendingIdentityKey
+            ?: "$servingSourceId|$servingEpisodeUrl"
+        stopLoadAllAndDrain()
+        if (pendingPickBusy != null &&
+            pendingPickJob?.isActive != true
+        ) {
+            pendingPickBusy = null
+        }
+    }
+    // Details fill start (1.23.30): auto after the
+    // first frame, or the Load all row as manual
+    // retry. Same bridge road either way; answers
+    // publish live through lateArrivals and the
+    // frozen Quality snapshot appends on progress
+    // ticks (scroll-idle gated in the panel).
+    fun startLoadAllServers(auto: Boolean = false) {
+        if (loadAllRunning || localMode) return
+        val sid = if (auto) {
+            servingSourceId
+        } else {
+            pendingSourceId
+        }
+        val epUrl = if (auto) {
+            servingEpisodeUrl
+        } else {
+            pendingEpisodeUrl
+        }
+        if (sid == 0L || epUrl.isBlank()) {
+            if (!auto) {
+                playerNote =
+                    "Servers can't be checked here"
+            }
+            return
+        }
+        val identityKey = "$sid|$epUrl"
+        if (auto && (detailsAutoKey == identityKey ||
+                detailsStoppedKey == identityKey)
+        ) {
+            return
+        }
+        // A hand pick in flight wins; the fill
+        // never runs beside it. It restarts after
+        // that pick's first frame.
+        if (pendingPickJob?.isActive == true) {
+            if (!auto) {
+                playerNote = "Trying that server\u2026"
+            }
+            return
+        }
+        loadAllRunning = true
+        loadAllJob = null
+        val generation = ++loadAllGeneration
+        loadAllProgressLabel =
+            "Checking server details\u2026"
+        loadAllTick++
+        val retryToken = loadAllRetryToken
+        // One start attempt; ALREADY_RUNNING (the
+        // previous fill still unwinding its CAS
+        // after a cancel) waits and retries instead
+        // of burning detailsAutoKey and never
+        // filling again (gate P1-4). Bounded ~6 s;
+        // a stop/switch/leave kills the wait via
+        // loadAllRetryToken, a newer start via
+        // generation. Auto excludes already-failed
+        // servers; manual Load all includes them
+        // as the retry (gate P1-3).
+        fun attemptLoadAll(attempt: Int) {
+            if (generation != loadAllGeneration ||
+                retryToken != loadAllRetryToken
+            ) {
+                return
+            }
+            val started = ExtensionBridge.loadAllServers(
+                sid, epUrl,
+                onProgress = { progress ->
+                // Core calls from its IO scope:
+                // every UI write hops to main.
+                scope.launch {
+                    if (generation !=
+                        loadAllGeneration
+                    ) {
+                        return@launch
+                    }
+                    loadAllTick++
+                    pendingServerRows =
+                        unionPendingRows(
+                            sid, epUrl,
+                            ExtensionBridge
+                                .pendingServerRows(
+                                    sid, epUrl
+                                )
+                        )
+                    val finished = progress.stopped ||
+                        (progress.total > 0 &&
+                            progress.done >=
+                            progress.total)
+                    loadAllProgressLabel = when {
+                        progress.rateLimited ->
+                            "A server asked us to " +
+                                "wait — stopped " +
+                                "checking. Try " +
+                                "again later."
+                        progress.stopped &&
+                            progress.done <
+                            progress.total ->
+                            "Stopped — " +
+                                "${progress.done} " +
+                                "of " +
+                                "${progress.total} " +
+                                "checked"
+                        finished ->
+                            "Checked " +
+                                "${progress.total} " +
+                                "servers \u00b7 " +
+                                "${progress.ready} " +
+                                "ready" +
+                                if (progress.failed >
+                                    0
+                                ) {
+                                    " \u00b7 " +
+                                        "${progress.failed}" +
+                                        " failed"
+                                } else {
+                                    ""
+                                }
+                        else ->
+                            "Checking server " +
+                                "details\u2026 " +
+                                "${progress.done} " +
+                                "of " +
+                                "${progress.total}"
+                    }
+                    if (finished) {
+                        loadAllRunning = false
+                        loadAllJob = null
+                        if (pendingPickJob
+                                ?.isActive != true
+                        ) {
+                            pendingPickBusy = null
+                        }
+                        if (progress.rateLimited) {
+                            // 429 hard stop: auto
+                            // never restarts this
+                            // identity; manual Load
+                            // all is the retry.
+                            detailsStoppedKey =
+                                identityKey
+                            if (!auto) {
+                                playerNote =
+                                    "A server asked " +
+                                        "us to wait — " +
+                                        "stopped checking"
+                            }
+                        }
+                    }
+                }
+            },
+                mediaId = mediaId,
+                includeFailedServers = !auto
+            )
+            when (started) {
+                ExtensionBridge.LoadAllStart
+                    .ALREADY_RUNNING -> {
+                    if (attempt >= 30) {
+                        // Still owned after the
+                        // bound: settle the row,
+                        // auto identity UNBURNED so
+                        // a later first frame /
+                        // re-arm can fill.
+                        loadAllRunning = false
+                        loadAllProgressLabel = ""
+                        loadAllTick++
+                        if (!auto) {
+                            playerNote =
+                                "Still checking " +
+                                    "servers \u2014 tap " +
+                                    "Load all again"
+                        }
+                    } else {
+                        scope.launch {
+                            delay(200L)
+                            if (loadAllRunning) {
+                                attemptLoadAll(
+                                    attempt + 1
+                                )
+                            }
+                        }
+                    }
+                }
+                ExtensionBridge.LoadAllStart
+                    .NOTHING_PENDING -> {
+                    // Nothing left to check: never
+                    // leave the row claiming work
+                    // that is not ours.
+                    loadAllRunning = false
+                    loadAllProgressLabel = ""
+                    loadAllTick++
+                    pendingServerRows =
+                        unionPendingRows(
+                            sid, epUrl,
+                            ExtensionBridge
+                                .pendingServerRows(
+                                    sid, epUrl
+                                )
+                        )
+                    if (auto) {
+                        detailsAutoKey = identityKey
+                    } else {
+                        playerNote =
+                            "No servers left to check"
+                    }
+                }
+                ExtensionBridge.LoadAllStart.STARTED -> {
+                    if (auto) {
+                        detailsAutoKey = identityKey
+                    } else {
+                        // Manual retry clears a
+                        // Stop / 429 hold.
+                        detailsStoppedKey = null
+                        detailsAutoKey = identityKey
+                    }
+                }
+            }
+        }
+        attemptLoadAll(0)
+    }
+    // Auto details fill (1.23.30): after the first
+    // frame only, so it never slows playback
+    // start; continues while playing even with
+    // the panel closed; cancelled on leave /
+    // episode / source / server switch by the
+    // roads that own those switches.
+    LaunchedEffect(
+        firstFrameRendered, servingSourceId,
+        servingEpisodeUrl, videos.isNotEmpty(),
+        loading,
+        // Failed-tap re-arm (gate P1-4): the tick
+        // re-fires this even when first frame /
+        // identity never changed.
+        detailsAutoRearmTick
+    ) {
+        if (firstFrameRendered && !loading &&
+            videos.isNotEmpty()
+        ) {
+            startLoadAllServers(auto = true)
+        }
+    }
+    // Buffering pauses NEW details launches
+    // (1.23.30): in-flight slots finish, playback
+    // rebuffering never competes with the fill.
+    LaunchedEffect(
+        buffering, servingSourceId,
+        servingEpisodeUrl
+    ) {
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            ExtensionBridge.setDetailsPaused(
+                servingSourceId, servingEpisodeUrl,
+                buffering
+            )
+        }
     }
     // Source generation token (row 193): EVERY resolve road
     // — Stage 2 first load, automatic cross-source failover,
@@ -3364,8 +3759,9 @@ internal fun PlayerCore(
                         currentDroppedHosters, arrival.dropped
                     )
             }
-            // During explicit Load all every arrival
-            // is an explicit snapshot refresh.
+            // During the details fill every arrival
+            // ticks the frozen snapshot refresh
+            // (scroll-idle gated in the panel).
             if (loadAllRunning) loadAllTick++
             // Every arrival refreshes the union of
             // pickable (pending + failed) servers.
@@ -3407,11 +3803,9 @@ internal fun PlayerCore(
     LaunchedEffect(settingsOpen, settingsSection) {
         sheetDoor = settingsSection
     }
-    // No auto server loading (1.23.27): opening
-    // Quality loads nothing. Only a tapped server
-    // or the explicit Load all button extracts,
-    // serially. (fetchRemaining auto-drain removed
-    // from this road; cancelDrain on close/pick.)
+    // Opening Quality loads nothing by itself:
+    // details fill auto-starts after the first
+    // frame (1.23.30), bounded and pausable.
     // Quality open: zero extra HTTP; stated variants + Media3 tracks only.
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
@@ -4173,37 +4567,23 @@ internal fun PlayerCore(
     // Back NEVER touches panelActivityTick/controlsTick
     // while a panel is open — a press meant to close must
     // not extend the 15 s auto-close it is escaping.
-    // Previous background work closes on the next
-    // tap, panel close and leaving the player
-    // (1.23.27): stop Load all + cancelDrain for
-    // both the serving and pending identities.
-    fun stopLoadAllAndDrain() {
-        loadAllJob?.cancel()
-        loadAllJob = null
-        loadAllRunning = false
-        if (servingSourceId != 0L &&
-            servingEpisodeUrl.isNotBlank()
-        ) {
-            ExtensionBridge.cancelDrain(
-                servingSourceId, servingEpisodeUrl
-            )
-        }
-        if (pendingSourceId != 0L &&
-            pendingEpisodeUrl.isNotBlank() &&
-            (pendingSourceId != servingSourceId ||
-                pendingEpisodeUrl != servingEpisodeUrl)
-        ) {
-            ExtensionBridge.cancelDrain(
-                pendingSourceId, pendingEpisodeUrl
-            )
-        }
-    }
+    // Leaving the player stops the details fill;
+    // closing a panel does not (1.23.30). Latest
+    // stop road (gate P2): pending identity is a
+    // per-recomposition value, so a Unit-keyed
+    // dispose capturing the first composition's
+    // stop cancelled the OLD identity and left
+    // the current fill running after leave.
+    val stopLoadAllNow by rememberUpdatedState(
+        ::stopLoadAllAndDrain
+    )
     DisposableEffect(Unit) {
-        onDispose { stopLoadAllAndDrain() }
+        onDispose { stopLoadAllNow() }
     }
 
     fun closePanelToControls() {
-        stopLoadAllAndDrain()
+        // Details keep filling while playing with
+        // the panel closed (1.23.30).
         lastPanelCloseMs[0] = android.os.SystemClock.uptimeMillis()
         settingsOpen = false
         sourcesOpen = false
@@ -5672,11 +6052,229 @@ internal fun PlayerCore(
         // Stage-2 load that may be calling us from its catch).
         if (resolveJobKind != "load") resolveJob?.cancel()
         resolveJobKind = "failover"
-        ExtensionBridge.cancelDrain(servingSourceId, servingEpisodeUrl)
+        // Details fill stops for failover; it
+        // restarts after the next first frame.
+        stopLoadAllAndDrain()
         watchdogState = watchdogState.onResolveStart(
             android.os.SystemClock.elapsedRealtime(), false)
         loading = true
         resolveJob = scope.launch {
+            // Honest failover (1.23.30): before other
+            // sources, untried SAME-source servers
+            // are tried serially, bounded
+            // (SAME_SOURCE_FAILOVER_MAX), a 429 stops
+            // the same-source walk at once. Every
+            // tried/skipped server and source is
+            // recorded with its real reason.
+            val attempts = mutableListOf<
+                com.xanyme.app.data.Diagnostics
+                    .FailoverAttempt>()
+            val sameSid = servingSourceId
+                .takeIf { it != 0L } ?: pendingSourceId
+            val sameEp = servingEpisodeUrl
+                .ifBlank { pendingEpisodeUrl }
+            if (!localMode && sameSid != 0L &&
+                sameEp.isNotBlank()
+            ) {
+                val rows = ExtensionBridge
+                    .pendingServerRows(sameSid, sameEp)
+                rows.filter { it.failed }.forEach { row ->
+                    attempts += com.xanyme.app.data
+                        .Diagnostics.FailoverAttempt(
+                            row.name, tried = false,
+                            row.verdict.shortReason
+                                .ifBlank {
+                                    "already failed"
+                                }
+                        )
+                }
+                val untried = rows.filter { row ->
+                    !row.failed && !row.loading &&
+                        row.slotState !in setOf(
+                            "ready", "playing"
+                        ) &&
+                        row.deferredVariantCount == 0
+                }
+                var triedCount = 0
+                var rateStopped = false
+                for (row in untried) {
+                    if (generation != sourceGeneration) {
+                        return@launch
+                    }
+                    if (rateStopped) {
+                        attempts += com.xanyme.app.data
+                            .Diagnostics
+                            .FailoverAttempt(
+                                row.name, tried = false,
+                                "rate-limited — stopped"
+                            )
+                        continue
+                    }
+                    if (triedCount >= com.xanyme.app
+                            .data.StreamWalkPolicy
+                            .SAME_SOURCE_FAILOVER_MAX
+                    ) {
+                        attempts += com.xanyme.app.data
+                            .Diagnostics
+                            .FailoverAttempt(
+                                row.name, tried = false,
+                                "not tried — same-source " +
+                                    "limit reached"
+                            )
+                        continue
+                    }
+                    triedCount++
+                    autoPendingFallbacks++
+                    val result = try {
+                        ExtensionBridge
+                            .fetchPendingManual(
+                                sameSid, sameEp,
+                                row.slotId
+                                    .ifBlank { row.name },
+                                mediaId
+                            )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        attempts += com.xanyme.app.data
+                            .Diagnostics
+                            .FailoverAttempt(
+                                row.name, tried = true,
+                                t.plainUserReason()
+                            )
+                        if (com.xanyme.app.data
+                                .SourceRateGate
+                                .isRateLimited(t)
+                        ) {
+                            rateStopped = true
+                        }
+                        continue
+                    }
+                    if (generation != sourceGeneration) {
+                        return@launch
+                    }
+                    if (result.state ==
+                        com.xanyme.app.data
+                            .ManualPickState.PLAYABLE &&
+                        result.videos.isNotEmpty()
+                    ) {
+                        val baseUrl = (LoadedExtensions
+                            .byId(sameSid) as?
+                            eu.kanade.tachiyomi
+                                .animesource.online
+                                .AnimeHttpSource)
+                            ?.baseUrl
+                        val incoming = result.videos
+                            .toLinks(
+                                baseUrl,
+                                PlaybackSettings
+                                    .preferredSubType(
+                                        context
+                                    )
+                            ).links
+                        val (merged, fresh) =
+                            mergeIncomingLinks(
+                                videos, incoming
+                            )
+                        val target =
+                            manualPendingTargetIndex(
+                                merged, incoming, fresh,
+                                playbackIntent
+                                    ?.resolution
+                                    ?: PlaybackSettings
+                                        .preferredQuality(
+                                            context
+                                        )
+                            )
+                        if (target < 0) {
+                            attempts += com.xanyme.app
+                                .data.Diagnostics
+                                .FailoverAttempt(
+                                    row.name,
+                                    tried = true,
+                                    "gave no playable video"
+                                )
+                            continue
+                        }
+                        attempts += com.xanyme.app.data
+                            .Diagnostics
+                            .FailoverAttempt(
+                                row.name, tried = true,
+                                "playing"
+                            )
+                        failoverAttempts = attempts
+                        finishResolve(generation)
+                        deferredStreamError = null
+                        val prevDubLang = videos
+                            .getOrNull(currentIndex)
+                            ?.audioUrls
+                            ?.map { it.first }
+                            ?.elementAtOrNull(audioPick)
+                        videos = borrowSiblingSubtitles(
+                            merged,
+                            provenNoTextUrls()
+                        )
+                        currentIndex = target
+                        triedLinkIndices = emptySet()
+                        softwareRetryUsed = false
+                        hlsRetriedIndex = -1
+                        untypedRetriedIndex = -1
+                        streamSniffRetriedIndex = -1
+                        headerRetriedIndex = -1
+                        mergeFallbackUsed = false
+                        mergeHeardRetryUsed = false
+                        applyServerAudioIntent(
+                            videos[target], prevDubLang
+                        )
+                        streamError = null
+                        showSourceOffer = false
+                        loading = false
+                        playerNote =
+                            "Trying another server"
+                        prepare(
+                            videos[target],
+                            positionMs, true
+                        )
+                        return@launch
+                    }
+                    attempts += com.xanyme.app.data
+                        .Diagnostics.FailoverAttempt(
+                            row.name, tried = true,
+                            result.reason.ifBlank {
+                                when (result.state) {
+                                    com.xanyme.app.data
+                                        .ManualPickState
+                                        .RATE_LIMITED ->
+                                        "rate-limited — " +
+                                            "wait"
+                                    com.xanyme.app.data
+                                        .ManualPickState
+                                        .DEADLINE_DEFERRED ->
+                                        "wasn't tried " +
+                                            "in time"
+                                    com.xanyme.app.data
+                                        .ManualPickState
+                                        .NOT_TRIED ->
+                                        "wasn't tried yet"
+                                    com.xanyme.app.data
+                                        .ManualPickState
+                                        .STALE ->
+                                        "server list changed"
+                                    else ->
+                                        "didn't answer"
+                                }
+                            }
+                        )
+                    if (result.state ==
+                        com.xanyme.app.data
+                            .ManualPickState
+                            .RATE_LIMITED
+                    ) {
+                        rateStopped = true
+                    }
+                }
+            }
+            failoverAttempts = attempts
             val next = try {
                 loaderFn()
             } catch (e: CancellationException) {
@@ -5686,7 +6284,13 @@ internal fun PlayerCore(
                 if (isActive) settleCancelledResolve(generation)
                 throw e
             } catch (t: Throwable) {
-                null
+                // Real reason preserved (1.23.30),
+                // never collapsed to a generic line.
+                LoadedLinks(
+                    emptyList(),
+                    failureReason = t.plainUserReason(),
+                    failureDetail = t.fullReason()
+                )
             }
             if (generation != sourceGeneration) {
                 // Superseded by a manual pick: drop quietly,
@@ -5698,6 +6302,13 @@ internal fun PlayerCore(
                 }
                 settleSupersededResolve()
             } else if (next != null && next.videos.isNotEmpty()) {
+                attempts += com.xanyme.app.data
+                    .Diagnostics.FailoverAttempt(
+                        next.sourceName
+                            ?: "Another source",
+                        tried = true, "playing"
+                    )
+                failoverAttempts = attempts
                 finishResolve(generation)
                 // Commit AFTER prepare succeeds (below), not
                 // on resolve success alone (reviewer P2).
@@ -5789,8 +6400,48 @@ internal fun PlayerCore(
             } else {
                 finishResolve(generation)
                 loading = false
-                streamError = "No other source could play this episode either."
+                // Honest failover (1.23.30): name
+                // every tried/skipped server and
+                // source with its real reason —
+                // never a generic line.
+                val otherReason = next
+                    ?.failureReason?.trim()
+                    .orEmpty()
+                    .ifBlank {
+                        "no other source answered " +
+                            "for this episode"
+                    }
+                attempts += com.xanyme.app.data
+                    .Diagnostics.FailoverAttempt(
+                        "Other sources",
+                        tried = true, otherReason
+                    )
+                failoverAttempts = attempts
+                val headline = com.xanyme.app.data
+                    .Diagnostics
+                    .failoverHeadline(attempts)
+                streamError = headline
                 showSourceOffer = false
+                scope.launch {
+                    com.xanyme.app.data.Diagnostics
+                        .record(
+                            db,
+                            activeSourceName
+                                ?: "Resolver",
+                            "",
+                            "Playing the stream",
+                            headline,
+                            (com.xanyme.app.data
+                                .Diagnostics
+                                .failoverLines(attempts) +
+                                listOfNotNull(
+                                    next?.failureDetail
+                                        ?.takeIf {
+                                            it.isNotBlank()
+                                        }
+                                )).joinToString("\n")
+                        )
+                }
             }
         }
     }
@@ -5818,6 +6469,18 @@ internal fun PlayerCore(
             return
         }
         watchdogState = watchdogState.copy(actionInFlight = true)
+        if (manualPickLabel.isNotBlank() &&
+            !firstFrameRendered
+        ) {
+            pickOutcome = tapFailureOutcome(
+                manualPickLabel,
+                if (blackStream) {
+                    "timeout — no picture"
+                } else {
+                    "timeout — stopped loading"
+                }
+            )
+        }
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
@@ -5969,6 +6632,8 @@ internal fun PlayerCore(
         pickOutcome = "Loading $label\u2026"
         val pickedType = effectiveTypeForLink(link)
         scope.launch {
+            var played = false
+            var rateLimited = false
             try {
                 val resolved = ExtensionBridge
                     .resolvePendingVariantForQuality(
@@ -5980,9 +6645,9 @@ internal fun PlayerCore(
                     null, hoster = link.hoster
                 )
                 if (resolvedLink == null) {
-                    pickOutcome =
-                        "$label could not load \u2014 " +
-                            "still playing the current quality"
+                    pickOutcome = tapFailureOutcome(
+                        label, "unusable link shape"
+                    )
                     return@launch
                 }
                 val at = videos.indexOfFirst {
@@ -5990,8 +6655,9 @@ internal fun PlayerCore(
                         it.quality == link.quality
                 }
                 if (at < 0) {
-                    pickOutcome =
-                        "That quality list changed \u2014 reopen Quality"
+                    pickOutcome = tapFailureOutcome(
+                        label, "list changed"
+                    )
                     return@launch
                 }
                 videos = videos.toMutableList().also {
@@ -6001,31 +6667,209 @@ internal fun PlayerCore(
                 queueManualQualityIntent(
                     resolvedLink, pickedType
                 )
-                pickOutcome = "Playing $label"
+                manualPickLabel = label
+                manualPickUrl = resolvedLink.url
+                pickOutcome = "Loading $label\u2026"
                 prepare(
                     resolvedLink,
                     exoPlayer.currentPosition
                         .coerceAtLeast(0L),
                     exoPlayer.playWhenReady
                 )
+                played = true
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines
                         .CancellationException
                 ) {
                     throw t
                 }
-                pickOutcome = if (
-                    com.xanyme.app.data.SourceRateGate
-                        .isRateLimited(t)
-                ) {
-                    "Rate-limited \u2014 wait a little and tap again"
-                } else {
-                    "$label could not load \u2014 " +
-                        "still playing the current quality"
+                rateLimited = com.xanyme.app.data
+                    .SourceRateGate.isRateLimited(t)
+                pickOutcome = tapFailureOutcome(
+                    label,
+                    if (rateLimited) {
+                        "429"
+                    } else {
+                        t.plainUserReason()
+                    }
+                )
+            } finally {
+                // Failure re-arms the fill this tap
+                // cancelled (gate P1-4); 429 holds.
+                if (!played) {
+                    if (rateLimited) {
+                        detailsStoppedKey =
+                            "$servingSourceId|" +
+                                servingEpisodeUrl
+                    } else {
+                        rearmDetailsAutoFill()
+                    }
                 }
             }
         }
         return true
+    }
+
+    // Stated-variant quality tap (1.23.30): a
+    // details-filled server's stated quality that
+    // was kept unresolved resolves exactly now,
+    // serially; outcome stays in-panel on failure.
+    // Busy/generation (gate P2): a double-tap on
+    // the SAME quality is a no-op (one resolve,
+    // one prepare), a different quality
+    // supersedes, and a superseded resolve never
+    // prepares over the newer pick. A failure
+    // re-arms the auto fill it cancelled (P1-4);
+    // a 429 holds it instead.
+    fun pickStatedVariant(
+        slotId: String, height: Int, title: String,
+        bitrate: Int = 0
+    ) {
+        val label = height.takeIf { it > 0 }
+            ?.let { "${it}p" }
+            ?: plainBitrateLabel(bitrate)
+            ?: title.ifBlank { "That quality" }
+        if (localMode || servingSourceId == 0L ||
+            servingEpisodeUrl.isBlank() ||
+            slotId.isBlank()
+        ) {
+            // Never a silent tap (1.23.30).
+            pickOutcome = tapFailureOutcome(
+                label, "list changed"
+            )
+            return
+        }
+        val busyIdentity =
+            "$slotId|$height|$title|$bitrate"
+        if (statedVariantBusy == busyIdentity) {
+            pickOutcome = "Loading $label\u2026"
+            return
+        }
+        val generation = ++statedVariantGeneration
+        statedVariantBusy = busyIdentity
+        stopLoadAllAndDrain()
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(),
+            true
+        )
+        pickOutcome = "Loading $label\u2026"
+        val sourceGen = sourceGeneration
+        scope.launch {
+            var played = false
+            var rateLimited = false
+            try {
+                val resolved = ExtensionBridge
+                    .resolvePendingVariantForQuality(
+                        servingSourceId,
+                        servingEpisodeUrl,
+                        slotId,
+                        height.takeIf { it > 0 },
+                        title,
+                        bitrate
+                    )
+                if (generation !=
+                    statedVariantGeneration ||
+                    sourceGen != sourceGeneration
+                ) {
+                    return@launch
+                }
+                val baseUrl = (LoadedExtensions
+                    .byId(servingSourceId) as?
+                    eu.kanade.tachiyomi.animesource
+                        .online.AnimeHttpSource)
+                    ?.baseUrl
+                val incoming = listOfNotNull(resolved)
+                    .toLinks(
+                        baseUrl,
+                        PlaybackSettings
+                            .preferredSubType(context)
+                    ).links
+                if (incoming.isEmpty()) {
+                    pickOutcome = tapFailureOutcome(
+                        label, "unusable link shape"
+                    )
+                    return@launch
+                }
+                val (merged, fresh) =
+                    mergeIncomingLinks(videos, incoming)
+                val target = manualPendingTargetIndex(
+                    merged, incoming, fresh,
+                    height.takeIf { it > 0 }
+                )
+                if (target < 0) {
+                    pickOutcome = tapFailureOutcome(
+                        label, "list changed"
+                    )
+                    return@launch
+                }
+                val prevDubLang = videos
+                    .getOrNull(currentIndex)
+                    ?.audioUrls?.map { it.first }
+                    ?.elementAtOrNull(audioPick)
+                videos = borrowSiblingSubtitles(
+                    merged, provenNoTextUrls()
+                )
+                currentIndex = target
+                applyServerAudioIntent(
+                    videos[target], prevDubLang,
+                    explicitPick = true
+                )
+                queueManualQualityIntent(
+                    videos[target],
+                    effectiveTypeForLink(
+                        videos[target]
+                    )
+                )
+                manualPickLabel = label
+                manualPickUrl = videos[target].url
+                pickOutcome = "Loading $label\u2026"
+                prepare(
+                    videos[target],
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    exoPlayer.playWhenReady
+                )
+                played = true
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines
+                        .CancellationException
+                ) {
+                    throw t
+                }
+                if (generation !=
+                    statedVariantGeneration
+                ) {
+                    return@launch
+                }
+                rateLimited = com.xanyme.app.data
+                    .SourceRateGate.isRateLimited(t)
+                pickOutcome = tapFailureOutcome(
+                    label,
+                    if (rateLimited) {
+                        "429"
+                    } else {
+                        t.plainUserReason()
+                    }
+                )
+            } finally {
+                if (generation ==
+                    statedVariantGeneration
+                ) {
+                    statedVariantBusy = null
+                    if (!played &&
+                        sourceGen == sourceGeneration
+                    ) {
+                        if (rateLimited) {
+                            detailsStoppedKey =
+                                "$servingSourceId|" +
+                                    servingEpisodeUrl
+                        } else {
+                            rearmDetailsAutoFill()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun switchSource(
@@ -6112,6 +6956,10 @@ internal fun PlayerCore(
         )
         sourceSwitching = true
         loadError = null
+        // Details fill cancels on source switch
+        // (1.23.30); it restarts after the new
+        // source's first frame.
+        stopLoadAllAndDrain()
         watchdogState = watchdogState.onResolveStart(
             android.os.SystemClock.elapsedRealtime(), false
         )
@@ -9480,6 +10328,24 @@ internal fun PlayerCore(
                 // future cap talk; caps unchanged).
                 if (firstFrameRendered) return
                 firstFrameRendered = true
+                if (manualPickLabel.isNotBlank()) {
+                    val playingLink =
+                        videos.getOrNull(currentIndex)
+                    pickOutcome = if (playingLink != null &&
+                        playingLink.url == manualPickUrl
+                    ) {
+                        "Playing " + manualPickLabel
+                    } else {
+                        // Failover landed elsewhere:
+                        // say so, never claim the
+                        // tapped server played.
+                        manualPickLabel +
+                            " didn't play — switched " +
+                            "to another server"
+                    }
+                    manualPickLabel = ""
+                    manualPickUrl = ""
+                }
                 watchdogState = watchdogState.onFirstFrame(
                     android.os.SystemClock.elapsedRealtime(),
                     exoPlayer.currentPosition.coerceAtLeast(0L))
@@ -9741,9 +10607,27 @@ internal fun PlayerCore(
                 val streamHttpCode = httpResponseCodeOf(error.cause) ?: httpResponseCodeOf(error)
                 val isStreamRateLimited = streamHttpCode == 429 ||
                     com.xanyme.app.data.SourceRateGate.isRateLimited(error)
+                if (manualPickLabel.isNotBlank() &&
+                    failedLink != null &&
+                    failedLink.url == manualPickUrl
+                ) {
+                    // The tapped server/quality failed
+                    // before its first frame: name why
+                    // in-panel. Expectation stays until
+                    // a first frame settles it, so a
+                    // same-link retry that plays still
+                    // confirms Playing.
+                    pickOutcome = tapFailureOutcome(
+                        manualPickLabel, chain,
+                        streamHttpCode
+                    )
+                }
                 when {
                     !localMode && isStreamRateLimited -> {
-                        ExtensionBridge.cancelDrain(servingSourceId, servingEpisodeUrl)
+                        stopLoadAllAndDrain()
+                        detailsStoppedKey =
+                            "$servingSourceId|" +
+                                servingEpisodeUrl
                         watchdogState = watchdogState.copy(
                             phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
                         buffering = false; loading = false
@@ -11258,6 +12142,7 @@ internal fun PlayerCore(
                     )
                     .build()
             playerNote = "Quality: Auto (best for connection)"
+            pickOutcome = playerNote.orEmpty()
             return
         }
         val target = manifestVariantOptions(
@@ -11277,6 +12162,7 @@ internal fun PlayerCore(
                     .build()
             playerNote =
                 "Quality: ${variantLabel(height, 0)}"
+            pickOutcome = playerNote.orEmpty()
             return
         }
         appliedVariantLinkKey = currentTracksKey
@@ -11290,6 +12176,7 @@ internal fun PlayerCore(
                 )
                 .build()
         playerNote = "Quality: ${target.label}"
+        pickOutcome = playerNote.orEmpty()
     }
 
     /** Bandwidth-only quality pick: pin by bitrate
@@ -11305,6 +12192,7 @@ internal fun PlayerCore(
             // Variants not landed yet: the playing-row
             // effect above pins when they do.
             playerNote = "Quality: $label"
+        pickOutcome = playerNote.orEmpty()
             return
         }
         appliedVariantLinkKey = currentTracksKey
@@ -11318,6 +12206,7 @@ internal fun PlayerCore(
                 )
                 .build()
         playerNote = "Quality: $label"
+        pickOutcome = playerNote.orEmpty()
     }
 
     fun selectAudio(option: TrackOption) {
@@ -14226,140 +15115,6 @@ internal fun PlayerCore(
         }
         },
         {
-        // Explicit Load all servers (1.23.27):
-        // the core road — serial, exactly once per
-        // listed slot including failed retries, a
-        // 429 stops the whole plan, Stop cancels
-        // through cancelDrain, answers publish live
-        // through lateArrivals (merged above without
-        // moving the playing index). Default off —
-        // only this tap starts it, never auto.
-        fun stopLoadAllServers() {
-            stopLoadAllAndDrain()
-            if (pendingPickBusy != null &&
-                pendingPickJob?.isActive != true
-            ) {
-                pendingPickBusy = null
-            }
-        }
-        fun startLoadAllServers() {
-            if (loadAllRunning) return
-            val sid = pendingSourceId
-            val epUrl = pendingEpisodeUrl
-            if (sid == 0L || epUrl.isBlank()) {
-                playerNote =
-                    "Servers can't be loaded here"
-                return
-            }
-            // A hand pick in flight wins; Load all
-            // never runs beside it (serial, one road).
-            if (pendingPickJob?.isActive == true) {
-                playerNote = "Trying that server\u2026"
-                return
-            }
-            loadAllRunning = true
-            loadAllJob = null
-            val generation = ++loadAllGeneration
-            loadAllProgressLabel =
-                "Loading servers one by one\u2026"
-            loadAllTick++
-            val started = ExtensionBridge.loadAllServers(
-                sid, epUrl,
-                onProgress = { progress ->
-                    // Core calls from its IO scope:
-                    // every UI write hops to main.
-                    scope.launch {
-                        if (generation !=
-                            loadAllGeneration
-                        ) {
-                            return@launch
-                        }
-                        loadAllTick++
-                        pendingServerRows =
-                            unionPendingRows(
-                                sid, epUrl,
-                                ExtensionBridge
-                                    .pendingServerRows(
-                                        sid, epUrl
-                                    )
-                            )
-                        val finished = progress.stopped ||
-                            (progress.total > 0 &&
-                                progress.done >=
-                                progress.total)
-                        loadAllProgressLabel = when {
-                            progress.rateLimited ->
-                                "A server asked us to " +
-                                    "wait — stopped " +
-                                    "loading. Try " +
-                                    "again later."
-                            progress.stopped &&
-                                progress.done <
-                                progress.total ->
-                                "Stopped — " +
-                                    "${progress.done} " +
-                                    "of " +
-                                    "${progress.total} " +
-                                    "checked"
-                            finished ->
-                                "Checked " +
-                                    "${progress.total} " +
-                                    "servers \u00b7 " +
-                                    "${progress.ready} " +
-                                    "ready" +
-                                    if (progress.failed >
-                                        0
-                                    ) {
-                                        " \u00b7 " +
-                                            "${progress.failed}" +
-                                            " failed"
-                                    } else {
-                                        ""
-                                    }
-                            else ->
-                                "Loading servers one " +
-                                    "by one\u2026 " +
-                                    "${progress.done} " +
-                                    "of " +
-                                    "${progress.total}"
-                        }
-                        if (finished) {
-                            loadAllRunning = false
-                            loadAllJob = null
-                            if (pendingPickJob
-                                    ?.isActive != true
-                            ) {
-                                pendingPickBusy = null
-                            }
-                            if (progress.rateLimited) {
-                                playerNote =
-                                    "A server asked " +
-                                        "us to wait — " +
-                                        "stopped loading"
-                            }
-                        }
-                    }
-                },
-                mediaId = mediaId
-            )
-            if (!started) {
-                // Nothing pending (or a core Load all
-                // already owns the drain): never leave
-                // the row claiming work that is not
-                // ours. Failed rows stay tappable and
-                // Load all retries them when listed.
-                loadAllRunning = false
-                loadAllProgressLabel = ""
-                loadAllTick++
-                pendingServerRows = unionPendingRows(
-                    sid, epUrl,
-                    ExtensionBridge.pendingServerRows(
-                        sid, epUrl
-                    )
-                )
-                playerNote = "No servers left to load"
-            }
-        }
         // The ONE hand-pick road (1.23.20): a pending/
         // failed server tapped in the Quality/Server
         // tab, in EVERY state — playing, loading, or
@@ -14389,6 +15144,8 @@ internal fun PlayerCore(
             if (sid == 0L || epUrl.isBlank()) {
                 playerNote =
                     "That server can't be tried here"
+                pickOutcome = row.name +
+                    " — can't be tried here"
                 return
             }
             // Repeat tap on the SAME busy pending
@@ -14423,7 +15180,7 @@ internal fun PlayerCore(
             pendingPickBusy = slotId
             pickOutcome = "Loading ${row.name}\u2026"
             pendingPickIdentity = "$sid|$epUrl|$slotId"
-            ExtensionBridge.cancelDrain(sid, epUrl)
+            stopLoadAllAndDrain()
             autoPendingFallbacks = 0
             watchdogState = watchdogState.onResolveStart(android.os.SystemClock.elapsedRealtime(), true)
             if (wasEmpty) {
@@ -14432,23 +15189,36 @@ internal fun PlayerCore(
             pendingPickJob = scope.launch {
                 val thisPickJob = coroutineContext[Job]
                 var played = false
+                var pickRateLimited = false
                 // The plain reason, shown as-is: the
                 // bridge's ManualPickResult reason (or
                 // plainUserReason for a throw) — never
                 // a generic shrug, never a server name
                 // outside Quality.
-                fun pickFailed(reason: String = "") {
+                fun pickFailed(
+                    reason: String = "",
+                    rateLimited: Boolean = false
+                ) {
                     if (pickGeneration !=
                         sourceGeneration
                     ) {
                         return
                     }
+                    pickRateLimited = rateLimited
                     finishResolve(pickGeneration)
                     sourceSwitching = false
                     val plain = reason.trim().ifBlank {
                         "That server didn't answer"
                     }
-                    pickOutcome = plain
+                    // Named plain reason in-panel
+                    // (1.23.30): 429 wait / blocked /
+                    // our link handling / timeout
+                    // stay distinct, never silent.
+                    pickOutcome = tapFailureOutcome(
+                        row.name, plain
+                    )
+                    manualPickLabel = ""
+                    manualPickUrl = ""
                     if (videos.isEmpty()) {
                         loading = false
                         loadError = StageException(
@@ -14519,7 +15289,12 @@ internal fun PlayerCore(
                                             "That server " +
                                                 "didn't answer"
                                     }
-                                }
+                                },
+                                rateLimited =
+                                    result.state ==
+                                    com.xanyme.app.data
+                                        .ManualPickState
+                                        .RATE_LIMITED
                             )
                         fetched.isNullOrEmpty() ->
                             pickFailed(
@@ -14547,8 +15322,12 @@ internal fun PlayerCore(
                                 // bridge and say so plainly.
                                 val unusableReason =
                                     result.reason.ifBlank {
-                                        "That server gave " +
-                                            "no playable video"
+                                        // Videos arrived,
+                                        // none converted:
+                                        // our link
+                                        // handling, said
+                                        // plainly.
+                                        "unusable link shape"
                                     }
                                 ExtensionBridge
                                     .noteManualPickUnusable(
@@ -14703,6 +15482,8 @@ internal fun PlayerCore(
                                     )
                                     if (goesExternal) {
                                         settingsOpen = false
+                                        manualPickLabel = ""
+                                        manualPickUrl = ""
                                         playerNote =
                                             "Opening in the other player"
                                         launchExternalPlayer(
@@ -14712,8 +15493,27 @@ internal fun PlayerCore(
                                         )
                                     } else {
                                         playerNote = null // no premature Playing toast; first frame confirms
-                                        pickOutcome =
-                                            "Playing ${row.name}"
+                                        if (firstFrameRendered) {
+                                            // Re-attached in
+                                            // place on the
+                                            // playing link:
+                                            // already playing,
+                                            // say so now.
+                                            manualPickLabel = ""
+                                            manualPickUrl = ""
+                                            pickOutcome =
+                                                "Playing " +
+                                                    row.name
+                                        } else {
+                                            manualPickLabel =
+                                                row.name
+                                            manualPickUrl =
+                                                link.url
+                                            pickOutcome =
+                                                "Loading " +
+                                                    row.name +
+                                                    "\u2026"
+                                        }
                                     }
                                 } else {
                                     pickFailed(
@@ -14734,7 +15534,13 @@ internal fun PlayerCore(
                         // Diagnostics. Nothing-playing
                         // lands on the plain error
                         // surface, playing keeps playing.
-                        pickFailed(t.plainUserReason())
+                        pickFailed(
+                            t.plainUserReason(),
+                            rateLimited =
+                                com.xanyme.app.data
+                                    .SourceRateGate
+                                    .isRateLimited(t)
+                        )
                     }
                 } finally {
                     // Busy clears unless a NEWER pick
@@ -14760,10 +15566,26 @@ internal fun PlayerCore(
                                     )
                             )
                     }
-                    // No drain resumes behind the
-                    // panel (1.23.27): background work
-                    // stays closed until the viewer
-                    // taps a server or Load all.
+                    // A failed tap re-arms the auto
+                    // fill it cancelled (gate P1-4):
+                    // details keep filling behind the
+                    // still-playing stream, already-
+                    // failed servers excluded. A 429
+                    // holds auto instead; success
+                    // restarts via the next first
+                    // frame. Superseded picks do
+                    // neither — the newer road owns it.
+                    if (!played &&
+                        pickGeneration ==
+                        sourceGeneration
+                    ) {
+                        if (pickRateLimited) {
+                            detailsStoppedKey =
+                                "$sid|$epUrl"
+                        } else {
+                            rearmDetailsAutoFill()
+                        }
+                    }
                 }
             }
         }
@@ -15145,15 +15967,26 @@ internal fun PlayerCore(
                         stopLoadAllServers()
                     },
                     onQualityPick = {
-                        stopLoadAllAndDrain()
+                        // Details keep filling across a
+                        // quality pick (1.23.30); server
+                        // switch roads cancel + restart.
                     },
                     pickOutcomeLabel = pickOutcome,
+                    onPickOutcome = { pickOutcome = it },
                     // No coerce fallback: -1 ticks
                     // nothing rather than a wrong row.
                     currentQuality = qualityRowIdx
                         .indexOf(currentIndex),
                     onQuality = { idx ->
-                        if (idx in videos.indices) {
+                        if (idx !in videos.indices) {
+                            // Stale row: say so, never
+                            // a silent tap (1.23.30).
+                            pickOutcome =
+                                tapFailureOutcome(
+                                    "That quality",
+                                    "list changed"
+                                )
+                        } else {
                             val link = videos[idx]
                             // Label = playback (fresh-review
                             // fix): Dub auto-picks its dub
@@ -15197,6 +16030,11 @@ internal fun PlayerCore(
                                     }
                                 }
                                 playerNote = "Saved for this show"
+                                pickOutcome = "Playing " +
+                                    videoLinkServerName(link)
+                                        .ifBlank {
+                                            link.quality
+                                        }
                             } else if (
                                 pickQualityVariantIfKept(idx)
                             ) {
@@ -15204,7 +16042,18 @@ internal fun PlayerCore(
                                 // on this tap only;
                                 // outcome row reports.
                             } else {
-                            pickOutcome = ""
+                            val pickLabel = listOf(
+                                videoLinkServerName(link),
+                                videoLinkResolution(link)
+                                    ?.let { "${it}p" }
+                                    ?: link.quality
+                            ).filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(" ")
+                            manualPickLabel = pickLabel
+                            manualPickUrl = link.url
+                            pickOutcome =
+                                "Loading $pickLabel\u2026"
                             currentIndex = idx
                             applyServerAudioIntent(
                                 link, dubLang,
@@ -15272,6 +16121,78 @@ internal fun PlayerCore(
                     variantOptions = variantOptions,
                     variantManualHeight = effectiveVariantHeight,
                     onVariant = { selectVariant(it) },
+                    // Stated qualities of every
+                    // details-filled server (1.23.30),
+                    // refreshed on fill progress ticks;
+                    // tap resolves that variant.
+                    statedVariantsBySlot = remember(
+                        loadAllTick, pendingServerRows,
+                        servingSourceId,
+                        servingEpisodeUrl
+                    ) {
+                        if (servingSourceId == 0L ||
+                            servingEpisodeUrl.isBlank()
+                        ) {
+                            emptyMap()
+                        } else {
+                            ExtensionBridge
+                                .statedVariantsBySlot(
+                                    servingSourceId,
+                                    servingEpisodeUrl
+                                ).mapValues { (_, list) ->
+                                    list.map { variant ->
+                                        ServerVariantQuality(
+                                            height = variant
+                                                .height ?: 0,
+                                            selected = false,
+                                            playingNow = false,
+                                            detail = listOfNotNull(
+                                                plainBitrateLabel(
+                                                    variant
+                                                        .bitrate
+                                                ),
+                                                variant
+                                                    .audioLanguages
+                                                    .joinToString(
+                                                        ", "
+                                                    ).takeIf {
+                                                        it.isNotBlank()
+                                                    },
+                                                variant
+                                                    .subtitleLanguages
+                                                    .joinToString(
+                                                        ", "
+                                                    ).takeIf {
+                                                        it.isNotBlank()
+                                                    }
+                                            ).joinToString(
+                                                " \u00b7 "
+                                            ).ifBlank { null },
+                                            slotId = variant
+                                                .slotId,
+                                            title = variant
+                                                .title,
+                                            // Bandwidth-only
+                                            // stated variant
+                                            // (gate P2): kept
+                                            // by bitrate.
+                                            bitrate = variant
+                                                .bitrate ?: 0
+                                        )
+                                    }.filter {
+                                        it.height > 0 ||
+                                            it.bitrate > 0
+                                    }
+                                }
+                        }
+                    },
+                    onStatedVariant = {
+                        slotId, height, title, bitrate ->
+                        pickStatedVariant(
+                            slotId, height, title,
+                            bitrate
+                        )
+                    },
                     audioOptions = audioOptions,
                     onAudio = { selectAudio(it) },
                     // Every real track shows, hard
@@ -15783,9 +16704,29 @@ internal fun PlayerCore(
                                     boostMb
                             )
                             appendLine(
-                                "Unselected network calls: 0 " +
-                                    "(tap-to-load only)"
+                                "Server details: " +
+                                    if (loadAllRunning) {
+                                        "checking in " +
+                                            "background"
+                                    } else {
+                                        loadAllProgressLabel
+                                            .ifBlank {
+                                                "not checking"
+                                            }
+                                    }
                             )
+                            if (failoverAttempts
+                                    .isNotEmpty()
+                            ) {
+                                appendLine("Failover:")
+                                com.xanyme.app.data
+                                    .Diagnostics
+                                    .failoverLines(
+                                        failoverAttempts
+                                    ).forEach {
+                                        appendLine("- $it")
+                                    }
+                            }
                         }
                     }
                 )

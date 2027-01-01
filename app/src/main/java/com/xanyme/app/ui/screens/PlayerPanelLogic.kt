@@ -176,9 +176,182 @@ internal fun serverDroppedRowKey(
     slotId: String,
     name: String = ""
 ): String = if (slotId.isNotBlank()) {
-    "server:dropped:" + slotId.trim()
+    // Same fixed-slot key as pending/ready
+    // (1.23.30): one server keeps one row identity
+    // as its state fills in — no rekey, no ghost.
+    serverSlotRowKey(slotId)
 } else {
     "server:dropped:name:" + name.trim().lowercase()
+}
+
+/** Extension position of one server slot
+ *  (1.23.30): the index the extension listed it
+ *  at, parsed from its slot identity
+ *  ("slot:idx:N|fp:…", possibly inside a composite
+ *  block identity) or carried as data on the
+ *  pending row. -1 = not stated. Pure. */
+internal fun serverExtensionIndex(
+    slotId: String,
+    hosterIndex: Int = -1
+): Int {
+    if (hosterIndex >= 0) return hosterIndex
+    return Regex("""slot:idx:(-?\d+)""")
+        .find(slotId)?.groupValues?.get(1)
+        ?.toIntOrNull()?.takeIf { it >= 0 } ?: -1
+}
+
+/** One fixed server slot in the Quality list
+ *  (1.23.30, behaviour copied from how other
+ *  players present servers, own code): every
+ *  listed server owns one slot from the start,
+ *  its details fill in place, qualities group
+ *  inside it. [key] never changes with state. */
+internal sealed interface ServerListSlot {
+    val key: String
+    val extensionIndex: Int
+    val failed: Boolean
+    val fallbackIndex: Int
+
+    data class Ready(
+        val block: ServerTabBlock,
+        override val key: String,
+        override val extensionIndex: Int,
+        override val fallbackIndex: Int
+    ) : ServerListSlot {
+        override val failed: Boolean get() = false
+    }
+
+    data class Pending(
+        val row:
+            com.xanyme.app.data.ExtensionBridge
+                .PendingServerRow,
+        override val key: String,
+        override val extensionIndex: Int,
+        override val fallbackIndex: Int
+    ) : ServerListSlot {
+        override val failed: Boolean get() = row.failed
+    }
+
+    data class Dropped(
+        val name: String,
+        val slotId: String,
+        val droppedIndex: Int,
+        override val key: String,
+        override val extensionIndex: Int,
+        override val fallbackIndex: Int
+    ) : ServerListSlot {
+        override val failed: Boolean get() = true
+    }
+}
+
+/** Fixed-slot server order (1.23.30): stable
+ *  extension order for every server that has not
+ *  failed, failed servers settled at the end in
+ *  extension order. Applied to the frozen panel
+ *  snapshot only (entry / scroll-idle refresh),
+ *  never as a live re-sort while details stream
+ *  in or the viewer scrolls — a slot fills in
+ *  place, it does not jump. Slots with no stated
+ *  extension index keep their arrival order after
+ *  the indexed ones. Pure. */
+internal fun orderServerSlots(
+    slots: List<ServerListSlot>
+): List<ServerListSlot> = slots.sortedWith(
+    compareBy<ServerListSlot> { it.failed }
+        .thenBy {
+            if (it.extensionIndex >= 0) {
+                it.extensionIndex
+            } else {
+                Int.MAX_VALUE
+            }
+        }
+        .thenBy { it.fallbackIndex }
+)
+
+/** Plain reason for a server/quality tap that did
+ *  not play (1.23.30 gate: every listed server tap
+ *  plays or says why — never a silent revert).
+ *  The named causes stay distinct: rate-limit
+ *  wait, server-blocked, our link handling,
+ *  timeout. A real plain reason from the bridge
+ *  is kept as-is; technical text never reaches
+ *  the viewer. Pure. */
+internal fun plainTapFailureReason(
+    reason: String?,
+    httpStatus: Int? = null
+): String {
+    val r = reason?.trim().orEmpty()
+    val low = r.lowercase()
+    return when {
+        httpStatus == 429 || "429" in low ||
+            "rate limit" in low ||
+            "rate-limited" in low ||
+            "too many requests" in low ||
+            "asked us to wait" in low ->
+            "Rate-limited (429) — wait a little, " +
+                "then tap again"
+        httpStatus == 403 || "403" in low ||
+            "blocked" in low || "forbidden" in low ||
+            "cloudflare" in low ||
+            "browser check" in low ->
+            "Server blocked us — try another server"
+        "timed out" in low || "timeout" in low ||
+            "took too long" in low ||
+            "too slow" in low ->
+            "Server took too long — tap to try again"
+        "unusable link" in low ||
+            "link shape" in low ||
+            "link handling" in low ||
+            "expected url scheme" in low ||
+            "no scheme" in low ||
+            "recognised" in low ||
+            "recognized" in low ||
+            "unsupported format" in low ||
+            "conversion failed" in low ||
+            "can't use" in low ||
+            "cannot use" in low ->
+            "Our link handling failed — " +
+                "try another server"
+        httpStatus == 404 || httpStatus == 410 ||
+            "404" in low || "410" in low ||
+            "gone on server" in low ||
+            "no playable" in low ||
+            "no video" in low ||
+            "gave no" in low ||
+            "has no episode" in low ->
+            "Server has no playable video " +
+                "for this episode"
+        "list changed" in low || "stale" in low ->
+            "Server list changed — reopen Quality"
+        "not tried" in low || "never asked" in low ||
+            "wasn't tried" in low ||
+            "deadline" in low || "skipped" in low ->
+            "We didn't get to try that server — " +
+                "tap to try again"
+        r.isBlank() ->
+            "That server didn't answer — " +
+                "tap to try again"
+        // Technical chains stay in Diagnostics.
+        "exception" in low || "http" in low ||
+            "null" in low || r.length > 90 ->
+            "That server didn't answer — " +
+                "tap to try again"
+        else -> r
+    }
+}
+
+/** In-panel outcome for a tap that did not play:
+ *  the server/quality named with its plain
+ *  reason, never blank, never a silent revert
+ *  to the previous row. Pure. */
+internal fun tapFailureOutcome(
+    label: String,
+    reason: String?,
+    httpStatus: Int? = null
+): String {
+    val name = label.trim().ifBlank { "That server" }
+    return name + " — " +
+        plainTapFailureReason(reason, httpStatus)
 }
 
 /**
@@ -664,16 +837,27 @@ internal data class ServerLinkQuality(
     val isMasterAuto: Boolean = false
 )
 
-/** A master-variant quality of the playing stream. */
+/** A master-variant quality of the playing stream,
+ *  or (slotId stated, 1.23.30) a stated variant of
+ *  a details-filled server that resolves only on
+ *  its quality tap. */
 internal data class ServerVariantQuality(
     val height: Int,
     val selected: Boolean,
     val playingNow: Boolean,
-    val detail: String? = null
+    val detail: String? = null,
+    val slotId: String = "",
+    val title: String = "",
+    // Bandwidth-only stated variant (gate P2): no
+    // height stated, bitrate is its identity —
+    // shown and selectable by bitrate, never
+    // dropped for lacking a height.
+    val bitrate: Int = 0
 )
 
 internal enum class ServerQualityAction {
-    AUTO_VARIANT, VARIANT, AUTO_LINK, LINK
+    AUTO_VARIANT, VARIANT, AUTO_LINK, LINK,
+    STATED_VARIANT
 }
 
 /** One quality row inside an expanded server. */
@@ -685,8 +869,40 @@ internal data class PlannedServerQuality(
     val linkIndex: Int,
     val selected: Boolean,
     val playing: Boolean,
-    val detail: String? = null
+    val detail: String? = null,
+    // Stated-variant identity (1.23.30): the tap
+    // resolves exactly this slot's variant.
+    val slotId: String = "",
+    val title: String = "",
+    // Bandwidth-only row identity (gate P2).
+    val bitrate: Int = 0
 )
+
+/** TV focus claimant on the qualities page: the
+ *  selected/playing quality row, else the FIRST
+ *  real quality row — never a phantom key from
+ *  another page ("quality:now" does not exist
+ *  here, so a non-playing server's qualities
+ *  claimed nothing and TV focus was lost). */
+internal fun serverQualitiesClaimant(
+    blockKey: String,
+    planned: List<PlannedServerQuality>
+): String {
+    val row = planned.firstOrNull {
+        it.selected || it.playing
+    } ?: planned.firstOrNull()
+    return row?.let { "srvq:$blockKey:" + it.key }
+        ?: "quality:now"
+}
+
+/** A scroll-deferred snapshot tick is consumed
+ *  only when it actually lands (scroll idle) or
+ *  it is the entry fill; consuming it while
+ *  scrolling lost the final fill for good. */
+internal fun snapshotTickConsumed(
+    panelScrollIdle: Boolean,
+    entryPending: Boolean
+): Boolean = panelScrollIdle || entryPending
 
 /**
  * Quality rows inside one server, flat: heights
@@ -708,21 +924,52 @@ internal fun planServerQualities(
     variants: List<ServerVariantQuality>
 ): List<PlannedServerQuality> {
     val masterAuto = links.firstOrNull { it.isMasterAuto }
-    val variantHeights = variants.map { it.height }
+    // Auto is a real adaptive master only: stated
+    // variants of a details-filled server (slotId
+    // stated) never invent an Auto row (1.23.30).
+    val variantHeights = variants
+        .filter { it.slotId.isBlank() }
+        .map { it.height }
         .filter { it > 0 }.distinct()
     val adaptiveMaster = variantHeights.size >= 2
     val rows = mutableListOf<PlannedServerQuality>()
     variants.forEach { variant ->
-        if (variant.height <= 0) return@forEach
+        // Bandwidth-only stated variant (gate P2):
+        // no height, but a stated bitrate is a real
+        // selectable quality — label it by bitrate,
+        // never drop it or invent a height. A
+        // variant stating neither stays dropped.
+        if (variant.height <= 0 &&
+            variant.bitrate <= 0
+        ) {
+            return@forEach
+        }
+        val bandwidthOnly = variant.height <= 0
         rows += PlannedServerQuality(
-            key = "h:" + variant.height,
-            label = "${variant.height}p",
-            height = variant.height,
-            action = ServerQualityAction.VARIANT,
+            key = if (bandwidthOnly) {
+                "bw:" + variant.bitrate
+            } else {
+                "h:" + variant.height
+            },
+            label = if (bandwidthOnly) {
+                plainBitrateLabel(variant.bitrate)
+                    ?: "Quality"
+            } else {
+                "${variant.height}p"
+            },
+            height = variant.height.takeIf { it > 0 },
+            action = if (variant.slotId.isBlank()) {
+                ServerQualityAction.VARIANT
+            } else {
+                ServerQualityAction.STATED_VARIANT
+            },
             linkIndex = -1,
             selected = variant.selected,
             playing = variant.playingNow,
-            detail = variant.detail
+            detail = variant.detail,
+            slotId = variant.slotId,
+            title = variant.title,
+            bitrate = variant.bitrate
         )
     }
     links.forEach { link ->
@@ -749,15 +996,24 @@ internal fun planServerQualities(
             detail = link.detail
         )
     }
-    val hasHeights = rows.any { (it.height ?: 0) > 0 }
-    val kept = if (hasHeights) {
-        rows.filter { (it.height ?: 0) > 0 }
+    // Heightless links drop beside real qualities
+    // (heights OR bandwidth rows); bandwidth rows
+    // themselves always survive (gate P2).
+    val hasRealQualities = rows.any {
+        (it.height ?: 0) > 0 || it.bitrate > 0
+    }
+    val kept = if (hasRealQualities) {
+        rows.filter {
+            (it.height ?: 0) > 0 || it.bitrate > 0
+        }
     } else {
         rows
     }
     val deduped = kept
         .groupBy { row ->
             row.height?.takeIf { it > 0 }?.let { "h:$it" }
+                ?: row.bitrate.takeIf { it > 0 }
+                    ?.let { "bw:$it" }
                 ?: ("d:" + (row.detail ?: "")
                     .lowercase().trim())
         }
@@ -768,21 +1024,35 @@ internal fun planServerQualities(
                 }.thenBy {
                     if (it.selected) 1 else 0
                 }.thenBy {
-                    if (it.action ==
-                        ServerQualityAction.VARIANT
-                    ) 1 else 0
+                    // A playable link beats a stated
+                    // variant at the same height; a
+                    // manifest variant of the playing
+                    // stream beats both (1.23.30).
+                    when (it.action) {
+                        ServerQualityAction.VARIANT -> 2
+                        ServerQualityAction.LINK,
+                        ServerQualityAction.AUTO_LINK -> 1
+                        else -> 0
+                    }
                 }
             ) ?: group.first()
             winner.copy(
                 selected = group.any { it.selected },
                 playing = group.any { it.playing },
+                bitrate = group.maxOf { it.bitrate },
                 detail = dedupeDetailParts(
                     *group.mapNotNull { it.detail }
                         .toTypedArray()
                 )
             )
         }
-        .sortedByDescending { it.height ?: 0 }
+        // Heights descending, then bandwidth rows
+        // by bitrate descending (gate P2).
+        .sortedWith(
+            compareByDescending<PlannedServerQuality> {
+                it.height ?: 0
+            }.thenByDescending { it.bitrate }
+        )
     val auto = when {
         adaptiveMaster -> PlannedServerQuality(
             key = "auto",
@@ -1310,9 +1580,10 @@ internal fun serverAccountingLabel(
 /** Frozen Quality snapshot: background arrivals do
  *  not change the open panel (no ghost/repeat/count
  *  churn). An empty snapshot fills once; an explicit
- *  user refresh (Load all) APPENDS new rows only —
- *  shown rows keep place and content, never a
- *  continuous whole-list replacement (1.23.29). */
+ *  user refresh (Load all) appends new rows and
+ *  updates an existing slot's content in place
+ *  when it fails/fills — shown rows keep place,
+ *  never a continuous whole-list replacement. */
 internal data class QualityPanelSnapshot(
     val rows: List<StreamEngine.QualityPanelRow>,
     val pending:
@@ -1337,13 +1608,18 @@ internal fun frozenQualitySnapshot(
     else -> current
 }
 
-/** Append-only snapshot merge: existing ready /
- *  pending / dropped rows keep exact place and
- *  content; only genuinely new slotIds (ready rows
- *  by slot+link, pending/dropped by slot) append.
- *  A pending slot that became ready is NOT removed
- *  here — dedupe by slotId at render (ready wins)
- *  hides the stale twin without moving rows. */
+/** Snapshot merge on an explicit refresh tick:
+ *  existing rows keep their exact place, but an
+ *  existing slot's CONTENT updates in place when
+ *  it fails or fills (gate P1-1) — a pending slot
+ *  that failed shows failed with its reason, a
+ *  slot that filled leaves pending/dropped for
+ *  its ready row (same fixed-slot key), and a
+ *  dropped slot that answered leaves dropped.
+ *  Only genuinely new slots append; a slot absent
+ *  from every fresh list keeps its shown row
+ *  (fresh may be a partial union, never a reason
+ *  to ghost-delete a server). */
 internal fun appendQualitySnapshot(
     current: QualityPanelSnapshot,
     fresh: QualityPanelSnapshot
@@ -1353,40 +1629,122 @@ internal fun appendQualitySnapshot(
     ): String = row.slotId.trim().ifBlank {
         StreamEngine.qualityContentId(row)
     } + "|" + row.linkIndex
-    val readyKeys = current.rows.map(::readyKey).toSet()
-    val pendingKeys = current.pending
-        .map { pendingRowIdentity(it) }.toSet()
-    val droppedKeys = current.droppedSlotIds
-        .mapIndexed { i, slot ->
-            slot.trim().ifBlank {
-                "name:" + current.droppedNames
-                    .getOrElse(i) { "" }.trim().lowercase()
-            }
-        }.toSet()
-    val newDropped = fresh.droppedNames.indices.filter { i ->
-        val slot = fresh.droppedSlotIds
-            .getOrElse(i) { "" }.trim()
-        val key = slot.ifBlank {
-            "name:" + fresh.droppedNames[i]
+    fun droppedKey(
+        names: List<String>,
+        slotIds: List<String>,
+        i: Int
+    ): String = slotIds.getOrElse(i) { "" }.trim()
+        .ifBlank {
+            "name:" + names.getOrElse(i) { "" }
                 .trim().lowercase()
         }
-        key !in droppedKeys
+    val freshReadyByKey =
+        fresh.rows.associateBy(::readyKey)
+    val freshReadySlots = fresh.rows
+        .map { it.slotId.trim() }
+        .filter { it.isNotBlank() }.toSet()
+    val freshPendingById = fresh.pending
+        .associateBy { pendingRowIdentity(it) }
+    val freshDroppedSlots = fresh.droppedSlotIds
+        .map { it.trim() }
+        .filter { it.isNotBlank() }.toSet()
+    // Ready rows: same slot+link updates in place
+    // (detail/resolution as evidence lands), new
+    // links append in fresh order.
+    val readyKeys = current.rows.map(::readyKey).toSet()
+    val mergedRows = current.rows.map { row ->
+        freshReadyByKey[readyKey(row)] ?: row
+    } + fresh.rows.filter {
+        readyKey(it) !in readyKeys
     }
+    // Pending rows: the fresh state of the SAME
+    // slot replaces the shown row in place (untried
+    // -> failed/ready-candidate with its verdict);
+    // a slot fresh now carries only as ready or
+    // dropped has moved state, so its stale pending
+    // twin leaves instead of reading untried forever
+    // beside the truth. Deferred variants keep a
+    // fresh pending row, so they stay.
+    val pendingKeys = current.pending
+        .map { pendingRowIdentity(it) }.toSet()
+    val mergedPending = current.pending.mapNotNull { row ->
+        val freshRow =
+            freshPendingById[pendingRowIdentity(row)]
+        when {
+            freshRow != null -> freshRow
+            row.slotId.isNotBlank() &&
+                (row.slotId.trim() in freshReadySlots ||
+                    row.slotId.trim() in
+                    freshDroppedSlots) -> null
+            else -> row
+        }
+    } + fresh.pending.filter {
+        pendingRowIdentity(it) !in pendingKeys
+    }
+    val mergedPendingSlots = mergedPending
+        .map { it.slotId.trim() }
+        .filter { it.isNotBlank() }.toSet()
+    // Dropped rows: name updates in place by slot;
+    // a slot that answered (ready in fresh, no
+    // longer dropped there) leaves dropped; a
+    // dropped twin of a shown pending/ready slot
+    // is the same server once, never a second row.
+    val freshDroppedByKey = fresh.droppedNames.indices
+        .associateBy { i ->
+            droppedKey(
+                fresh.droppedNames,
+                fresh.droppedSlotIds, i
+            )
+        }
+    val keptDropped = current.droppedNames.indices
+        .filter { i ->
+            val slot = current.droppedSlotIds
+                .getOrElse(i) { "" }.trim()
+            slot.isBlank() ||
+                (slot !in freshReadySlots &&
+                    slot !in mergedPendingSlots)
+        }
+    val droppedKeys = current.droppedNames.indices
+        .map { i ->
+            droppedKey(
+                current.droppedNames,
+                current.droppedSlotIds, i
+            )
+        }.toSet()
+    val newDropped = fresh.droppedNames.indices
+        .filter { i ->
+            val slot = fresh.droppedSlotIds
+                .getOrElse(i) { "" }.trim()
+            droppedKey(
+                fresh.droppedNames,
+                fresh.droppedSlotIds, i
+            ) !in droppedKeys &&
+                (slot.isBlank() ||
+                    (slot !in freshReadySlots &&
+                        slot !in mergedPendingSlots))
+        }
     return QualityPanelSnapshot(
-        rows = current.rows + fresh.rows.filter {
-            readyKey(it) !in readyKeys
+        rows = mergedRows,
+        pending = mergedPending,
+        droppedNames = keptDropped.map { i ->
+            freshDroppedByKey[
+                droppedKey(
+                    current.droppedNames,
+                    current.droppedSlotIds, i
+                )
+            ]?.let { fresh.droppedNames[it] }
+                ?: current.droppedNames[i]
+        } + newDropped.map { fresh.droppedNames[it] },
+        droppedSlotIds = keptDropped.map {
+            current.droppedSlotIds.getOrElse(it) { "" }
+        } + newDropped.map {
+            fresh.droppedSlotIds.getOrElse(it) { "" }
         },
-        pending = current.pending + fresh.pending.filter {
-            pendingRowIdentity(it) !in pendingKeys
-        },
-        droppedNames = current.droppedNames +
-            newDropped.map { fresh.droppedNames[it] },
-        droppedSlotIds = current.droppedSlotIds +
-            newDropped.map {
-                fresh.droppedSlotIds.getOrElse(it) { "" }
-            },
-        droppedReasons = fresh.droppedReasons +
-            current.droppedReasons
+        // Fresh reason wins for the same server; a
+        // reason for a row fresh no longer carries
+        // stays with its shown row.
+        droppedReasons = current.droppedReasons +
+            fresh.droppedReasons
     )
 }
 

@@ -1355,6 +1355,10 @@ object ExtensionBridge {
                 .newKeySet<String>()
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
+        // Details fill pause (1.23.30): playback
+        // buffering pauses NEW details launches;
+        // in-flight slots finish. Set by the player.
+        @Volatile var detailsPaused: Boolean = false
         // Quality opened while the behind-playback auto
         // drain was still in its start delay: expedite.
         @Volatile var drainExpedite: Boolean = false
@@ -1479,6 +1483,52 @@ object ExtensionBridge {
             pendingVariantsBySlot[slotId]?.let {
                 synchronized(it) { it.toList() }
             }.orEmpty()
+
+        /** Every slot's stated variants as Quality
+         *  details (1.23.30): resolution field first,
+         *  else the height the title itself states;
+         *  bitrate and track languages verbatim.
+         *  Nothing is resolved or fetched here. */
+        fun statedVariantsBySlot():
+            Map<String, List<StatedVariant>> =
+            pendingVariantsBySlot.entries
+                .associate { (slotId, list) ->
+                    slotId to synchronized(list) {
+                        list.map { variant ->
+                            val video = variant.video
+                            StatedVariant(
+                                slotId = slotId,
+                                height = video.resolution
+                                    ?.takeIf { it > 0 }
+                                    ?: Regex(
+                                        """\b(\d{3,4})\s?p\b""",
+                                        RegexOption
+                                            .IGNORE_CASE
+                                    ).find(video.videoTitle)
+                                        ?.groupValues
+                                        ?.get(1)
+                                        ?.toIntOrNull(),
+                                bitrate = video.bitrate
+                                    ?.takeIf { it > 0 },
+                                title = video.videoTitle,
+                                audioLanguages =
+                                    video.audioTracks
+                                        .map { it.lang }
+                                        .filter {
+                                            it.isNotBlank()
+                                        }
+                                        .distinct(),
+                                subtitleLanguages =
+                                    video.subtitleTracks
+                                        .map { it.lang }
+                                        .filter {
+                                            it.isNotBlank()
+                                        }
+                                        .distinct()
+                            )
+                        }
+                    }
+                }.filterValues { it.isNotEmpty() }
 
         fun removePendingVariant(
             slotId: String,
@@ -2356,12 +2406,17 @@ object ExtensionBridge {
         // the drain — never serial variant resolves
         // behind a tap. Independent of master
         // expansion, which the pick also asks for.
-        representativeOnly: Boolean = false
+        representativeOnly: Boolean = false,
+        // Details-only fill (1.23.30): representative
+        // resolves, stated variants kept, and NO
+        // post-processing / master-expansion HTTP
+        // beyond the extension resolve.
+        detailsOnly: Boolean = false
     ): HosterOutcome = try {
         val outcome = fetchHoster(
             source, hoster, budgetMs, expandAuto, manual,
             abandonManual, resolveAllVariants,
-            representativeOnly
+            representativeOnly, detailsOnly
         )
         // Health memory (1.23.16, row 634): a playable
         // answer is remembered-working; a failure is a
@@ -2410,17 +2465,12 @@ object ExtensionBridge {
     }
 
     /**
-     * NO-OP by design (1.23.27, tap-to-load only):
-     * opening Quality, starting playback, or any
-     * background road extracts NOTHING here. Zero
-     * unselected network: pending servers stay
-     * listed as tap-to-load rows until the viewer
-     * taps one ([fetchPendingManual]) or explicitly
-     * taps Load all ([loadAllServers]). The old
-     * behind-playback drain re-extracted whole
-     * hosters, changed the counts under the viewer,
-     * and could break the selected server's session
-     * — it is gone, deferred variants included.
+     * NO-OP by design: the automatic details fill
+     * (1.23.30) is started by the PLAYER after the
+     * first frame through [loadAllServers], never
+     * from here, so opening Quality or starting
+     * playback extracts nothing by itself and the
+     * fill can never slow the first frame.
      * Signature kept so existing callers compile
      * unchanged; every parameter is ignored.
      */
@@ -2436,6 +2486,15 @@ object ExtensionBridge {
         // Deliberately empty. See above.
     }
 
+    /** How a details-fill start answered. The
+     *  caller must tell "nothing to check" (settle,
+     *  auto identity spent) from "a fill is still
+     *  unwinding/running" (wait/retry the CAS,
+     *  never burn the auto identity — gate P1-4). */
+    enum class LoadAllStart {
+        STARTED, NOTHING_PENDING, ALREADY_RUNNING
+    }
+
     /** One Load-all progress note for the UI. */
     data class LoadAllProgress(
         val done: Int,
@@ -2449,94 +2508,215 @@ object ExtensionBridge {
     )
 
     /**
-     * Explicit Load all (1.23.27): the ONLY road
-     * that extracts servers the viewer did not tap
-     * one by one, and only when the viewer taps
-     * Load all. Serial, one server at a time, each
-     * listed slot exactly once (untried first, then
-     * failed retries; deferred-variant hosters of
-     * an already-ready server are not re-extracted
-     * whole). Every variant resolves inside that
-     * one extraction, so nothing is left for a
-     * later background re-extract. A 429 stops the
-     * whole plan at once with a plain wait on that
-     * slot/host; [cancelDrain] stops it between or
-     * during servers, restoring the in-flight slot
-     * to not-tried. Answers park + publish live
+     * Details fill / Load all (1.23.30, owner rule
+     * superseding tap-only): like other apps, all
+     * listed servers show from the start and their
+     * DETAILS — quality/type/audio/subtitle facts —
+     * fill in the background, then stop. This is
+     * NOT a full stream load: each slot extracts
+     * once, its representative resolves through the
+     * extension, stated variants stay listed and
+     * resolve only on their quality tap, and no
+     * stream segment or master-expansion HTTP is
+     * fetched beyond the extension resolve. Only
+     * the watched server plays fully. Bounded
+     * concurrency ([StreamWalkPolicy
+     * .detailsConcurrency]: weak 1 / normal 2 /
+     * powerful 3 max, per-host 1 via
+     * [StreamWalkPolicy.DetailsScheduler]);
+     * playback buffering pauses new launches
+     * ([setDetailsPaused]); a 429 stops ALL further
+     * launches at once. The player auto-starts this
+     * after the first frame; the Load all / Stop
+     * row is the same road as manual retry/stop.
+     * [cancelDrain] stops it (leave / episode /
+     * source / server switch), restoring in-flight
+     * slots to not-tried; closing the panel does
+     * NOT stop it. Answers park + publish live
      * through [lateArrivals] like a hand pick.
-     * Returns false when nothing is pending or a
-     * Load-all is already running. Never auto-called.
+     * [includeFailedServers] is the manual Load
+     * all retry: failed slots are asked again.
+     * The AUTOMATIC fill passes false — an
+     * already-failed server is never re-asked
+     * behind the viewer's back (gate P1-3); it
+     * stays named/tappable and manual Load all
+     * is its retry. Every exit of a started fill
+     * sends a final progress note (gate P1-2).
      */
     fun loadAllServers(
         sourceId: Long,
         episodeUrl: String,
         onProgress: (LoadAllProgress) -> Unit = {},
-        mediaId: Int? = null
-    ): Boolean {
+        mediaId: Int? = null,
+        includeFailedServers: Boolean = true
+    ): LoadAllStart {
         val key = "$sourceId|$episodeUrl"
-        val pending = livePending(key) ?: return false
+        val pending = livePending(key)
+            ?: return LoadAllStart.NOTHING_PENDING
         // Snapshot the plan up front: exactly these
         // slots, in row order, each once. Slots a
         // hand pick takes meanwhile are skipped by
         // the take below, never double-extracted.
+        // labelledPickable is untried + failed; the
+        // auto plan drops the failed half here.
+        val failedKeys = if (includeFailedServers) {
+            emptySet()
+        } else {
+            pending.failedSnapshot()
+                .map { hosterKey(it) }.toSet()
+        }
         val planned = pending.labelledPickable()
             .map { it.first }
             .filter {
-                hosterKey(it) !in pending.deferredOnlyKeys
+                val slot = hosterKey(it)
+                slot !in pending.deferredOnlyKeys &&
+                    slot !in failedKeys &&
+                    (includeFailedServers ||
+                        pending.ledger.stateOf(slot) !=
+                        StreamWalkPolicy.SlotState.FAILED)
             }
-        if (planned.isEmpty()) return false
-        if (!pending.draining.compareAndSet(false, true)) {
-            return false
+        if (planned.isEmpty()) {
+            return LoadAllStart.NOTHING_PENDING
         }
-        val plan = StreamWalkPolicy.LoadAllPlan(
-            planned.map { hosterKey(it) }
-        )
+        if (!pending.draining.compareAndSet(false, true)) {
+            return LoadAllStart.ALREADY_RUNNING
+        }
+        // Host lane per slot: the stated hoster
+        // host, else the source host (an opaque id
+        // shares the source lane, never guessed
+        // into a lane of its own) — per-host 1.
+        val sourceHost = StreamWalkPolicy.urlHost(
+            (pending.source as? AnimeHttpSource)
+                ?.baseUrl.orEmpty()
+        ).ifBlank { "source:$sourceId" }
+        val detailsCap =
+            StreamWalkPolicy.detailsConcurrency(
+                weak = com.xanyme.app.ui.theme
+                    .DeviceTier.weak,
+                powerful = com.xanyme.app.ui.theme
+                    .DeviceTier.powerful
+            )
+        val scheduler =
+            StreamWalkPolicy.DetailsScheduler(
+                planned.map { hoster ->
+                    hosterKey(hoster) to
+                        StreamWalkPolicy.urlHost(
+                            hoster.hosterUrl
+                        ).ifBlank { sourceHost }
+                },
+                detailsCap
+            )
+        val planTotal = scheduler.total
         val bySlot = planned.associateBy { hosterKey(it) }
+        // Outcome-apply is serialised: extraction
+        // runs bounded-parallel, but parking /
+        // publishing / progress never race.
+        val applyLock = Any()
         val epoch = resolveEpochs.current(key)
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
         pending.drainJob = fillScope.launch {
-            var ready = 0
-            var failed = 0
-            var done = 0
+            val readyCount =
+                java.util.concurrent.atomic.AtomicInteger(0)
+            val failedCount =
+                java.util.concurrent.atomic.AtomicInteger(0)
+            val doneCount =
+                java.util.concurrent.atomic.AtomicInteger(0)
+            // Guaranteed final note (gate P1-2):
+            // EVERY exit — normal, epoch superseded,
+            // worker throw, cancel, last slot taken
+            // by a hand pick — settles the UI's
+            // loadAllRunning exactly once from the
+            // finally below. Without it the row spun
+            // "checking" forever on those exits.
+            val abnormalStop =
+                java.util.concurrent.atomic
+                    .AtomicBoolean(false)
+            val finalNoted =
+                java.util.concurrent.atomic
+                    .AtomicBoolean(false)
+            fun noteFinalProgress() {
+                if (!finalNoted.compareAndSet(
+                        false, true
+                    )
+                ) {
+                    return
+                }
+                runCatching {
+                    synchronized(applyLock) {
+                        onProgress(
+                            LoadAllProgress(
+                                doneCount.get(),
+                                planTotal,
+                                readyCount.get(),
+                                failedCount.get(),
+                                rateLimited =
+                                    scheduler.rateLimited,
+                                stopped =
+                                    abnormalStop.get() ||
+                                    scheduler.stopped ||
+                                    doneCount.get() <
+                                    planTotal
+                            )
+                        )
+                    }
+                }
+            }
             try {
                 onProgress(
                     LoadAllProgress(
-                        0, plan.total, 0, 0
+                        0, planTotal, 0, 0
                     )
                 )
-                while (true) {
-                    if (!live()) {
-                        plan.cancel()
-                        break
-                    }
-                    val slotId = plan.next() ?: break
+                // One slot's details extraction +
+                // outcome-apply. Returns true when a
+                // 429 was met: the scheduler then
+                // stops every further launch.
+                suspend fun processSlot(
+                    slotId: String
+                ): Boolean {
                     val plannedHoster = bySlot[slotId]
-                        ?: continue
+                    if (plannedHoster == null) {
+                        // Never strand the count: this
+                        // slot is settled, note it.
+                        doneCount.incrementAndGet()
+                        synchronized(applyLock) {
+                            onProgress(
+                                LoadAllProgress(
+                                    doneCount.get(),
+                                    planTotal,
+                                    readyCount.get(),
+                                    failedCount.get(),
+                                    slotId = slotId
+                                )
+                            )
+                        }
+                        return false
+                    }
                     if (pending.manualTapWaitSeconds(
                             plannedHoster
                         ) > 0L
                     ) {
                         // This slot/host really met a
                         // 429: plain wait, ask nothing
-                        // behind it.
-                        done++
-                        plan.noteOutcome(
-                            rateLimited = true
-                        )
-                        onProgress(
-                            LoadAllProgress(
-                                done, plan.total, ready,
-                                failed,
-                                rateLimited = true,
-                                stopped = true,
-                                slotId = slotId,
-                                label = hosterDisplayName(
-                                    plannedHoster
+                        // behind it — all details
+                        // loading stops.
+                        doneCount.incrementAndGet()
+                        synchronized(applyLock) {
+                            onProgress(
+                                LoadAllProgress(
+                                    doneCount.get(), planTotal, readyCount.get(),
+                                    failedCount.get(),
+                                    rateLimited = true,
+                                    stopped = true,
+                                    slotId = slotId,
+                                    label = hosterDisplayName(
+                                        plannedHoster
+                                    )
                                 )
                             )
-                        )
-                        break
+                        }
+                        return true
                     }
                     // Join an extraction already running
                     // for this exact slot (hand pick /
@@ -2567,19 +2747,22 @@ object ExtensionBridge {
                             // tried by us, restore and
                             // move on serially.
                             pending.restoreFront(hoster)
-                            done++
-                            onProgress(
-                                LoadAllProgress(
-                                    done, plan.total,
-                                    ready, failed,
-                                    slotId = slotId,
-                                    label = hosterDisplayName(
-                                        hoster
+                            doneCount.incrementAndGet()
+                            synchronized(applyLock) {
+                                onProgress(
+                                    LoadAllProgress(
+                                        doneCount.get(), planTotal,
+                                        readyCount.get(), failedCount.get(),
+                                        slotId = slotId,
+                                        label =
+                                            hosterDisplayName(
+                                                hoster
+                                            )
                                     )
                                 )
-                            )
-                            publishPendingServers(key)
-                            continue
+                                publishPendingServers(key)
+                            }
+                            return false
                         }
                     } else {
                         val taken = pending
@@ -2587,8 +2770,28 @@ object ExtensionBridge {
                         if (taken == null) {
                             // A hand pick took it first:
                             // exactly once still holds.
-                            done++
-                            continue
+                            // Note it (gate P1-2): as
+                            // the last slot this was the
+                            // exit that never settled
+                            // loadAllRunning.
+                            doneCount.incrementAndGet()
+                            synchronized(applyLock) {
+                                onProgress(
+                                    LoadAllProgress(
+                                        doneCount.get(),
+                                        planTotal,
+                                        readyCount.get(),
+                                        failedCount.get(),
+                                        slotId = slotId,
+                                        label =
+                                            hosterDisplayName(
+                                                plannedHoster
+                                            )
+                                    )
+                                )
+                                publishPendingServers(key)
+                            }
+                            return false
                         }
                         hoster = taken
                         outcome = try {
@@ -2614,11 +2817,31 @@ object ExtensionBridge {
                                                     pending.source,
                                                     hoster,
                                                     REMAINING_HOSTER_BUDGET_MS,
+                                                    // Details
+                                                    // only
+                                                    // (1.23.30):
+                                                    // representative
+                                                    // resolves,
+                                                    // stated
+                                                    // variants
+                                                    // kept for
+                                                    // their tap,
+                                                    // no master
+                                                    // expansion,
+                                                    // no post
+                                                    // process,
+                                                    // background
+                                                    // lane so
+                                                    // playback /
+                                                    // hand picks
+                                                    // never wait
+                                                    // behind it.
                                                     expandAuto = false,
-                                                    manual = true,
-                                                    abandonManual = true,
-                                                    resolveAllVariants = true,
-                                                    representativeOnly = false
+                                                    manual = false,
+                                                    abandonManual = false,
+                                                    resolveAllVariants = false,
+                                                    representativeOnly = true,
+                                                    detailsOnly = true
                                                 )
                                             }
                                         registerExtraction(
@@ -2649,18 +2872,23 @@ object ExtensionBridge {
                             // back not-tried, nothing
                             // behind it is asked.
                             pending.restoreFront(hoster)
-                            plan.cancel()
+                            scheduler.cancel()
                             throw e
                         }
                     }
-                    done++
+                    // Outcome-apply serialised (see
+                    // applyLock): counters, ledger,
+                    // parking and progress never race
+                    // between details workers.
+                    synchronized(applyLock) {
+                    doneCount.incrementAndGet()
                     noteOutcomeVariants(key, hoster, outcome)
                     val rateLimited = outcome.errors.any {
                         SourceRateGate.isRateLimited(it)
                     }
                     when {
                         outcome.videos.isNotEmpty() -> {
-                            ready++
+                            readyCount.incrementAndGet()
                             if (outcome
                                     .pendingVariants
                                     .isEmpty()
@@ -2691,7 +2919,7 @@ object ExtensionBridge {
                             noteRateLimitScoped(
                                 pending.source, hoster,
                                 outcome.errors,
-                                manualOrigin = true
+                                manualOrigin = false
                             ) { live() }
                             pending.noteRateLimited(
                                 hoster,
@@ -2710,7 +2938,7 @@ object ExtensionBridge {
                             pending.restoreFront(hoster)
                         }
                         else -> {
-                            failed++
+                            failedCount.incrementAndGet()
                             pending.markFailed(
                                 hoster,
                                 outcome.dropped
@@ -2720,7 +2948,7 @@ object ExtensionBridge {
                             noteRateLimitScoped(
                                 pending.source, hoster,
                                 outcome.errors,
-                                manualOrigin = true
+                                manualOrigin = false
                             ) { live() }
                             val door = unlockDoorCandidate(
                                 hoster, outcome.errors,
@@ -2813,67 +3041,214 @@ object ExtensionBridge {
                             }
                     }
                     publishPendingServers(key)
-                    plan.noteOutcome(rateLimited)
                     onProgress(
                         LoadAllProgress(
-                            done, plan.total, ready,
-                            failed,
+                            doneCount.get(), planTotal,
+                            readyCount.get(),
+                            failedCount.get(),
                             rateLimited = rateLimited,
-                            stopped = plan.stopped,
+                            stopped = scheduler.stopped ||
+                                rateLimited,
                             slotId = slotId,
                             label = hosterDisplayName(
                                 hoster
                             )
                         )
                     )
-                    if (plan.stopped) break
+                    }
+                    return rateLimited
                 }
+                // Bounded details workers (1.23.30):
+                // at most detailsCap slots extract at
+                // once, one per host lane; buffering
+                // pauses new launches; a 429 or a
+                // cancel stops every further launch.
+                val workers = (1..detailsCap).map {
+                    async {
+                        while (true) {
+                            if (!live()) {
+                                // Epoch superseded:
+                                // remaining slots are
+                                // never asked; the
+                                // finally's final note
+                                // settles the UI with
+                                // stopped=true (P1-2).
+                                abnormalStop.set(true)
+                                scheduler.cancel()
+                                break
+                            }
+                            scheduler.paused =
+                                pending.detailsPaused
+                            val slotId =
+                                scheduler.tryAcquire()
+                            if (slotId == null) {
+                                if (scheduler.isDone() ||
+                                    (scheduler.stopped &&
+                                        scheduler
+                                            .runningCount() ==
+                                        0)
+                                ) {
+                                    break
+                                }
+                                delay(120L)
+                                continue
+                            }
+                            var rateLimited = false
+                            try {
+                                rateLimited =
+                                    processSlot(slotId)
+                            } finally {
+                                scheduler.release(
+                                    slotId, rateLimited
+                                )
+                            }
+                        }
+                    }
+                }
+                // Await EVERY worker even when one
+                // throws: siblings finish their
+                // in-flight slot (scheduler cancelled
+                // so nothing new launches) instead of
+                // extracting on beside the final
+                // note (gate P1-2).
+                var workerFailure: Throwable? = null
+                workers.forEach { worker ->
+                    try {
+                        worker.await()
+                    } catch (
+                        e: CancellationException
+                    ) {
+                        throw e
+                    } catch (t: Throwable) {
+                        if (workerFailure == null) {
+                            workerFailure = t
+                        }
+                        abnormalStop.set(true)
+                        scheduler.cancel()
+                    }
+                }
+                workerFailure?.let { throw it }
             } catch (e: CancellationException) {
-                plan.cancel()
-                onProgress(
-                    LoadAllProgress(
-                        done, plan.total, ready, failed,
-                        stopped = true
-                    )
-                )
+                abnormalStop.set(true)
+                scheduler.cancel()
                 throw e
+            } catch (t: Throwable) {
+                // A worker throw (parking/publishing/
+                // a shared extraction) must not kill
+                // the fill scope or strand the UI
+                // running: stop launching, settle in
+                // the finally's final note (P1-2).
+                abnormalStop.set(true)
+                scheduler.cancel()
             } finally {
-                publishPendingServers(key)
-                noteAccountingLine(
-                    key, pending.source.name
-                )
-                pending.draining.set(false)
-                // Only clear our own job: a fresh
-                // Load-all may already have replaced
-                // drainJob, and clearing it would make
-                // that running drain invisible to a
-                // tap's cancel-and-join.
-                if (pending.drainJob ===
-                    kotlinx.coroutines
-                        .currentCoroutineContext()[
-                        kotlinx.coroutines.Job
-                    ]
-                ) {
-                    pending.drainJob = null
+                // Settle on JOB completion, not body
+                // exit (gate P1-2/P1-4): cancelled
+                // workers may still be restoring
+                // their slots after this finally, and
+                // releasing the CAS / noting final
+                // before that let a restart plan
+                // beside the unwind and miss the
+                // restored slot. The CAS stays held
+                // through the unwind — the caller's
+                // bounded retry waits it out — then
+                // publish, release, and the guaranteed
+                // final note land together.
+                val selfJob = kotlinx.coroutines
+                    .currentCoroutineContext()[
+                    kotlinx.coroutines.Job
+                ]
+                fun settleFill() {
+                    runCatching {
+                        publishPendingServers(key)
+                    }
+                    runCatching {
+                        noteAccountingLine(
+                            key, pending.source.name
+                        )
+                    }
+                    pending.draining.set(false)
+                    // Only clear our own job: a
+                    // fresh Load-all may already
+                    // have replaced drainJob, and
+                    // clearing it would make that
+                    // running drain invisible to a
+                    // tap's cancel-and-join.
+                    if (pending.drainJob === selfJob) {
+                        pending.drainJob = null
+                    }
+                    if (pending.isEmpty()) {
+                        pendingByKey.remove(
+                            key, pending
+                        )
+                    }
+                    noteFinalProgress()
                 }
-                if (pending.isEmpty()) {
-                    pendingByKey.remove(key, pending)
+                if (selfJob == null) {
+                    settleFill()
+                } else {
+                    selfJob.invokeOnCompletion {
+                        settleFill()
+                    }
                 }
             }
         }
-        return true
+        return LoadAllStart.STARTED
     }
 
-    /** Stop Load-all for this episode (panel close,
-     *  a hand pick, a newer resolve): cancels the
-     *  actual job — an in-flight extraction is
-     *  cancelled and its slot restored not-tried,
-     *  servers behind it are never asked. A manual
-     *  pending pick is not Load-all and is not
-     *  stopped by this. Pending rows stay listed. */
+    /** Stop the details fill for this episode
+     *  (leave / episode / source / server switch,
+     *  Stop row, a hand pick): cancels the actual
+     *  job — in-flight extractions are cancelled
+     *  and their slots restored not-tried, servers
+     *  behind them are never asked. Closing the
+     *  panel does NOT call this: details keep
+     *  filling while playing. A manual pending
+     *  pick is not the fill and is not stopped by
+     *  this. Pending rows stay listed. */
     fun cancelDrain(sourceId: Long, episodeUrl: String) {
         pendingByKey["$sourceId|$episodeUrl"]
             ?.drainJob?.cancel()
+    }
+
+    /** Pause/resume NEW details launches while
+     *  playback buffers (1.23.30): in-flight slots
+     *  finish, nothing new starts until playback
+     *  is ready again, so details never compete
+     *  with a rebuffer. */
+    fun setDetailsPaused(
+        sourceId: Long, episodeUrl: String,
+        paused: Boolean
+    ) {
+        pendingByKey["$sourceId|$episodeUrl"]
+            ?.detailsPaused = paused
+    }
+
+    /** One stated variant's details for Quality
+     *  (1.23.30): height/bitrate/track languages
+     *  exactly as the extension stated them,
+     *  before any resolve of that variant. */
+    data class StatedVariant(
+        val slotId: String,
+        val height: Int?,
+        val bitrate: Int?,
+        val title: String,
+        val audioLanguages: List<String>,
+        val subtitleLanguages: List<String>
+    )
+
+    /** Stated variants kept per slot for this
+     *  episode (details fill + hand picks): the
+     *  full stated quality list per server, shown
+     *  without resolving each variant; a quality
+     *  tap resolves exactly that variant through
+     *  [resolvePendingVariantForQuality]. */
+    fun statedVariantsBySlot(
+        sourceId: Long, episodeUrl: String
+    ): Map<String, List<StatedVariant>> {
+        val pending = livePending(
+            "$sourceId|$episodeUrl"
+        ) ?: return emptyMap()
+        return pending.statedVariantsBySlot()
     }
 
     /**
@@ -2939,9 +3314,10 @@ object ExtensionBridge {
 
     /**
      * The player reached its first frame for this
-     * source+episode. Diagnostics only: it releases
-     * NOTHING — there is no behind-playback drain,
-     * and unselected servers stay tap-to-load.
+     * source+episode: marks the playing slot and
+     * records Diagnostics. The player then starts
+     * the details fill (1.23.30) — after the first
+     * frame, so it never slows playback start.
      * [serverLabel] / [height] name what actually
      * played in Diagnostics — labels only, never a
      * URL.
@@ -2980,13 +3356,13 @@ object ExtensionBridge {
         )
     }
 
-    /** Load-all yields to the viewer's tap
-     *  (1.23.27): a Resume/Play tap (or any manual
-     *  resolve) cancels every running Load-all job
-     *  outright — no pause, no timer, no background
-     *  resume ever. In-flight slots restore to
-     *  not-tried by the cancel path; only a fresh
-     *  explicit Load-all tap starts it again. */
+    /** Details fill yields to the viewer's tap
+     *  (1.23.30): a Resume/Play tap (or any manual
+     *  resolve — source/server switch, failover)
+     *  cancels every running fill outright.
+     *  In-flight slots restore to not-tried; the
+     *  fill restarts only after the next first
+     *  frame or a fresh Load-all tap. */
     fun yieldDrainsToManualTap() {
         pendingByKey.values.forEach {
             it.drainJob?.cancel()
@@ -3187,8 +3563,9 @@ object ExtensionBridge {
             epoch == 0L || epochLive(key, epoch)
         var taken: Hoster? = null
         fun finishPending() {
-            // No background resume behind a hand pick:
-            // remaining servers stay tap-to-load.
+            // No fill resumes behind a hand pick
+            // here: it restarts after the pick's
+            // first frame (1.23.30).
             noteAccounting(key)
             if (pending.isEmpty()) {
                 pendingByKey.remove(key, pending)
@@ -3708,15 +4085,21 @@ object ExtensionBridge {
 
     /** Quality-tap resolve (1.23.29): resolve exactly
      *  the kept variant the viewer tapped (slot +
-     *  height/title), serially, full manual budget.
-     *  Null = no kept variant matches (caller plays
-     *  the stated link as before). 429 propagates. */
+     *  height/title/bitrate), serially, full manual
+     *  budget. Null = no kept variant matches or
+     *  none states a usable address. An already-
+     *  initialized variant is USABLE as-is and
+     *  plays (gate P2 — returning null dressed it
+     *  as "unusable link shape"); resolveVariant
+     *  Manual returns its normalized original.
+     *  429 propagates. */
     suspend fun resolvePendingVariantForQuality(
         sourceId: Long,
         episodeUrl: String,
         slotId: String,
         height: Int?,
-        titleHint: String = ""
+        titleHint: String = "",
+        bitrate: Int = 0
     ): Video? {
         val pending = livePending("$sourceId|$episodeUrl")
             ?: return null
@@ -3732,9 +4115,11 @@ object ExtensionBridge {
                 (titleHint.isNotBlank() &&
                     v.videoTitle.equals(
                         titleHint, ignoreCase = true
-                    ))
+                    )) ||
+                // Bandwidth-only variant (gate
+                // P2): bitrate is its identity.
+                (bitrate > 0 && v.bitrate == bitrate)
         } ?: return null
-        if (match.video.initialized) return null
         return resolveVariantManual(
             pending.source, match.video,
             StreamWalkPolicy.MANUAL_PENDING_MS
@@ -4907,11 +5292,10 @@ object ExtensionBridge {
                     live()
                 }
                 SourceHealth.markStreamReady(source.id)
-                // Zero unselected network (1.23.27):
-                // pending servers stay tap-to-load
-                // behind playback; nothing drains.
-                // A previous episode's explicit
-                // Load-all is cancelled outright.
+                // A previous episode's details fill
+                // is cancelled outright (1.23.30);
+                // this episode's fill starts only
+                // after its first frame.
                 if (recordDoor) {
                     for ((otherKey, other) in pendingByKey) {
                         if (otherKey != key) {
@@ -6526,8 +6910,8 @@ object ExtensionBridge {
         hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
         budgetMs: Long,
         // Auto-rendition expansion fetches the master again;
-        // it must NEVER sit on the play path (1.22.34).
-        // Only an explicit tap / Load-all asks.
+        // it must NEVER sit on the play path (1.22.34)
+        // and never rides the details fill (1.23.30).
         expandAuto: Boolean = false,
         // Manual road: 8s resolve share. Background/
         // self-test keep the short 5s share.
@@ -6539,7 +6923,8 @@ object ExtensionBridge {
         // hand pick.
         abandonManual: Boolean = manual,
         resolveAllVariants: Boolean = false,
-        representativeOnly: Boolean = false
+        representativeOnly: Boolean = false,
+        detailsOnly: Boolean = false
     ): HosterOutcome {
         val startedAt = System.currentTimeMillis()
         // ONE candidate bound (1.23.25): extraction,
@@ -6594,8 +6979,8 @@ object ExtensionBridge {
                 source.id,
                 StreamWalkPolicy.extractionLegMs(
                     remainingMs(),
-                    postProcessWillRun =
-                        expandAuto || resolveAllVariants,
+                    postProcessWillRun = !detailsOnly &&
+                        (expandAuto || resolveAllVariants),
                     manual = manual,
                     resolveWillRun =
                         source is AnimeHttpSource
@@ -6662,8 +7047,9 @@ object ExtensionBridge {
                     source.id,
                     StreamWalkPolicy.extractionLegMs(
                         remainingMs(),
-                        postProcessWillRun =
-                            expandAuto || resolveAllVariants,
+                        postProcessWillRun = !detailsOnly &&
+                            (expandAuto ||
+                                resolveAllVariants),
                         manual = manual,
                         resolveWillRun =
                             source is AnimeHttpSource
@@ -7381,8 +7767,8 @@ object ExtensionBridge {
         // the explicit single-slot donor tap
         // (fetchSubtitleDonorManual), never a
         // background drain.
-        val deferPostProcess =
-            !expandAuto && !resolveAllVariants
+        val deferPostProcess = detailsOnly ||
+            (!expandAuto && !resolveAllVariants)
         val expansion = if (expandAuto) {
             expandAutoRenditions(
                 hoster.hosterName, out, postDeadline
