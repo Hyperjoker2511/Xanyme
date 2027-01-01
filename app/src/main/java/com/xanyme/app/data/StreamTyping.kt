@@ -190,7 +190,7 @@ object StreamTyping {
             segments.any { segment ->
                 segment == word ||
                     segment.startsWith("$word-") ||
-                    segment.startsWith("$word_") ||
+                    segment.startsWith(word + "_") ||
                     segment.startsWith("$word.")
             }
         return when {

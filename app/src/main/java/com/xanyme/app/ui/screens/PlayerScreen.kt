@@ -10564,7 +10564,7 @@ internal fun PlayerCore(
             // the watchdog can only fire on a stream that
             // owes the viewer motion and gives none.
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (exoPlayer.volume == 0f && volumeLevel > 0f) applyVolumeLegs()
+            if (exoPlayer.volume == 0f && volumeLevel > 0f) applyVolumeLegs(volumeLevel, boostMb, false)
             val (nextWatchdog, watchdogAction) = watchdogState.evaluate(
                 nowMs = nowMs,
                 playing = exoPlayer.playWhenReady,
@@ -10768,7 +10768,8 @@ internal fun PlayerCore(
                 }
                 ?.filter { it > 0 }.orEmpty()
             is androidx.media3.exoplayer.dash.manifest.DashManifest ->
-                manifest.periods.flatMap { period ->
+                (0 until manifest.periodCount).flatMap { pi ->
+                    val period = manifest.getPeriod(pi)
                     period.adaptationSets
                         .filter { it.type == C.TRACK_TYPE_VIDEO }
                         .flatMap { set -> set.representations }
@@ -14560,16 +14561,6 @@ internal fun PlayerCore(
                                         )
                                     } else {
                                         playerNote = null // no premature Playing toast; first frame confirms
-                                                ),
-                                                effectiveTypeForLink(
-                                                    link
-                                                ),
-                                                videoLinkResolution(
-                                                    link
-                                                )?.let {
-                                                    "${it}p"
-                                                } ?: ""
-                                            )
                                     }
                                 } else {
                                     pickFailed(

@@ -2644,7 +2644,7 @@ internal class OffsetSubtitleParserFactory(
             override fun parse(
                 data: ByteArray, offset: Int, length: Int,
                 outputOptions: androidx.media3.extractor.text.SubtitleParser.OutputOptions,
-                output: java.util.function.Consumer<androidx.media3.extractor.text.CuesWithTiming>
+                output: androidx.media3.common.util.Consumer<androidx.media3.extractor.text.CuesWithTiming>
             ) {
                 val shiftUs = PlayerPrefs
                     .clampSubtitleOffsetMs(offsetMsProvider())
@@ -2653,7 +2653,8 @@ internal class OffsetSubtitleParserFactory(
                     inner.parse(data, offset, length, outputOptions, output)
                     return
                 }
-                inner.parse(data, offset, length, outputOptions) { cues ->
+                inner.parse(data, offset, length, outputOptions,
+                    androidx.media3.common.util.Consumer { cues ->
                     val start = if (cues.startTimeUs ==
                         androidx.media3.common.C.TIME_UNSET) {
                         cues.startTimeUs
@@ -2666,7 +2667,7 @@ internal class OffsetSubtitleParserFactory(
                             cues.cues, start, dur
                         )
                     )
-                }
+                    })
             }
             override fun reset() = inner.reset()
         }
