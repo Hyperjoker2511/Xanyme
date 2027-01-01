@@ -405,7 +405,7 @@ class ServerQualityLanguageContractTest {
         assertTrue(panels.contains("qualityPreferredLanguage"))
         assertTrue(panels.contains("qualityDroppedReasons"))
         assertTrue(panels.contains("qualityUnionKey"))
-        // Merged Server tab (1.23.22): one claimant,
+        // Quality group: one claimant,
         // the effective pin height, failed rows under
         // the one DIDN'T ANSWER header.
         assertTrue(panels.contains("serverClaimantKey"))
@@ -417,8 +417,8 @@ class ServerQualityLanguageContractTest {
         assertTrue(
             panels.contains("\"DIDN'T ANSWER\", isTv")
         )
-        // Stable focus keys, not positions.
-        assertTrue(panels.contains("\"server:pending:\""))
+        // Stable focus keys: name AND index.
+        assertTrue(panels.contains("serverPendingRowKey("))
         assertFalse(panels.contains("\"q:pending:\""))
         assertFalse(panels.contains("\"server:row:\$si\""))
         // Language agreement gates every server-row
@@ -426,7 +426,7 @@ class ServerQualityLanguageContractTest {
         // row never hides a language-stated pending
         // row, and a dropped row's retry never
         // resolves a different-language pending row.
-        // Occurrences in the merged Server tab: the
+        // Occurrences in the Quality group: the
         // definition(s) + alreadyWorking + the
         // dropped filter.
         assertTrue(

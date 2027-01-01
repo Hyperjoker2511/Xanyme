@@ -391,10 +391,10 @@ class PatchAContractTest {
         )
     }
 
-    // One volume 0-200% (1.23.22): the same
-    // VolumePercentControl at the top of Audio and
-    // in Player, slider 0..200 + 10% stepper, no
-    // boost pill ladder left; screen held awake
+    // One volume 0-200%: VolumePercentControl at
+    // the top of Audio (its one home), slider
+    // 0..200 + 10% stepper, visible Volume boost
+    // row under it; screen held awake
     // only while playing, or buffering WITH play
     // intent, outside PiP — paused mid-buffer
     // clears it.
@@ -408,8 +408,8 @@ class PatchAContractTest {
         assertFalse(
             panels.contains("PlayerPrefs.BOOST_CHOICES_MB")
         )
-        assertFalse(panels.contains("aud:boost-head"))
-        assertFalse(panels.contains("aud:boost-row"))
+        assertTrue(panels.contains("aud:boost-head"))
+        assertTrue(panels.contains("Volume boost"))
         val control = panels
             .substringAfter("fun VolumePercentControl(")
             .substringBefore("internal fun PlayerSettingsPanel(")
@@ -420,34 +420,18 @@ class PatchAContractTest {
         assertTrue(
             control.contains("(percent + 10).coerceIn(0, 200)")
         )
-        // Two homes, one control: Audio top and
-        // Player (audiolook), each exactly once,
-        // Audio before Player before Speed.
+        // One home only: Audio top, exactly once;
+        // the duplicate Player volume is gone.
         assertEquals(
             1,
             panels.split("item(key = \"aud:volume\")")
                 .size - 1
         )
         assertEquals(
-            1,
+            0,
             panels.split("item(key = \"player:volume\")")
                 .size - 1
         )
-        val audioVolume = panels.indexOf(
-            "item(key = \"aud:volume\")"
-        )
-        val playerSection = panels.indexOf(
-            "// ---------- PLAYER (volume + boost) ----------"
-        )
-        val playerVolume = panels.indexOf(
-            "item(key = \"player:volume\")"
-        )
-        val speedSection = panels.indexOf(
-            "if (\"speed\" in sections) {"
-        )
-        assertTrue(audioVolume in 0 until playerSection)
-        assertTrue(playerSection in 0 until playerVolume)
-        assertTrue(playerVolume in 0 until speedSection)
         val player = src("ui/screens/PlayerScreen.kt")
         assertTrue(
             player.contains(

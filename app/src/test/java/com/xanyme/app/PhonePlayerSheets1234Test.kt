@@ -3,7 +3,7 @@ package com.xanyme.app
 import com.xanyme.app.data.detailsSourcesStillChecking
 import com.xanyme.app.data.phoneDetailsEpisodesHeader
 import com.xanyme.app.data.phoneEpisodeUnavailableLabel
-import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
 import com.xanyme.app.ui.screens.cleanPhoneServerName
 import com.xanyme.app.ui.screens.plainPhoneAudioLabel
 import com.xanyme.app.ui.screens.plainPhoneQualityDetail
@@ -22,16 +22,16 @@ import java.io.File
 class PhonePlayerSheets1234Test {
 
     @Test
-    fun phoneTabsFullLabelsNeverClipped() {
+    fun phoneGroupLabelsFullNeverClipped() {
         assertEquals(
+            // Eight list-first groups, no Server
+            // tab: servers live inside Quality.
             listOf(
-                // Five EQUAL tabs (1.23.22 merge:
-                // Quality inside Server), gear
-                // included: Player is the gear's home.
-                "Audio", "Subs", "Server",
-                "Speed", "Player"
+                "Playback", "Quality", "Audio",
+                "Subtitles", "Gestures & seek",
+                "Player layout", "Speed", "Advanced"
             ),
-            PLAYER_SHEET_TABS.map { it.second }
+            PLAYER_SETTINGS_GROUPS.map { it.second }
         )
     }
 
@@ -217,7 +217,7 @@ class PhonePlayerSheets1234Test {
         // reserved slots; ordinary rows stay big.
         assertTrue(
             panels.contains(
-                "if (isTv) du(56f) else 64.dp"
+                "big -> 72.dp"
             )
         )
         assertTrue(
@@ -249,10 +249,13 @@ class PhonePlayerSheets1234Test {
                 ".height(if (isTv) du(42f) else 48.dp)"
             ).size - 1 >= 2
         )
-        // Five EQUAL tabs (Player included, gear
-        // lands there): no scrolling switcher row.
+        // List-first groups (gear opens the list):
+        // no tab switcher row at all.
+        assertFalse(
+            panels.contains("PlayerSheetSwitcher")
+        )
         assertTrue(
-            panels.contains("Five EQUAL tabs")
+            panels.contains("PLAYER_SETTINGS_GROUPS")
         )
         assertFalse(panels.contains("animateScrollTo("))
         assertFalse(panels.contains("selectedPillX"))

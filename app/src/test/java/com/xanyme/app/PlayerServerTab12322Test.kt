@@ -1,7 +1,17 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.StreamEngine
-import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
+import com.xanyme.app.ui.screens.VOLUME_BOOST_CHOICES
+import com.xanyme.app.ui.screens.playerSettingsBackReturnsToList
+import com.xanyme.app.ui.screens.playerSettingsGroupForDoor
+import com.xanyme.app.ui.screens.playerSettingsSectionsForGroup
+import com.xanyme.app.ui.screens.playerSheetDoorForGroup
+import com.xanyme.app.ui.screens.qualitySectionHeaderLabel
+import com.xanyme.app.ui.screens.serverDroppedRowKey
+import com.xanyme.app.ui.screens.serverPendingRowKey
+import com.xanyme.app.ui.screens.volumeBoostPillSelected
+import com.xanyme.app.ui.screens.volumeBoostValueLabel
 import com.xanyme.app.ui.screens.ServerLinkQuality
 import com.xanyme.app.ui.screens.ServerQualityAction
 import com.xanyme.app.ui.screens.ServerVariantQuality
@@ -21,30 +31,155 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 1.23.22 merged player sheet: five tabs, one Server
- * tab (section -> server -> qualities), one 0-200%
- * volume, source-default subtitles first, failure
- * reasons short and honest about whose side failed.
+ * Player sheet pure logic: list-first eight groups
+ * (no Server tab; Quality = section -> server ->
+ * qualities), old door strings preserved, one
+ * 0-200% volume with visible boost, source-default
+ * subtitles first, failure reasons short and honest
+ * about whose side failed.
  */
 class PlayerServerTab12322Test {
 
     @Test
-    fun fiveTabsGearPlayerQualityDoorLandsOnServer() {
+    fun eightGroupsGearListQualityDoorPreserved() {
         assertEquals(
-            listOf("Audio", "Subs", "Server", "Speed", "Player"),
-            PLAYER_SHEET_TABS.map { it.second }
+            listOf(
+                "Playback", "Quality", "Audio",
+                "Subtitles", "Gestures & seek",
+                "Player layout", "Speed", "Advanced"
+            ),
+            PLAYER_SETTINGS_GROUPS.map { it.second }
         )
         assertEquals("player", normalizePlayerSheetDoor(null))
         assertEquals("player", normalizePlayerSheetDoor("gear"))
-        // Old Quality doors keep working: they open Server.
-        assertEquals("server", normalizePlayerSheetDoor("quality"))
+        // Gear opens the list; quick doors jump in.
+        assertEquals(null, playerSettingsGroupForDoor(null))
+        assertEquals(null, playerSettingsGroupForDoor("player"))
         assertEquals(
-            listOf("server"),
+            "audio", playerSettingsGroupForDoor("audio")
+        )
+        assertEquals(
+            "subtitles", playerSettingsGroupForDoor("subs")
+        )
+        assertEquals(
+            "quality", playerSettingsGroupForDoor("quality")
+        )
+        assertEquals(
+            "quality", playerSettingsGroupForDoor("server")
+        )
+        assertEquals(
+            "speed", playerSettingsGroupForDoor("speed")
+        )
+        // Quality reports "server" (screen checking);
+        // list and other groups report "player".
+        assertEquals("server", playerSheetDoorForGroup("quality"))
+        assertEquals("player", playerSheetDoorForGroup(null))
+        assertEquals("player", playerSheetDoorForGroup("playback"))
+        assertEquals("player", playerSheetDoorForGroup("layout"))
+        assertEquals("audio", playerSheetDoorForGroup("audio"))
+        assertEquals("subs", playerSheetDoorForGroup("subtitles"))
+        assertEquals("speed", playerSheetDoorForGroup("speed"))
+        assertEquals(
+            "server", normalizePlayerSheetDoor("quality")
+        )
+        assertEquals(
+            listOf("quality"),
             playerSheetSectionsForDoor("quality")
         )
         assertEquals(
-            playerSheetSectionsForDoor("player"),
+            emptyList<String>(),
             playerSheetSectionsForDoor(null)
+        )
+        // Each section in exactly one group.
+        val all = PLAYER_SETTINGS_GROUPS.flatMap {
+            playerSettingsSectionsForGroup(it.first)
+        }
+        assertEquals(all.size, all.distinct().size)
+    }
+
+    @Test
+    fun backReturnsToListOnlyWhenOpenedViaList() {
+        assertTrue(
+            playerSettingsBackReturnsToList("quality", true)
+        )
+        assertTrue(
+            playerSettingsBackReturnsToList("audio", true)
+        )
+        // Quick-door group: Back closes.
+        assertEquals(
+            false,
+            playerSettingsBackReturnsToList("quality", false)
+        )
+        // The list itself: Back closes.
+        assertEquals(
+            false,
+            playerSettingsBackReturnsToList(null, true)
+        )
+        assertEquals(
+            false,
+            playerSettingsBackReturnsToList(null, false)
+        )
+    }
+
+    @Test
+    fun boostRowChoicesAndLabels() {
+        assertEquals(
+            listOf(
+                "Off" to 100, "+2 dB" to 133,
+                "+4 dB" to 167, "+6 dB" to 200
+            ),
+            VOLUME_BOOST_CHOICES
+        )
+        assertEquals("Off", volumeBoostValueLabel(0))
+        assertEquals("+2 dB", volumeBoostValueLabel(198))
+        assertEquals("+4 dB", volumeBoostValueLabel(402))
+        assertEquals("+6 dB", volumeBoostValueLabel(600))
+        // Off selected at any unboosted volume.
+        assertTrue(volumeBoostPillSelected(100, 60, 0))
+        assertTrue(volumeBoostPillSelected(133, 133, 198))
+        assertEquals(
+            false, volumeBoostPillSelected(100, 133, 198)
+        )
+        assertEquals(
+            false, volumeBoostPillSelected(167, 133, 198)
+        )
+    }
+
+    @Test
+    fun qualityHeadersKeepDubSubHardSoftDistinct() {
+        assertEquals(
+            "DUB", qualitySectionHeaderLabel("Dub")
+        )
+        assertEquals(
+            "HARD SUB",
+            qualitySectionHeaderLabel("Hard sub")
+        )
+        assertEquals(
+            "SOFT SUB",
+            qualitySectionHeaderLabel("Soft sub")
+        )
+        assertEquals(
+            "NOT STATED",
+            qualitySectionHeaderLabel("Type not stated")
+        )
+        assertEquals(
+            "NOT STATED", qualitySectionHeaderLabel("  ")
+        )
+    }
+
+    @Test
+    fun pendingDroppedKeysUniquePerIndex() {
+        assertEquals(
+            "server:pending:0:AniDB",
+            serverPendingRowKey(0, "AniDB")
+        )
+        assertTrue(
+            serverPendingRowKey(0, "AniDB") !=
+                serverPendingRowKey(1, "AniDB")
+        )
+        assertTrue(
+            serverDroppedRowKey(0, "AniDB") !=
+                serverDroppedRowKey(1, "AniDB")
         )
     }
 

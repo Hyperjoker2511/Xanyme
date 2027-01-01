@@ -54,6 +54,9 @@ jobs:
           --tests "com.xanyme.app.VideoFetchContractTest"
           --tests "com.xanyme.app.StreamWalkPolicyTest"
           --tests "com.xanyme.app.DetailsHygieneContractTest"
+          --tests "com.xanyme.app.EngineFixes12323Test"
+          --tests "com.xanyme.app.SourceBrowseSessionTest"
+          --tests "com.xanyme.app.PlayerServerTab12322Test"
 
       - name: Upload unit test reports
         if: always() && !contains(github.event.head_commit.message, '[skip-tests]')

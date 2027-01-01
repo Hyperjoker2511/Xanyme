@@ -1797,34 +1797,123 @@ object StreamWalkPolicy {
     }
 
     // ---- Master-playlist qualities (all heights) ----
+    /** Plain bitrate words for a rendition whose
+     *  height the master never stated: "2.5 Mbps" /
+     *  "800 kbps", rounded, never an invented height.
+     *  No bandwidth either reads honestly unstated. */
+    fun masterBitrateLabel(bandwidth: Long): String =
+        when {
+            bandwidth >= 1_000_000L -> {
+                val mbps = bandwidth / 100_000L
+                val whole = mbps / 10L
+                val tenth = mbps % 10L
+                if (tenth == 0L) {
+                    "$whole Mbps"
+                } else {
+                    "$whole.$tenth Mbps"
+                }
+            }
+            bandwidth > 0L ->
+                "${(bandwidth + 500L) / 1_000L} kbps"
+            else -> "Quality not stated"
+        }
+
     /** One rendition a master playlist declares. [uri]
      *  is evidence for Diagnostics/verification only —
      *  playback NEVER uses it bare; a quality row plays
-     *  the master with its height pinned, so separate
+     *  the master with its choice pinned, so separate
      *  audio/subtitle renditions (EXT-X-MEDIA) and ABR
-     *  fallback survive every pick. */
+     *  fallback survive every pick. [height] > 0 is a
+     *  stated height. [height] < 0 is the bandwidth-only
+     *  shape (no RESOLUTION stated): its magnitude is
+     *  the stated bitrate in kbps, kept distinct per
+     *  bitrate so downstream rows keyed by height never
+     *  collapse two bitrate choices into one — it is
+     *  NEVER a height and never labelled as one; the
+     *  row reads by [label] and pins by bandwidth. */
     data class MasterRendition(
         val height: Int,
         val bandwidth: Long,
         val uri: String
-    )
+    ) {
+        val label: String
+            get() = if (height > 0) {
+                "${height}p"
+            } else {
+                masterBitrateLabel(bandwidth)
+            }
+    }
 
     /** One quality choice of one server: a pinned
-     *  [height], or Auto ([height] null, adaptive).
-     *  The UI renders these under their server; the
-     *  player pins [height] on the master stream. */
+     *  [height], a bandwidth-only row ([height] < 0,
+     *  magnitude = kbps, pinned by [bandwidth] and
+     *  labelled by bitrate), or Auto ([height] null,
+     *  adaptive). The UI renders these under their
+     *  server; the player pins the choice on the
+     *  master stream, never a bare variant URL. */
     data class MasterQualityRow(
         val height: Int?,
         val bandwidth: Long,
         val isAuto: Boolean
-    )
+    ) {
+        val label: String
+            get() = when {
+                isAuto -> "Auto"
+                height != null && height > 0 ->
+                    "${height}p"
+                else -> masterBitrateLabel(bandwidth)
+            }
+    }
+
+    /** EXT-X-STREAM-INF attributes as a map: spaces
+     *  around keys/values and quoted values are
+     *  accepted, and commas inside a quoted value
+     *  (CODECS="avc1…,mp4a…") never split an
+     *  attribute. Keys read upper-case. Pure. */
+    private fun masterAttributes(
+        line: String
+    ): Map<String, String> {
+        val body = line.substringAfter(':', "")
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var quoted = false
+        for (ch in body) {
+            when {
+                ch == '"' || ch == '\'' ->
+                    quoted = !quoted
+                ch == ',' && !quoted -> {
+                    parts += current.toString()
+                    current.clear()
+                }
+                else -> current.append(ch)
+            }
+        }
+        if (current.isNotBlank()) {
+            parts += current.toString()
+        }
+        return parts.mapNotNull { part ->
+            val eq = part.indexOf('=')
+            if (eq <= 0) {
+                null
+            } else {
+                part.substring(0, eq).trim()
+                    .uppercase() to
+                    part.substring(eq + 1).trim()
+                        .trim('"', '\'').trim()
+            }
+        }.toMap()
+    }
 
     /**
      * Renditions declared by an HLS master playlist
-     * text: one per height (highest bandwidth wins),
-     * best first. Empty when the text is not a master
-     * (no EXT-X-STREAM-INF) or declares no heights —
-     * a variant playlist, a disguised non-playlist and
+     * text: one per stated height (highest bandwidth
+     * wins), best first, then bandwidth-only
+     * renditions (no RESOLUTION) best bitrate first
+     * as bitrate-labelled rows — never dropped and
+     * never given an invented height. Empty when the
+     * text is not a master (no EXT-X-STREAM-INF) or
+     * declares neither heights nor bandwidths — a
+     * variant playlist, a disguised non-playlist and
      * a media playlist all read empty, never invented
      * rows. EXT-X-MEDIA renditions do NOT refuse the
      * parse: rows play master+pin, so those tracks
@@ -1842,38 +1931,58 @@ object StreamWalkPolicy {
             if (!line.startsWith("#EXT-X-STREAM-INF")) {
                 continue
             }
-            val height = Regex(
-                """RESOLUTION=\d+x(\d+)""",
-                RegexOption.IGNORE_CASE
-            ).find(line)?.groupValues?.get(1)
-                ?.toIntOrNull() ?: continue
-            if (height <= 0) continue
-            val bandwidth = Regex(
-                """(?:AVERAGE-)?BANDWIDTH=(\d+)""",
-                RegexOption.IGNORE_CASE
-            ).find(line)?.groupValues?.get(1)
+            val attrs = masterAttributes(line)
+            val statedHeight = attrs["RESOLUTION"]
+                ?.let { resolution ->
+                    Regex("""(\d+)\s*x\s*(\d+)""")
+                        .find(resolution)
+                        ?.groupValues?.get(2)
+                        ?.toIntOrNull()
+                }?.takeIf { it > 0 }
+            val bandwidth = (
+                attrs["BANDWIDTH"]
+                    ?: attrs["AVERAGE-BANDWIDTH"]
+                )?.filter { it.isDigit() }
                 ?.toLongOrNull() ?: 0L
+            // Neither fact stated: no honest row and
+            // no pin identity — skip, never invent.
+            if (statedHeight == null && bandwidth <= 0L) {
+                continue
+            }
             val uri = lines.drop(i + 1)
                 .firstOrNull {
                     it.isNotBlank() && !it.startsWith("#")
                 } ?: continue
+            // Bandwidth-only identity: negative kbps
+            // (see MasterRendition) — distinct per
+            // bitrate, never read as a height.
+            val height = statedHeight
+                ?: -((bandwidth / 1_000L)
+                    .coerceAtLeast(1L)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt())
             found += MasterRendition(height, bandwidth, uri)
         }
-        return found.groupBy { it.height }
+        val deduped = found.groupBy { it.height }
             .mapValues { (_, same) ->
                 same.maxByOrNull { it.bandwidth }!!
-            }
-            .values.sortedByDescending { it.height }
+            }.values
+        val byHeight = deduped.filter { it.height > 0 }
+            .sortedByDescending { it.height }
+        val byBitrate = deduped.filter { it.height < 0 }
+            .sortedByDescending { it.bandwidth }
+        return byHeight + byBitrate
     }
 
     /**
      * Quality rows for one master: every declared
-     * height best-first, Auto last as its own honest
-     * row. Fewer than two heights is no new choice
-     * (a single-height master gains nothing from a
-     * pin + Auto pair) and reads empty — the stated
-     * row stands exactly as the source gave it,
-     * whatever its label said. Pure.
+     * height best-first, then every bandwidth-only
+     * row by bitrate, Auto last as its own honest
+     * row. Fewer than two renditions is no new
+     * choice (a single-rendition master gains nothing
+     * from a pin + Auto pair) and reads empty — the
+     * stated row stands exactly as the source gave
+     * it, whatever its label said. Pure.
      */
     fun masterQualityRows(
         renditions: List<MasterRendition>
@@ -2743,10 +2852,10 @@ object StreamWalkPolicy {
      *  ~9s; the rate-limited wait below stays plain
      *  and named-free too. */
     fun stageFetchingServers(sourceName: String): String =
-        "Loading…"
+        "Finding servers…"
 
     fun stageResolving(hosterName: String): String =
-        "Loading…"
+        "Loading server…"
 
     fun stageVerifying(hosterName: String): String =
         "Still loading…"

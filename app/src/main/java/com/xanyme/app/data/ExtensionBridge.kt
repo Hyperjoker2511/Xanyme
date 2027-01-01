@@ -622,15 +622,29 @@ object ExtensionBridge {
         source: AnimeCatalogueSource,
         page: Int,
         query: String?,
-        latest: Boolean
+        latest: Boolean,
+        // The browse session's ONE filter instance
+        // (fetched once, mutated by the filter sheet).
+        // Null only before that fetch lands — the
+        // source's fresh defaults stand in, as before.
+        filters: AnimeFilterList? = null,
+        // Non-default filters applied: search mode even
+        // with a blank query (genre-only browsing).
+        // Popular/Latest never see filters — the API
+        // has no filtered catalogue call.
+        filtersApplied: Boolean = false
     ): AnimesPage =
         bounded(manual = true, sourceId = source.id) {
             SourceRateGate.run(source, manual = true) {
                 withContext(Dispatchers.IO) {
                     withSourceBase(source) {
                         when {
-                            !query.isNullOrBlank() ->
-                                source.getSearchAnime(page, query, source.getFilterList())
+                            filtersApplied || !query.isNullOrBlank() ->
+                                source.getSearchAnime(
+                                    page,
+                                    query.orEmpty(),
+                                    filters ?: source.getFilterList()
+                                )
                             latest -> source.getLatestUpdates(page)
                             else -> source.getPopularAnime(page)
                         }
@@ -6719,10 +6733,21 @@ object ExtensionBridge {
             .ifBlank { "Server" }
         val best = renditions.first().height
         val rows = qualityRows.map { row ->
-            val label = if (row.isAuto) {
-                "Auto"
-            } else {
-                "${row.height}p"
+            val label = when {
+                row.isAuto -> "Auto"
+                // Bandwidth-only variant (no RESOLUTION
+                // stated): height carries negative kbps
+                // identity; the visible label is the
+                // bitrate, never a negative height.
+                row.height < 0 -> {
+                    val mbps = -row.height / 1000.0
+                    (if (mbps == mbps.toInt().toDouble()) {
+                        mbps.toInt().toString()
+                    } else {
+                        "%.1f".format(mbps)
+                    }) + " Mbps"
+                }
+                else -> "${row.height}p"
             }
             // Master URL verbatim, height pinned beside
             // it — never the bare variant. Headers,

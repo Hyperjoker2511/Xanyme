@@ -4,12 +4,162 @@ import com.xanyme.app.data.StreamEngine
 import kotlin.math.roundToInt
 
 // ============================================================
-// Pure logic for the merged player sheet (1.23.22):
-// five tabs Audio | Subs | Server | Speed | Player, one
-// Server tab (section -> server -> qualities inside it),
-// one 0-200% volume, source-default subtitles first.
-// No Compose here — every rule is unit-testable off-device.
+// Pure logic for the player settings sheet: list-first
+// eight groups (Playback, Quality, Audio, Subtitles,
+// Gestures & seek, Player layout, Speed, Advanced), the
+// Quality group holding servers with their qualities
+// inside each server, one 0-200% volume with a visible
+// boost row, source-default subtitles first. The old
+// door strings ("audio"/"subs"/"server"/"speed"/
+// "player") stay the wire format PlayerScreen reads:
+// Quality reports "server" so its checking/drain logic
+// runs exactly as before, the list and every other
+// group report "player" (Audio/Subs/Speed keep their
+// own doors). No Compose here — every rule is
+// unit-testable off-device.
 // ============================================================
+
+/** The eight settings groups, list order. */
+internal val PLAYER_SETTINGS_GROUPS = listOf(
+    "playback" to "Playback",
+    "quality" to "Quality",
+    "audio" to "Audio",
+    "subtitles" to "Subtitles",
+    "gestures" to "Gestures & seek",
+    "layout" to "Player layout",
+    "speed" to "Speed",
+    "advanced" to "Advanced"
+)
+
+/**
+ * Which group a quick door jumps straight into; the
+ * gear (null / "player" / unknown) opens the list
+ * itself, so it maps to no group.
+ */
+internal fun playerSettingsGroupForDoor(
+    door: String?
+): String? = when (door) {
+    "audio" -> "audio"
+    "subs" -> "subtitles"
+    "server", "quality" -> "quality"
+    "speed" -> "speed"
+    else -> null
+}
+
+/**
+ * The door string reported to PlayerScreen for the
+ * group on screen (null = the list). Quality MUST
+ * report "server": that string drives the screen's
+ * server checking/drain while the group is open.
+ */
+internal fun playerSheetDoorForGroup(
+    group: String?
+): String = when (group) {
+    "quality" -> "server"
+    "audio" -> "audio"
+    "subtitles" -> "subs"
+    "speed" -> "speed"
+    else -> "player"
+}
+
+/**
+ * What Back does in the sheet: a group opened from
+ * the list returns to the list; a quick-door group
+ * (and the list itself) closes the sheet.
+ */
+internal fun playerSettingsBackReturnsToList(
+    group: String?,
+    openedViaList: Boolean
+): Boolean = group != null && openedViaList
+
+/**
+ * Section blocks each group renders, each existing
+ * block in exactly one group. The list (null group)
+ * renders none of them — it renders the group rows.
+ */
+internal fun playerSettingsSectionsForGroup(
+    group: String?
+): List<String> = when (group) {
+    "playback" -> listOf("episode", "skipnext", "sleep", "background")
+    "quality" -> listOf("quality")
+    "audio" -> listOf("audio")
+    "subtitles" -> listOf("subs", "sublook")
+    "gestures" -> listOf("touch", "skipamount", "timedisplay")
+    "layout" -> listOf("fit", "playerbg", "bright", "screen")
+    "speed" -> listOf("speed")
+    "advanced" -> listOf("decoder", "stats", "download", "external")
+    else -> emptyList()
+}
+
+/**
+ * Visible Volume boost row choices: label to the
+ * one 0-200% volume percent a tap applies through
+ * the same onVolumePercent truth as the slider.
+ * 133/167% are +198/+402 mB, i.e. +2/+4 dB rounded.
+ */
+internal val VOLUME_BOOST_CHOICES = listOf(
+    "Off" to 100,
+    "+2 dB" to 133,
+    "+4 dB" to 167,
+    "+6 dB" to 200
+)
+
+/** Boost value shown on the row: "Off" or "+N dB"
+ *  (rounded, so the 133% pill reads +2 dB). */
+internal fun volumeBoostValueLabel(boostMb: Int): String =
+    if (boostMb <= 0) {
+        "Off"
+    } else {
+        "+${(boostMb / 100f).roundToInt()} dB"
+    }
+
+/** Which boost pill reads selected: Off whenever
+ *  no boost is applied (any volume up to 100%),
+ *  otherwise the pill whose percent is current. */
+internal fun volumeBoostPillSelected(
+    choicePercent: Int,
+    percent: Int,
+    boostMb: Int
+): Boolean = if (choicePercent <= 100) {
+    boostMb <= 0
+} else {
+    percent == choicePercent
+}
+
+/**
+ * Quality section header, plain and clear: Dub,
+ * Sub, Hard sub and Soft sub stay distinct words
+ * (never collapsed into one "Sub"), an unstated
+ * type says so. Uppercase ready for the header row.
+ */
+internal fun qualitySectionHeaderLabel(
+    section: String
+): String = section
+    .replace(
+        Regex(
+            "\\btype not stated\\b",
+            RegexOption.IGNORE_CASE
+        ),
+        "Not stated"
+    )
+    .replace(Regex("\\s+"), " ")
+    .trim()
+    .ifBlank { "Not stated" }
+    .uppercase()
+
+/** Lazy keys for pending/failed server rows: name
+ *  AND index, so two same-named servers never share
+ *  a key (a shared key recycles one row's state
+ *  onto the other — the ghost-overlap shape). */
+internal fun serverPendingRowKey(
+    index: Int,
+    name: String
+): String = "server:pending:$index:$name"
+
+internal fun serverDroppedRowKey(
+    index: Int,
+    name: String
+): String = "server:dropped:$index:$name"
 
 /**
  * Plain words for a failed server, shown at its row:
@@ -23,6 +173,14 @@ import kotlin.math.roundToInt
 internal fun plainServerFailureReason(reason: String?): String {
     val r = reason?.trim().orEmpty()
     if (r.isBlank()) return "Server didn't answer"
+    // Verdict short reasons (headers-aware, computed in
+    // StreamWalkPolicy) arrive already plain and final:
+    // never re-classify them by substring, or "Refused —
+    // headers may be missing" becomes "didn't answer".
+    if ("—" in r || r.startsWith("Gone on server") ||
+        r.startsWith("Server error (") ||
+        r == "Not tried yet" || r == "No videos from server"
+    ) return r
     val low = r.lowercase()
     return when {
         // Real server answers first: a 403/429 page that

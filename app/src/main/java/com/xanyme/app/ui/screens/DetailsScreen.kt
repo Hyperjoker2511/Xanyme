@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -7131,6 +7132,19 @@ internal fun DetailsEpisodeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                // Reserved min height: AniZip title /
+                // synopsis landing async must not resize
+                // the row under the finger (ghost rows).
+                // Phone reserves title + two synopsis
+                // lines; TV its fixed synopsis block;
+                // compact stays tight (no synopsis).
+                .heightIn(
+                    min = when {
+                        compactEp -> 52.dp
+                        isTv -> 118.dp
+                        else -> 118.dp
+                    }
+                )
                 .clip(RoundedCornerShape(14.dp))
                 .background(SurfaceDark)
                 .tvRowFocus(isTv, RoundedCornerShape(14.dp))
@@ -7273,6 +7287,17 @@ internal fun DetailsEpisodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Reserved min height, as the unavailable
+            // row above: async AniZip title/synopsis
+            // fills reserved space instead of growing
+            // the row and shifting every row below it.
+            .heightIn(
+                min = when {
+                    compactEp -> 52.dp
+                    isTv -> 118.dp
+                    else -> 118.dp
+                }
+            )
             .clip(RoundedCornerShape(14.dp))
             .background(SurfaceDark)
             .tvRowFocus(isTv, RoundedCornerShape(14.dp))

@@ -1604,6 +1604,36 @@ internal fun unifiedVolumeFraction(
     1f
 }
 
+/** Bandwidth-only master row (height never stated,
+ *  pin identity negative kbps): the supported video
+ *  track whose stated bitrate is nearest the row's,
+ *  for pinning on the MASTER stream — never a bare
+ *  variant URL. Null when no supported video track
+ *  has landed yet. */
+internal fun nearestVideoTrackByBitrate(
+    tracks: Tracks?,
+    bitrate: Int
+): Pair<Tracks.Group, Int>? {
+    if (bitrate <= 0) return null
+    val candidates = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+        ?.flatMap { g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { g to it }
+        }.orEmpty()
+    if (candidates.size <= 1) return null
+    return candidates.minWithOrNull(
+        compareBy<Pair<Tracks.Group, Int>> { (g, t) ->
+            kotlin.math.abs(
+                g.getTrackFormat(t).bitrate - bitrate
+            )
+        }.thenByDescending { (g, t) ->
+            g.getTrackFormat(t).bitrate
+        }
+    )
+}
+
 /** Phone seek strip: finger x -> episode fraction. */
 internal fun seekFractionForX(xPx: Float, widthPx: Float): Float =
     if (widthPx <= 0f || !xPx.isFinite()) {
@@ -2614,6 +2644,14 @@ internal fun PlayerCore(
     // result was silently discarded (1.23.20).
     var pendingPickJob by remember {
         mutableStateOf<Job?>(null)
+    }
+    // Full identity of the in-flight hand pick
+    // (source|episode|server): a repeat tap on the
+    // SAME busy pending row is a no-op below, while
+    // a different server (or episode) still
+    // supersedes for real.
+    var pendingPickIdentity by remember {
+        mutableStateOf<String?>(null)
     }
     // Whose pending servers the Server tab shows
     // (1.23.20 root): serving identity only arrives
@@ -8369,10 +8407,21 @@ internal fun PlayerCore(
                 // mark applied.
                 val audioGroupsNow = newTracks.groups
                     .filter { it.type == C.TRACK_TYPE_AUDIO }
+                // The key carries label + support, not
+                // language alone: a same-language set
+                // that gains a supported track (or loses
+                // one) is a new set and re-applies.
                 val audioKey = itemKey?.let {
                     it + "|" + audioGroupsNow.joinToString(",") { g ->
                         (0 until g.length).joinToString("/") { t ->
-                            g.getTrackFormat(t).language ?: ""
+                            val fmt = g.getTrackFormat(t)
+                            (fmt.language ?: "") + ":" +
+                                (fmt.label ?: "") +
+                                if (g.isTrackSupported(t)) {
+                                    "+"
+                                } else {
+                                    "-"
+                                }
                         }
                     }
                 }
@@ -8380,7 +8429,15 @@ internal fun PlayerCore(
                     audioGroupsNow.isNotEmpty() &&
                     appliedAudioKey != audioKey
                 ) {
-                    appliedAudioKey = audioKey
+                    // NOT claimed here: the key is claimed
+                    // at the end only when a supported
+                    // audio track is actually selected.
+                    // Claiming on the first Tracks update
+                    // locked in silence when that update's
+                    // tracks were unsupported/unselected
+                    // and no later update could heal it.
+                    var audioOverrideApplied = false
+                    var audioRepreparing = false
                     val audioGroups = audioGroupsNow
                     // Per-show audio memory (1.2.0, hygiene R5)
                     // applies before the pin-first heuristic: the
@@ -8399,6 +8456,7 @@ internal fun PlayerCore(
                             if (idx >= 0 && audioPick != idx) {
                                 audioPick = idx
                                 mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                audioRepreparing = true
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                                 memoryApplied = true
                                 memorySelectedLang = lang
@@ -8412,7 +8470,12 @@ internal fun PlayerCore(
                                 var hit = -1
                                 for (t in 0 until g.length) {
                                     val fmt = g.getTrackFormat(t)
-                                    if (fmt.language != null && fmt.language.equals(lang, ignoreCase = true)) {
+                                    // Supported only: pinning an
+                                    // unsupported remembered track
+                                    // is silence with a claim on
+                                    // it; fall through to the
+                                    // never-silent pin instead.
+                                    if (g.isTrackSupported(t) && fmt.language != null && fmt.language.equals(lang, ignoreCase = true)) {
                                         hit = t
                                         break
                                     }
@@ -8425,6 +8488,7 @@ internal fun PlayerCore(
                                                 TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
                                             )
                                             .build()
+                                    audioOverrideApplied = true
                                     memoryApplied = true
                                     memorySelectedLang = lang
                                     break
@@ -8471,6 +8535,7 @@ internal fun PlayerCore(
                             if (audioPick != extIdx) {
                                 audioPick = extIdx
                                 mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                audioRepreparing = true
                                 prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
                             }
                             prefApplied = true
@@ -8481,8 +8546,13 @@ internal fun PlayerCore(
                                 var hit = -1
                                 for (t in 0 until g.length) {
                                     val fmt = g.getTrackFormat(t)
-                                    if (languageMatches(wantedAudioLang, fmt.language) ||
-                                        languageMatches(wantedAudioLang, fmt.label)
+                                    // Supported only, as memory
+                                    // above: an unsupported
+                                    // preferred track must not
+                                    // claim the item silent.
+                                    if (g.isTrackSupported(t) &&
+                                        (languageMatches(wantedAudioLang, fmt.language) ||
+                                            languageMatches(wantedAudioLang, fmt.label))
                                     ) {
                                         hit = t
                                         break
@@ -8496,6 +8566,7 @@ internal fun PlayerCore(
                                                 TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
                                             )
                                             .build()
+                                    audioOverrideApplied = true
                                     prefApplied = true
                                     prefSelectedLang =
                                         g.getTrackFormat(hit).language
@@ -8542,6 +8613,7 @@ internal fun PlayerCore(
                         )
                         if (pos >= 0 && pos != selectedPos) {
                             val (g, t, _) = embedded[pos]
+                            audioOverrideApplied = true
                             exoPlayer.trackSelectionParameters =
                                 exoPlayer
                                     .trackSelectionParameters
@@ -8591,6 +8663,7 @@ internal fun PlayerCore(
                         }
                         fun overrideEmbedded(pos: Int) {
                             val (g, t, _) = embedded[pos]
+                            audioOverrideApplied = true
                             exoPlayer.trackSelectionParameters =
                                 exoPlayer.trackSelectionParameters
                                     .buildUpon()
@@ -8637,6 +8710,7 @@ internal fun PlayerCore(
                                             audioPick = extIdx
                                             mergeFallbackUsed = false; mergeHeardRetryUsed = false
                                             serverAudioIntent = null
+                                            audioRepreparing = true
                                             prepare(
                                                 link,
                                                 maxOf(
@@ -8703,6 +8777,7 @@ internal fun PlayerCore(
                                 audioPick >= 0 && embedded.size > 1 -> {
                                     audioPick = -1
                                     serverAudioIntent = null
+                                    audioRepreparing = true
                                     prepare(
                                         link,
                                         maxOf(
@@ -8761,20 +8836,59 @@ internal fun PlayerCore(
                             }
                         }
                     }
-                    // audioPick >= 0: a merged separate
-                    // file is (re)preparing; pinning the
-                    // old embedded group here would fight
-                    // it — the new item re-applies above.
-                    if (selectedAudio.isEmpty() &&
-                        audioPick < 0
+                    // Never silent: no SUPPORTED track
+                    // selected (none selected, or only an
+                    // unsupported one) pins the first
+                    // supported track. This includes the
+                    // merged-separate-file shape
+                    // (audioPick >= 0) when the merged
+                    // track is absent/unsupported in this
+                    // item — the old audioPick gate assumed
+                    // the merged file would land and left
+                    // those servers silent. Gated strictly
+                    // behind nothing-supported-selected,
+                    // and never over an override or a
+                    // re-prepare this same pass just made
+                    // (memory / preference / Dub intent /
+                    // manual original all land first; the
+                    // next Tracks update then claims).
+                    val supportedSelected = selectedAudio
+                        .any { (g, t) -> g.isTrackSupported(t) }
+                    if (!supportedSelected &&
+                        !audioOverrideApplied &&
+                        !audioRepreparing
                     ) {
-                        val firstSupported = audioGroups
-                            .firstNotNullOfOrNull { g ->
+                        // A merged separate file that DID
+                        // land supported (just unselected)
+                        // wins the pin by its language —
+                        // Dub intent is never traded for
+                        // the embedded track when the dub
+                        // itself can play.
+                        val mergedLang = if (audioPick >= 0) {
+                            link?.audioUrls
+                                ?.getOrNull(audioPick)?.first
+                        } else {
+                            null
+                        }
+                        val supportedTracks = audioGroups
+                            .flatMap { g ->
                                 (0 until g.length)
-                                    .firstOrNull {
+                                    .filter {
                                         g.isTrackSupported(it)
-                                    }?.let { g to it }
+                                    }.map { g to it }
                             }
+                        val firstSupported = supportedTracks
+                            .firstOrNull { (g, t) ->
+                                mergedLang != null &&
+                                    (languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t)
+                                            .language
+                                    ) || languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).label
+                                    ))
+                            } ?: supportedTracks.firstOrNull()
                         if (firstSupported != null) {
                             exoPlayer.trackSelectionParameters =
                                 exoPlayer.trackSelectionParameters.buildUpon()
@@ -8786,6 +8900,28 @@ internal fun PlayerCore(
                                         )
                                     )
                                     .build()
+                            val pinnedMerged = mergedLang !=
+                                null && (languageMatches(
+                                    mergedLang,
+                                    firstSupported.first
+                                        .getTrackFormat(
+                                            firstSupported.second
+                                        ).language
+                                ) || languageMatches(
+                                    mergedLang,
+                                    firstSupported.first
+                                        .getTrackFormat(
+                                            firstSupported.second
+                                        ).label
+                                ))
+                            if (audioPick >= 0 &&
+                                !pinnedMerged
+                            ) {
+                                playerNote =
+                                    "That audio didn't load — " +
+                                        "playing the video's " +
+                                        "own audio"
+                            }
                         }
                     } else if (selectedAudio.size > 1) {
                         val mergedLang = if (audioPick >= 0) {
@@ -8796,7 +8932,8 @@ internal fun PlayerCore(
                         }
                         val keep = selectedAudio
                             .firstOrNull { (g, t) ->
-                                mergedLang != null &&
+                                g.isTrackSupported(t) &&
+                                    mergedLang != null &&
                                     (languageMatches(
                                         mergedLang,
                                         g.getTrackFormat(t).language
@@ -8804,6 +8941,8 @@ internal fun PlayerCore(
                                         mergedLang,
                                         g.getTrackFormat(t).label
                                     ))
+                            } ?: selectedAudio.firstOrNull {
+                                (g, t) -> g.isTrackSupported(t)
                             } ?: selectedAudio.first()
                         exoPlayer.trackSelectionParameters =
                             exoPlayer.trackSelectionParameters.buildUpon()
@@ -8815,6 +8954,24 @@ internal fun PlayerCore(
                                     )
                                 )
                                 .build()
+                    }
+                    // Claim only on a supported selected
+                    // track in THIS snapshot. A pin /
+                    // override / re-prepare above lands
+                    // in the next Tracks update, which
+                    // re-runs this block and claims then;
+                    // an unsupported-only set stays
+                    // unclaimed so a later supported
+                    // arrival can still heal it.
+                    // A re-prepare this pass reset the
+                    // key for the NEW item — never
+                    // re-claim the old item's key over
+                    // it, or the merged item's own
+                    // application would be skipped.
+                    if (supportedSelected &&
+                        !audioRepreparing
+                    ) {
+                        appliedAudioKey = audioKey
                     }
                 }
             }
@@ -10360,6 +10517,35 @@ internal fun PlayerCore(
                 )
                 .build()
     }
+    // Bandwidth-only master row playing: pin the
+    // nearest-bitrate video track on the master once
+    // variants land (same claim discipline as the
+    // height pin above — a single-variant stream
+    // needs no override and stays unclaimed).
+    val bandwidthPin = currentLink?.takeIf {
+        it.hasMasterPin && (it.masterPinHeight ?: 0) < 0
+    }?.bitrate ?: 0
+    LaunchedEffect(tracks, currentIndex, bandwidthPin) {
+        if (bandwidthPin <= 0) return@LaunchedEffect
+        val linkKey = currentTracksKey
+            ?: return@LaunchedEffect
+        if (appliedVariantLinkKey == linkKey) {
+            return@LaunchedEffect
+        }
+        val target = nearestVideoTrackByBitrate(
+            tracks, bandwidthPin
+        ) ?: return@LaunchedEffect
+        appliedVariantLinkKey = linkKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        target.first.mediaTrackGroup,
+                        listOf(target.second)
+                    )
+                )
+                .build()
+    }
     val audioOptions = buildList {
         if (currentLink?.audioUrls?.isNotEmpty() == true) {
             // One row per language (reviewer fix):
@@ -10582,6 +10768,34 @@ internal fun PlayerCore(
                 )
                 .build()
         playerNote = "Quality: ${target.label}"
+    }
+
+    /** Bandwidth-only quality pick: pin by bitrate
+     *  on the master (height was never stated, so no
+     *  height is invented or remembered). */
+    fun selectVariantByBitrate(bitrate: Int?) {
+        val label = plainBitrateLabel(bitrate)
+            ?: "Quality not stated"
+        val target = bitrate?.let {
+            nearestVideoTrackByBitrate(tracks, it)
+        }
+        if (target == null) {
+            // Variants not landed yet: the playing-row
+            // effect above pins when they do.
+            playerNote = "Quality: $label"
+            return
+        }
+        appliedVariantLinkKey = currentTracksKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        target.first.mediaTrackGroup,
+                        listOf(target.second)
+                    )
+                )
+                .build()
+        playerNote = "Quality: $label"
     }
 
     fun selectAudio(option: TrackOption) {
@@ -11396,8 +11610,18 @@ internal fun PlayerCore(
                 )
                 stillLoading = true
             }
+            // Plain stage words from the existing
+            // resolve state, allowlisted exact strings
+            // only — a stage line can never carry a
+            // server/source name onto this screen,
+            // whatever a producer wrote. The serial
+            // envelope is untouched: these words only
+            // say which leg is already running.
             val stageLine = when {
                 resolveStage?.startsWith("Rate-limited") == true ->
+                    resolveStage
+                resolveStage == "Finding servers…" ||
+                    resolveStage == "Loading server…" ->
                     resolveStage
                 stillLoading -> "Still loading…"
                 else -> null
@@ -12908,6 +13132,31 @@ internal fun PlayerCore(
                                 Color.White.copy(alpha = 0.30f)
                             )
                     ) {
+                        // Buffered-ahead (white 45%),
+                        // playhead -> bufferedPosition,
+                        // the TV bar's segment on phone:
+                        // drawn under the played segment,
+                        // so only the ahead part shows.
+                        val bufferedFraction = if (
+                            durationMs > 0
+                        ) {
+                            (bufferedMs.toFloat() /
+                                durationMs).coerceIn(
+                                    seekFraction, 1f
+                                )
+                        } else {
+                            seekFraction
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(bufferedFraction)
+                                .fillMaxHeight()
+                                .background(
+                                    Color.White.copy(
+                                        alpha = 0.45f
+                                    )
+                                )
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(seekFraction)
@@ -12960,7 +13209,12 @@ internal fun PlayerCore(
                             .background(Color.White)
                     )
                     // Seek-bar markers: length-matched skip
-                    // intervals as thin segments over the bar.
+                    // intervals as thin ticks at their
+                    // start/end over the bar — reduced
+                    // height and alpha, so a marker can
+                    // never read as played/buffered
+                    // progress (the full-height ED segment
+                    // at the end read as played at 0:01).
                     if (com.xanyme.app.ui.theme.AppearanceStore.seekbarMarkers &&
                         skipMatched.isNotEmpty() && durationMs > 0
                     ) {
@@ -12971,24 +13225,37 @@ internal fun PlayerCore(
                                 .align(Alignment.Center)
                         ) {
                             val durSec = durationMs / 1000.0
+                            val tickH = size.height * 0.45f
+                            val tickY =
+                                (size.height - tickH) / 2f
+                            val tickW = 2.dp.toPx()
                             for (iv in skipMatched) {
-                                val x = (iv.startSec / durSec).toFloat() * size.width
-                                val x2 = (iv.endSec / durSec).toFloat() * size.width
                                 val markerColor = when (iv.type) {
                                     "op", "mixed-op" ->
-                                        com.xanyme.app.ui.theme.SemanticColors.Warning.copy(alpha = 0.85f)
+                                        com.xanyme.app.ui.theme.SemanticColors.Warning.copy(alpha = 0.60f)
                                     "ed", "mixed-ed" ->
-                                        com.xanyme.app.ui.theme.SemanticColors.Info.copy(alpha = 0.85f)
-                                    else -> Color.White.copy(alpha = 0.55f)
+                                        com.xanyme.app.ui.theme.SemanticColors.Info.copy(alpha = 0.60f)
+                                    else -> Color.White.copy(alpha = 0.45f)
                                 }
-                                drawRoundRect(
-                                    color = markerColor,
-                                    topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
-                                    size = androidx.compose.ui.geometry.Size(
-                                        (x2 - x).coerceAtLeast(2f), size.height
-                                    ),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
-                                )
+                                for (sec in listOf(
+                                    iv.startSec, iv.endSec
+                                )) {
+                                    val x = ((sec / durSec)
+                                        .toFloat() * size.width)
+                                        .coerceIn(
+                                            0f,
+                                            (size.width - tickW)
+                                                .coerceAtLeast(0f)
+                                        )
+                                    drawRoundRect(
+                                        color = markerColor,
+                                        topLeft = androidx.compose.ui.geometry.Offset(x, tickY),
+                                        size = androidx.compose.ui.geometry.Size(
+                                            tickW, tickH
+                                        ),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -13498,6 +13765,19 @@ internal fun PlayerCore(
                     "That server can't be tried here"
                 return
             }
+            // Repeat tap on the SAME busy pending
+            // row: no-op. Cancelling and re-picking
+            // restarted the whole budget clock on
+            // every impatient tap; the in-flight
+            // pick keeps its original clock instead.
+            // A different server still supersedes.
+            if (pendingPickBusy == name &&
+                pendingPickIdentity ==
+                    "$sid|$epUrl|$name" &&
+                pendingPickJob?.isActive == true
+            ) {
+                return
+            }
             val wasEmpty = videos.isEmpty()
             // Supersede for real: a newer tap cancels
             // the older pick job AND the resolve it
@@ -13515,6 +13795,7 @@ internal fun PlayerCore(
             externalPrepareToken++
             externalPreparing = false
             pendingPickBusy = name
+            pendingPickIdentity = "$sid|$epUrl|$name"
             playerNote = "Trying that server…"
             if (wasEmpty) {
                 loading = true
@@ -13759,6 +14040,7 @@ internal fun PlayerCore(
                     // strand the busy row forever.
                     if (pendingPickJob === thisPickJob) {
                         pendingPickJob = null
+                        pendingPickIdentity = null
                         if (pendingPickBusy == name) {
                             pendingPickBusy = null
                         }
@@ -13861,32 +14143,69 @@ internal fun PlayerCore(
                         val rowTypeForRow =
                             qualityTypes.getOrNull(idx)
                                 ?: effectiveSubType(videos[idx])
+                        // Bandwidth-only master row: height
+                        // was never stated (pin identity is
+                        // negative kbps) — label by bitrate,
+                        // resolution unstated, never "-2500p"
+                        // or an invented height.
+                        val bandwidthOnly =
+                            videos[idx].hasMasterPin &&
+                                (videos[idx]
+                                    .masterPinHeight ?: 0) < 0
+                        val bandwidthLabel =
+                            plainBitrateLabel(
+                                videos[idx].bitrate
+                            )
+                        // One clean server name for label,
+                        // server and grouping base alike:
+                        // a bandwidth row's stated title
+                        // carries its pin identity, which
+                        // must never split its server block
+                        // from the height rows beside it.
+                        val cleanServerName =
+                            videoLinkServerName(
+                                videos[idx], rowTypeForRow
+                            ).trim()
+                                .trimEnd('-', '·', ' ')
+                                .ifBlank { "Server" }
                         com.xanyme.app.data.StreamEngine
                             .QualityPanelRow(
-                                label = videoLinkRowLabel(
-                                    videos[idx], rowTypeForRow
-                                ),
+                                label = if (bandwidthOnly) {
+                                    listOfNotNull(
+                                        cleanServerName,
+                                        bandwidthLabel
+                                    ).joinToString(" · ")
+                                } else {
+                                    videoLinkRowLabel(
+                                        videos[idx], rowTypeForRow
+                                    )
+                                },
                                 group = qualityGroupLabel(
                                     videos[idx], rowTypeForRow
                                 ),
-                                server = videoLinkServerName(
-                                    videos[idx], rowTypeForRow
-                                ).ifBlank { "Server" },
+                                server = cleanServerName,
                                 language = qualityRowLanguage(
                                     videos[idx], rowTypeForRow
                                 ),
-                                resolution =
-                                    videoLinkResolution(videos[idx]),
+                                resolution = if (bandwidthOnly) {
+                                    null
+                                } else {
+                                    videoLinkResolution(
+                                        videos[idx]
+                                    )
+                                },
                                 linkIndex = idx,
                                 stableKey = qualityRowStableKey(
                                     videos[idx], rowTypeForRow
-                                ),
+                                ) + if (bandwidthOnly) {
+                                    "|bw:" +
+                                        (videos[idx].bitrate ?: 0)
+                                } else {
+                                    ""
+                                },
                                 serverBase = run {
                                     val serverName =
-                                        videoLinkServerName(
-                                            videos[idx],
-                                            rowTypeForRow
-                                        ).ifBlank { "Server" }
+                                        cleanServerName
                                     val rowLanguage =
                                         qualityRowLanguage(
                                             videos[idx],
@@ -13993,10 +14312,21 @@ internal fun PlayerCore(
                                         ) &&
                                         intent.resolution ==
                                             videoLinkResolution(videos[idx])
-                                    if (isIntentRow) {
-                                        "$detail · Your choice for this show"
+                                    val plainDetail =
+                                        if (isIntentRow) {
+                                            "$detail · Your choice for this show"
+                                        } else {
+                                            detail
+                                        }
+                                    if (bandwidthOnly) {
+                                        listOfNotNull(
+                                            bandwidthLabel,
+                                            "Height not stated",
+                                            plainDetail
+                                                .ifBlank { null }
+                                        ).joinToString(" · ")
                                     } else {
-                                        detail
+                                        plainDetail
                                     }
                                 }
                             )
@@ -14025,7 +14355,7 @@ internal fun PlayerCore(
                                 " (" + n + ")"
                         }
                         seen[dropped.label] = n
-                        label to dropped.reason
+                        label to dropped.shortReason.ifBlank { dropped.reason }
                     }
                 }
                 PlayerSettingsPanel(
@@ -14148,10 +14478,18 @@ internal fun PlayerCore(
                                 // Auto-clear) in place,
                                 // no re-prepare.
                                 if (link.hasMasterPin) {
-                                    selectVariant(
-                                        link.masterPinHeight
-                                            ?: 0
-                                    )
+                                    if ((link.masterPinHeight
+                                            ?: 0) < 0
+                                    ) {
+                                        selectVariantByBitrate(
+                                            link.bitrate
+                                        )
+                                    } else {
+                                        selectVariant(
+                                            link.masterPinHeight
+                                                ?: 0
+                                        )
+                                    }
                                 }
                                 playerNote = "Saved for this show"
                             } else {
@@ -14201,9 +14539,17 @@ internal fun PlayerCore(
                             // effective-height effect
                             // lands it on the new tracks.
                             if (link.hasMasterPin) {
-                                selectVariant(
-                                    link.masterPinHeight ?: 0
-                                )
+                                if ((link.masterPinHeight
+                                        ?: 0) < 0
+                                ) {
+                                    selectVariantByBitrate(
+                                        link.bitrate
+                                    )
+                                } else {
+                                    selectVariant(
+                                        link.masterPinHeight ?: 0
+                                    )
+                                }
                             }
                             }
                         }

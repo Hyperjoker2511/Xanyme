@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,13 +35,17 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.itemsIndexed as listItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -51,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -63,6 +70,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -80,8 +89,14 @@ import coil.size.Precision
 import com.xanyme.app.data.AppDatabase
 import com.xanyme.app.data.LibraryStore
 import com.xanyme.app.data.LoadedExtensions
+import com.xanyme.app.data.SourceBrowseSessionStore
 import com.xanyme.app.data.SourceHealth
 import com.xanyme.app.data.SourceShowStore
+import com.xanyme.app.data.filtersAreNonDefault
+import com.xanyme.app.data.restoreFilterStates
+import com.xanyme.app.data.snapshotFilterStates
+import com.xanyme.app.data.triStateLabel
+import com.xanyme.app.data.triStateNext
 import com.xanyme.app.data.SourceStatus
 import com.xanyme.app.data.fullReason
 import com.xanyme.app.data.userReason
@@ -91,9 +106,13 @@ import com.xanyme.app.ui.components.tvFocus
 import com.xanyme.app.ui.components.tvInitialFocus
 import com.xanyme.app.ui.components.tvInitialFocusIf
 import com.xanyme.app.ui.components.tvRestoreFocusKey
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -444,10 +463,9 @@ fun SourceBrowseScreen(
     // Own Back handling (1.17.9): see DiagnosticsScreen —
     // full-screen routes carry their own handler instead of
     // relying on the NavController's dispatcher callback
-    // alone. Back here returns to whichever list opened this
-    // source page (the caller's pop), never a hard-coded
-    // destination.
-    BackHandler { onBack() }
+    // alone. The handler itself sits below the state it
+    // reads (sheet open? searching/filtering? then Back
+    // closes/clears before it ever exits the source).
     val source = remember(sourceId) { LoadedExtensions.byId(sourceId) }
     val ad = com.xanyme.app.ui.components.rememberPhoneAdaptive()
     val navClearance =
@@ -459,6 +477,7 @@ fun SourceBrowseScreen(
     }
 
     if (source == null) {
+        BackHandler { onBack() }
         Column(
             modifier = Modifier.fillMaxSize().padding(
                 start = 32.dp, end = 32.dp, top = 32.dp,
@@ -510,13 +529,49 @@ fun SourceBrowseScreen(
     // Latest catalogue — search only, plainly noted.
     val isSeanime =
         source is com.xanyme.app.data.SeanimeSource
-    var searchText by remember { mutableStateOf("") }
-    var activeQuery by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf(0) } // 0 = Popular, 1 = Latest
-    var items by remember { mutableStateOf<List<SAnime>>(emptyList()) }
-    var page by remember { mutableStateOf(1) }
-    var hasNext by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(!isSeanime) }
+    // Session preservation: drilling into a show / the
+    // player disposes this composition, so the visit's
+    // state lives in the holder and seeds the screen on
+    // return — Back from Details lands on the same
+    // search/tab/filters/pages/scroll place, no refetch
+    // wipe. A changed extension instance invalidates it
+    // inside the store.
+    val session = remember(sourceId) {
+        SourceBrowseSessionStore.sessionFor(source)
+    }
+    val restoredItems = remember(sourceId) { session.items }
+    var searchText by remember {
+        mutableStateOf(session.searchText)
+    }
+    var activeQuery by remember {
+        mutableStateOf(session.activeQuery)
+    }
+    var tab by remember { mutableStateOf(session.tab) }
+    var items by remember {
+        mutableStateOf(session.items)
+    }
+    var page by remember { mutableStateOf(session.page) }
+    var hasNext by remember {
+        mutableStateOf(session.hasNext)
+    }
+    var filterList by remember {
+        mutableStateOf(session.filterList)
+    }
+    var filterDefaults by remember {
+        mutableStateOf(session.filterDefaults)
+    }
+    var filtersApplied by remember {
+        mutableStateOf(session.filtersApplied)
+    }
+    var filterSheetOpen by remember { mutableStateOf(false) }
+    // Bumped on filter Apply so the reload effect fires
+    // even when the applied flag itself did not flip
+    // (genre changed while already filtering).
+    var filterReloadNonce by remember { mutableStateOf(0) }
+    val filtersFocusRequester = remember { FocusRequester() }
+    var loading by remember {
+        mutableStateOf(!isSeanime && restoredItems.isEmpty())
+    }
     var loadingMore by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var moreError by remember { mutableStateOf<String?>(null) }
@@ -528,8 +583,48 @@ fun SourceBrowseScreen(
     var reportCopied by remember {
         mutableStateOf(false)
     }
-    val gridState = rememberLazyGridState()
+    val gridState = remember(sourceId) {
+        LazyGridState(session.gridIndex, session.gridOffset)
+    }
     val scope = rememberCoroutineScope()
+
+    /** Write the live visit back into the holder. Called
+     *  on every state change and on dispose, so whichever
+     *  road leaves this screen (show, player, Back) the
+     *  return finds the same place. */
+    fun saveSession() {
+        session.searchText = searchText
+        session.activeQuery = activeQuery
+        session.tab = tab
+        session.items = items
+        session.page = page
+        session.hasNext = hasNext
+        session.filterList = filterList
+        session.filterDefaults = filterDefaults
+        session.filtersApplied = filtersApplied
+        session.gridIndex = gridState.firstVisibleItemIndex
+        session.gridOffset =
+            gridState.firstVisibleItemScrollOffset
+    }
+    LaunchedEffect(
+        searchText, activeQuery, tab, items, page,
+        hasNext, filterList, filtersApplied
+    ) { saveSession() }
+    DisposableEffect(sourceId) {
+        onDispose { saveSession() }
+    }
+    // Scroll place rides the holder live (no recompose:
+    // the holder is plain state), so a drill-in from
+    // deep in the grid returns to that row.
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            gridState.firstVisibleItemIndex to
+                gridState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            session.gridIndex = index
+            session.gridOffset = offset
+        }
+    }
     // Long-press / Menu-key poster actions target, and a plain note
     // line for when a poster action itself fails (its real reason).
     var actionAnime by remember { mutableStateOf<SAnime?>(null) }
@@ -649,8 +744,11 @@ fun SourceBrowseScreen(
         val generation = if (reset) ++browseGeneration else browseGeneration
         val queryAtStart = activeQuery
         val tabAtStart = tab
+        val appliedAtStart = filtersApplied
+        val filtersAtStart = filterList
         fun stale() = generation != browseGeneration ||
-            queryAtStart != activeQuery || tabAtStart != tab
+            queryAtStart != activeQuery || tabAtStart != tab ||
+            appliedAtStart != filtersApplied
         if (isSeanime && activeQuery.isBlank()) {
             items = emptyList()
             hasNext = false
@@ -678,6 +776,7 @@ fun SourceBrowseScreen(
         // playback is never armed.
         val ledgerStage = when {
             activeQuery.isNotBlank() -> "browse search"
+            filtersApplied -> "browse filters"
             tab != 0 -> "browse Latest"
             else -> "browse Popular"
         } + if (reset) "" else " page $p"
@@ -694,7 +793,19 @@ fun SourceBrowseScreen(
                 source = source,
                 page = p,
                 query = queryAtStart.ifBlank { null },
-                latest = tabAtStart != 0
+                latest = tabAtStart != 0,
+                // The session's one filter instance on
+                // every search page (query or applied
+                // filters), so pagination walks the same
+                // filter page 1 used.
+                filters = if (appliedAtStart ||
+                    queryAtStart.isNotBlank()
+                ) {
+                    filtersAtStart
+                } else {
+                    null
+                },
+                filtersApplied = appliedAtStart
             )
             if (stale()) return
             if (reset) {
@@ -744,7 +855,7 @@ fun SourceBrowseScreen(
             // SEARCH is copyable below but not
             // recorded (no spam per search word).
             if (reset && items.isEmpty() &&
-                activeQuery.isBlank()
+                activeQuery.isBlank() && !filtersApplied
             ) {
                 com.xanyme.app.data.Diagnostics.record(
                     db, source.name,
@@ -852,14 +963,160 @@ fun SourceBrowseScreen(
         }
     }
 
+    /** Clear search + applied filters back to the plain
+     *  catalogue (filter states return to the source's
+     *  defaults, so the sheet and badge agree). The
+     *  reload rides the tab/query/applied effect below. */
+    fun clearSearchAndFilters() {
+        searchText = ""
+        activeQuery = ""
+        val filters = filterList
+        val defaults = filterDefaults
+        if (filters != null && defaults != null) {
+            restoreFilterStates(filters, defaults)
+        }
+        filtersApplied = false
+    }
+
+    /** Popular/Latest tap: the plain catalogue doors.
+     *  Tapping one clears any search and applied
+     *  filters; tapping the standing tab with nothing
+     *  to clear is a plain refresh. */
+    fun onTabSelected(index: Int) {
+        val hadSearchOrFilters = searchText.isNotBlank() ||
+            activeQuery.isNotBlank() || filtersApplied
+        if (hadSearchOrFilters) clearSearchAndFilters()
+        if (tab == index && !hadSearchOrFilters) {
+            scope.launch { loadPage(1, true) }
+        }
+        tab = index
+    }
+
+    // Filter states as they stood when the sheet
+    // opened: Cancel (button, scrim, or Back, either
+    // face) restores exactly these — the sheet edits
+    // the live instance, so an un-restored cancel would
+    // silently change what pagination walks.
+    var filterSnapshotOnOpen by remember {
+        mutableStateOf<List<Any?>?>(null)
+    }
+
+    fun openFilterSheet() {
+        val filters = filterList ?: return
+        filterSnapshotOnOpen = snapshotFilterStates(filters)
+        filterSheetOpen = true
+    }
+
+    fun closeFilterSheet() {
+        filterSheetOpen = false
+        filterSnapshotOnOpen = null
+        if (isTv) {
+            // Focus returns to the Filters button the
+            // viewer opened the panel from, never dumped
+            // to the nav rail.
+            scope.launch {
+                delay(60)
+                runCatching {
+                    filtersFocusRequester.requestFocus()
+                }
+            }
+        }
+    }
+
+    fun cancelFilterSheet() {
+        val filters = filterList
+        val snapshot = filterSnapshotOnOpen
+        if (filters != null && snapshot != null) {
+            restoreFilterStates(filters, snapshot)
+        }
+        closeFilterSheet()
+    }
+
+    fun applyFilterSheet() {
+        val filters = filterList
+        // Applying untouched defaults is the plain
+        // catalogue again, not a blank-query search.
+        filtersApplied = filters != null &&
+            filtersAreNonDefault(filters, filterDefaults)
+        filterReloadNonce++
+        closeFilterSheet()
+        saveSession()
+    }
+
+    fun resetFilterSheet() {
+        val filters = filterList
+        val defaults = filterDefaults
+        if (filters != null && defaults != null) {
+            restoreFilterStates(filters, defaults)
+        }
+    }
+
+    /** Back, in order: close the filter sheet with
+     *  Cancel semantics (the phone sheet's own dialog
+     *  Back lands in the same cancel), then clear an
+     *  active search/filters to Popular (Aniyomi-like),
+     *  and only then exit the source. Back from a
+     *  show/player never reaches here — the session
+     *  holder restores this page instead. */
+    fun handleBack() {
+        when {
+            filterSheetOpen -> cancelFilterSheet()
+            searchText.isNotBlank() ||
+                activeQuery.isNotBlank() ||
+                filtersApplied -> {
+                clearSearchAndFilters()
+                tab = 0
+            }
+            else -> onBack()
+        }
+    }
+    BackHandler { handleBack() }
+
+    // The source's filter list, fetched ONCE per visit
+    // (the session keeps the instance across drill-ins),
+    // off the first frame and off the main thread: some
+    // sources build it from preferences. A source with
+    // no filters — or one whose getFilterList throws —
+    // simply shows no Filters button. Seanime has no
+    // catalogue filters at all.
+    LaunchedEffect(sourceId) {
+        if (isSeanime || filterList != null) {
+            return@LaunchedEffect
+        }
+        val fetched = withContext(Dispatchers.IO) {
+            runCatching { source.getFilterList() }
+                .getOrNull()
+        }
+        if (fetched != null) {
+            filterList = fetched
+            filterDefaults = snapshotFilterStates(fetched)
+            saveSession()
+        }
+    }
+
     // Debounce the in-source search box (400 ms).
     LaunchedEffect(searchText) {
         delay(400)
         activeQuery = searchText.trim()
     }
 
-    // (Re)load the first page whenever the tab or the search changes.
-    LaunchedEffect(tab, activeQuery) { loadPage(1, true) }
+    // (Re)load the first page whenever the tab, the
+    // search, or the applied filters change — except
+    // the first run after a session restore with items
+    // standing: those pages ARE the result, and a
+    // refetch would wipe the viewer's place (the whole
+    // point of the holder). An empty restore (error /
+    // empty search last visit) loads normally.
+    var firstLoadPending by remember {
+        mutableStateOf(restoredItems.isNotEmpty())
+    }
+    LaunchedEffect(tab, activeQuery, filtersApplied, filterReloadNonce) {
+        if (firstLoadPending) {
+            firstLoadPending = false
+            return@LaunchedEffect
+        }
+        loadPage(1, true)
+    }
 
     // WebView unlock: when this source's check was just
     // passed in the overlay, retry the blocked load by
@@ -919,7 +1176,21 @@ fun SourceBrowseScreen(
     val searchFocus = if (isTv && !returningToPoster) Modifier.tvInitialFocus() else Modifier
     val clipboard = androidx.compose.ui.platform
         .LocalClipboardManager.current
+    // Filters door: only when the source actually
+    // offers an actionable filter (a list of bare
+    // headers/separators is no door), never for Seanime.
+    val hasFilters = !isSeanime && filterList?.any {
+        it !is AnimeFilter.Header &&
+            it !is AnimeFilter.Separator
+    } == true
+    val filtersActive = remember(
+        filterList, filtersApplied, filterSheetOpen
+    ) {
+        filtersApplied && filterList != null &&
+            filtersAreNonDefault(filterList!!, filterDefaults)
+    }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier.fillMaxSize()
             .background(com.xanyme.app.ui.theme.BackgroundDark)
@@ -932,15 +1203,20 @@ fun SourceBrowseScreen(
             onSearchChange = { searchText = it },
             activeQuery = activeQuery,
             tab = tab,
-            onTabChange = { tab = it },
+            onTabChange = { onTabSelected(it) },
             itemCount = items.size,
             hasNext = hasNext,
             loading = loading,
             sidePad = sidePad,
             isTv = isTv,
             searchModifier = searchFocus,
-            onBack = onBack,
-            showTabs = !isSeanime
+            onBack = { handleBack() },
+            showTabs = !isSeanime,
+            showFilters = hasFilters,
+            filtersActive = filtersActive,
+            onOpenFilters = { openFilterSheet() },
+            filtersModifier = Modifier
+                .focusRequester(filtersFocusRequester)
         )
 
         when {
@@ -1058,6 +1334,12 @@ fun SourceBrowseScreen(
                             "Search above — AniList " +
                                 "posters/details, no " +
                                 "Popular/Latest list."
+                        } else if (filtersApplied &&
+                            activeQuery.isBlank()
+                        ) {
+                            "Nothing matches these " +
+                                "filters. Back clears " +
+                                "them."
                         } else {
                             "This source returned " +
                                 "nothing here."
@@ -1198,6 +1480,24 @@ fun SourceBrowseScreen(
             )
         }
     }
+    // Filter sheet/panel over the page. Phone: the
+    // house motion bottom sheet (its dialog Back/scrim
+    // land in Cancel). TV: a side panel in this
+    // composition, so the screen BackHandler above owns
+    // Back and D-pad focus stays in the panel rows.
+    if (filterSheetOpen) {
+        filterList?.let { filters ->
+            SourceFilterSheet(
+                sourceName = source.name,
+                filters = filters,
+                isTv = isTv,
+                onApply = { applyFilterSheet() },
+                onReset = { resetFilterSheet() },
+                onCancel = { cancelFilterSheet() }
+            )
+        }
+    }
+    }
 }
 
 /**
@@ -1333,7 +1633,11 @@ internal fun SourceBrowseHeader(
     isTv: Boolean,
     searchModifier: Modifier,
     onBack: () -> Unit,
-    showTabs: Boolean = true
+    showTabs: Boolean = true,
+    showFilters: Boolean = false,
+    filtersActive: Boolean = false,
+    onOpenFilters: () -> Unit = {},
+    filtersModifier: Modifier = Modifier
 ) {
     // One small plain line (owner, 1.22.27): the failed
     // check's full reason used to wrap into a huge banner
@@ -1381,15 +1685,18 @@ internal fun SourceBrowseHeader(
                     )
                 }
                 if (!searching && showTabs) {
+                    // While filters own the list neither
+                    // chip is the standing page; tapping
+                    // one clears the filters (screen side).
                     com.xanyme.app.ui.components.TvChip(
                         label = "Popular",
-                        selected = tab == 0,
+                        selected = tab == 0 && !filtersActive,
                         isTv = true,
                         onClick = { onTabChange(0) }
                     )
                     com.xanyme.app.ui.components.TvChip(
                         label = "Latest",
-                        selected = tab == 1,
+                        selected = tab == 1 && !filtersActive,
                         isTv = true,
                         onClick = { onTabChange(1) }
                     )
@@ -1427,7 +1734,48 @@ internal fun SourceBrowseHeader(
                         modifier = Modifier.width(170.dp)
                     )
                 }
-                OutlinedButton(shape = RoundedCornerShape(12.dp), 
+                if (showFilters) {
+                    // Labelled Filters door on the one TV
+                    // row (48dp+ target, dot when filters
+                    // are applied) — genre/type filtering
+                    // is the source's own list, rendered
+                    // generically in the side panel.
+                    Box {
+                        OutlinedButton(
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = onOpenFilters,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .then(filtersModifier)
+                                .tvFocus(
+                                    true,
+                                    RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Icon(
+                                Icons.Filled.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Filters", fontSize = 15.sp)
+                        }
+                        if (filtersActive) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme
+                                            .colorScheme.primary
+                                    )
+                            )
+                        }
+                    }
+                }
+                OutlinedButton(shape = RoundedCornerShape(12.dp),
                     onClick = onBack,
                     modifier = Modifier.tvFocus(true, RoundedCornerShape(12.dp))
                 ) { Text("Back") }
@@ -1448,8 +1796,9 @@ internal fun SourceBrowseHeader(
             // 48dp Back + title + Working/status +
             // count; Row 2 search 52dp flexible +
             // Popular/Latest segmented 48dp. Same
-            // height while searching (segmented stays,
-            // disabled), long names ellipsise, every
+            // height while searching (segmented stays
+            // tappable — its tap clears the search), long
+            // names ellipsise, every
             // target ≥48dp, first poster ~136dp.
             // TV branch above is byte-untouched.
             Row(
@@ -1574,7 +1923,7 @@ internal fun SourceBrowseHeader(
                                 .withIndex()
                         ) {
                             val selected = tab == index &&
-                                !searching
+                                !searching && !filtersActive
                             Box(
                                 modifier = Modifier
                                     .height(48.dp)
@@ -1592,9 +1941,11 @@ internal fun SourceBrowseHeader(
                                                 .Transparent
                                         }
                                     )
-                                    .clickable(
-                                        enabled = !searching
-                                    ) {
+                                    // Always tappable: while
+                                    // searching/filtering the
+                                    // tap clears back to the
+                                    // plain catalogue.
+                                    .clickable {
                                         onTabChange(index)
                                     }
                                     .padding(
@@ -1618,6 +1969,42 @@ internal fun SourceBrowseHeader(
                                     }
                                 )
                             }
+                        }
+                    }
+                }
+                if (showFilters) {
+                    // 48dp Filters door beside the
+                    // segmented control; dot = filters
+                    // applied. Icon-only so the search
+                    // field keeps its width (compact,
+                    // never small targets).
+                    Box {
+                        OutlinedButton(
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = onOpenFilters,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .width(48.dp).height(48.dp)
+                                .then(filtersModifier)
+                        ) {
+                            Icon(
+                                Icons.Filled.Tune,
+                                contentDescription = "Filters",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        if (filtersActive) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(5.dp)
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme
+                                            .colorScheme.primary
+                                    )
+                            )
                         }
                     }
                 }
@@ -1828,5 +2215,566 @@ internal fun SourceResultsGrid(
             }
         }
     }
+    }
+}
+
+/**
+ * The source's own filters (genre, type, status, sort —
+ * whatever the extension declares; nothing is invented
+ * here), rendered generically from the AnimeFilter API.
+ * Phone: house motion bottom sheet. TV: side panel with
+ * D-pad rows. The sheet edits the session's live filter
+ * instance; Cancel restores the open-time snapshot,
+ * Reset the source defaults, Apply reloads page 1 —
+ * all owned by the screen, this is presentation only.
+ */
+@Composable
+private fun SourceFilterSheet(
+    sourceName: String,
+    filters: AnimeFilterList,
+    isTv: Boolean,
+    onApply: () -> Unit,
+    onReset: () -> Unit,
+    onCancel: () -> Unit
+) {
+    // Filter states are plain vars on the extension's
+    // instances, not snapshot state: every edit bumps
+    // this tick so rows repaint from the live values.
+    var tick by remember { mutableStateOf(0) }
+    val bump: () -> Unit = { tick++ }
+    if (isTv) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        androidx.compose.ui.graphics.Color.Black
+                            .copy(alpha = 0.55f)
+                    )
+                    .clickable { onCancel() }
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(440.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(vertical = 16.dp)
+            ) {
+                FilterSheetContent(
+                    sourceName = sourceName,
+                    filters = filters,
+                    isTv = true,
+                    tick = tick,
+                    bump = bump,
+                    onApply = onApply,
+                    onReset = { onReset(); bump() },
+                    onCancel = onCancel,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    } else {
+        com.xanyme.app.ui.theme.MotionBottomSheet(
+            isTv = false,
+            onDismiss = onCancel
+        ) {
+            FilterSheetContent(
+                sourceName = sourceName,
+                filters = filters,
+                isTv = false,
+                tick = tick,
+                bump = bump,
+                onApply = onApply,
+                onReset = { onReset(); bump() },
+                onCancel = onCancel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 620.dp)
+                    .padding(bottom = 16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilterSheetContent(
+    sourceName: String,
+    filters: AnimeFilterList,
+    isTv: Boolean,
+    tick: Int,
+    bump: () -> Unit,
+    onApply: () -> Unit,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rows = remember(filters, tick) {
+        buildFilterRows(filters)
+    }
+    val firstActionable = rows.indexOfFirst {
+        it !is FilterSheetRow.Label &&
+            it !is FilterSheetRow.SeparatorRow &&
+            it !is FilterSheetRow.TextRow
+    }
+    Column(modifier = modifier) {
+        Text(
+            "Filters",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = if (isTv) 22.sp else 19.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(
+                start = 20.dp, end = 20.dp, top = 8.dp
+            )
+        )
+        Text(
+            sourceName,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(
+                start = 20.dp, end = 20.dp, bottom = 8.dp
+            )
+        )
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .testTag("source_filter_list")
+        ) {
+            listItemsIndexed(
+                rows,
+                key = { index, _ -> "filter-row-$index" }
+            ) { index, row ->
+                FilterSheetRowView(
+                    row = row,
+                    isTv = isTv,
+                    bump = bump,
+                    modifier = if (isTv &&
+                        index == firstActionable
+                    ) {
+                        Modifier.tvInitialFocus()
+                    } else {
+                        Modifier
+                    }
+                )
+            }
+        }
+        // Sticky footer: always reachable without
+        // scrolling the whole genre list back.
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+        ) {
+            OutlinedButton(
+                shape = RoundedCornerShape(12.dp),
+                onClick = onCancel,
+                modifier = Modifier
+                    .weight(1f).height(52.dp)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
+            ) { Text("Cancel", fontSize = 15.sp) }
+            OutlinedButton(
+                shape = RoundedCornerShape(12.dp),
+                onClick = onReset,
+                modifier = Modifier
+                    .weight(1f).height(52.dp)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
+            ) { Text("Reset", fontSize = 15.sp) }
+            Button(
+                shape = RoundedCornerShape(12.dp),
+                onClick = onApply,
+                colors = androidx.compose.material3
+                    .ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme
+                            .colorScheme.primary,
+                        contentColor = MaterialTheme
+                            .colorScheme.onPrimary
+                    ),
+                modifier = Modifier
+                    .weight(1f).height(52.dp)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
+            ) {
+                Text(
+                    "Apply",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+/** One flattened sheet row. Select/Sort values flatten
+ *  to one row each so a long value list stays lazy and
+ *  every value is its own D-pad stop. */
+private sealed interface FilterSheetRow {
+    val depth: Int
+
+    data class Label(
+        val text: String,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class SeparatorRow(
+        val text: String,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class TextRow(
+        val filter: AnimeFilter.Text,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class CheckRow(
+        val filter: AnimeFilter.CheckBox,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class TriRow(
+        val filter: AnimeFilter.TriState,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class SelectValueRow(
+        val filter: AnimeFilter.Select<*>,
+        val index: Int,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class SortValueRow(
+        val filter: AnimeFilter.Sort,
+        val index: Int,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+
+    data class SortDirectionRow(
+        val filter: AnimeFilter.Sort,
+        override val depth: Int = 0
+    ) : FilterSheetRow
+}
+
+private fun buildFilterRows(
+    filters: AnimeFilterList
+): List<FilterSheetRow> {
+    val rows = ArrayList<FilterSheetRow>()
+    fun add(filter: AnimeFilter<*>, depth: Int) {
+        when (filter) {
+            is AnimeFilter.Header ->
+                rows.add(FilterSheetRow.Label(filter.name, depth))
+            is AnimeFilter.Separator ->
+                rows.add(
+                    FilterSheetRow.SeparatorRow(filter.name, depth)
+                )
+            is AnimeFilter.Text ->
+                rows.add(FilterSheetRow.TextRow(filter, depth))
+            is AnimeFilter.CheckBox ->
+                rows.add(FilterSheetRow.CheckRow(filter, depth))
+            is AnimeFilter.TriState ->
+                rows.add(FilterSheetRow.TriRow(filter, depth))
+            is AnimeFilter.Select<*> -> {
+                rows.add(FilterSheetRow.Label(filter.name, depth))
+                filter.values.indices.forEach { index ->
+                    rows.add(
+                        FilterSheetRow.SelectValueRow(
+                            filter, index, depth + 1
+                        )
+                    )
+                }
+            }
+            is AnimeFilter.Sort -> {
+                rows.add(FilterSheetRow.Label(filter.name, depth))
+                filter.values.indices.forEach { index ->
+                    rows.add(
+                        FilterSheetRow.SortValueRow(
+                            filter, index, depth + 1
+                        )
+                    )
+                }
+                rows.add(
+                    FilterSheetRow.SortDirectionRow(
+                        filter, depth + 1
+                    )
+                )
+            }
+            is AnimeFilter.Group<*> -> {
+                // Genre lands here: a Group of TriState /
+                // CheckBox children, rendered as-is.
+                rows.add(FilterSheetRow.Label(filter.name, depth))
+                if (depth == 0) {
+                    for (child in filter.state) {
+                        if (child is AnimeFilter<*>) {
+                            add(child, depth + 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (filter in filters) add(filter, 0)
+    return rows
+}
+
+@Composable
+private fun FilterSheetRowView(
+    row: FilterSheetRow,
+    isTv: Boolean,
+    bump: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val indent = (20 + row.depth * 20).dp
+    val rowHeight = if (isTv) 52.dp else 48.dp
+    when (row) {
+        is FilterSheetRow.Label -> {
+            if (row.text.isNotBlank()) {
+                Text(
+                    row.text,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = if (isTv) 17.sp else 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = modifier.padding(
+                        start = indent, end = 20.dp,
+                        top = 16.dp, bottom = 6.dp
+                    )
+                )
+            }
+        }
+        is FilterSheetRow.SeparatorRow -> {
+            Column(modifier = modifier) {
+                if (row.text.isNotBlank()) {
+                    Text(
+                        row.text,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(
+                            start = indent, end = 20.dp,
+                            top = 14.dp, bottom = 4.dp
+                        )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = indent, end = 20.dp,
+                            top = 6.dp, bottom = 6.dp
+                        )
+                        .height(1.dp)
+                        .background(
+                            MaterialTheme.colorScheme
+                                .surfaceVariant
+                        )
+                )
+            }
+        }
+        is FilterSheetRow.TextRow -> {
+            OutlinedTextField(
+                value = row.filter.state,
+                onValueChange = {
+                    row.filter.state = it
+                    bump()
+                },
+                label = { Text(row.filter.name) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = indent, end = 20.dp,
+                        top = 6.dp, bottom = 6.dp
+                    )
+            )
+        }
+        is FilterSheetRow.CheckRow -> {
+            FilterChoiceRow(
+                label = row.filter.name,
+                trailing = if (row.filter.state) {
+                    "On"
+                } else {
+                    "Off"
+                },
+                chosen = row.filter.state,
+                isTv = isTv,
+                indent = indent,
+                rowHeight = rowHeight,
+                modifier = modifier,
+                onClick = {
+                    row.filter.state = !row.filter.state
+                    bump()
+                }
+            )
+        }
+        is FilterSheetRow.TriRow -> {
+            // Plain words, tap cycles
+            // Ignore → Include → Exclude.
+            FilterChoiceRow(
+                label = row.filter.name,
+                trailing = triStateLabel(row.filter.state),
+                chosen = row.filter.state !=
+                    AnimeFilter.TriState.STATE_IGNORE,
+                isTv = isTv,
+                indent = indent,
+                rowHeight = rowHeight,
+                modifier = modifier,
+                onClick = {
+                    row.filter.state =
+                        triStateNext(row.filter.state)
+                    bump()
+                }
+            )
+        }
+        is FilterSheetRow.SelectValueRow -> {
+            val chosen = row.filter.state == row.index
+            FilterChoiceRow(
+                label = row.filter.values[row.index]
+                    ?.toString().orEmpty(),
+                trailing = if (chosen) "Selected" else "",
+                chosen = chosen,
+                isTv = isTv,
+                indent = indent,
+                rowHeight = rowHeight,
+                modifier = modifier,
+                onClick = {
+                    row.filter.state = row.index
+                    bump()
+                }
+            )
+        }
+        is FilterSheetRow.SortValueRow -> {
+            val selection = row.filter.state
+            val chosen = selection?.index == row.index
+            FilterChoiceRow(
+                label = row.filter.values[row.index],
+                trailing = when {
+                    !chosen -> ""
+                    selection?.ascending == true -> "Ascending"
+                    else -> "Descending"
+                },
+                chosen = chosen,
+                isTv = isTv,
+                indent = indent,
+                rowHeight = rowHeight,
+                modifier = modifier,
+                onClick = {
+                    // Tap the standing value again to
+                    // flip its direction (Aniyomi rule).
+                    row.filter.state =
+                        AnimeFilter.Sort.Selection(
+                            index = row.index,
+                            ascending = if (chosen &&
+                                selection != null
+                            ) {
+                                !selection.ascending
+                            } else {
+                                selection?.ascending ?: false
+                            }
+                        )
+                    bump()
+                }
+            )
+        }
+        is FilterSheetRow.SortDirectionRow -> {
+            val selection = row.filter.state
+            FilterChoiceRow(
+                label = "Order",
+                trailing = when {
+                    selection == null -> "Default"
+                    selection.ascending -> "Ascending"
+                    else -> "Descending"
+                },
+                chosen = selection != null,
+                isTv = isTv,
+                indent = indent,
+                rowHeight = rowHeight,
+                modifier = modifier,
+                onClick = {
+                    if (selection != null) {
+                        row.filter.state =
+                            AnimeFilter.Sort.Selection(
+                                selection.index,
+                                !selection.ascending
+                            )
+                        bump()
+                    }
+                }
+            )
+        }
+    }
+}
+
+/** One tappable filter row: plain label left, plain
+ *  state word right, check when chosen, visible TV
+ *  focus ring. Compact height, never a small target. */
+@Composable
+private fun FilterChoiceRow(
+    label: String,
+    trailing: String,
+    chosen: Boolean,
+    isTv: Boolean,
+    indent: Dp,
+    rowHeight: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (chosen) {
+                    Modifier.background(
+                        MaterialTheme.colorScheme.primary
+                            .copy(alpha = 0.14f)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .tvFocus(isTv, RoundedCornerShape(12.dp))
+            .clickable { onClick() }
+            .heightIn(min = rowHeight)
+            .padding(start = indent - 8.dp, end = 12.dp)
+    ) {
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = if (isTv) 16.sp else 15.sp,
+            fontWeight = if (chosen) {
+                FontWeight.SemiBold
+            } else {
+                FontWeight.Normal
+            },
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailing.isNotEmpty()) {
+            Text(
+                trailing,
+                color = if (chosen) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+        if (chosen) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }

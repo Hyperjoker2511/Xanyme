@@ -1,6 +1,8 @@
 package com.xanyme.app
 
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
 import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
+import com.xanyme.app.ui.screens.playerSettingsSectionsForGroup
 import com.xanyme.app.ui.screens.plainServerFailureReason
 import com.xanyme.app.ui.screens.playerSheetSectionsForDoor
 import org.junit.Assert.assertEquals
@@ -11,8 +13,9 @@ import java.io.File
 
 /**
  * One player-settings sheet every door (gear + TV
- * included), grouped cards, collapsed failed/pending
- * servers with plain retry, unconditional audio /
+ * included), list-first eight groups, always-visible
+ * pending/failed servers with plain retry,
+ * unconditional audio /
  * subtitle choices, main Settings grouped cards +
  * search/place, source header avatar + status chip.
  * Behaviour ideas only from reference apps; own code.
@@ -33,7 +36,7 @@ class SettingsSheetUiContractTest {
     }
 
     @Test
-    fun gearAndUnknownLandOnPlayerTab() {
+    fun gearAndUnknownOpenTheList() {
         assertEquals("player", normalizePlayerSheetDoor(null))
         assertEquals("player", normalizePlayerSheetDoor(""))
         assertEquals("player", normalizePlayerSheetDoor("gear"))
@@ -42,30 +45,26 @@ class SettingsSheetUiContractTest {
         )) {
             assertEquals(door, normalizePlayerSheetDoor(door))
         }
-        // No Quality tab (1.23.22 merge): the old
-        // door lands on Server, qualities inside it.
+        // No Server tab: the old door lands in the
+        // Quality group, qualities inside servers.
         assertEquals(
             "server", normalizePlayerSheetDoor("quality")
         )
     }
 
     @Test
-    fun everyOldSectionLivesInExactlyOneTab() {
-        val all = listOf(
-            "audio", "subs", "server", "speed", "player"
-        ).flatMap { playerSheetSectionsForDoor(it) }
-        assertEquals(
-            listOf(
-                "audio", "audiolook", "episode", "more",
-                "playback", "server",
-                "skipnext", "speed", "sublook", "subs"
-            ),
-            all.sorted()
-        )
+    fun everySectionLivesInExactlyOneGroup() {
+        val all = PLAYER_SETTINGS_GROUPS.flatMap {
+            playerSettingsSectionsForGroup(it.first)
+        }
         assertEquals(all.size, all.distinct().size)
-        // Gear = Player tab sections, never the old list.
+        // Gear = the list itself, no sections.
         assertEquals(
             playerSheetSectionsForDoor("player"),
+            playerSheetSectionsForDoor(null)
+        )
+        assertEquals(
+            emptyList<String>(),
             playerSheetSectionsForDoor(null)
         )
     }
@@ -116,20 +115,23 @@ class SettingsSheetUiContractTest {
     }
 
     @Test
-    fun sheetTabsBothFacesAndCollapsedRetry() {
+    fun sheetListFirstBothFacesAndVisibleRetry() {
         val panels = src("PlayerPanels.kt")
-        // Tabs are not phone-only and not quick-door-only.
+        // List-first groups both faces, no tab switcher.
         assertFalse(panels.contains("quick && !isTv"))
-        assertTrue(panels.contains("animateDpAsState"))
-        assertTrue(panels.contains("PlayerSheetSwitcher("))
+        assertFalse(panels.contains("PlayerSheetSwitcher"))
+        assertTrue(panels.contains("PLAYER_SETTINGS_GROUPS"))
+        assertTrue(panels.contains("Choose video quality"))
+        assertTrue(panels.contains("Volume boost"))
         // Resolution chip + Playing pill.
         assertTrue(panels.contains("trailingChip ="))
         assertTrue(panels.contains("\"Playing\""))
-        // Failed/pending collapsed plain below working
-        // in the merged Server tab (no Quality-tab
-        // copy left), retrying that same server always.
-        assertFalse(panels.contains("q:other-servers"))
-        assertTrue(panels.contains("server:other-servers"))
+        // Failed/pending always visible in Quality
+        // (no collapse row hiding them), retrying
+        // that same server always.
+        assertFalse(panels.contains("server:other-servers"))
+        assertFalse(panels.contains("showOtherServers"))
+        assertTrue(panels.contains("TAP TO LOAD"))
         assertTrue(
             panels.contains("pickLabel\n                                                        ?: droppedName") ||
                 panels.contains("?: droppedName")
@@ -143,7 +145,7 @@ class SettingsSheetUiContractTest {
         // No classification gate hiding choices.
         assertFalse(panels.contains("hardServer"))
         assertTrue(panels.contains("label = \"Off\""))
-        // Merged Server tab (1.23.22): the Auto quality
+        // Quality group: the Auto quality
         // row is planned in PlayerPanelLogic and the
         // panel renders the planned label.
         val panelLogic = src("PlayerPanelLogic.kt")

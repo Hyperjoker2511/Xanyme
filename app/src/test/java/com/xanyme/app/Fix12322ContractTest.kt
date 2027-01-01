@@ -3,7 +3,7 @@ package com.xanyme.app
 import com.xanyme.app.data.HosterIdentity
 import com.xanyme.app.data.StreamWalkPolicy
 import com.xanyme.app.data.VideoLink
-import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
 import com.xanyme.app.ui.screens.ServerLinkQuality
 import com.xanyme.app.ui.screens.ServerQualityAction
 import com.xanyme.app.ui.screens.boostMbForPercent
@@ -62,23 +62,27 @@ class Fix12322ContractTest {
     }
 
     @Test
-    fun fiveTabsNoQualityTab() {
+    fun eightGroupsNoServerTab() {
         assertEquals(
             listOf(
-                "Audio", "Subs", "Server", "Speed",
-                "Player"
+                "Playback", "Quality", "Audio",
+                "Subtitles", "Gestures & seek",
+                "Player layout", "Speed", "Advanced"
             ),
-            PLAYER_SHEET_TABS.map { it.second }
+            PLAYER_SETTINGS_GROUPS.map { it.second }
         )
         assertFalse(
-            PLAYER_SHEET_TABS.any { it.second == "Quality" }
+            PLAYER_SETTINGS_GROUPS.any {
+                it.second == "Server"
+            }
         )
-        // Old Quality doors land on Server.
+        // Old Quality doors land in Quality, still
+        // reporting the "server" door string.
         assertEquals(
             "server", normalizePlayerSheetDoor("quality")
         )
         assertEquals(
-            listOf("server"),
+            listOf("quality"),
             playerSheetSectionsForDoor("quality")
         )
         assertEquals(
@@ -87,8 +91,8 @@ class Fix12322ContractTest {
         val panels = src(
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
-        assertTrue(panels.contains("Five EQUAL tabs"))
-        assertFalse(panels.contains("Six EQUAL tabs"))
+        assertTrue(panels.contains("Choose video quality"))
+        assertFalse(panels.contains("PlayerSheetSwitcher"))
     }
 
     @Test

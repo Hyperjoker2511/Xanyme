@@ -5,7 +5,7 @@ import com.xanyme.app.data.HosterIdentity
 import com.xanyme.app.data.StreamEngine
 import com.xanyme.app.data.StreamWalkPolicy
 import com.xanyme.app.data.VideoLink
-import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
 import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
 import com.xanyme.app.ui.screens.borrowSiblingSubtitles
 import com.xanyme.app.ui.screens.manualPendingTargetIndex
@@ -354,16 +354,17 @@ class Fix12318ContractTest {
 
     @Test
     fun settingsAndHeaderPins() {
-        // Five tabs (1.23.22 merge: Quality lives
-        // inside Server); the gear (null / unknown
-        // door) lands on Player, its own home, and
-        // the old Quality door lands on Server.
+        // Eight list-first groups, no Server tab
+        // (servers live inside Quality); the gear
+        // (null / unknown door) opens the list, and
+        // the old Quality door still reports "server".
         assertEquals(
             listOf(
-                "Audio", "Subs", "Server", "Speed",
-                "Player"
+                "Playback", "Quality", "Audio",
+                "Subtitles", "Gestures & seek",
+                "Player layout", "Speed", "Advanced"
             ),
-            PLAYER_SHEET_TABS.map { it.second }
+            PLAYER_SETTINGS_GROUPS.map { it.second }
         )
         assertEquals(
             "server", normalizePlayerSheetDoor("quality")
@@ -377,12 +378,12 @@ class Fix12318ContractTest {
         val panels = src(
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
-        // Equal tabs, no blank reserved slots.
-        assertTrue(panels.contains("Five EQUAL tabs"))
+        // List-first groups, reserved ghost slots.
+        assertTrue(panels.contains("Choose video quality"))
         assertFalse(panels.contains("height(34.dp)"))
         assertFalse(panels.contains("height(16.dp)\n                                        )"))
         // Compact rows: phone 64, TV 56, headers 32.
-        assertTrue(panels.contains("if (isTv) du(56f) else 64.dp"))
+        assertTrue(panels.contains("big -> 72.dp"))
         assertTrue(panels.contains("du(32f)"))
         val browse = src(
             "com/xanyme/app/ui/screens/" +
@@ -707,7 +708,7 @@ class Fix12318ContractTest {
             "com/xanyme/app/ui/screens/PlayerPanels.kt"
         )
         assertTrue(panels.contains("droppedRetryPick"))
-        assertTrue(panels.contains("onDoorChanged(picked)"))
+        assertTrue(panels.contains("onDoorChanged(playerSheetDoorForGroup(group))"))
         // P2 ledger global + header Back target.
         val net = src(
             "eu/kanade/tachiyomi/network/NetworkHelper.kt"

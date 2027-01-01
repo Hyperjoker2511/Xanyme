@@ -238,11 +238,11 @@ class StreamWalkPolicyTest {
         // jargon in player UI — names live in
         // Diagnostics / Copy report only.
         assertEquals(
-            "Loading…",
+            "Finding servers…",
             StreamWalkPolicy.stageFetchingServers("ExampleSource")
         )
         assertEquals(
-            "Loading…",
+            "Loading server…",
             StreamWalkPolicy.stageResolving("Soft sub 1080p")
         )
         assertEquals(

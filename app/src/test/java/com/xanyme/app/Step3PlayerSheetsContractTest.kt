@@ -1,6 +1,6 @@
 package com.xanyme.app
 
-import com.xanyme.app.ui.screens.PLAYER_SHEET_TABS
+import com.xanyme.app.ui.screens.PLAYER_SETTINGS_GROUPS
 import com.xanyme.app.ui.screens.PLAYER_SPEED_CHOICES
 import com.xanyme.app.ui.screens.PlayerSheetLayout
 import com.xanyme.app.ui.screens.normalizePlayerSheetDoor
@@ -12,41 +12,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Step 3 split player sheets guards, updated for
- * the 1.23.22 merged sheet: five tabs (Audio /
- * Subs / Server / Speed / Player), no Quality tab
- * — the old Quality door lands on Server, where
- * qualities live inside each server.
+ * Player sheet guards: list-first eight groups
+ * (Playback / Quality / Audio / Subtitles /
+ * Gestures & seek / Player layout / Speed /
+ * Advanced), no Server tab — servers and their
+ * qualities live inside Quality, and the old
+ * door strings still work.
  */
 class Step3PlayerSheetsContractTest {
 
     @Test
-    fun fiveTabsEachOwnSheet() {
+    fun eightGroupsEachOwnSheet() {
         assertEquals(
             listOf(
-                "audio" to "Audio", "subs" to "Subs",
-                "server" to "Server", "speed" to "Speed",
-                "player" to "Player"
+                "playback" to "Playback",
+                "quality" to "Quality",
+                "audio" to "Audio",
+                "subtitles" to "Subtitles",
+                "gestures" to "Gestures & seek",
+                "layout" to "Player layout",
+                "speed" to "Speed",
+                "advanced" to "Advanced"
             ),
-            PLAYER_SHEET_TABS
+            PLAYER_SETTINGS_GROUPS
         )
         assertFalse(
-            PLAYER_SHEET_TABS.any { it.second == "Quality" }
+            PLAYER_SETTINGS_GROUPS.any {
+                it.second == "Server"
+            }
         )
         assertEquals(
             listOf("speed"),
             playerSheetSectionsForDoor("speed")
         )
         assertEquals(
-            listOf("server"),
+            listOf("quality"),
             playerSheetSectionsForDoor("server")
         )
-        // Old Quality doors keep working: Server tab.
+        // Old Quality doors keep working: Quality
+        // group, "server" door string preserved.
         assertEquals(
             "server", normalizePlayerSheetDoor("quality")
         )
         assertEquals(
-            listOf("server"),
+            listOf("quality"),
             playerSheetSectionsForDoor("quality")
         )
         for (door in listOf("audio", "subs", "server", "speed")) {
@@ -56,11 +65,8 @@ class Step3PlayerSheetsContractTest {
             assertFalse(
                 "more" in playerSheetSectionsForDoor(door)
             )
-            assertFalse(
-                "playback" in playerSheetSectionsForDoor(door)
-            )
         }
-        // Gear lands on the Player tab, same sections.
+        // Gear opens the group list: no sections.
         assertEquals(
             "player", normalizePlayerSheetDoor(null)
         )
@@ -69,10 +75,7 @@ class Step3PlayerSheetsContractTest {
             playerSheetSectionsForDoor(null)
         )
         assertEquals(
-            listOf(
-                "playback", "skipnext", "episode",
-                "more", "audiolook"
-            ),
+            emptyList<String>(),
             playerSheetSectionsForDoor(null)
         )
     }
@@ -99,12 +102,14 @@ class Step3PlayerSheetsContractTest {
     }
 
     @Test
-    fun tabLabelsAndSpeedChoices() {
-        // Tab labels are the five merged tabs; there
-        // is no Quality title to pin any more.
+    fun groupLabelsAndSpeedChoices() {
         assertEquals(
-            listOf("Audio", "Subs", "Server", "Speed", "Player"),
-            PLAYER_SHEET_TABS.map { it.second }
+            listOf(
+                "Playback", "Quality", "Audio",
+                "Subtitles", "Gestures & seek",
+                "Player layout", "Speed", "Advanced"
+            ),
+            PLAYER_SETTINGS_GROUPS.map { it.second }
         )
         assertTrue(1f in PLAYER_SPEED_CHOICES)
         assertEquals(7, PLAYER_SPEED_CHOICES.size)
