@@ -1259,7 +1259,7 @@ class StreamWalkPolicyTest {
         val p = StreamWalkPolicy
         // Resolved ERROR + usable original: original.
         assertEquals(
-            p.ResolveChoice.ORIGINAL,
+            StreamWalkPolicy.ResolveChoice.ORIGINAL,
             p.resolveChoice(
                 resolvedError = true,
                 resolvedUsable = true,
@@ -1269,7 +1269,7 @@ class StreamWalkPolicyTest {
         // Resolve threw / nothing / unusable +
         // usable original: original.
         assertEquals(
-            p.ResolveChoice.ORIGINAL,
+            StreamWalkPolicy.ResolveChoice.ORIGINAL,
             p.resolveChoice(
                 resolvedError = false,
                 resolvedUsable = false,
@@ -1278,7 +1278,7 @@ class StreamWalkPolicyTest {
         )
         // Usable resolved wins.
         assertEquals(
-            p.ResolveChoice.RESOLVED,
+            StreamWalkPolicy.ResolveChoice.RESOLVED,
             p.resolveChoice(
                 resolvedError = false,
                 resolvedUsable = true,
@@ -1287,7 +1287,7 @@ class StreamWalkPolicyTest {
         )
         // Nothing usable anywhere: failed.
         assertEquals(
-            p.ResolveChoice.FAILED,
+            StreamWalkPolicy.ResolveChoice.FAILED,
             p.resolveChoice(
                 resolvedError = true,
                 resolvedUsable = false,
@@ -1295,7 +1295,7 @@ class StreamWalkPolicyTest {
             )
         )
         assertEquals(
-            p.ResolveChoice.FAILED,
+            StreamWalkPolicy.ResolveChoice.FAILED,
             p.resolveChoice(
                 resolvedError = false,
                 resolvedUsable = false,
@@ -1307,7 +1307,7 @@ class StreamWalkPolicyTest {
     @Test
     fun slotLedgerAccountingTwinsExactlyOnce() {
         val p = StreamWalkPolicy
-        val ledger = p.SlotLedger()
+        val ledger = StreamWalkPolicy.SlotLedger()
         // Three identical twins, distinct slots.
         val slots = (0..2).map {
             p.hosterPendingKey(
@@ -1322,8 +1322,8 @@ class StreamWalkPolicyTest {
         assertEquals(3, accounting.listed)
         assertEquals(3, accounting.notTried)
         assertTrue(accounting.balanced)
-        ledger.mark(slots[0], p.SlotState.PLAYING)
-        ledger.mark(slots[1], p.SlotState.FAILED)
+        ledger.mark(slots[0], StreamWalkPolicy.SlotState.PLAYING)
+        ledger.mark(slots[1], StreamWalkPolicy.SlotState.FAILED)
         accounting = ledger.accounting()
         assertEquals(1, accounting.playing)
         assertEquals(1, accounting.failed)
@@ -1344,7 +1344,7 @@ class StreamWalkPolicyTest {
         // Deferred-variant restore keeps playing.
         ledger.restore(slots[0], deferredOnly = true)
         assertEquals(
-            p.SlotState.PLAYING, ledger.stateOf(slots[0])
+            StreamWalkPolicy.SlotState.PLAYING, ledger.stateOf(slots[0])
         )
         assertTrue(ledger.accounting().balanced)
     }
@@ -1352,7 +1352,7 @@ class StreamWalkPolicyTest {
     @Test
     fun loadAllPlanSerialExactlyOnce429AndCancelStop() {
         val p = StreamWalkPolicy
-        val plan = p.LoadAllPlan(
+        val plan = StreamWalkPolicy.LoadAllPlan(
             listOf("a", "b", "a", "c", "")
         )
         assertEquals(3, plan.total)
@@ -1366,13 +1366,13 @@ class StreamWalkPolicyTest {
         assertEquals(null, plan.next())
         assertEquals(2, plan.attempted)
         // Cancel stops the rest too.
-        val cancelled = p.LoadAllPlan(listOf("x", "y"))
+        val cancelled = StreamWalkPolicy.LoadAllPlan(listOf("x", "y"))
         assertEquals("x", cancelled.next())
         cancelled.cancel()
         assertEquals(null, cancelled.next())
         assertEquals(0, cancelled.remaining())
         // Clean run: each exactly once, in order.
-        val clean = p.LoadAllPlan(listOf("x", "y", "z"))
+        val clean = StreamWalkPolicy.LoadAllPlan(listOf("x", "y", "z"))
         val seen = mutableListOf<String>()
         while (true) {
             val next = clean.next() ?: break
