@@ -249,6 +249,52 @@ fun DiagnosticsScreen(
                 }
             }
         }
+        item {
+            val clipboard =
+                androidx.compose.ui.platform
+                    .LocalClipboardManager.current
+            var copiedLatest by remember {
+                mutableStateOf(false)
+            }
+            Button(
+                onClick = {
+                    val latest = entries.firstOrNull()
+                    val report = if (latest != null) {
+                        com.xanyme.app.data.Diagnostics
+                            .copyableReport(
+                                appVersion = com.xanyme.app
+                                    .BuildConfig.VERSION_NAME,
+                                sourceName = latest.sourceName,
+                                stage = latest.stage,
+                                summary = latest.summary,
+                                detail = latest.detail
+                            )
+                    } else {
+                        "Xanyme " + com.xanyme.app
+                            .BuildConfig.VERSION_NAME +
+                            " diagnostics\nNo saved report yet."
+                    }
+                    clipboard.setText(
+                        androidx.compose.ui.text
+                            .AnnotatedString(report)
+                    )
+                    copiedLatest = true
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .tvFocus(isTv, RoundedCornerShape(12.dp))
+            ) {
+                Text(
+                    if (copiedLatest) {
+                        "Latest report copied"
+                    } else {
+                        "Copy latest report"
+                    }
+                )
+            }
+        }
         if (entries.isNotEmpty()) {
             item {
                 androidx.compose.foundation.layout.FlowRow(

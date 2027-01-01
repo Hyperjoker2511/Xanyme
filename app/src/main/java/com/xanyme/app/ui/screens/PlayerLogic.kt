@@ -4773,7 +4773,9 @@ internal fun buildVideoMediaItem(
 internal fun buildAudioMediaItem(
     url: String,
     override: com.xanyme.app.data.StreamTyping.MimeOverride =
-        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+        com.xanyme.app.data.StreamTyping.MimeOverride.AUTO,
+    languageLabel: String = "",
+    externalIndex: Int = -1
 ): MediaItem {
     val effectiveOverride = if (
         override == com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS &&
@@ -4784,6 +4786,23 @@ internal fun buildAudioMediaItem(
         override
     }
     val builder = MediaItem.Builder().setUri(url)
+        // Merged-audio identity (1.23.25): the separate
+        // dub file keeps its language/index as a tag so
+        // selection + Diagnostics can name it instead
+        // of guessing from a bare URI.
+        .setTag(
+            "xanyme:ext-audio:$externalIndex:" +
+                languageLabel.trim().lowercase()
+        )
+        .setMediaMetadata(
+            androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(
+                    languageLabel.ifBlank {
+                        "Separate audio"
+                    }
+                )
+                .build()
+        )
     (com.xanyme.app.data.StreamTyping.mimeFor(url, effectiveOverride)
         ?: if (
             effectiveOverride ==
@@ -6087,6 +6106,59 @@ internal fun videoVariantOptions(
     }.sortedWith(
         compareByDescending<VideoVariantOption> { it.height }
             .thenByDescending { it.bitrate }
+    )
+}
+
+/**
+ * Playing-server qualities from Media3 tracks PLUS
+ * the HLS manifest Media3 already parsed (1.23.25):
+ * zero extra network, tap-to-load safe. A manifest
+ * height with no track row yet still shows (720p
+ * must not vanish); selecting it pins max size in
+ * PlayerScreen until its track lands.
+ */
+internal fun manifestVariantOptions(
+    tracks: Tracks?,
+    manualHeight: Int,
+    manifestHeights: List<Int>
+): List<VideoVariantOption> {
+    val base = videoVariantOptions(tracks, manualHeight)
+    val trackHeights = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+        ?.flatMap { g ->
+            (0 until g.length).map {
+                g.getTrackFormat(it).height
+            }
+        }.orEmpty()
+    val trackWidths = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+        ?.flatMap { g ->
+            (0 until g.length).map {
+                g.getTrackFormat(it).width
+            }
+        }.orEmpty()
+    val known = manifestHeights(
+        trackHeights, trackWidths, manifestHeights
+    )
+    val existing = base.map { it.height }.toSet()
+    val synthetic = known.filter { it !in existing }
+        .map { height ->
+            VideoVariantOption(
+                label = "${height}p",
+                detail = "From playing stream",
+                height = height,
+                bitrate = 0,
+                group = null,
+                trackIndex = -1,
+                selected = manualHeight == height,
+                playingNow = false,
+                key = "qv:manifest:$height"
+            )
+        }
+    return (base + synthetic).sortedWith(
+        compareByDescending<VideoVariantOption> {
+            it.height
+        }.thenByDescending { it.bitrate }
     )
 }
 

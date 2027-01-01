@@ -109,6 +109,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -828,6 +829,8 @@ internal fun PlayerSettingsPanel(
     onEpisodeList: (() -> Unit)? = null,
     onRestartEpisode: (() -> Unit)? = null,
     exiting: Boolean = false,
+    onOpenDiagnostics: () -> Unit = {},
+    onCopyLatestReport: () -> String = { "" },
     onActivity: () -> Unit = {}
 ) {
     // Locked Quality section: later discovery updates
@@ -1674,6 +1677,9 @@ internal fun PlayerSettingsPanel(
                     pendingExpandScrollKey = null
                 }
             }
+            val frozenAudioKeys = remember(
+                episodeLabel, qualityUnionKey
+            ) { mutableStateListOf<String>() }
             androidx.compose.foundation.lazy.LazyColumn(
                 state = panelListState,
                 modifier = Modifier
@@ -2429,7 +2435,8 @@ internal fun PlayerSettingsPanel(
                                     pi,
                                     untriedPendingServers[pi]
                                 )
-                            }
+                            },
+                            contentType = { "server_slot" }
                         ) { pi ->
                             val pendingName =
                                 untriedPendingServers[pi]
@@ -2486,7 +2493,8 @@ internal fun PlayerSettingsPanel(
                                     di,
                                     qualityDroppedServers[di]
                                 )
-                            }
+                            },
+                            contentType = { "server_slot" }
                         ) { di ->
                             val droppedName =
                                 qualityDroppedServers[di]
@@ -2522,7 +2530,7 @@ internal fun PlayerSettingsPanel(
                                 detail = if (busy) {
                                     "Loading this server\u2026"
                                 } else {
-                                    plainServerFailureReason(
+                                    plainTypedServerFailure(
                                         droppedReasonFor(
                                             droppedName
                                         )
@@ -2536,7 +2544,7 @@ internal fun PlayerSettingsPanel(
                                     // 429: no retry tap —
                                     // wait plainly, never
                                     // hammer the server.
-                                    if (plainServerFailureReason(
+                                    if (plainTypedServerFailure(
                                             droppedReasonFor(
                                                 droppedName
                                             )
@@ -2558,7 +2566,7 @@ internal fun PlayerSettingsPanel(
                                     gateFor(droppedRowKey),
                                 reserveDetailHeight = true,
                                 trailingChip =
-                                    if (busy || plainServerFailureReason(
+                                    if (busy || plainTypedServerFailure(
                                             droppedReasonFor(droppedName)
                                         ) in setOf("Server asked us to wait", "Rate-limited — wait")
                                     ) null else "Retry",
@@ -2720,16 +2728,40 @@ internal fun PlayerSettingsPanel(
                                 }
                             }
                         }
-                        val sortedAudioOptions =
-                            audioOptions.sortedWith(
-                                compareBy<TrackOption> {
-                                    if (it.selected) 0 else 1
-                                }.thenBy {
-                                    plainPhoneAudioLabel(
-                                        it.label
-                                    ).lowercase()
+                        // Frozen audio order (1.23.25):
+                        // picking a track moves only the
+                        // checkmark, never the rows —
+                        // selected-first resort while
+                        // scrolling was ghost overlap.
+                        val sortedAudioOptions = run {
+                            val firstSort =
+                                audioOptions.sortedWith(
+                                    compareBy<TrackOption> {
+                                        if (it.selected) {
+                                            0
+                                        } else {
+                                            1
+                                        }
+                                    }.thenBy {
+                                        plainPhoneAudioLabel(
+                                            it.label
+                                        ).lowercase()
+                                    }
+                                )
+                            firstSort.forEach {
+                                if (it.key !in
+                                    frozenAudioKeys
+                                ) {
+                                    frozenAudioKeys.add(it.key)
                                 }
-                            )
+                            }
+                            audioOptions.sortedBy {
+                                frozenAudioKeys
+                                    .indexOf(it.key)
+                                    .takeIf { i -> i >= 0 }
+                                    ?: Int.MAX_VALUE
+                            }
+                        }
                         if (unsupportedAudioNote.isNotBlank()) {
                             item(key = "aud:unsupported") {
                                 PlayerSettingsNote(
@@ -2803,7 +2835,8 @@ internal fun PlayerSettingsPanel(
                         }
                         items(
                             sortedAudioOptions.size,
-                            key = { sortedAudioOptions[it].key }
+                            key = { sortedAudioOptions[it].key },
+                            contentType = { "audio_row" }
                         ) { i ->
                             val option = sortedAudioOptions[i]
                             PlayerSettingsRow(
@@ -4015,9 +4048,67 @@ internal fun PlayerSettingsPanel(
                 }
                 }
                 if (group == "advanced") {
-                    item(key = "advanced:head") {
+                    item(key = "advanced:head", contentType = "header") {
                         PlayerSettingsGroupHeader(
                             "ADVANCED", isTv
+                        )
+                    }
+                    item(key = "advanced:copy-report", contentType = "server_slot") {
+                        val clipboard =
+                            androidx.compose.ui.platform
+                                .LocalClipboardManager.current
+                        var copied by remember {
+                            mutableStateOf(false)
+                        }
+                        PlayerSettingsRow(
+                            label = if (copied) {
+                                "Report copied"
+                            } else {
+                                "Copy playback report"
+                            },
+                            detail = "Servers, sound and quality facts",
+                            selected = copied,
+                            isTv = isTv,
+                            claimFocus = quick,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "advanced:copy-report"
+                                )
+                                val report =
+                                    onCopyLatestReport()
+                                if (report.isNotBlank()) {
+                                    clipboard.setText(
+                                        androidx.compose.ui.text
+                                            .AnnotatedString(report)
+                                    )
+                                    copied = true
+                                }
+                            },
+                            focusKey = "advanced:copy-report",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor(
+                                "advanced:copy-report"
+                            )
+                        )
+                    }
+                    item(key = "advanced:diagnostics", contentType = "server_slot") {
+                        PlayerSettingsRow(
+                            label = "View diagnostics",
+                            detail = "Saved playback and source reports",
+                            selected = false,
+                            isTv = isTv,
+                            claimFocus = false,
+                            onClick = {
+                                focusRestore.onRowSelected(
+                                    "advanced:diagnostics"
+                                )
+                                onOpenDiagnostics()
+                            },
+                            focusKey = "advanced:diagnostics",
+                            focusRestore = focusRestore,
+                            focusGate = gateFor(
+                                "advanced:diagnostics"
+                            )
                         )
                     }
                     run {
@@ -4031,7 +4122,7 @@ internal fun PlayerSettingsPanel(
                             },
                             expanded = expanded == "decoder",
                             isTv = isTv,
-                            claimFocus = quick,
+                            claimFocus = false,
                             onClick = {
                                 focusRestore.onRowSelected("sum:decoder")
                                 expanded = if (expanded == "decoder") {

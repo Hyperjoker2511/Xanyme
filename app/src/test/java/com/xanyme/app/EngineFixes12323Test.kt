@@ -1,6 +1,18 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.StreamWalkPolicy
+import com.xanyme.app.ui.screens.AudioIntent
+import com.xanyme.app.ui.screens.MasterExpandResult
+import com.xanyme.app.ui.screens.ServerSlot
+import com.xanyme.app.ui.screens.ServerSlotKey
+import com.xanyme.app.ui.screens.ServerSlotState
+import com.xanyme.app.ui.screens.audioIntentForServerPick
+import com.xanyme.app.ui.screens.manifestHeights
+import com.xanyme.app.ui.screens.masterExpandIsDone
+import com.xanyme.app.ui.screens.mergeServerSlots
+import com.xanyme.app.ui.screens.plainTypedServerFailure
+import com.xanyme.app.ui.screens.playerSettingsSectionsForGroup
+import com.xanyme.app.ui.screens.rememberedOriginalApplies
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -237,5 +249,141 @@ class EngineFixes12323Test {
             row.split(".heightIn(").size - 1 >= 2
         )
         assertTrue(row.contains("118.dp"))
+    }
+
+    @Test fun diagnosticsFirstInAdvanced() {
+        assertEquals(
+            "diagnostics",
+            playerSettingsSectionsForGroup("advanced")
+                .first()
+        )
+        val panels = src("ui/screens/PlayerPanels.kt")
+        assertTrue(panels.contains("Copy playback report"))
+        assertTrue(panels.contains("View diagnostics"))
+        val player = src("ui/screens/PlayerScreen.kt")
+        assertTrue(player.contains("onCopyLatestReport = {"))
+        assertTrue(player.contains("onOpenDiagnostics = {"))
+    }
+
+    @Test fun explicitDubBeatsRememberedOriginal() {
+        assertFalse(
+            rememberedOriginalApplies(
+                AudioIntent.ExplicitDub(revision = 1),
+                rememberedOriginal = true,
+                manualAudioLanguage = null
+            )
+        )
+        assertTrue(
+            rememberedOriginalApplies(
+                AudioIntent.ExplicitSub(revision = 1),
+                rememberedOriginal = true,
+                manualAudioLanguage = null
+            )
+        )
+        val intent = audioIntentForServerPick(
+            explicitPick = true, effectiveType = "dub",
+            revision = 7
+        )
+        assertTrue(intent is AudioIntent.ExplicitDub)
+        assertEquals(7, intent.revision)
+    }
+
+    @Test fun manifestHeightsInclude720() {
+        assertEquals(
+            listOf(1080, 720, 480),
+            manifestHeights(
+                trackHeights = listOf(1080, 480),
+                trackWidths = listOf(1920, 854),
+                manifestHeights = listOf(1080, 720, 480)
+            )
+        )
+        assertTrue(
+            manifestHeights(
+                listOf(1080), listOf(1280), emptyList()
+            ).contains(720)
+        )
+    }
+
+    @Test fun masterExpandSingleVariantRetries() {
+        assertFalse(
+            masterExpandIsDone(
+                MasterExpandResult.RetryableFailure("x")
+            )
+        )
+        assertTrue(
+            masterExpandIsDone(
+                MasterExpandResult.Expanded(
+                    listOf(1080, 720, 360)
+                )
+            )
+        )
+    }
+
+    @Test fun serverSlotMergeKeepsOrderInPlace() {
+        fun slot(
+            name: String, state: ServerSlotState
+        ) = ServerSlot(
+            ServerSlotKey(1L, "ep1", 0, name),
+            name, state
+        )
+        val first = mergeServerSlots(
+            emptyList(),
+            listOf(
+                slot("SnatchCDN", ServerSlotState.PENDING),
+                slot("AniYT", ServerSlotState.PENDING),
+                slot("Pika", ServerSlotState.PENDING)
+            )
+        )
+        val second = mergeServerSlots(
+            first,
+            listOf(
+                slot("AniYT", ServerSlotState.READY),
+                slot("SnatchCDN", ServerSlotState.PENDING)
+            )
+        )
+        assertEquals(
+            listOf("SnatchCDN", "AniYT", "Pika"),
+            second.map { it.displayTitle }
+        )
+        assertEquals(
+            ServerSlotState.READY, second[1].state
+        )
+    }
+
+    @Test fun typedFailureWordsNoSubstringGuess() {
+        assertEquals(
+            "Server asked us to wait",
+            plainTypedServerFailure(
+                "Server asked us to wait"
+            )
+        )
+        // Typed short reason passes through as-is;
+        // panel never re-guesses from substrings.
+        assertEquals(
+            "weird raw 403 text",
+            plainTypedServerFailure("weird raw 403 text")
+        )
+        assertEquals(
+            "Server asked us to wait",
+            plainTypedServerFailure(null, httpStatus = 429)
+        )
+        val panels = src("ui/screens/PlayerPanels.kt")
+        assertFalse(
+            panels.contains("plainServerFailureReason(")
+        )
+    }
+
+    @Test fun tapToLoadAndGhostContracts() {
+        val player = src("ui/screens/PlayerScreen.kt")
+        assertTrue(player.contains("peekBySlot") ||
+            src("data/ExtensionBridge.kt")
+                .contains("peekBySlot"))
+        assertTrue(player.contains("panelOpenNow"))
+        val panels = src("ui/screens/PlayerPanels.kt")
+        assertTrue(panels.contains("frozenAudioKeys"))
+        assertTrue(
+            panels.contains("contentType = { \"server_slot\" }") ||
+                panels.contains("server_slot")
+        )
     }
 }

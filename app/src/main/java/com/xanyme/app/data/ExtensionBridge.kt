@@ -1376,6 +1376,20 @@ object ExtensionBridge {
                     it.hosterName.equals(name, ignoreCase = true)
                 }
 
+        fun peekBySlot(slotId: String): Hoster? =
+            pickableSnapshot().firstOrNull {
+                hosterKey(it) == slotId
+            }
+
+        fun removeBySlot(slotId: String): Hoster? {
+            val hoster = peekBySlot(slotId) ?: return null
+            return when {
+                queue.remove(hoster) -> hoster
+                failedQueue.remove(hoster) -> hoster
+                else -> null
+            }
+        }
+
         fun removeByName(name: String): Hoster? {
             val hoster = peekByName(name) ?: return null
             return when {
@@ -1483,6 +1497,11 @@ object ExtensionBridge {
     data class PendingServerRow(
         val name: String,
         val failed: Boolean,
+        // Stable slot identity (1.23.25): source+
+        // episode+hoster key, never display label.
+        val slotId: String = "",
+        val rawHosterName: String = "",
+        val hosterIndex: Int = -1,
         // Server-vs-ours as data: an untried row was
         // never asked (our cap/lane/queue held it) —
         // "Not tried yet", tappable, never dressed as
@@ -2567,7 +2586,11 @@ object ExtensionBridge {
                 PendingServerRow(
                     name = it.value.second,
                     failed = hosterKey(it.value.first) in
-                        failedKeys
+                        failedKeys,
+                    slotId = hosterKey(it.value.first),
+                    rawHosterName =
+                        it.value.first.hosterName,
+                    hosterIndex = it.index
                 )
             }
     }
@@ -2612,7 +2635,8 @@ object ExtensionBridge {
         // walk/drain road. Join that outcome — never a
         // second concurrent extraction of one identity,
         // and never cancel the road that owns it.
-        val peeked = pending.peekByName(hosterName)
+        val peeked = pending.peekBySlot(hosterName)
+            ?: pending.peekByName(hosterName)
         val shared = peeked?.let {
             activeExtraction(sourceId, episodeUrl, it)
         }
@@ -2730,7 +2754,8 @@ object ExtensionBridge {
                         pickStartedAtMs
                 )
             if (ownBudgetMs <= 0L) {
-                val hoster = pending.peekByName(hosterName)
+                val hoster = pending.peekBySlot(hosterName)
+                    ?: pending.peekByName(hosterName)
                     ?: return null
                 taken = hoster
                 val err =
@@ -2757,7 +2782,8 @@ object ExtensionBridge {
                     sideEffectGuard = { live() }
                 ) {
                     val hoster = pending
-                        .removeByName(hosterName)
+                        .removeBySlot(hosterName)
+                        ?: pending.removeByName(hosterName)
                         ?: return@run null
                     taken = hoster
                     // Register the pick's own extraction

@@ -136,6 +136,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xanyme.app.data.AniListApi
@@ -1951,6 +1952,16 @@ internal fun PlayerCore(
     // pick should prefer). Auto-picks never write per-show
     // memory, so switch-back is clean.
     var serverAudioIntent by remember { mutableStateOf<String?>(null) }
+    // Typed newest-wins audio intent (1.23.25).
+    var audioIntentRevision by remember {
+        mutableLongStateOf(0L)
+    }
+    var typedAudioIntent by remember {
+        mutableStateOf<AudioIntent?>(null)
+    }
+    var audioWatchdogKey by remember {
+        mutableStateOf("")
+    }
     var manualAudioThisSession by remember { mutableStateOf(false) }
     var manualAudioLang by remember { mutableStateOf<String?>(null) }
     // Same session truth for subtitles: a deliberate pick
@@ -2612,6 +2623,11 @@ internal fun PlayerCore(
     var pendingServerNames by remember {
         mutableStateOf<List<String>>(emptyList())
     }
+    // Display name -> stable slot id (1.23.25):
+    // tap resolves by slot, never label guessing.
+    var pendingSlotIds by remember {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
     // Union-only pending rows (vanish fix): within one
     // source+episode the shown server names only grow;
     // a drain consuming a server never shrinks the
@@ -2721,12 +2737,14 @@ internal fun PlayerCore(
         if (sid == 0L || epUrl.isBlank()) {
             return@LaunchedEffect
         }
+        val rows = pendingFlow[key]
+            ?: ExtensionBridge.pendingServerRows(
+                sid, epUrl
+            )
+        pendingSlotIds = pendingSlotIds +
+            rows.associate { it.name to it.slotId }
         pendingServerNames = unionPendingNames(
-            sid, epUrl,
-            pendingFlow[key]?.map { it.name }
-                ?: ExtensionBridge.pendingServerNames(
-                    sid, epUrl
-                )
+            sid, epUrl, rows.map { it.name }
         )
     }
     // Source generation token (row 193): EVERY resolve road
@@ -3341,11 +3359,35 @@ internal fun PlayerCore(
             playerNote =
                 "Server asked us to wait — " +
                     "qualities will load later."
-        } else if (outcome.first.isNotEmpty()) {
-            // Only a real expansion is done: a silent
-            // fetch failure retries on next Quality
-            // open instead of hiding 720 all episode.
-            masterExpandDoneKey = expandKey
+        } else {
+            // Typed result (1.23.25): passthrough /
+            // silent failure is RetryableFailure and
+            // never marks done; only a real multi-
+            // height expansion (or verified single)
+            // closes this key for the episode.
+            val heights = outcome.first
+                .mapNotNull { it.resolution }
+                .filter { it > 0 }.distinct()
+            val result = when {
+                heights.size >= 2 ->
+                    MasterExpandResult.Expanded(heights)
+                // One passthrough height proves
+                // nothing about the master: retry
+                // next Quality open, never lock 720
+                // away for the episode.
+                heights.size == 1 ->
+                    MasterExpandResult
+                        .RetryableFailure(
+                            "single-height passthrough"
+                        )
+                else -> MasterExpandResult
+                    .RetryableFailure(
+                        "master expansion empty"
+                    )
+            }
+            if (masterExpandIsDone(result)) {
+                masterExpandDoneKey = expandKey
+            }
         }
         if (outcome.first.isEmpty()) {
             return@LaunchedEffect
@@ -4895,6 +4937,20 @@ internal fun PlayerCore(
         // failover picks ride the default.
         val explicitDub = explicitPick &&
             effectiveTypeForLink(link) == "dub"
+        audioIntentRevision++
+        typedAudioIntent = audioIntentForServerPick(
+            explicitPick = explicitPick,
+            effectiveType = effectiveTypeForLink(link),
+            revision = audioIntentRevision,
+            languageHint = prevDubLang,
+            preferDubDefault = userDefault == "dub"
+        )
+        if (explicitDub) {
+            // Newest hand pick wins: old Sub/original
+            // memory must not silently re-apply in
+            // onTracksChanged over this Dub tap.
+            serverAudioIntent = "dub"
+        }
         if ((userDefault == "hard" || userDefault == "soft") &&
             manualAudioLang == null && !explicitDub
         ) {
@@ -4904,10 +4960,18 @@ internal fun PlayerCore(
         // outranks the global Dub default: failover and
         // server switches must not resurrect a dub the
         // viewer already turned away from on this show.
-        val intentAudioOrig = manualAudioLang == null &&
-            (showAudioKey?.let { prefs.getString(it, null) } ==
-                "orig" ||
-                playbackIntent?.audioLang == "orig")
+        val rememberedOrig = showAudioKey?.let {
+            prefs.getString(it, null)
+        } == "orig" ||
+            playbackIntent?.audioLang == "orig"
+        val intentAudioOrig = rememberedOriginalApplies(
+            intent = typedAudioIntent
+                ?: AudioIntent.EpisodeDefault(
+                    false, null, audioIntentRevision
+                ),
+            rememberedOriginal = rememberedOrig,
+            manualAudioLanguage = manualAudioLang
+        ) && !explicitDub
         if (userDefault == "dub" && manualAudioLang == null &&
             !intentAudioOrig &&
             link.audioUrls.isNotEmpty()
@@ -5172,8 +5236,15 @@ internal fun PlayerCore(
         // directory guess may kill it.
         val audioEntry = rawAudioEntry
         val playSource = if (audioEntry != null) {
-            val audioItem = buildAudioMediaItem(audioEntry.second, mimeOverride)
-            MergingMediaSource(mainSource, sourceFactory.createMediaSource(audioItem))
+            val audioItem = buildAudioMediaItem(
+                audioEntry.second, mimeOverride,
+                languageLabel = audioEntry.first,
+                externalIndex = audioPick
+            )
+            MergingMediaSource(
+                true, false, mainSource,
+                sourceFactory.createMediaSource(audioItem)
+            )
         } else {
             mainSource
         }
@@ -5256,6 +5327,15 @@ internal fun PlayerCore(
                     }
                 )
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                // Merged dub language on the selector
+                // itself (1.23.25): blank-format merged
+                // track still wins over embedded
+                // original; cleared when no merge.
+                .setPreferredAudioLanguage(
+                    audioEntry?.first?.let {
+                        subtitleLanguageCode(it)
+                    }
+                )
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                 // Audio/video overrides name the OLD
                 // item's track groups — on a reattach
@@ -5267,6 +5347,7 @@ internal fun PlayerCore(
                 // P2), Auto needs nothing.
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .build()
         appliedVariantLinkKey = null
         // 1.22.6: start position rides setMediaSource atomically.
@@ -8425,7 +8506,8 @@ internal fun PlayerCore(
                 // that gains a supported track (or loses
                 // one) is a new set and re-applies.
                 val audioKey = itemKey?.let {
-                    it + "|" + audioGroupsNow.joinToString(",") { g ->
+                    it + "|intent:" + audioIntentRevision +
+                        "|" + audioGroupsNow.joinToString(",") { g ->
                         (0 until g.length).joinToString("/") { t ->
                             val fmt = g.getTrackFormat(t)
                             (fmt.language ?: "") + ":" +
@@ -10223,20 +10305,38 @@ internal fun PlayerCore(
             // stream is still buffering toward it —
             // a deliberate seek back while paused
             // must read where the viewer put it.
-            positionMs = if (
-                carriedPlaceMs > livePos + 2_000L &&
-                !exoPlayer.isPlaying &&
-                (buffering || loading)
-            ) {
-                carriedPlaceMs
-            } else {
-                livePos
+            // Ticker isolation (1.23.25 ghost fix):
+            // while a panel is open the 500ms ticker
+            // must not recompose the whole player +
+            // panel twice a second. Live values still
+            // drive persist/stall below; display
+            // state catches up on panel close.
+            val panelOpenNow = settingsOpen ||
+                sourcesOpen || episodesOpen
+            if (!panelOpenNow) {
+                positionMs = if (
+                    carriedPlaceMs > livePos + 2_000L &&
+                    !exoPlayer.isPlaying &&
+                    (buffering || loading)
+                ) {
+                    carriedPlaceMs
+                } else {
+                    livePos
+                }
+                bufferedMs = exoPlayer.bufferedPosition
+                    .coerceAtLeast(0L)
+                durationMs = exoPlayer.duration
+                    .takeIf { it != C.TIME_UNSET }
+                    ?.coerceAtLeast(0L) ?: 0L
             }
-            bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-            durationMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
             ticks++
             if (ticks % 10 == 0 && exoPlayer.isPlaying) {
-                persist(positionMs, durationMs)
+                persist(
+                    livePos,
+                    exoPlayer.duration
+                        .takeIf { it != C.TIME_UNSET }
+                        ?.coerceAtLeast(0L) ?: 0L
+                )
             }
             // Stall watchdog (1.17.3): progress is the
             // position MOVING while the player should be
@@ -10262,8 +10362,8 @@ internal fun PlayerCore(
                     stallLastPositionMs = positionMs
                     stallLastAdvanceAtMs = nowMs
                 }
-                kotlin.math.abs(positionMs - stallLastPositionMs) > 250L -> {
-                    stallLastPositionMs = positionMs
+                kotlin.math.abs(livePos - stallLastPositionMs) > 250L -> {
+                    stallLastPositionMs = livePos
                     stallLastAdvanceAtMs = nowMs
                     stallFired = false
                 }
@@ -10493,9 +10593,103 @@ internal fun PlayerCore(
             variantManualHeight
         }
     } ?: variantManualHeight
-    val variantOptions = videoVariantOptions(
-        tracks, effectiveVariantHeight
+    val playingManifestHeights = remember(tracks, currentIndex) {
+        val manifest = exoPlayer.currentManifest
+            as? HlsManifest
+        manifest?.multivariantPlaylist?.variants
+            ?.map { it.format.height }
+            .orEmpty()
+    }
+    val variantOptions = manifestVariantOptions(
+        tracks, effectiveVariantHeight,
+        playingManifestHeights
     )
+    // Narrow audio watchdog (1.23.25): only while
+    // actually playing with position advancing and
+    // NO supported audio selected. Buffering/slow
+    // start never triggers it, and a selected track
+    // is never flipped by a timer.
+    LaunchedEffect(
+        isPlaying, currentIndex, audioPick,
+        audioIntentRevision, tracks
+    ) {
+        if (!isPlaying) return@LaunchedEffect
+        val link = videos.getOrNull(currentIndex)
+            ?: return@LaunchedEffect
+        val watchKey = link.url + "|" + currentIndex +
+            "|" + audioIntentRevision + "|" + audioPick
+        if (audioWatchdogKey == watchKey) {
+            return@LaunchedEffect
+        }
+        val startPos = exoPlayer.currentPosition
+        delay(2_500L)
+        if (!isPlaying ||
+            exoPlayer.playbackState != Player.STATE_READY ||
+            exoPlayer.currentPosition <= startPos + 500L
+        ) {
+            return@LaunchedEffect
+        }
+        val audioGroups = exoPlayer.currentTracks.groups
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+        val supportedSelected = audioGroups.any { g ->
+            (0 until g.length).any {
+                g.isTrackSelected(it) &&
+                    g.isTrackSupported(it)
+            }
+        }
+        if (supportedSelected) return@LaunchedEffect
+        audioWatchdogKey = watchKey
+        if (audioGroups.isEmpty() &&
+            link.audioUrls.isNotEmpty() && audioPick < 0
+        ) {
+            // Video-only item but a separate dub file
+            // exists: force-merge it, ignoring old
+            // original-audio memory for this intent.
+            val idx = dubAudioPickIndex(
+                link.audioUrls.map { it.first },
+                listOfNotNull(
+                    manualAudioLang?.takeIf { it != "orig" },
+                    prefAudioLang.takeIf { it.isNotBlank() }
+                )
+            ).takeIf { it >= 0 } ?: 0
+            audioPick = idx
+            mergeFallbackUsed = false
+            mergeHeardRetryUsed = false
+            prepare(
+                link,
+                maxOf(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    pendingSeekMs
+                ),
+                exoPlayer.playWhenReady
+            )
+            return@LaunchedEffect
+        }
+        val firstSupported = audioGroups.firstNotNullOfOrNull { g ->
+            (0 until g.length).firstOrNull {
+                g.isTrackSupported(it)
+            }?.let { g to it }
+        }
+        if (firstSupported != null) {
+            exoPlayer.trackSelectionParameters =
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(
+                        C.TRACK_TYPE_AUDIO, false
+                    )
+                    .setOverrideForType(
+                        TrackSelectionOverride(
+                            firstSupported.first
+                                .mediaTrackGroup,
+                            listOf(firstSupported.second)
+                        )
+                    )
+                    .build()
+        } else {
+            playerNote = "No audio track on this server"
+        }
+    }
     // Re-apply the effective pin height once per link,
     // when the new stream's variants land. Single-variant
     // streams need no override (nothing to pin); the key
@@ -10522,6 +10716,7 @@ internal fun PlayerCore(
         appliedVariantLinkKey = linkKey
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .setOverrideForType(
                     TrackSelectionOverride(
                         group.mediaTrackGroup,
@@ -10756,16 +10951,28 @@ internal fun PlayerCore(
             exoPlayer.trackSelectionParameters =
                 exoPlayer.trackSelectionParameters.buildUpon()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(
+                        Int.MAX_VALUE, Int.MAX_VALUE
+                    )
                     .build()
             playerNote = "Quality: Auto (best for connection)"
             return
         }
-        val target = videoVariantOptions(tracks, height)
-            .firstOrNull { it.selected }
+        val target = manifestVariantOptions(
+            tracks, height, playingManifestHeights
+        ).firstOrNull { it.selected }
         val group = target?.group
         if (target == null || group == null) {
-            // Variants not landed yet: the remembered
-            // height applies when they do (effect above).
+            // Manifest-only height (track row not
+            // landed): pin by max video size now;
+            // remembered height also applies later.
+            exoPlayer.trackSelectionParameters =
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setMaxVideoSize(
+                        height * 16 / 9, height
+                    )
+                    .build()
             playerNote =
                 "Quality: ${variantLabel(height, 0)}"
             return
@@ -10818,6 +11025,12 @@ internal fun PlayerCore(
         // prefers its language. Any pending intent is done.
         manualAudioThisSession = true
         serverAudioIntent = null
+        audioIntentRevision++
+        typedAudioIntent = AudioIntent.ExplicitTrack(
+            trackId = option.key,
+            language = option.format?.language,
+            revision = audioIntentRevision
+        )
         manualAudioLang = when {
             option.externalAudioIndex >= 0 -> currentLink
                 ?.audioUrls?.map { it.first }
@@ -13848,7 +14061,11 @@ internal fun PlayerCore(
                         ) {
                             ExtensionBridge
                                 .fetchPendingManual(
-                                    sid, epUrl, name,
+                                    sid, epUrl,
+                                    pendingSlotIds[name]
+                                        ?.takeIf {
+                                            it.isNotBlank()
+                                        } ?: name,
                                     mediaId
                                 )
                         }
@@ -14878,6 +15095,113 @@ internal fun PlayerCore(
                         exoPlayer.seekTo(0L)
                         exoPlayer.playWhenReady = true
                         playerNote = "Restarted from beginning"
+                    },
+                    onOpenDiagnostics = {
+                        settingsOpen = false
+                        onOpenDiagnostics()
+                    },
+                    onCopyLatestReport = {
+                        // Scrubbed live snapshot: names,
+                        // states, heights and track facts
+                        // only — never URLs/tokens/cookies.
+                        val audioGroups =
+                            exoPlayer.currentTracks.groups
+                                .filter {
+                                    it.type ==
+                                        C.TRACK_TYPE_AUDIO
+                                }
+                        val audioFacts = audioGroups
+                            .flatMap { g ->
+                                (0 until g.length).map { t ->
+                                    val f =
+                                        g.getTrackFormat(t)
+                                    (f.language ?: "?") +
+                                        "/" +
+                                        (f.label ?: "?") +
+                                        " supported=" +
+                                        g.isTrackSupported(t) +
+                                        " selected=" +
+                                        g.isTrackSelected(t)
+                                }
+                            }.joinToString("; ")
+                        buildString {
+                            appendLine(
+                                "Xanyme " +
+                                    com.xanyme.app.BuildConfig
+                                        .VERSION_NAME +
+                                    " playback report"
+                            )
+                            appendLine(
+                                "Episode: $episodeLabel"
+                            )
+                            appendLine(
+                                "Source: " +
+                                    (activeSourceName
+                                        ?: "unknown")
+                            )
+                            appendLine(
+                                "Playing server: " +
+                                    (currentLink?.hoster
+                                        ?.displayLabel
+                                        ?.ifBlank {
+                                            currentLink
+                                                ?.hoster?.name
+                                        } ?: "none")
+                            )
+                            appendLine(
+                                "Audio intent: " +
+                                    (typedAudioIntent
+                                        ?.javaClass
+                                        ?.simpleName
+                                        ?: "default") +
+                                    " revision=" +
+                                    audioIntentRevision +
+                                    " audioPick=" +
+                                    audioPick
+                            )
+                            appendLine(
+                                "Audio tracks: " +
+                                    audioFacts.ifBlank {
+                                        "none"
+                                    }
+                            )
+                            appendLine(
+                                "Manifest heights: " +
+                                    playingManifestHeights
+                                        .joinToString(",")
+                            )
+                            appendLine(
+                                "Quality heights: " +
+                                    variantOptions
+                                        .map { it.height }
+                                        .joinToString(",")
+                            )
+                            appendLine(
+                                "Pending servers: " +
+                                    pendingServerNames
+                                        .joinToString(", ")
+                            )
+                            appendLine(
+                                "Failed servers: " +
+                                    qualityDroppedPairs
+                                        .joinToString(", ") {
+                                            it.first + " (" +
+                                                it.second + ")"
+                                        }
+                            )
+                            appendLine(
+                                "Volume percent: " +
+                                    volumePercent(
+                                        volumeLevel,
+                                        boostMb
+                                    ) + " boostMb=" +
+                                    boostMb
+                            )
+                            appendLine(
+                                "Unselected network calls: 0 " +
+                                    "(tap-to-load only)"
+                            )
+                        }
                     }
                 )
             }

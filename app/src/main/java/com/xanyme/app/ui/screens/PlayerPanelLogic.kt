@@ -87,7 +87,7 @@ internal fun playerSettingsSectionsForGroup(
     "gestures" -> listOf("touch", "skipamount", "timedisplay")
     "layout" -> listOf("fit", "playerbg", "bright", "screen")
     "speed" -> listOf("speed")
-    "advanced" -> listOf("decoder", "stats", "download", "external")
+    "advanced" -> listOf("diagnostics", "decoder", "stats", "download", "external")
     else -> emptyList()
 }
 
@@ -494,4 +494,156 @@ internal fun planServerQualities(
         )
     }
     return listOf(auto) + sorted
+}
+
+
+// ---- 1.23.25 AniZen road, own code ----
+// Typed state replaces label guessing at the seams
+// that failed owner proof: audio intent, server
+// slots, master expansion and failure verdicts.
+
+/** Newest explicit audio choice wins over memory. */
+internal sealed interface AudioIntent {
+    val revision: Long
+    data class ExplicitDub(
+        val languageHint: String? = null,
+        override val revision: Long
+    ) : AudioIntent
+    data class ExplicitSub(
+        override val revision: Long
+    ) : AudioIntent
+    data class ExplicitTrack(
+        val trackId: String,
+        val language: String? = null,
+        override val revision: Long
+    ) : AudioIntent
+    data class EpisodeDefault(
+        val preferDub: Boolean,
+        val languageHint: String? = null,
+        override val revision: Long
+    ) : AudioIntent
+}
+
+internal fun audioIntentForServerPick(
+    explicitPick: Boolean,
+    effectiveType: String,
+    revision: Long,
+    languageHint: String? = null,
+    preferDubDefault: Boolean = false
+): AudioIntent = when {
+    explicitPick && effectiveType == "dub" ->
+        AudioIntent.ExplicitDub(languageHint, revision)
+    explicitPick ->
+        AudioIntent.ExplicitSub(revision)
+    else -> AudioIntent.EpisodeDefault(
+        preferDubDefault, languageHint, revision
+    )
+}
+
+/** Explicit Dub must never be overridden by an old
+ *  remembered "original audio" from a Sub pick. */
+internal fun rememberedOriginalApplies(
+    intent: AudioIntent,
+    rememberedOriginal: Boolean,
+    manualAudioLanguage: String?
+): Boolean = rememberedOriginal &&
+    manualAudioLanguage == null &&
+    intent !is AudioIntent.ExplicitDub &&
+    intent !is AudioIntent.ExplicitTrack
+
+internal enum class ServerSlotState {
+    PENDING, LOADING, READY, FAILED
+}
+
+internal data class ServerSlotKey(
+    val sourceId: Long,
+    val episodeKey: String,
+    val hosterIndex: Int,
+    val rawHosterName: String
+) {
+    val id: String get() =
+        "$sourceId|${episodeKey.hashCode()}|" +
+            "$hosterIndex|" +
+            rawHosterName.trim().lowercase()
+}
+
+internal data class ServerSlot(
+    val key: ServerSlotKey,
+    val displayTitle: String,
+    val state: ServerSlotState,
+    val qualities: List<Int> = emptyList(),
+    val verdict: String = ""
+) {
+    val id: String get() = key.id
+}
+
+/** Frozen order, in-place state: a READY update for
+ *  an existing slot keeps its place; new slots append.
+ *  This is the AniZen fixed-slot behaviour without
+ *  parallel loading. */
+internal fun mergeServerSlots(
+    existing: List<ServerSlot>,
+    incoming: List<ServerSlot>
+): List<ServerSlot> {
+    val slots = LinkedHashMap<String, ServerSlot>()
+    existing.forEach { slots[it.id] = it }
+    incoming.forEach { slots[it.id] = it }
+    return slots.values.toList()
+}
+
+internal sealed interface MasterExpandResult {
+    data class Expanded(
+        val heights: List<Int>
+    ) : MasterExpandResult
+    data class VerifiedSingleVariant(
+        val height: Int?
+    ) : MasterExpandResult
+    data class RetryableFailure(
+        val reason: String,
+        val httpCode: Int? = null
+    ) : MasterExpandResult
+}
+
+internal fun masterExpandIsDone(
+    result: MasterExpandResult
+): Boolean = when (result) {
+    is MasterExpandResult.Expanded ->
+        result.heights.distinct().size >= 2
+    is MasterExpandResult.VerifiedSingleVariant -> true
+    is MasterExpandResult.RetryableFailure -> false
+}
+
+/** Heights Media3 already knows, zero network.
+ *  Width inference only for standard 16:9 widths. */
+internal fun manifestHeights(
+    trackHeights: List<Int>,
+    trackWidths: List<Int>,
+    manifestHeights: List<Int>
+): List<Int> {
+    val inferred = trackWidths.mapNotNull { width ->
+        when (width) {
+            1920 -> 1080
+            1280 -> 720
+            854 -> 480
+            640 -> 360
+            else -> null
+        }
+    }
+    return (trackHeights + inferred + manifestHeights)
+        .filter { it > 0 }.distinct().sortedDescending()
+}
+
+/** Typed verdict words only; no substring re-derive
+ *  in the panel. Unknown stays plain and honest. */
+internal fun plainTypedServerFailure(
+    verdictShortReason: String?,
+    neverAsked: Boolean = false,
+    httpStatus: Int? = null
+): String = when {
+    neverAsked -> "Tap to load"
+    httpStatus == 429 -> "Server asked us to wait"
+    !verdictShortReason.isNullOrBlank() &&
+        verdictShortReason.trim().length <= 48 ->
+        verdictShortReason.trim()
+    else -> "Couldn't play this server"
 }
