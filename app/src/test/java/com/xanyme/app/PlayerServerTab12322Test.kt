@@ -411,7 +411,13 @@ class PlayerServerTab12322Test {
             ServerQualityAction.VARIANT,
             master[2].action
         )
-        assertTrue(master[2].selected)
+        // One tick owner (1.23.29): the playing row
+        // keeps the only tick; the pinned-but-not-
+        // playing row's selected is cleared.
+        assertTrue(!master[2].selected)
+        assertEquals(
+            1, master.count { it.selected || it.playing }
+        )
         assertEquals(
             ServerQualityAction.LINK,
             master[3].action

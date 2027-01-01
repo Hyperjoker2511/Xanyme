@@ -764,27 +764,30 @@ class StreamWalkPolicyTest {
         // Source extraction bound (9.5s shape) fits
         // every leg, manual and background.
         val sourceMs = 9_500L
-        assertEquals(15_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
         // 1.23.27: extraction always leaves the
         // resolve reserve (4s manual) inside the
         // candidate, post-processing or not.
         assertEquals(4_000L, p.RESOLVE_RESERVE_MS)
-        assertTrue(
-            p.extractionLegMs(p.FIRST_CANDIDATE_MS, false) >=
-                sourceMs
+        // Shortened walk (1.23.29): first leg is
+        // 12s-4s reserve; a slower source cuts to
+        // pending and the hand tap keeps full room.
+        assertEquals(
+            8_000L,
+            p.extractionLegMs(p.FIRST_CANDIDATE_MS, false)
         )
         assertEquals(
-            14_000L,
+            8_000L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
         assertEquals(
-            11_000L,
+            6_000L,
             p.extractionLegMs(p.LATER_CANDIDATE_MS, false)
         )
         // Background reserve is the short one.
         assertEquals(
-            9_500L,
+            7_000L,
             p.extractionLegMs(
                 p.FIRST_CANDIDATE_BACKGROUND_MS, true,
                 manual = false
