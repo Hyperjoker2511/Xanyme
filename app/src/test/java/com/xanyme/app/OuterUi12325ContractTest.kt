@@ -4,7 +4,7 @@ import com.xanyme.app.data.ExtensionBridge
 import com.xanyme.app.ui.screens.QUALITY_TYPE_SECTIONS
 import com.xanyme.app.ui.screens.ServerLinkQuality
 import com.xanyme.app.ui.screens.ServerVariantQuality
-import com.xanyme.app.ui.screens.VideoLink
+import com.xanyme.app.data.VideoLink
 import com.xanyme.app.ui.screens.failedServerRowDetail
 import com.xanyme.app.ui.screens.parseSubType
 import com.xanyme.app.ui.screens.pendingRowIdentity

@@ -6910,3 +6910,19 @@ internal suspend fun refineSourceOptionsDeferred(
         }.awaitAll()
     }
 }
+
+/** Next untried link after [from], wrapping to
+ * earlier untried links; null when all tried.
+ * Failover must try every server before giving up. */
+internal fun nextUntriedLinkIndex(
+    from: Int,
+    count: Int,
+    tried: Set<Int>
+): Int? {
+    if (count <= 0) return null
+    for (step in 1..count) {
+        val idx = (from + step) % count
+        if (idx !in tried) return idx
+    }
+    return null
+}
