@@ -1,7 +1,13 @@
 package com.xanyme.app
 
 import com.xanyme.app.ui.screens.PlayerPrefs
+import com.xanyme.app.ui.screens.SecondaryCue
+import com.xanyme.app.ui.screens.formatSubDelayLabel
+import com.xanyme.app.ui.screens.secondaryCueAtOffset
 import com.xanyme.app.ui.screens.subtitleCueLines
+import com.xanyme.app.ui.screens.subtitleCueLookupPositionMs
+import com.xanyme.app.ui.screens.subtitlePresentationDelayMs
+import com.xanyme.app.ui.screens.subtitleTimingLabel
 import com.xanyme.app.ui.theme.AppearanceStore
 import com.xanyme.app.ui.theme.migrateSubtitlePreset
 import org.junit.Assert.assertEquals
@@ -307,5 +313,105 @@ class PatchDPlayerBackgroundSubtitlesTest {
         assertTrue(store.contains("migrateSubtitlePreset("))
         assertTrue(store.contains("fun setSubtitlePreset("))
         assertTrue(store.contains("fun setPlayerBackground("))
+    }
+
+    // Signed offset (1.23.27): -30..+30 s clamp, plain
+    // earlier/later labels, choices reach both ends.
+    @Test
+    fun signedSubtitleOffsetClampAndLabels() {
+        assertEquals(
+            -30_000, PlayerPrefs.clampSubtitleOffsetMs(-99_000)
+        )
+        assertEquals(
+            30_000, PlayerPrefs.clampSubtitleOffsetMs(99_000)
+        )
+        assertEquals("On time", subtitleTimingLabel(0))
+        assertEquals("0.5s later", subtitleTimingLabel(500))
+        assertEquals("2s earlier", subtitleTimingLabel(-2_000))
+        assertEquals("7.5s earlier", subtitleTimingLabel(-7_500))
+        assertEquals("30s later", subtitleTimingLabel(99_000))
+        assertEquals("+0.5s later", formatSubDelayLabel(500))
+        assertEquals("-2.0s earlier", formatSubDelayLabel(-2_000))
+        assertEquals("On time", formatSubDelayLabel(0))
+        assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.contains(-30_000))
+        assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.contains(30_000))
+        assertTrue(
+            PlayerPrefs.SUB_DELAY_CHOICES.all {
+                it in -30_000..30_000
+            }
+        )
+    }
+
+    // Persisted per series+donor, legacy series key as
+    // fallback, always clamped on read.
+    @Test
+    fun subtitleOffsetPersistsPerSeriesAndDonor() {
+        val donorKey = PlayerPrefs.subOffsetDonorKey(
+            42, "Soft sub · Yuki · 1080p"
+        )
+        assertEquals(
+            "player_sub_offset_ms_42_soft_sub_yuki_1080p",
+            donorKey
+        )
+        val stored = mapOf(
+            donorKey!! to -12_000,
+            PlayerPrefs.subDelaySeriesKey(42)!! to 3_000
+        )
+        assertEquals(
+            -12_000,
+            PlayerPrefs.subtitleOffsetMs(
+                { stored[it] }, 42, "Soft sub · Yuki · 1080p"
+            )
+        )
+        // Another donor falls back to the series value,
+        // never to Yuki's offset.
+        assertEquals(
+            3_000,
+            PlayerPrefs.subtitleOffsetMs(
+                { stored[it] }, 42, "Soft sub · Other"
+            )
+        )
+        // Out-of-range stored values clamp on read.
+        assertEquals(
+            30_000,
+            PlayerPrefs.subtitleOffsetMs(
+                { 99_000 }, 42, ""
+            )
+        )
+        assertEquals(
+            0,
+            PlayerPrefs.subtitleOffsetMs({ null }, null, "Yuki")
+        )
+    }
+
+    // Cue timing: positive = later (look up earlier
+    // cue time), negative = earlier (look ahead). The
+    // primary presentation road can only hold cues, so
+    // its delay is the positive leg alone.
+    @Test
+    fun subtitleOffsetCueDirection() {
+        val cues = listOf(
+            SecondaryCue(1_000L, 3_000L, "Hello"),
+            SecondaryCue(5_000L, 7_000L, "World")
+        )
+        assertEquals(
+            "Hello", secondaryCueAtOffset(cues, 2_000L, 0)
+        )
+        // 4 s later: at 6 s the 2 s cue is showing.
+        assertEquals(
+            "Hello", secondaryCueAtOffset(cues, 6_000L, 4_000)
+        )
+        // 4 s earlier: at 2 s the 6 s cue is showing.
+        assertEquals(
+            "World", secondaryCueAtOffset(cues, 2_000L, -4_000)
+        )
+        assertEquals(
+            6_000L, subtitleCueLookupPositionMs(2_000L, -4_000)
+        )
+        assertEquals(4_000L, subtitlePresentationDelayMs(4_000))
+        assertEquals(0L, subtitlePresentationDelayMs(-4_000))
+        assertEquals(
+            30_000L, subtitlePresentationDelayMs(99_000)
+        )
     }
 }

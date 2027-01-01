@@ -298,9 +298,9 @@ class FixesAndConsistencyTest {
     @Test
     fun phase1_subDelayAndStatsHudFormattersWork() {
         assertEquals("On time", com.xanyme.app.ui.screens.formatSubDelayLabel(0))
-        assertEquals("+0.5s", com.xanyme.app.ui.screens.formatSubDelayLabel(500))
-        assertEquals("+5.0s", com.xanyme.app.ui.screens.formatSubDelayLabel(9_000))
-        assertEquals("On time", com.xanyme.app.ui.screens.formatSubDelayLabel(-500))
+        assertEquals("+0.5s later", com.xanyme.app.ui.screens.formatSubDelayLabel(500))
+        assertEquals("+9.0s later", com.xanyme.app.ui.screens.formatSubDelayLabel(9_000))
+        assertEquals("-0.5s earlier", com.xanyme.app.ui.screens.formatSubDelayLabel(-500))
 
         val hud = com.xanyme.app.ui.screens.formatStatsHudText(
             streamInfo = "1080p · HEVC · 24 fps · AAC Stereo",

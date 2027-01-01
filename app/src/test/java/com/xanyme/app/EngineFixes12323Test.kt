@@ -1,6 +1,9 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.StreamWalkPolicy
+import com.xanyme.app.data.VideoLink
+import com.xanyme.app.ui.screens.noSubtitlePanelNote
+import com.xanyme.app.ui.screens.subtitleBorrowRecipient
 import com.xanyme.app.ui.screens.AudioIntent
 import com.xanyme.app.ui.screens.MasterExpandResult
 import com.xanyme.app.ui.screens.ServerSlot
@@ -143,11 +146,11 @@ class EngineFixes12323Test {
 
     @Test fun stageWordsPlainAndNameless() {
         assertEquals(
-            "Finding servers…",
+            "",
             p.stageFetchingServers("AniSnatch")
         )
         assertEquals(
-            "Loading server…",
+            "",
             p.stageResolving("Nero Sub")
         )
         assertFalse(
@@ -157,18 +160,22 @@ class EngineFixes12323Test {
         assertFalse(
             p.stageResolving("Nero Sub").contains("Nero")
         )
-        // Player shows stage words by exact allowlist
-        // only — no producer can leak a name there.
+        // Loading is spinner ONLY + Back (1.23.27):
+        // no Finding servers / title / Source text
+        // on the loading screen at all.
         val player = src("ui/screens/PlayerScreen.kt")
-        assertTrue(
+        assertFalse(
             player.contains(
                 "resolveStage == \"Finding servers…\""
             )
         )
         assertTrue(
-            player.contains(
-                "resolveStage == \"Loading server…\""
-            )
+            player.contains("spinner\n            // ONLY")
+        )
+        assertTrue(player.contains("cancelDrain("))
+        assertTrue(
+            src("ui/screens/PlayerPanels.kt")
+                .contains("Load all servers")
         )
     }
 
@@ -385,5 +392,106 @@ class EngineFixes12323Test {
             panels.contains("contentType = { \"server_slot\" }") ||
                 panels.contains("server_slot")
         )
+    }
+
+    // 1.23.27: generic Sub (AniYT) is a borrowing
+    // recipient; Soft needs proof, hard never, and the
+    // no-subtitle note always names the next action.
+    @Test fun genericSubRecipientAndActionableNote() {
+        val aniYt = VideoLink(
+            url = "https://cdn.example/aniyt.m3u8",
+            quality = "AniYT Sub",
+            subType = "sub"
+        )
+        assertTrue(subtitleBorrowRecipient(aniYt))
+        val soft = aniYt.copy(
+            quality = "Bird Soft sub", subType = "soft"
+        )
+        assertFalse(subtitleBorrowRecipient(soft))
+        assertTrue(
+            subtitleBorrowRecipient(soft, setOf(soft.url))
+        )
+        val hard = aniYt.copy(
+            quality = "Bird Hard sub",
+            subType = "hard",
+            hardSubbed = true
+        )
+        assertFalse(
+            subtitleBorrowRecipient(hard, setOf(hard.url))
+        )
+        assertTrue(
+            noSubtitlePanelNote(false, "sub")
+                .contains("Quality")
+        )
+        assertTrue(
+            noSubtitlePanelNote(
+                false, "sub", donorLabel = "Yuki Soft sub"
+            ).contains("borrow subtitles from Yuki")
+        )
+    }
+
+    // 1.23.27 core: no background drain, no status
+    // writes onto extension objects, explicit
+    // serial Load-all only.
+    @Test fun fetchRemainingIsNoOpAndLoadAllIsExplicit() {
+        val bridge = src("data/ExtensionBridge.kt")
+        val start = bridge.indexOf("fun fetchRemaining(")
+        val end = bridge.indexOf("data class LoadAllProgress", start)
+        assertTrue(start >= 0 && end > start)
+        val body = bridge.substring(start, end)
+        // The no-op road starts no work at all.
+        assertFalse(body.contains("launch"))
+        assertFalse(body.contains("fetchHoster"))
+        assertFalse(body.contains("async"))
+        // Explicit Load-all exists, serial via plan,
+        // stoppable through cancelDrain's job cancel.
+        assertTrue(bridge.contains("fun loadAllServers("))
+        assertTrue(bridge.contains("LoadAllPlan("))
+        assertTrue(bridge.contains("fun cancelDrain("))
+        assertTrue(bridge.contains("drainJob?.cancel()"))
+        // Yielding to a manual tap never resumes.
+        val yieldStart = bridge.indexOf(
+            "fun yieldDrainsToManualTap()"
+        )
+        val yieldBody = bridge.substring(
+            yieldStart, yieldStart + 400
+        )
+        assertFalse(yieldBody.contains("delay("))
+        assertFalse(yieldBody.contains("fetchRemaining"))
+    }
+
+    @Test fun extensionObjectsNeverWrittenStatus() {
+        val bridge = src("data/ExtensionBridge.kt")
+        // Our failure state lives beside the object
+        // (SlotLedger), never on hoster.status.
+        assertFalse(
+            bridge.contains(".status = Hoster.State")
+        )
+        assertFalse(
+            bridge.contains("status = Hoster.State.ERROR")
+        )
+        assertTrue(bridge.contains("SlotLedger"))
+        assertTrue(
+            bridge.contains("fun serverSlotAccounting(")
+        )
+    }
+
+    @Test fun manualTapNotRefusedBySourceWideBreaker() {
+        val bridge = src("data/ExtensionBridge.kt")
+        val start = bridge.indexOf(
+            "suspend fun fetchPendingManual("
+        )
+        val end = bridge.indexOf(
+            "fun noteManualPickUnusable(", start
+        )
+        assertTrue(start >= 0 && end > start)
+        val body = bridge.substring(start, end)
+        // Only the slot/host 429 wait gates the tap;
+        // the source-wide manual breaker does not.
+        assertTrue(body.contains("manualTapWaitSeconds"))
+        assertFalse(
+            body.contains("manualBreakerRemainingSeconds")
+        )
+        assertFalse(body.contains("SourceRateGate.run("))
     }
 }

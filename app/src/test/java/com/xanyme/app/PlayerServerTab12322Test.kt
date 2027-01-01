@@ -25,6 +25,18 @@ import com.xanyme.app.ui.screens.playerSheetSectionsForDoor
 import com.xanyme.app.ui.screens.subDubPill
 import com.xanyme.app.ui.screens.volumeLevelForPercent
 import com.xanyme.app.ui.screens.volumePercent
+import com.xanyme.app.ui.screens.QualityPanelSnapshot
+import com.xanyme.app.ui.screens.QualityStage
+import com.xanyme.app.ui.screens.ServerTabBlock
+import com.xanyme.app.ui.screens.buildQualityTypeChoices
+import com.xanyme.app.ui.screens.dedupeDetailParts
+import com.xanyme.app.ui.screens.frozenQualitySnapshot
+import com.xanyme.app.ui.screens.nextLoadAllPending
+import com.xanyme.app.ui.screens.nowPlayingLabel
+import com.xanyme.app.ui.screens.playingToastLabel
+import com.xanyme.app.ui.screens.qualityBackAction
+import com.xanyme.app.ui.screens.qualityChoiceMatches
+import com.xanyme.app.ui.screens.serverAccountingLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -322,9 +334,10 @@ class PlayerServerTab12322Test {
         assertEquals(2, multi[0].linkIndex)
         assertTrue(multi[1].selected)
 
-        // Playing master variants pin inside the server;
-        // every link row stays too, duplicate height
-        // and all (show-fully, nothing collapsed).
+        // Playing master variants pin inside the
+        // server; duplicate heights merge into ONE
+        // row (1.23.27 deduped full qualities), one
+        // Playing marker only.
         val master = planServerQualities(
             links = listOf(
                 ServerLinkQuality(1080, 2, true),
@@ -336,7 +349,7 @@ class PlayerServerTab12322Test {
             )
         )
         assertEquals(
-            listOf("Auto", "1080p", "1080p", "720p", "480p"),
+            listOf("Auto", "1080p", "720p", "480p"),
             master.map { it.label }
         )
         assertEquals(
@@ -344,17 +357,225 @@ class PlayerServerTab12322Test {
             master[0].action
         )
         assertEquals(
-            ServerQualityAction.LINK,
-            master[2].action
+            1, master.count { it.playing }
         )
         assertEquals(
             ServerQualityAction.VARIANT,
-            master[3].action
+            master[2].action
         )
-        assertTrue(master[3].selected)
+        assertTrue(master[2].selected)
         assertEquals(
             ServerQualityAction.LINK,
-            master[4].action
+            master[3].action
+        )
+    }
+
+    private fun block(
+        server: String, group: String, language: String
+    ) = ServerTabBlock(
+        key = server + language,
+        sectionHeader = group,
+        group = group,
+        server = server,
+        language = language,
+        rows = emptyList()
+    )
+
+    private fun pending(
+        name: String, type: String, failed: Boolean = false
+    ) = com.xanyme.app.data.ExtensionBridge
+        .PendingServerRow(
+            name = name, failed = failed,
+            slotId = "slot:$name", type = type
+        )
+
+    @Test
+    fun firstChoiceTypeSplitByLanguageOnlyWhereSplit() {
+        val choices = buildQualityTypeChoices(
+            blocks = listOf(
+                block("A", "Dub", "English"),
+                block("B", "Dub", "Hindi"),
+                block("C", "Soft sub", "Japanese"),
+                block("D", "Hard sub", "Japanese")
+            ),
+            pending = listOf(
+                pending("E English Dub", "dub"),
+                pending("F", "sub", failed = true)
+            ),
+            droppedNames = emptyList(),
+            currentType = "soft",
+            currentLanguage = "Japanese"
+        )
+        // Playing type first; Dub splits by language,
+        // Soft/Hard stay single choices.
+        assertEquals(
+            listOf(
+                "Soft sub \u00b7 Japanese",
+                "Dub \u00b7 English",
+                "Dub \u00b7 Hindi",
+                "Sub",
+                "Hard sub \u00b7 Japanese"
+            ),
+            choices.map { it.label }
+        )
+        assertTrue(choices[0].isCurrent)
+        val dubEnglish = choices[1]
+        assertEquals(1, dubEnglish.readyCount)
+        assertEquals(1, dubEnglish.pendingCount)
+        // Filtering: chosen type+language only.
+        assertTrue(
+            qualityChoiceMatches(
+                dubEnglish, "dub", "English"
+            )
+        )
+        assertEquals(
+            false,
+            qualityChoiceMatches(
+                dubEnglish, "dub", "Hindi"
+            )
+        )
+        assertEquals(
+            false,
+            qualityChoiceMatches(
+                dubEnglish, "soft", "English"
+            )
+        )
+        // Non-split choice takes its whole type.
+        assertTrue(
+            qualityChoiceMatches(
+                choices[0], "soft", "Korean"
+            )
+        )
+    }
+
+    @Test
+    fun dedupedQualitiesAutoOnceHeightOnce() {
+        val planned = planServerQualities(
+            links = listOf(
+                ServerLinkQuality(
+                    1080, 1, true,
+                    detail = "2.5 Mbps \u00b7 English audio"
+                ),
+                ServerLinkQuality(
+                    1080, 2, false,
+                    detail = "2.5 Mbps \u00b7 English subs"
+                ),
+                ServerLinkQuality(720, 3, false),
+                ServerLinkQuality(720, 4, false)
+            ),
+            variants = emptyList()
+        )
+        assertEquals(
+            listOf("Auto", "1080p", "720p"),
+            planned.map { it.label }
+        )
+        assertEquals(
+            1, planned.count { it.label == "Auto" }
+        )
+        assertEquals(
+            1, planned.count { it.playing }
+        )
+        // Details stated once, short.
+        assertEquals(
+            "2.5 Mbps \u00b7 English audio \u00b7 " +
+                "English subs",
+            planned[1].detail
+        )
+        assertEquals(
+            "1080p \u00b7 720p",
+            dedupeDetailParts(
+                "1080p \u00b7 720p", "1080p"
+            )
+        )
+    }
+
+    @Test
+    fun nowPlayingToastAndAccounting() {
+        assertEquals(
+            "Megaplay \u00b7 Hard sub \u00b7 Japanese " +
+                "\u00b7 1080p",
+            nowPlayingLabel(
+                "Megaplay", "hard", "Japanese", "1080p"
+            )
+        )
+        assertEquals(
+            "Playing Megaplay \u00b7 Dub \u00b7 720p",
+            playingToastLabel("Megaplay", "dub", "720p")
+        )
+        assertEquals(
+            "3 ready \u00b7 2 tap to load \u00b7 1 failed",
+            serverAccountingLabel(3, 2, 1)
+        )
+        assertEquals("", serverAccountingLabel(0, 0, 0))
+    }
+
+    @Test
+    fun frozenSnapshotAndBackAndLoadAll() {
+        val first = QualityPanelSnapshot(
+            rows = listOf(
+                row("A", "Dub", "English", 1080, 0)
+            ),
+            pending = emptyList(),
+            droppedNames = emptyList(),
+            droppedSlotIds = emptyList(),
+            droppedReasons = emptyMap()
+        )
+        val arrived = first.copy(
+            rows = first.rows +
+                row("B", "Dub", "English", 720, 1)
+        )
+        // Background arrival: frozen, counts unchanged.
+        assertEquals(
+            first,
+            frozenQualitySnapshot(first, arrived, false)
+        )
+        // Explicit Load all refresh replaces it.
+        assertEquals(
+            arrived,
+            frozenQualitySnapshot(first, arrived, true)
+        )
+        // Empty snapshot fills once.
+        val empty = QualityPanelSnapshot(
+            emptyList(), emptyList(), emptyList(),
+            emptyList(), emptyMap()
+        )
+        assertEquals(
+            first,
+            frozenQualitySnapshot(empty, first, false)
+        )
+        assertEquals(
+            "collapse",
+            qualityBackAction(QualityStage.SERVERS, true)
+        )
+        assertEquals(
+            "choices",
+            qualityBackAction(QualityStage.SERVERS, false)
+        )
+        assertEquals(
+            "leave",
+            qualityBackAction(QualityStage.CHOICES, false)
+        )
+        // Load all: serial untried only, never failed
+        // or already attempted.
+        val rows = listOf(
+            pending("A", "dub", failed = true),
+            pending("B", "dub"),
+            pending("C", "dub")
+        )
+        assertEquals(
+            "B", nextLoadAllPending(rows, emptySet())?.name
+        )
+        assertEquals(
+            "C",
+            nextLoadAllPending(
+                rows, setOf("slot:B")
+            )?.name
+        )
+        assertEquals(
+            null,
+            nextLoadAllPending(
+                rows, setOf("slot:B", "slot:C")
+            )
         )
     }
 }

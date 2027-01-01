@@ -224,35 +224,53 @@ class StreamWalkPolicyTest {
     }
 
     @Test
-    fun statedTypeFromInternalDataAndMemoKeys() {
+    fun opaqueInternalDataAndMemoNeverMinedForType() {
         val p = StreamWalkPolicy
+        // 1.23.27: internalData / memo are opaque
+        // extension state — even a literal type key
+        // in them states nothing to the host.
         assertEquals(
-            "dub",
+            "",
             p.statedTypeOf("Vid", emptyList(), "type=dub")
         )
         assertEquals(
-            "soft",
+            "",
             p.statedTypeOf(
                 "Vid", emptyList(), "",
                 "{\"type\":\"soft-sub\"}"
             )
         )
         assertEquals(
-            "sub",
+            "",
             p.statedTypeOf(
                 "Vid", emptyList(), "kind: subtitle"
             )
         )
-        // Opaque ids are never mined for a type.
         assertEquals(
             "",
             p.statedTypeOf(
                 "Vid", emptyList(), "slug|1|sub|provider"
             )
         )
-        // Status words verbatim-ish, silence stays "".
+        assertEquals("", p.statedTypeFromKeyedText("type=dub"))
+        // Name and carried titles still state type.
         assertEquals(
-            "working",
+            "dub",
+            p.statedTypeOf(
+                "Vid Dub", emptyList(), "type=soft-sub"
+            )
+        )
+        assertEquals(
+            "soft",
+            p.statedTypeOf(
+                "Vid", listOf("Soft sub 1080p"),
+                "type=dub", "{\"type\":\"dub\"}"
+            )
+        )
+        // Status: name/status field only, never
+        // mined out of opaque memo/internalData.
+        assertEquals(
+            "",
             p.hosterStatusText(
                 "Vid", "", "{\"status\":\"working\"}"
             )
@@ -285,13 +303,31 @@ class StreamWalkPolicyTest {
         assertEquals(3, setOf(sub, soft, dub).size)
         // Same type, same address: index alone separates.
         assertTrue(key(1, "type=sub") != key(4, "type=sub"))
-        // Memo alone separates same-index twins.
+        // Opaque identity carried whole separates
+        // same-index twins without being parsed.
         assertTrue(
             key(1, "", "{\"type\":\"sub\"}") !=
                 key(1, "", "{\"type\":\"dub\"}")
         )
         // Identical facts + index: same slot.
         assertEquals(sub, key(1, "type=sub"))
+        // Identical twins: index alone separates,
+        // every listed slot exactly once.
+        val twins = (0..2).map { key(it, "same") }
+        assertEquals(3, twins.toSet().size)
+        // Carried titles (filled by extraction)
+        // never move the slot.
+        assertEquals(
+            p.hosterPendingKey(
+                "Vid", "https://embed.example/v/1",
+                "same", emptyList(), hosterIndex = 1
+            ),
+            p.hosterPendingKey(
+                "Vid", "https://embed.example/v/1",
+                "same", listOf("Dub 1080p"),
+                hosterIndex = 1
+            )
+        )
     }
 
     @Test
@@ -316,15 +352,15 @@ class StreamWalkPolicyTest {
         // jargon in player UI — names live in
         // Diagnostics / Copy report only.
         assertEquals(
-            "Finding servers…",
+            "",
             StreamWalkPolicy.stageFetchingServers("ExampleSource")
         )
         assertEquals(
-            "Loading server…",
+            "",
             StreamWalkPolicy.stageResolving("Soft sub 1080p")
         )
         assertEquals(
-            "Still loading…",
+            "",
             StreamWalkPolicy.stageVerifying("Yameii")
         )
         // The rate-limited wait stays plain and named-free.
@@ -639,22 +675,29 @@ class StreamWalkPolicyTest {
         val sourceMs = 9_500L
         assertEquals(15_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
-        // First / later / drain legs, lazy (no
-        // reserve) and reserve shapes all fit 9.5s.
+        // 1.23.27: extraction always leaves the
+        // resolve reserve (4s manual) inside the
+        // candidate, post-processing or not.
+        assertEquals(4_000L, p.RESOLVE_RESERVE_MS)
         assertTrue(
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, false) >=
                 sourceMs
         )
         assertEquals(
-            16_500L,
+            14_000L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
-        // Step 2 caps: later hosters get 8s (tunable,
-        // unproven); a slower server stays pending for
-        // the manual Quality pick at 10s.
         assertEquals(
-            15_000L,
+            11_000L,
             p.extractionLegMs(p.LATER_CANDIDATE_MS, false)
+        )
+        // Background reserve is the short one.
+        assertEquals(
+            9_500L,
+            p.extractionLegMs(
+                p.FIRST_CANDIDATE_BACKGROUND_MS, true,
+                manual = false
+            )
         )
         assertTrue(
             p.extractionLegMs(p.REMAINING_HOSTER_MS, false) >=
@@ -1154,5 +1197,201 @@ class StreamWalkPolicyTest {
         assertTrue(
             !p.isBlankPlaceholderUrl("https://cdn.example/v.m3u8")
         )
+    }
+
+    @Test
+    fun resolveReserveAndBoundedOverdraw() {
+        val p = StreamWalkPolicy
+        // Slow extraction leaving ~1.5s: resolve
+        // still gets a real try from the bounded
+        // overdraw, never a 1.5s hard fail.
+        assertEquals(
+            5_500L, p.candidateResolveShareMs(true, 1_500L)
+        )
+        // Spent candidate: overdraw alone, capped.
+        assertEquals(
+            4_000L, p.candidateResolveShareMs(true, 0L)
+        )
+        assertEquals(
+            4_000L, p.candidateResolveShareMs(true, -9_000L)
+        )
+        // Overdraw spent across variants: no more
+        // draw, sweep is due.
+        assertEquals(
+            0L,
+            p.candidateResolveShareMs(
+                true, 0L, overdrawUsedMs = 4_000L
+            )
+        )
+        assertTrue(
+            p.resolveSweepDue(
+                playRoad = false, playable = false,
+                candidateRemainingMs = 0L, manual = true,
+                overdrawUsedMs = 4_000L
+            )
+        )
+        assertTrue(
+            !p.resolveSweepDue(
+                playRoad = false, playable = false,
+                candidateRemainingMs = 1_500L,
+                manual = true
+            )
+        )
+        // Full remaining: usual cap, no overdraw.
+        assertEquals(
+            8_000L, p.candidateResolveShareMs(true, 20_000L)
+        )
+        assertEquals(
+            5_000L, p.candidateResolveShareMs(false, 20_000L)
+        )
+        // Consumed = only the past-the-bound part.
+        assertEquals(
+            0L, p.resolveOverdrawConsumedMs(6_000L, 5_000L)
+        )
+        assertEquals(
+            2_500L,
+            p.resolveOverdrawConsumedMs(1_500L, 4_000L)
+        )
+    }
+
+    @Test
+    fun usableOriginalNeverDiscardedByResolve() {
+        val p = StreamWalkPolicy
+        // Resolved ERROR + usable original: original.
+        assertEquals(
+            p.ResolveChoice.ORIGINAL,
+            p.resolveChoice(
+                resolvedError = true,
+                resolvedUsable = true,
+                originalUsable = true
+            )
+        )
+        // Resolve threw / nothing / unusable +
+        // usable original: original.
+        assertEquals(
+            p.ResolveChoice.ORIGINAL,
+            p.resolveChoice(
+                resolvedError = false,
+                resolvedUsable = false,
+                originalUsable = true
+            )
+        )
+        // Usable resolved wins.
+        assertEquals(
+            p.ResolveChoice.RESOLVED,
+            p.resolveChoice(
+                resolvedError = false,
+                resolvedUsable = true,
+                originalUsable = true
+            )
+        )
+        // Nothing usable anywhere: failed.
+        assertEquals(
+            p.ResolveChoice.FAILED,
+            p.resolveChoice(
+                resolvedError = true,
+                resolvedUsable = false,
+                originalUsable = false
+            )
+        )
+        assertEquals(
+            p.ResolveChoice.FAILED,
+            p.resolveChoice(
+                resolvedError = false,
+                resolvedUsable = false,
+                originalUsable = false
+            )
+        )
+    }
+
+    @Test
+    fun slotLedgerAccountingTwinsExactlyOnce() {
+        val p = StreamWalkPolicy
+        val ledger = p.SlotLedger()
+        // Three identical twins, distinct slots.
+        val slots = (0..2).map {
+            p.hosterPendingKey(
+                "Vid", "https://embed.example/v/1",
+                "same", emptyList(), hosterIndex = it
+            )
+        }
+        slots.forEach { ledger.register(it) }
+        // Re-registering never double-counts.
+        slots.forEach { ledger.register(it) }
+        var accounting = ledger.accounting()
+        assertEquals(3, accounting.listed)
+        assertEquals(3, accounting.notTried)
+        assertTrue(accounting.balanced)
+        ledger.mark(slots[0], p.SlotState.PLAYING)
+        ledger.mark(slots[1], p.SlotState.FAILED)
+        accounting = ledger.accounting()
+        assertEquals(1, accounting.playing)
+        assertEquals(1, accounting.failed)
+        assertEquals(1, accounting.notTried)
+        assertEquals(0, accounting.ready)
+        assertTrue(accounting.balanced)
+        assertEquals(
+            "slots listed=3 ready=0 notTried=1 " +
+                "failed=1 playing=1",
+            accounting.line()
+        )
+        // Failed -> restored counts once, not-tried.
+        ledger.restore(slots[1], deferredOnly = false)
+        accounting = ledger.accounting()
+        assertEquals(2, accounting.notTried)
+        assertEquals(0, accounting.failed)
+        assertTrue(accounting.balanced)
+        // Deferred-variant restore keeps playing.
+        ledger.restore(slots[0], deferredOnly = true)
+        assertEquals(
+            p.SlotState.PLAYING, ledger.stateOf(slots[0])
+        )
+        assertTrue(ledger.accounting().balanced)
+    }
+
+    @Test
+    fun loadAllPlanSerialExactlyOnce429AndCancelStop() {
+        val p = StreamWalkPolicy
+        val plan = p.LoadAllPlan(
+            listOf("a", "b", "a", "c", "")
+        )
+        assertEquals(3, plan.total)
+        assertEquals("a", plan.next())
+        plan.noteOutcome(rateLimited = false)
+        assertEquals("b", plan.next())
+        // 429 stops all: c is never asked.
+        plan.noteOutcome(rateLimited = true)
+        assertTrue(plan.stopped)
+        assertTrue(plan.rateLimited)
+        assertEquals(null, plan.next())
+        assertEquals(2, plan.attempted)
+        // Cancel stops the rest too.
+        val cancelled = p.LoadAllPlan(listOf("x", "y"))
+        assertEquals("x", cancelled.next())
+        cancelled.cancel()
+        assertEquals(null, cancelled.next())
+        assertEquals(0, cancelled.remaining())
+        // Clean run: each exactly once, in order.
+        val clean = p.LoadAllPlan(listOf("x", "y", "z"))
+        val seen = mutableListOf<String>()
+        while (true) {
+            val next = clean.next() ?: break
+            seen += next
+            clean.noteOutcome(rateLimited = false)
+        }
+        assertEquals(listOf("x", "y", "z"), seen)
+    }
+
+    @Test
+    fun manualTapWaitOnlyOwnSlotOrHost429() {
+        val p = StreamWalkPolicy
+        // Untouched server: no wait, whatever any
+        // source-wide breaker says elsewhere.
+        assertEquals(0L, p.manualTapWaitSeconds(0L, 0L))
+        // Its own / its host's real 429: plain wait.
+        assertEquals(45L, p.manualTapWaitSeconds(45L, 0L))
+        assertEquals(30L, p.manualTapWaitSeconds(0L, 30L))
+        assertEquals(45L, p.manualTapWaitSeconds(45L, 30L))
+        assertEquals(0L, p.manualTapWaitSeconds(-5L, -1L))
     }
 }

@@ -245,9 +245,10 @@ class OuterUi12325ContractTest {
                 ServerVariantQuality(1080, true, false)
             )
         )
-        // Auto + every variant + every link, duplicate
-        // heights kept, keys unique.
-        assertEquals(6, planned.size)
+        // Auto once + each height once (1.23.27
+        // deduped), keys unique, one Playing marker.
+        assertEquals(3, planned.size)
+        assertEquals(1, planned.count { it.playing })
         assertEquals(
             planned.size,
             planned.map { it.key }.distinct().size

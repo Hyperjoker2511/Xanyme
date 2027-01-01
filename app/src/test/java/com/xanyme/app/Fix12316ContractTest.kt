@@ -1425,8 +1425,8 @@ class Fix12316ContractTest {
             File("app/build.gradle.kts"),
             File("build.gradle.kts")
         ).first { it.exists() }.readText()
-        // Current pin: 1.23.26/code157.
-        assertTrue(gradle.contains("versionCode = 157"))
+        // Current pin: 1.23.27/code158.
+        assertTrue(gradle.contains("versionCode = 158"))
         assertTrue(gradle.contains("versionName = \"1.23.26\""))
     }
 }

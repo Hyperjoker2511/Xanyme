@@ -1601,7 +1601,12 @@ internal fun genericSubLabel(link: VideoLink): String? =
 internal fun noSubtitlePanelNote(
     hardSubbed: Boolean,
     subType: String,
-    hasSubtitleFiles: Boolean = false
+    hasSubtitleFiles: Boolean = false,
+    // Best loaded donor (rankedSubtitleDonors), when the
+    // caller holds the loaded link set: the note then
+    // offers that donor by name instead of a dead end.
+    // Blank = no donor known to this caller.
+    donorLabel: String = ""
 ): String = when {
     hardSubbed || subType == "hard" ->
         "Subtitles are built into the video (hard subs) — " +
@@ -1612,21 +1617,35 @@ internal fun noSubtitlePanelNote(
             "the app to show."
     hasSubtitleFiles ->
         "Subtitle files were given, but none loaded as " +
-            "a playable track — nothing for the app to " +
-            "show. Try a Soft sub or Hard sub server " +
-            "in Quality."
+            "a playable track. Next: pick a Soft sub or " +
+            "Hard sub server in Quality" +
+            if (donorLabel.isNotBlank()) {
+                ", or borrow subtitles from $donorLabel."
+            } else {
+                "."
+            }
     subType == "local" ->
         "This file carries no subtitles — " +
             "nothing for the app to show."
+    donorLabel.isNotBlank() ->
+        "No subtitles on this server. Next: borrow " +
+            "subtitles from $donorLabel, or change " +
+            "server in Quality."
     subType == "dub" ->
-        "No subtitles on this Dub server. " +
-            "Change server in Quality for subtitles."
+        "No subtitles on this Dub server. Next: open " +
+            "Quality and pick a Soft sub or Hard sub " +
+            "server — its subtitles can also be borrowed " +
+            "for this Dub server when it is loaded."
     subType == "soft" || subType == "sub" ->
-        "No subtitles on this server. " +
-            "Change server in Quality for subtitles."
+        "No subtitles on this server. Next: open " +
+            "Quality and pick another Soft sub or Hard " +
+            "sub server, or borrow subtitles from a " +
+            "loaded server there."
     else ->
-        "No subtitles on this server. " +
-            "Change server in Quality for subtitles."
+        "No subtitles on this server. Next: open " +
+            "Quality and pick a Soft sub or Hard sub " +
+            "server, or borrow subtitles from a loaded " +
+            "server there."
 }
 
 /**
@@ -1636,11 +1655,16 @@ internal fun noSubtitlePanelNote(
  * whether the source or the load is at fault. A server
  * that stated subtitle files but produced no text track
  * is a load failure, never "source carries none".
+ * Every wording names the next action (1.23.27): a
+ * generic Sub server with no text (the AniYT shape)
+ * must not dead-end at a toast — when a loaded donor
+ * exists it is named, otherwise Quality is the door.
  */
 internal fun noSubtitlePlayerNote(
     subType: String,
     localMode: Boolean,
-    hasSubtitleFiles: Boolean
+    hasSubtitleFiles: Boolean,
+    donorLabel: String = ""
 ): String = when {
     // Files given but not loaded outranks the local/stream
     // split: a downloaded file whose subtitle files failed
@@ -1649,17 +1673,27 @@ internal fun noSubtitlePlayerNote(
         "Subtitle files didn't load in this file."
     hasSubtitleFiles ->
         "Subtitles didn't load in this stream — " +
-            "try Soft sub or Hard sub in Quality."
+            "open Quality and try Soft sub or Hard sub" +
+            if (donorLabel.isNotBlank()) {
+                ", or borrow from $donorLabel."
+            } else {
+                "."
+            }
     localMode -> "This file carries no subtitles."
+    donorLabel.isNotBlank() ->
+        "No subtitles on this server — borrow them " +
+            "from $donorLabel in Subtitles, or change " +
+            "server in Quality."
     subType == "dub" ->
-        "This Dub server has no subtitles — " +
-            "try Soft sub or Hard sub in Quality."
-    subType == "soft" ->
-        "No subtitles in this stream — try another " +
-            "Soft sub or Hard sub in Quality."
+        "This Dub server has no subtitles — open " +
+            "Quality and try Soft sub or Hard sub."
+    subType == "soft" || subType == "sub" ->
+        "No subtitles in this stream — open Quality " +
+            "and try another Soft sub or Hard sub " +
+            "server, or borrow subtitles there."
     else ->
-        "This server has no subtitles — " +
-            "try Soft sub or Hard sub in Quality."
+        "This server has no subtitles — open Quality " +
+            "and try Soft sub or Hard sub."
 }
 
 /**
@@ -2562,6 +2596,47 @@ internal fun secondaryCueAt(
     positionMs in it.startMs until it.endMs
 }?.text
 
+/**
+ * Cue lookup position for a signed offset (1.23.27):
+ * positive offset = subtitles shown LATER, so at
+ * playback position P the cue that belongs at
+ * P - offset is on screen; negative (earlier) looks
+ * ahead to P + |offset|. One sign rule for every cue
+ * road — the secondary line used to look up
+ * position + delay, the opposite direction from the
+ * primary presentation delay.
+ */
+internal fun subtitleCueLookupPositionMs(
+    positionMs: Long,
+    offsetMs: Int
+): Long = positionMs -
+    PlayerPrefs.clampSubtitleOffsetMs(offsetMs).toLong()
+
+internal fun secondaryCueAtOffset(
+    cues: List<SecondaryCue>,
+    positionMs: Long,
+    offsetMs: Int
+): String? = secondaryCueAt(
+    cues, subtitleCueLookupPositionMs(positionMs, offsetMs)
+)
+
+/**
+ * How a signed offset applies on the primary cue road
+ * as wired today: ExoPlayer hands over a cue group at
+ * its start, so a positive offset is a presentation
+ * delay (hold the group, then show it) and a negative
+ * offset cannot be presented from that callback at
+ * all — earlier needs the parsed-cue road
+ * ([secondaryCueAtOffset] over fetched file cues) or a
+ * Media3 subtitle-configuration time offset. This
+ * helper is the honest split, so no caller fakes the
+ * earlier direction by presenting immediately and
+ * calling it shifted.
+ */
+internal fun subtitlePresentationDelayMs(offsetMs: Int): Long =
+    PlayerPrefs.clampSubtitleOffsetMs(offsetMs)
+        .coerceAtLeast(0).toLong()
+
 /** Bounded streaming read: at most [limit] bytes
  *  ever land in memory, however large the answer
  *  claims to be. Pure over the stream. */
@@ -3023,14 +3098,296 @@ internal fun subTypeRank(subType: String, preferred: String): Int =
     }
 
 /**
+ * Server-family key for donor matching (1.23.27): the
+ * server's own name with type / language / resolution
+ * words removed, letters+digits only — "Yuki Dub" and
+ * "Yuki Soft sub" share "yuki"; "AniYT Sub" is "aniyt".
+ * Blank when the source named no server at all; a blank
+ * key never matches anything.
+ */
+internal fun subtitleServerFamilyKey(link: VideoLink): String {
+    val raw = videoLinkServerName(link)
+        .ifBlank { link.hoster.name }
+    val words = raw.lowercase()
+        .split(Regex("[^a-z0-9]+"))
+        .filter { it.isNotBlank() }
+        .filterNot { word ->
+            word in setOf(
+                "sub", "subs", "subbed", "dub", "dubbed",
+                "soft", "hard", "multi", "server", "hd",
+                "sd", "auto", "default"
+            ) || canonicalLanguageName(word) != null ||
+                Regex("""\d{3,4}p?""").matches(word)
+        }
+    return words.joinToString("")
+}
+
+private fun subtitleStreamHost(link: VideoLink): String =
+    link.url.substringAfter("://", "")
+        .substringBefore('/').substringBefore('?')
+        .substringBefore('#').substringAfterLast('@')
+        .substringBefore(':').lowercase()
+
+/** OP / ED / chapter marks a link states, by kind word. */
+private fun subtitleMarksOf(
+    link: VideoLink,
+    vararg kinds: String
+): List<Double> = link.timestamps
+    .filter { mark ->
+        val words = (mark.kind + " " + mark.name).lowercase()
+        kinds.any { kind ->
+            Regex("""\b$kind\b""").containsMatchIn(words)
+        }
+    }
+    .map { it.startSec }
+    .sorted()
+
+/**
+ * Encode-match rank between a recipient and a donor
+ * (1.23.27), from the chapter data the links actually
+ * carry — no duration field exists on a link, so the
+ * last chapter end is the duration proxy, and OP/ED
+ * starts say whether both encodes include the opening
+ * at the same place. 0 = marks line up (<=2 s), 1 = no
+ * recipient marks to compare (neutral, never a guess)
+ * or close (<=10 s), 2 = recipient has marks but the
+ * donor states none (encode unknown), 3 = marks far
+ * apart (a different cut — the borrowed cues would
+ * drift). Second value = total seconds apart, for
+ * ordering inside a rank.
+ */
+internal fun subtitleEncodeMatch(
+    recipient: VideoLink,
+    donor: VideoLink
+): Pair<Int, Double> {
+    if (recipient.timestamps.isEmpty()) return 1 to 0.0
+    if (donor.timestamps.isEmpty()) return 2 to 9_999.0
+    var worst = 0.0
+    var total = 0.0
+    fun compare(a: List<Double>, b: List<Double>) {
+        val x = a.firstOrNull() ?: return
+        val y = b.firstOrNull() ?: return
+        val diff = kotlin.math.abs(x - y)
+        worst = maxOf(worst, diff)
+        total += diff
+    }
+    compare(
+        subtitleMarksOf(recipient, "op", "opening", "intro"),
+        subtitleMarksOf(donor, "op", "opening", "intro")
+    )
+    compare(
+        subtitleMarksOf(recipient, "ed", "ending", "outro"),
+        subtitleMarksOf(donor, "ed", "ending", "outro")
+    )
+    // Duration proxy: last stated chapter end.
+    val recipientEnd = recipient.timestamps
+        .maxOfOrNull { it.endSec } ?: 0.0
+    val donorEnd = donor.timestamps
+        .maxOfOrNull { it.endSec } ?: 0.0
+    if (recipientEnd > 0.0 && donorEnd > 0.0) {
+        val diff = kotlin.math.abs(recipientEnd - donorEnd)
+        worst = maxOf(worst, diff)
+        total += diff
+    }
+    // First chapter start: a recap/preview head shifts
+    // every cue after it.
+    compare(
+        listOf(recipient.timestamps.minOf { it.startSec }),
+        listOf(donor.timestamps.minOf { it.startSec })
+    )
+    val rank = when {
+        worst <= 2.0 -> 0
+        worst <= 10.0 -> 1
+        else -> 3
+    }
+    return rank to total
+}
+
+/**
+ * May this link receive borrowed subtitle files?
+ * Dub evidence, a generic Sub server (the AniYT shape:
+ * the source stated the sub side but no files and no
+ * kind — eligible in the loaded set, 1.23.27), or a
+ * Soft/unknown server PROVEN to carry no text track.
+ * A proven Soft server without that proof keeps its
+ * embedded subtitles un-doubled; hard never borrows;
+ * a server with files (own or already borrowed) never
+ * borrows over them.
+ */
+internal fun subtitleBorrowRecipient(
+    link: VideoLink,
+    provenNoTextUrls: Set<String> = emptySet()
+): Boolean {
+    if (link.subtitleUrls.isNotEmpty() ||
+        link.hardSubbed || link.subType == "hard" ||
+        effectiveSubType(link) == "hard"
+    ) {
+        return false
+    }
+    val dubEvidence = link.subType == "dub" ||
+        link.audioUrls.any { audioTrackIsDub(it.first) } ||
+        Regex(
+            """\b(dub|dubbed)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(link.quality)
+    return dubEvidence ||
+        effectiveSubType(link) == "sub" ||
+        link.url in provenNoTextUrls
+}
+
+/**
+ * Donors for [recipient] from the LOADED [links] only,
+ * best first (1.23.27). The old choice was one global
+ * donor for every recipient — Soft first, then most
+ * languages, Japanese tie-break — blind to which
+ * encode the recipient actually is, so a Dub cut with
+ * the OP removed borrowed cues timed for a cut with
+ * it. Ranking now, per recipient: same server family
+ * (name, then shared host), encode match from chapter
+ * / OP / ED / duration-proxy marks where stated, same
+ * type (Soft/Sub), a subtitle language the viewer or
+ * the recipient states, most languages (the owner
+ * rule: the same languages as sub), Japanese audio,
+ * closest resolution, then loaded order. Pure; no
+ * network — unselected servers are never opened here.
+ */
+internal fun rankedSubtitleDonors(
+    links: List<VideoLink>,
+    recipient: VideoLink,
+    preferredSubtitleLang: String = ""
+): List<VideoLink> {
+    fun isDonorItself(link: VideoLink): Boolean =
+        link.url == recipient.url &&
+            link.hoster.key == recipient.hoster.key &&
+            link.quality.equals(
+                recipient.quality, ignoreCase = true
+            )
+    // Soft/Sub/unknown-with-files donors only: a hard
+    // sibling has no files to lend and a dub donor's
+    // files are not the sub server's set.
+    val donors = links.filter {
+        it.subtitleUrls.isNotEmpty() &&
+            it.borrowedSubtitlesFrom.isBlank() &&
+            !it.hardSubbed && it.subType != "hard" &&
+            effectiveSubType(it) != "dub" &&
+            effectiveSubType(it) != "hard" &&
+            !isDonorItself(it)
+    }
+    if (donors.isEmpty()) return emptyList()
+    val recipientFamily = subtitleServerFamilyKey(recipient)
+    val recipientHost = subtitleStreamHost(recipient)
+    fun familyRank(donor: VideoLink): Int {
+        val donorFamily = subtitleServerFamilyKey(donor)
+        return when {
+            recipientFamily.isNotBlank() &&
+                donorFamily == recipientFamily -> 0
+            recipientFamily.length >= 3 &&
+                donorFamily.length >= 3 &&
+                (donorFamily.startsWith(recipientFamily) ||
+                    recipientFamily.startsWith(donorFamily)) -> 1
+            recipientHost.isNotBlank() &&
+                subtitleStreamHost(donor) == recipientHost -> 2
+            else -> 3
+        }
+    }
+    fun typeRank(donor: VideoLink): Int {
+        val donorType = effectiveSubType(donor)
+        val recipientType = effectiveSubType(recipient)
+        return when {
+            donorType.isNotBlank() &&
+                donorType == recipientType &&
+                donorType in setOf("soft", "sub") -> 0
+            donorType == "soft" -> 1
+            donorType == "sub" -> 2
+            donorType.isBlank() -> 3
+            else -> 4
+        }
+    }
+    fun languageRank(donor: VideoLink): Int {
+        val wanted = listOf(
+            preferredSubtitleLang,
+            statedLanguageOf(recipient).orEmpty()
+        ).filter { it.isNotBlank() }
+        if (wanted.isEmpty()) return 1
+        return if (wanted.any { lang ->
+                donor.subtitleUrls.any {
+                    languageMatches(lang, it.first)
+                }
+            }
+        ) {
+            0
+        } else {
+            1
+        }
+    }
+    fun languageCount(link: VideoLink): Int =
+        link.subtitleUrls.map { sub ->
+            (canonicalLanguageName(sub.first)
+                ?: sub.first).lowercase()
+        }.distinct().size
+    fun japaneseAudio(link: VideoLink): Boolean =
+        statedLanguageOf(link) == "Japanese" ||
+            link.audioUrls.any {
+                languageMatches("Japanese", it.first)
+            }
+    fun resolutionDiff(donor: VideoLink): Int {
+        val a = videoLinkResolution(recipient)
+        val b = videoLinkResolution(donor)
+        return if (a != null && b != null) {
+            kotlin.math.abs(a - b)
+        } else {
+            9_999
+        }
+    }
+    return donors.withIndex().sortedWith(
+        compareBy<IndexedValue<VideoLink>> {
+            familyRank(it.value)
+        }
+            .thenBy {
+                subtitleEncodeMatch(recipient, it.value).first
+            }
+            .thenBy {
+                subtitleEncodeMatch(recipient, it.value).second
+            }
+            .thenBy { typeRank(it.value) }
+            .thenBy { languageRank(it.value) }
+            .thenByDescending { languageCount(it.value) }
+            .thenBy { if (japaneseAudio(it.value)) 0 else 1 }
+            .thenBy { resolutionDiff(it.value) }
+            .thenBy { it.index }
+    ).map { it.value }
+}
+
+/**
+ * The donor choices to OFFER for a recipient with no
+ * text (panel row / note): ranked loaded donors with
+ * their plain labels, best first. Empty = no loaded
+ * donor; the note then names Quality as the next door.
+ * Offering is a loaded-set read only — choosing one
+ * borrows through [borrowSiblingSubtitles]; nothing
+ * here opens an unselected server.
+ */
+internal fun subtitleDonorChoices(
+    links: List<VideoLink>,
+    recipient: VideoLink,
+    preferredSubtitleLang: String = ""
+): List<Pair<VideoLink, String>> =
+    rankedSubtitleDonors(
+        links, recipient, preferredSubtitleLang
+    ).map { donor ->
+        donor to videoLinkLabel(donor).ifBlank {
+            "the sub server"
+        }
+    }
+
+/**
  * Universal subtitle borrowing (1.22.41, owner rule:
  * dub must offer the same subtitle languages as sub,
- * all sources). A server whose own subtitle files are
- * empty — AniDB's English dub server is the proved
- * shape, its Japanese server carries every language —
- * borrows the files of a sibling server of the SAME
- * episode, preferring a Soft sub / Japanese-audio
- * donor, then the donor with the most languages.
+ * all sources; donor matching 1.23.27). A recipient
+ * ([subtitleBorrowRecipient]: Dub, generic Sub, or
+ * proven-no-text) borrows the files of ITS best
+ * loaded sibling donor ([rankedSubtitleDonors] —
+ * same family/encode first, not one global donor).
  * Hard-sub servers never borrow (burned-in text plus a
  * file would double-subtitle), a server with its own
  * files never borrows, and borrowed files are labelled
@@ -3039,7 +3396,9 @@ internal fun subTypeRank(subType: String, preferred: String): Int =
  * normal roads from here: internal subtitle tracks,
  * the remembered language choice, and the external
  * handoff (downloaded chosen file + VLC renditions).
- * Pure, contract-tested.
+ * Source-default order is preserved: the donor's files
+ * ride in the donor's own order, unknown languages
+ * included. Pure, contract-tested.
  */
 internal fun borrowSiblingSubtitles(
     links: List<VideoLink>,
@@ -3049,93 +3408,61 @@ internal fun borrowSiblingSubtitles(
     // borrow then — and only then, because without
     // that proof its subtitles may be embedded and
     // borrowing would double them. Hard never borrows.
-    provenNoTextUrls: Set<String> = emptySet()
+    provenNoTextUrls: Set<String> = emptySet(),
+    preferredSubtitleLang: String = ""
 ): List<VideoLink> {
-    // Soft donors only (1.22.42): a hard-sub sibling
-    // has no subtitle files to lend (AniDB Japanese
-    // hard / English dub), and a dub donor's files
-    // are not the sub server's set. Unknown type
-    // WITH files is soft by construction.
-    val donors = links.filter {
-        it.subtitleUrls.isNotEmpty() &&
-            it.borrowedSubtitlesFrom.isBlank() &&
-            !it.hardSubbed && it.subType != "hard" &&
-            effectiveSubType(it) != "dub"
-    }
-    if (donors.isEmpty()) return links
-    fun languageCount(link: VideoLink): Int =
-        link.subtitleUrls.map { sub ->
-            (canonicalLanguageName(sub.first)
-                ?: sub.first).lowercase()
-        }.distinct().size
-    // Donor choice (reviewer fix): a Soft donor first,
-    // then the MOST subtitle languages (the owner rule
-    // is the same languages as sub — a 1-language
-    // Japanese-audio donor must not beat an 8-language
-    // Soft donor), Japanese audio only as tie-break.
-    fun donorTypeRank(link: VideoLink): Int =
-        when (effectiveSubType(link)) {
-            "soft" -> 0
-            "" -> 1
-            else -> 2
+    if (links.none {
+            subtitleBorrowRecipient(it, provenNoTextUrls)
         }
-    fun donorJapanese(link: VideoLink): Boolean =
-        statedLanguageOf(link) == "Japanese" ||
-            link.audioUrls.any {
-                languageMatches("Japanese", it.first)
-            }
-    val donor = donors.sortedWith(
-        compareBy<VideoLink> { donorTypeRank(it) }
-            .thenByDescending { languageCount(it) }
-            .thenBy { if (donorJapanese(it)) 0 else 1 }
-    ).first()
-    val donorName = videoLinkLabel(donor).ifBlank {
-        "the sub server"
+    ) {
+        return links
     }
     return links.map { link ->
-        // Recipients (reviewer fix): ONLY a server with
-        // Dub evidence borrows. A Soft/unknown server
-        // with no files usually carries its subtitles
-        // embedded in the stream — borrowing files on
-        // top doubles them. A remembered-hard server
-        // (type unknown here) likewise never borrows;
-        // prepare/external also strip borrowed files
-        // when the remembered type proves hard.
-        val dubEvidence = link.subType == "dub" ||
-            link.audioUrls.any { audioTrackIsDub(it.first) } ||
-            Regex(
-                """\b(dub|dubbed)\b""",
-                RegexOption.IGNORE_CASE
-            ).containsMatchIn(link.quality)
-        val provenNoText = link.url in provenNoTextUrls &&
-            effectiveSubType(link) != "hard"
-        // Same URL, different identity (P2): the
-        // English server sharing the Japanese donor's
-        // URL is a recipient, not the donor itself —
-        // only the donor's own identity+URL is
-        // excluded from borrowing.
-        val isDonorItself = link.url == donor.url &&
-            link.hoster.key == donor.hoster.key &&
-            link.quality.equals(
-                donor.quality, ignoreCase = true
-            )
-        if (link.subtitleUrls.isNotEmpty() ||
-            link.hardSubbed || link.subType == "hard" ||
-            (!dubEvidence && !provenNoText) ||
-            isDonorItself
-        ) {
+        if (!subtitleBorrowRecipient(link, provenNoTextUrls)) {
             link
         } else {
-            link.copy(
-                subtitleUrls = donor.subtitleUrls,
-                borrowedSubtitlesFrom = donorName,
-                // Donor headers ride with the files: the
-                // subtitle host may refuse the recipient
-                // server's Referer/Origin.
-                borrowedSubtitleHeaders = com.xanyme.app.data.StreamEngine.borrowedHeaders(donor.headers)
-            )
+            val donor = rankedSubtitleDonors(
+                links, link, preferredSubtitleLang
+            ).firstOrNull()
+            if (donor == null) {
+                link
+            } else {
+                link.copy(
+                    subtitleUrls = donor.subtitleUrls,
+                    borrowedSubtitlesFrom =
+                        videoLinkLabel(donor).ifBlank {
+                            "the sub server"
+                        },
+                    // Donor headers ride with the files:
+                    // the subtitle host may refuse the
+                    // recipient server's Referer/Origin.
+                    borrowedSubtitleHeaders =
+                        com.xanyme.app.data.StreamEngine
+                            .borrowedHeaders(donor.headers)
+                )
+            }
         }
     }
+}
+
+/**
+ * Proof-of-no-text re-trigger (1.23.27): the playing
+ * link just proved it carries no text track, so run
+ * the donor search again over the LOADED set only —
+ * no background opening of unselected servers, ever.
+ * The caller re-attaches when the playing link gained
+ * files (the existing late-donor re-attach road).
+ */
+internal fun borrowAfterNoTextProof(
+    links: List<VideoLink>,
+    provenNoTextUrl: String,
+    preferredSubtitleLang: String = ""
+): List<VideoLink> = if (provenNoTextUrl.isBlank()) {
+    links
+} else {
+    borrowSiblingSubtitles(
+        links, setOf(provenNoTextUrl), preferredSubtitleLang
+    )
 }
 
 /**
@@ -4790,16 +5117,73 @@ internal object PlayerPrefs {
     // below has a real consumer in PlayerCore; audio delay has
     // no ExoPlayer consumer and is deferred named, no row.
     const val KEY_SUB_DELAY_MS = "player_sub_delay_ms" // legacy global delay; per-series key below
-    // Subtitle delay remember (Patch F3): off (default)
-    // the delay resets to on-time every episode; on, the
-    // delay is remembered per series under
-    // "player_sub_delay_ms_<mediaId>". Earlier-than-voice
-    // stays deferred named: the player never hands over
-    // future cues, so a negative delay cannot be honest.
+    // Subtitle timing remember (Patch F3): off (default)
+    // the timing resets to on-time every episode; on, it
+    // is remembered per series under
+    // "player_sub_delay_ms_<mediaId>".
     const val KEY_SUB_DELAY_REMEMBER_SERIES =
         "player_sub_delay_remember_series"
     fun subDelaySeriesKey(mediaId: Int?): String? =
         mediaId?.takeIf { it > 0 }?.let { "player_sub_delay_ms_$it" }
+    // Signed subtitle offset (1.23.27): borrowed cues
+    // timed for another encode can be WAY off, not only
+    // late. Positive = subtitles LATER, negative =
+    // EARLIER, clamped to +-30 s everywhere it is read,
+    // written or labelled. Persisted per series AND per
+    // donor: the offset that fixes Yuki's files on a Dub
+    // cut must not shift the same series' own subtitles
+    // or another donor's. The series-only key above is
+    // the legacy fallback for own (non-borrowed) files.
+    const val SUB_OFFSET_MIN_MS = -30_000
+    const val SUB_OFFSET_MAX_MS = 30_000
+    fun clampSubtitleOffsetMs(offsetMs: Int): Int =
+        offsetMs.coerceIn(SUB_OFFSET_MIN_MS, SUB_OFFSET_MAX_MS)
+    fun subOffsetDonorKey(
+        mediaId: Int?,
+        donorLabel: String
+    ): String? {
+        val id = mediaId?.takeIf { it > 0 } ?: return null
+        val slug = donorLabel.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+        return if (slug.isBlank()) {
+            subDelaySeriesKey(id)
+        } else {
+            "player_sub_offset_ms_${id}_$slug"
+        }
+    }
+    /**
+     * The stored offset for this series+donor, clamped:
+     * donor key first, then the legacy series key (an
+     * offset remembered before donor keys existed still
+     * applies), then on-time. [stored] returns null for
+     * an absent key — pure, so the persistence contract
+     * is testable without a device.
+     */
+    fun subtitleOffsetMs(
+        stored: (String) -> Int?,
+        mediaId: Int?,
+        donorLabel: String = ""
+    ): Int {
+        val donorKey = subOffsetDonorKey(mediaId, donorLabel)
+        val seriesKey = subDelaySeriesKey(mediaId)
+        val value = donorKey?.let(stored)
+            ?: seriesKey?.let(stored)
+            ?: 0
+        return clampSubtitleOffsetMs(value)
+    }
+    fun subtitleOffsetMs(
+        prefs: android.content.SharedPreferences,
+        mediaId: Int?,
+        donorLabel: String = ""
+    ): Int = subtitleOffsetMs(
+        stored = { key ->
+            if (prefs.contains(key)) prefs.getInt(key, 0)
+            else null
+        },
+        mediaId = mediaId,
+        donorLabel = donorLabel
+    )
     // Skip Intro/Outro mode (Patch F3): "button" (manual
     // pill, shipped default) / "auto" (skip every entry)
     // / "auto_once" (skip the first entry per episode) /
@@ -4913,11 +5297,17 @@ internal object PlayerPrefs {
     // reads it when an episode opens. The values and the
     // intent building live in ExternalPlayer (data package).
     const val KEY_PLAYER_CHOICE = ExternalPlayer.KEY_MODE
-    // Patch F3: up to 5 s later in half-second steps to
-    // 2 s, then whole seconds. Negative (earlier) is
-    // deferred named above — no future cues exist.
+    // Signed timing choices (1.23.27): half-second
+    // steps near on-time, wider steps out to the
+    // +-30 s clamp — a borrowed encode can be a whole
+    // opening apart. Negative = earlier, positive =
+    // later; every row is labelled in plain words by
+    // subtitleTimingLabel.
     val SUB_DELAY_CHOICES = listOf(
-        0, 500, 1000, 1500, 2000, 3000, 4000, 5000
+        -30_000, -20_000, -15_000, -10_000, -7_500,
+        -5_000, -4_000, -3_000, -2_000, -1_500, -1_000,
+        -500, 0, 500, 1_000, 1_500, 2_000, 3_000, 4_000,
+        5_000, 7_500, 10_000, 15_000, 20_000, 30_000
     )
     val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
 
@@ -5462,10 +5852,25 @@ internal fun playerSheetLayout(
 internal val PLAYER_SPEED_CHOICES =
     listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
-internal fun subtitleTimingLabel(delayMs: Int): String = when {
-    delayMs <= 0 -> "On time"
-    delayMs % 1000 == 0 -> "${delayMs / 1000}s later"
-    else -> "${delayMs / 1000.0}s later"
+/**
+ * Plain signed timing label (1.23.27): the direction
+ * is always said — "2s earlier" / "On time" / "0.5s
+ * later" — never a bare signed number the viewer must
+ * decode. Out-of-range values label as the clamp.
+ */
+internal fun subtitleTimingLabel(delayMs: Int): String {
+    val clamped = PlayerPrefs.clampSubtitleOffsetMs(delayMs)
+    if (clamped == 0) return "On time"
+    val seconds = kotlin.math.abs(clamped) / 1000.0
+    val amount = if (seconds % 1.0 == 0.0) {
+        "${seconds.toInt()}s"
+    } else {
+        String.format(
+            java.util.Locale.US, "%.1fs", seconds
+        )
+    }
+    return amount +
+        if (clamped < 0) " earlier" else " later"
 }
 
 internal fun volumeBoostLabel(boostMb: Int): String =
@@ -6222,11 +6627,21 @@ internal fun unsupportedTrackSummary(
         "can't decode in the built-in player."
 }
 
-/** Human-readable label for the positive-delay subtitle offset. */
+/**
+ * Compact signed offset label for the sync header
+ * (1.23.27): "+0.5s later" / "-2.0s earlier" / "On
+ * time", clamped to +-30 s. The word rides along so
+ * the sign is never the only direction signal.
+ */
 internal fun formatSubDelayLabel(delayMs: Int): String {
-    val clamped = delayMs.coerceIn(0, 5_000)
+    val clamped = PlayerPrefs.clampSubtitleOffsetMs(delayMs)
     if (clamped == 0) return "On time"
-    return String.format(java.util.Locale.US, "+%.1fs", clamped / 1000.0)
+    val sign = if (clamped < 0) "-" else "+"
+    val direction = if (clamped < 0) "earlier" else "later"
+    return String.format(
+        java.util.Locale.US, "%s%.1fs %s",
+        sign, kotlin.math.abs(clamped) / 1000.0, direction
+    )
 }
 
 /**

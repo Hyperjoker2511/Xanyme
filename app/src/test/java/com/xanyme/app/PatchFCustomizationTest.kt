@@ -178,7 +178,8 @@ class PatchFCustomizationTest {
         assertEquals(listOf(10, 15, 30, 0), PlayerPrefs.DOUBLE_TAP_CHOICES)
         assertEquals(listOf(10, 15, 30), PlayerPrefs.TV_SEEK_CHOICES)
         assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.contains(5000))
-        assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.all { it >= 0 })
+        assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.all { it in -30_000..30_000 })
+        assertTrue(PlayerPrefs.SUB_DELAY_CHOICES.contains(-30_000))
         assertEquals(
             "12:34 / 24:00",
             playerTimeDisplayLabel(754_000L, 1_440_000L, false)

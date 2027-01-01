@@ -1544,7 +1544,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         if (settingsMatches("subtitle timing remember series delay") && sectionVisible("video")) item {
             SettingSwitch(
                 "Remember subtitle timing",
-                "Keep each series' subtitle delay",
+                "Keep each series' subtitle timing, earlier or later",
                 subDelayRemember,
                 isTv = isTv
             ) {

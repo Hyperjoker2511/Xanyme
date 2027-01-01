@@ -799,20 +799,22 @@ object ExtensionBridge {
      *  success cannot tell which dropped row is its own
      *  among same-named language servers. */
     private fun hosterDisplayName(hoster: Hoster): String =
+        // Name + carried titles only: internalData
+        // is opaque extension state, never parsed.
         StreamWalkPolicy.hosterDisplayLabel(
             hoster.hosterName,
-            hoster.videoList.orEmpty().map { it.videoTitle },
-            hoster.internalData
+            hoster.videoList.orEmpty().map { it.videoTitle }
         )
 
     /** Typed identity of one hoster (1.23.18), derived
      *  ONE way for outcome, late arrival and VideoLink. */
     private fun hosterIdentityOf(hoster: Hoster): HosterIdentity =
+        // Name + carried titles only: internalData /
+        // memo are opaque, never parsed for type or
+        // language (1.23.27).
         StreamWalkPolicy.hosterIdentity(
             hoster.hosterName,
-            hoster.videoList.orEmpty().map { it.videoTitle },
-            hoster.internalData,
-            hoster.memo.toString()
+            hoster.videoList.orEmpty().map { it.videoTitle }
         )
 
     // Video -> hoster identity registry (1.23.18): the
@@ -1161,8 +1163,7 @@ object ExtensionBridge {
             .videoLanguageSignature(
                 video.videoTitle,
                 video.subtitleTracks.map { it.lang },
-                video.audioTracks.map { it.lang },
-                video.internalData
+                video.audioTracks.map { it.lang }
             )
         // Height rides in the key: master+pin quality
         // rows share ONE master URL and differ only by
@@ -1376,6 +1377,77 @@ object ExtensionBridge {
         ): StreamWalkPolicy.FailedServerVerdict? =
             verdictByKey[hosterKey(hoster)]
 
+        // Slot state BESIDE the extension object
+        // (1.23.27): listed / not-tried / failed /
+        // ready / playing lives in this ledger,
+        // never written onto hoster.status — our
+        // failure must not poison the extension's
+        // object for its next reuse.
+        val ledger = StreamWalkPolicy.SlotLedger()
+
+        init {
+            hosters.forEach {
+                ledger.register(hosterKey(it))
+            }
+        }
+
+        fun accounting():
+            StreamWalkPolicy.SlotAccounting =
+            ledger.accounting()
+
+        fun markSlot(
+            hoster: Hoster,
+            state: StreamWalkPolicy.SlotState
+        ) {
+            ledger.mark(hosterKey(hoster), state)
+        }
+
+        // A 429 this exact slot / host actually met
+        // (1.23.27): only this may plain-wait a
+        // manual tap of that server. A source-wide
+        // breaker from elsewhere never refuses an
+        // untouched server.
+        private val rateLimitedUntilBySlot =
+            ConcurrentHashMap<String, Long>()
+        private val rateLimitedUntilByHost =
+            ConcurrentHashMap<String, Long>()
+
+        fun noteRateLimited(
+            hoster: Hoster, waitSeconds: Long
+        ) {
+            val until = System.currentTimeMillis() +
+                waitSeconds.coerceAtLeast(1L) * 1_000L
+            rateLimitedUntilBySlot[hosterKey(hoster)] =
+                until
+            val host = StreamWalkPolicy
+                .urlHost(hoster.hosterUrl)
+            if (host.isNotBlank()) {
+                rateLimitedUntilByHost[host] = until
+            }
+        }
+
+        /** Plain wait for a hand tap of THIS server:
+         *  its own / its host's real 429 only. */
+        fun manualTapWaitSeconds(hoster: Hoster): Long {
+            val now = System.currentTimeMillis()
+            fun left(until: Long?): Long =
+                if (until == null || until <= now) {
+                    0L
+                } else {
+                    (until - now + 999L) / 1_000L
+                }
+            return StreamWalkPolicy.manualTapWaitSeconds(
+                left(rateLimitedUntilBySlot[hosterKey(hoster)]),
+                left(
+                    rateLimitedUntilByHost[
+                        StreamWalkPolicy.urlHost(
+                            hoster.hosterUrl
+                        )
+                    ]
+                )
+            )
+        }
+
         fun pop(): Hoster? = queue.pop()
 
         fun remove(hoster: Hoster): Boolean =
@@ -1390,11 +1462,10 @@ object ExtensionBridge {
          *  rows. Untried pending first, then failed. */
         fun labelledPickable(): List<Pair<Hoster, String>> {
             val pending = queue.snapshot().filter {
-                // A source-stated ERROR server always
-                // shows as its failed row, even when it
-                // was deferred-only (1.23.25).
-                hosterKey(it) !in deferredOnlyKeys ||
-                    it.status == Hoster.State.ERROR
+                // Deferred-variant hosters already have
+                // their working row; failed hosters
+                // show from the failed queue below.
+                hosterKey(it) !in deferredOnlyKeys
             }
             val failed = failedQueue.snapshot()
             val all = (pending + failed)
@@ -1405,8 +1476,7 @@ object ExtensionBridge {
                     StreamWalkPolicy.hosterDisplayLabel(
                         it.hosterName,
                         it.videoList.orEmpty()
-                            .map { v -> v.videoTitle },
-                        it.internalData
+                            .map { v -> v.videoTitle }
                     )
                 },
                 hosts = all.map {
@@ -1493,6 +1563,11 @@ object ExtensionBridge {
             if (verdict != null) {
                 verdictByKey[key] = verdict
             }
+            // State beside the object, never on it.
+            deferredOnlyKeys.remove(key)
+            ledger.mark(
+                key, StreamWalkPolicy.SlotState.FAILED
+            )
         }
 
         /** Union-merge newly stored servers into the
@@ -1514,6 +1589,26 @@ object ExtensionBridge {
             queue.addAll(hosters.filter {
                 hosterKey(it) !in known
             })
+            hosters.forEach { hoster ->
+                val key = hosterKey(hoster)
+                val current = ledger.stateOf(key)
+                if (current == null) {
+                    ledger.register(key)
+                } else if (
+                    current ==
+                    StreamWalkPolicy.SlotState.FAILED
+                ) {
+                    // Explicitly pending again: pending
+                    // word wins over the older failure.
+                    // Ready/playing is never downgraded
+                    // by a deferred-variant re-add.
+                    ledger.mark(
+                        key,
+                        StreamWalkPolicy.SlotState
+                            .NOT_TRIED
+                    )
+                }
+            }
         }
 
         fun failedSnapshot(): List<Hoster> =
@@ -1539,6 +1634,10 @@ object ExtensionBridge {
                 .forEach { failedQueue.remove(it) }
             verdictByKey.remove(key)
             queue.restoreFront(hoster)
+            ledger.restore(
+                key,
+                deferredOnly = key in deferredOnlyKeys
+            )
         }
 
         fun snapshot(): List<Hoster> = queue.snapshot()
@@ -1558,6 +1657,12 @@ object ExtensionBridge {
             keys.forEach {
                 verdictByKey.remove(it)
                 deferredOnlyKeys.remove(it)
+                // Answered: ready beside the object.
+                // A later exact outcome (playing /
+                // failed / restored) overwrites this.
+                ledger.mark(
+                    it, StreamWalkPolicy.SlotState.READY
+                )
             }
         }
 
@@ -1565,32 +1670,55 @@ object ExtensionBridge {
             queue.isEmpty() && failedQueue.isEmpty()
     }
 
-    /** Identity of one pending/failed server for union
-     *  merges (gate P1-2): name + address + internal
-     *  data + typed identity + carried-title/internal
-     *  languages ([StreamWalkPolicy.hosterPendingKey]).
-     *  Two same-named servers at one address whose
-     *  carried titles state Japanese vs English are
-     *  different rows and both survive pending/failed. */
-    // Original hoster index per hoster OBJECT
-    // (1.23.25): the extension's own list position,
-    // registered when the list lands and carried by
-    // identity through ordering / pending / drain /
-    // tap, so same-named Sub/Soft/Dub twins at one
-    // address keep distinct slots. Weak keys: a
-    // superseded episode's hosters fall out alone.
+    // Stable slot identity (1.23.27): the slot is
+    // pinned to the hoster OBJECT when its list
+    // lands — original index + unparsed opaque
+    // fingerprint (policy hosterPendingKey) — and
+    // never recomputed from mutable facts after.
+    // Twins identical in every stated fact keep
+    // distinct slots by index; extraction filling
+    // videoList, a status flip, or a re-sort cannot
+    // rename, merge or half-show a slot. Weak keys:
+    // a superseded episode's hosters fall out alone.
     private val hosterIndexByInstance =
         java.util.Collections.synchronizedMap(
             java.util.WeakHashMap<Hoster, Int>()
         )
+    private val slotByInstance =
+        java.util.Collections.synchronizedMap(
+            java.util.WeakHashMap<Hoster, String>()
+        )
+    private val unregisteredSlotSeq =
+        java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun noteHosterIndices(hosters: List<Hoster>) {
+        // Lock order slot -> index, as in hosterKey.
+        synchronized(slotByInstance) {
         synchronized(hosterIndexByInstance) {
             hosters.forEachIndexed { index, hoster ->
+                // First registration wins for this
+                // object: a sorted copy is a new
+                // object and registers at its sorted
+                // position; the same object re-listed
+                // keeps the slot its rows already use.
                 if (hoster !in hosterIndexByInstance) {
                     hosterIndexByInstance[hoster] = index
                 }
+                if (hoster !in slotByInstance) {
+                    slotByInstance[hoster] =
+                        StreamWalkPolicy.hosterPendingKey(
+                            hoster.hosterName,
+                            hoster.hosterUrl,
+                            hoster.internalData,
+                            emptyList(),
+                            hosterIndex =
+                                hosterIndexByInstance[hoster]
+                                    ?: index,
+                            memoText = hoster.memo.toString()
+                        )
+                }
             }
+        }
         }
     }
 
@@ -1601,7 +1729,8 @@ object ExtensionBridge {
 
     /** Verdict for a source-stated ERROR server:
      *  shown failed, auto roads skip it, a hand tap
-     *  may still retry it (1.23.25). */
+     *  may still retry it. The state lives in the
+     *  pending ledger beside the object. */
     private fun statusErrorVerdict() =
         StreamWalkPolicy.FailedServerVerdict(
             StreamWalkPolicy.ServerFault.SERVER,
@@ -1610,14 +1739,37 @@ object ExtensionBridge {
         )
 
     private fun hosterKey(hoster: Hoster): String =
-        StreamWalkPolicy.hosterPendingKey(
-            hoster.hosterName,
-            hoster.hosterUrl,
-            hoster.internalData,
-            hoster.videoList.orEmpty().map { it.videoTitle },
-            hosterIndex = hosterIndexOf(hoster),
-            memoText = hoster.memo.toString()
-        )
+        synchronized(slotByInstance) {
+            slotByInstance.getOrPut(hoster) {
+                val index = hosterIndexOf(hoster)
+                if (index >= 0) {
+                    StreamWalkPolicy.hosterPendingKey(
+                        hoster.hosterName,
+                        hoster.hosterUrl,
+                        hoster.internalData,
+                        emptyList(),
+                        hosterIndex = index,
+                        memoText = hoster.memo.toString()
+                    )
+                } else {
+                    // Never list-registered: a unique
+                    // slot for this object alone, so an
+                    // identical twin can never merge
+                    // into it.
+                    "slot:obj:" +
+                        unregisteredSlotSeq
+                            .incrementAndGet() + "|" +
+                        StreamWalkPolicy.hosterPendingKey(
+                            hoster.hosterName,
+                            hoster.hosterUrl,
+                            hoster.internalData,
+                            emptyList(),
+                            hosterIndex = -1,
+                            memoText = hoster.memo.toString()
+                        )
+                }
+            }
+        }
 
     private val pendingByKey =
         ConcurrentHashMap<String, PendingHosters>()
@@ -1658,12 +1810,13 @@ object ExtensionBridge {
             },
         // Stated type, verbatim-ish (1.23.25): one of
         // "sub" / "soft" / "dub" / "hard" / "" parsed
-        // from hosterName / internalData / memo — a
-        // generic Sub is "sub", never dressed as soft.
+        // from hosterName / carried titles only —
+        // internalData / memo are opaque, never mined.
+        // A generic Sub is "sub", never dressed as soft.
         val type: String = "",
         // Status words the source stated for this
-        // server (hosterName / internalData / memo /
-        // hoster status), or "" when it stated none.
+        // server (hosterName / hoster status), or ""
+        // when it stated none.
         val statusText: String = ""
     ) {
         val shortReason: String get() = verdict.shortReason
@@ -1685,6 +1838,48 @@ object ExtensionBridge {
     val pendingServersFlow:
         StateFlow<Map<String, List<PendingServerRow>>> =
         _pendingServersFlow.asStateFlow()
+
+    // Last slot accounting per source+episode
+    // (1.23.27), kept after the pending set itself
+    // empties so Diagnostics / UI can always assert
+    // listed = ready + notTried + failed + playing.
+    private val accountingByKey = ConcurrentHashMap<
+        String, StreamWalkPolicy.SlotAccounting>()
+
+    /** Slot accounting for this episode's server
+     *  list, or null when no list was ever stored. */
+    fun serverSlotAccounting(
+        sourceId: Long, episodeUrl: String
+    ): StreamWalkPolicy.SlotAccounting? {
+        val key = "$sourceId|$episodeUrl"
+        return livePending(key)?.accounting()
+            ?: accountingByKey[key]
+    }
+
+    private fun noteAccounting(key: String) {
+        val pending = pendingByKey[key] ?: return
+        val accounting = pending.accounting()
+        if (accountingByKey.size > 32) {
+            accountingByKey.keys
+                .filter { it != key }
+                .take(accountingByKey.size - 32)
+                .forEach { accountingByKey.remove(it) }
+        }
+        accountingByKey[key] = accounting
+    }
+
+    /** Accounting line into Diagnostics notes. */
+    private fun noteAccountingLine(
+        key: String, sourceName: String
+    ) {
+        noteAccounting(key)
+        accountingByKey[key]?.let { accounting ->
+            noteAttemptTiming(
+                sourceName, "server slots", 0L,
+                accounting.line()
+            )
+        }
+    }
 
     /** The latest MANUAL resolve's pending identity
      *  ("sourceId|episodeUrl" + when it published).
@@ -1725,6 +1920,7 @@ object ExtensionBridge {
         if (parts.size != 2) return
         val sourceId = parts[0].toLongOrNull() ?: return
         val rows = pendingServerRows(sourceId, parts[1])
+        noteAccounting(key)
         _pendingServersFlow.update { current ->
             if (rows.isEmpty()) {
                 current - key
@@ -1875,11 +2071,26 @@ object ExtensionBridge {
                 mergedFailed.putIfAbsent(hosterKey(it), it)
             }
         }
-        if (mergedPending.isEmpty() && mergedFailed.isEmpty()) {
+        if (mergedPending.isEmpty() &&
+            mergedFailed.isEmpty()
+        ) {
             if (existing == null) {
                 pendingByKey.remove(key)
+                if (answered.isNotEmpty()) {
+                    // Accounting without leaving an
+                    // empty pending set behind for
+                    // identity guessing to pick up.
+                    val ready = answered
+                        .map { hosterKey(it) }
+                        .distinct().size
+                    accountingByKey[key] =
+                        StreamWalkPolicy.SlotAccounting(
+                            listed = ready, ready = ready
+                        )
+                }
             } else if (answered.isNotEmpty()) {
                 existing.removeHosters(answered)
+                noteAccounting(key)
                 if (existing.isEmpty()) {
                     pendingByKey.remove(key, existing)
                 }
@@ -1919,6 +2130,26 @@ object ExtensionBridge {
                     it, failedVerdicts[hosterKey(it)]
                 )
             }
+            answered.forEach { hoster ->
+                val slot = hosterKey(hoster)
+                if (slot !in remainingKeys) {
+                    existing.markSlot(
+                        hoster,
+                        StreamWalkPolicy.SlotState.READY
+                    )
+                } else if (
+                    slot in existing.deferredOnlyKeys &&
+                    existing.ledger.stateOf(slot) !=
+                    StreamWalkPolicy.SlotState.PLAYING
+                ) {
+                    // Answered with deferred variants
+                    // still pending: counts once, ready.
+                    existing.markSlot(
+                        hoster,
+                        StreamWalkPolicy.SlotState.READY
+                    )
+                }
+            }
             publishPendingServers(key)
             return
         }
@@ -1936,6 +2167,24 @@ object ExtensionBridge {
             stored.markFailed(
                 it, failedVerdicts[hosterKey(it)]
             )
+        }
+        answered.forEach { hoster ->
+            val slot = hosterKey(hoster)
+            if (slot !in remainingKeys) {
+                stored.markSlot(
+                    hoster,
+                    StreamWalkPolicy.SlotState.READY
+                )
+            } else if (
+                slot in stored.deferredOnlyKeys &&
+                stored.ledger.stateOf(slot) !=
+                StreamWalkPolicy.SlotState.PLAYING
+            ) {
+                stored.markSlot(
+                    hoster,
+                    StreamWalkPolicy.SlotState.READY
+                )
+            }
         }
         pendingByKey[key] = stored
         publishPendingServers(key)
@@ -2024,620 +2273,426 @@ object ExtensionBridge {
     }
 
     /**
-     * The viewer opened Quality: extract the servers the
-     * serial resolve left pending, ONE at a time, merging
-     * each answer live through [lateArrivals] (and parking
-     * it for a re-resolve). No-op when nothing is pending
-     * or a drain is already running — reopening Quality
-     * never restarts extraction.
+     * NO-OP by design (1.23.27, tap-to-load only):
+     * opening Quality, starting playback, or any
+     * background road extracts NOTHING here. Zero
+     * unselected network: pending servers stay
+     * listed as tap-to-load rows until the viewer
+     * taps one ([fetchPendingManual]) or explicitly
+     * taps Load all ([loadAllServers]). The old
+     * behind-playback drain re-extracted whole
+     * hosters, changed the counts under the viewer,
+     * and could break the selected server's session
+     * — it is gone, deferred variants included.
+     * Signature kept so existing callers compile
+     * unchanged; every parameter is ignored.
      */
     fun fetchRemaining(
         sourceId: Long, episodeUrl: String,
         preferredType: String? = null,
-        // Preferred/remembered language leads the
-        // drain inside its side (see PendingHosters).
         preferredLanguage: String? = null,
-        // Show identity for a door this drain records
-        // (reviewer P1): the player adopts only its
-        // own show's door.
         mediaId: Int? = null,
-        // Quality-open drain (viewer's hand): not
-        // blocked by a background-origin breaker.
         manualOpen: Boolean = false,
-        // Playing link has no subtitle files / proven no
-        // text track: only then may soft donors lead.
         needsSubtitleDonor: Boolean = false,
-        // Behind-playback auto drain starts after a
-        // short delay so first playback is stable;
-        // opening Quality expedites it.
         autoDelayMs: Long = 0L
     ) {
-        // TAP-TO-LOAD ONLY (owner + Gemini Build 1):
-        // unselected servers get ZERO network traffic —
-        // no background drain, no Server-tab-open drain,
-        // no check-only probe. Opening/checking other
-        // servers can break the website's selected-server
-        // session and earn a 403/ban. Pending rows stay
-        // listed as "Tap to load"; only the viewer's tap
-        // (fetchPendingManual) extracts that one server.
-        // Sole exception: deferred variants of the
-        // SELECTED/playing server itself (same hoster,
-        // representative already playing) may finish
-        // serially so its qualities arrive. No other
-        // pending server is ever touched here.
+        // Deliberately empty. See above.
+    }
+
+    /** One Load-all progress note for the UI. */
+    data class LoadAllProgress(
+        val done: Int,
+        val total: Int,
+        val ready: Int,
+        val failed: Int,
+        val rateLimited: Boolean = false,
+        val stopped: Boolean = false,
+        val slotId: String = "",
+        val label: String = ""
+    )
+
+    /**
+     * Explicit Load all (1.23.27): the ONLY road
+     * that extracts servers the viewer did not tap
+     * one by one, and only when the viewer taps
+     * Load all. Serial, one server at a time, each
+     * listed slot exactly once (untried first, then
+     * failed retries; deferred-variant hosters of
+     * an already-ready server are not re-extracted
+     * whole). Every variant resolves inside that
+     * one extraction, so nothing is left for a
+     * later background re-extract. A 429 stops the
+     * whole plan at once with a plain wait on that
+     * slot/host; [cancelDrain] stops it between or
+     * during servers, restoring the in-flight slot
+     * to not-tried. Answers park + publish live
+     * through [lateArrivals] like a hand pick.
+     * Returns false when nothing is pending or a
+     * Load-all is already running. Never auto-called.
+     */
+    fun loadAllServers(
+        sourceId: Long,
+        episodeUrl: String,
+        onProgress: (LoadAllProgress) -> Unit = {},
+        mediaId: Int? = null
+    ): Boolean {
         val key = "$sourceId|$episodeUrl"
-        val pending = livePending(key) ?: return
-        if (pending.deferredOnlyKeys.isEmpty()) return
-        if (!preferredLanguage.isNullOrBlank()) {
-            pending.preferredLanguage = preferredLanguage
+        val pending = livePending(key) ?: return false
+        // Snapshot the plan up front: exactly these
+        // slots, in row order, each once. Slots a
+        // hand pick takes meanwhile are skipped by
+        // the take below, never double-extracted.
+        val planned = pending.labelledPickable()
+            .map { it.first }
+            .filter {
+                hosterKey(it) !in pending.deferredOnlyKeys
+            }
+        if (planned.isEmpty()) return false
+        if (!pending.draining.compareAndSet(false, true)) {
+            return false
         }
-        pending.needsSubtitleDonor = needsSubtitleDonor
-        if (manualOpen) {
-            pending.drainExpedite = true
-            pending.drainManualOpen = true
-            // Quality-open upgrades a running auto drain
-            // (1.23.18): retained challenge/429 domains
-            // get one fresh retry under the viewer's hand;
-            // caps/budgets stay the drain tier's.
-            pending.retainedDomains.clear()
-        }
-        if (!pending.draining.compareAndSet(false, true)) return
+        val plan = StreamWalkPolicy.LoadAllPlan(
+            planned.map { hosterKey(it) }
+        )
+        val bySlot = planned.associateBy { hosterKey(it) }
+        val epoch = resolveEpochs.current(key)
+        fun live(): Boolean =
+            epoch == 0L || epochLive(key, epoch)
         pending.drainJob = fillScope.launch {
+            var ready = 0
+            var failed = 0
+            var done = 0
             try {
-                if (autoDelayMs > 0 && !manualOpen) {
-                    // Gated on playback, not the clock
-                    // alone: a first frame with
-                    // buffered-ahead media releases the
-                    // drain early; no signal falls back
-                    // to the full delay. Quality-open
-                    // (drainExpedite) still releases at
-                    // once — the viewer's hand wins.
-                    var waited = 0L
-                    while (!pending.drainExpedite &&
-                        !StreamWalkPolicy
-                            .drainAutoStartDue(
-                                elapsedSinceResolveMs =
-                                    waited,
-                                firstFrameSeen =
-                                    pending.firstFrameSeen,
-                                bufferedAheadMs =
-                                    pending.bufferedAheadMs,
-                                manualOpen = false
-                            ) &&
-                        waited < autoDelayMs
-                    ) {
-                        delay(500L)
-                        waited += 500L
-                    }
-                }
-                // Lane isolation: the automatic drain
-                // rides the BACKGROUND lane — any open
-                // breaker stops it instantly, strikes
-                // are background origin, and it never
-                // consumes the first manual try. The
-                // Quality-open drain is the viewer's
-                // hand: a background-origin breaker does
-                // not block it (manual-strike still
-                // does). Pending rows stay tappable.
-                val breakerBlocks = if (
-                    pending.drainManualOpen
-                ) {
-                    SourceRateGate
-                        .manualBreakerRemainingSeconds(
-                            pending.source
-                        ) > 0
-                } else {
-                    SourceRateGate.breakerRemainingSeconds(
-                        pending.source
-                    ) > 0
-                }
-                if (breakerBlocks) {
-                    return@launch
-                }
-                // Drain bounds: 60s total, at most 8
-                // hosters, 18s each; stops when Quality
-                // closes (cancelDrain — a hand pick in
-                // flight is NOT the drain and is not
-                // stopped by it). Only challenge/429
-                // siblings are RETAINED pending; every
-                // other failure's siblings drain and get
-                // their try. Same-side servers first;
-                // other-side rows still arrive for a hand
-                // pick, after same-side — no auto road
-                // plays them.
-                var roundStartedAt =
-                    System.currentTimeMillis()
-                var drainRound = 1
-                // Epoch at drain start (1.22.46): a
-                // newer resolve for this episode
-                // supersedes this drain — its late
-                // park/breaker side-effects are then
-                // rejected and the drain stops.
-                val epoch = resolveEpochs.current(key)
-                fun live(): Boolean =
-                    epoch == 0L || epochLive(key, epoch)
-                val wantSide = StreamWalkPolicy.sideOf(
-                    preferredType ?: pending.primaryType
+                onProgress(
+                    LoadAllProgress(
+                        0, plan.total, 0, 0
+                    )
                 )
-                val retainedDomains = pending.retainedDomains
-                var extracted = 0
                 while (true) {
-                    if (!live()) break
-                    val elapsed =
-                        System.currentTimeMillis() -
-                            roundStartedAt
-                    val ordered = pending.snapshot()
-                        .filter {
-                            hosterKey(it) in
-                                pending.deferredOnlyKeys &&
-                                // Source-stated ERROR: no
-                                // auto extraction; a hand
-                                // tap may still retry it.
-                                it.status !=
-                                Hoster.State.ERROR
-                        }
-                        .withIndex()
-                        .sortedWith(
-                            compareBy<IndexedValue<Hoster>> {
-                                val side = StreamWalkPolicy
-                                    .sideOf(statedTypeOf(it.value))
-                                if (wantSide.isBlank() ||
-                                    side.isBlank() ||
-                                    side == wantSide
-                                ) 0 else 1
-                            }.thenBy {
-                                // Preferred/remembered
-                                // language FIRST inside the
-                                // side (fresh-review P2).
-                                StreamWalkPolicy.languageRank(
-                                    it.value.hosterName,
-                                    it.value.videoList
-                                        .orEmpty()
-                                        .map { v ->
-                                            v.videoTitle
-                                        },
-                                    pending.preferredLanguage
-                                )
-                            }.thenBy {
-                                // Soft donor next, ONLY when
-                                // the playing link has no
-                                // subtitles to borrow for.
-                                if (pending.needsSubtitleDonor) {
-                                    StreamWalkPolicy.softDonorRank(
-                                        it.value.hosterName,
-                                        it.value.videoList
-                                            .orEmpty()
-                                            .map { v -> v.videoTitle },
-                                        it.value.videoList
-                                            .orEmpty().any { v ->
-                                                v.subtitleTracks
-                                                    .isNotEmpty()
-                                            }
-                                    )
-                                } else {
-                                    0
-                                }
-                            }.thenBy {
-                                SourceHealth.serverHealthRank(
-                                    pending.source.id,
-                                    serverHealthKeyOf(it.value)
-                                )
-                            }.thenBy { it.index }
-                        ).map { it.value }
-                    val tryable = ordered.filter { hoster ->
-                        // One extraction per identity
-                        // (gate P1-5): a server the walk
-                        // or a hand pick is already
-                        // extracting is not drained again;
-                        // it stays pending for its own
-                        // road's outcome.
-                        activeExtraction(
-                            pending.source.id,
-                            pending.episode.url, hoster
-                        ) == null &&
-                        StreamWalkPolicy.drainDecision(
-                            domainKeyOf(pending.source, hoster),
-                            retainedDomains, elapsed, extracted
-                        ) == StreamWalkPolicy.DrainDecision.TRY
-                    }
-                    // Bounded parallel drain (auto weak1/
-                    // strong2/powerful3; Quality-open
-                    // manual caps weak2/strong3/
-                    // powerful4; per-root cap binds;
-                    // source-root distinct lanes, external
-                    // family serial): fixed batch slots,
-                    // answers published in batch order —
-                    // no live re-sort of Quality rows.
-                    // The batch counts against the round
-                    // cap as a batch (second-review P2):
-                    // at 7 extracted a 3-wide batch may
-                    // launch only the 1 the cap allows.
-                    val batch =
-                        StreamWalkPolicy.parallelBatchTiered(
-                        tryable.indices.toList(),
-                        domainOf = { i ->
-                            hostSerialKeyOf(
-                                pending.source, tryable[i]
-                            )
-                        },
-                        inFlightDomains = emptySet(),
-                        perRootCap = StreamWalkPolicy
-                            .perRootCap(
-                                weak = com.xanyme.app
-                                    .ui.theme.DeviceTier.weak,
-                                powerful = com.xanyme.app
-                                    .ui.theme.DeviceTier
-                                    .powerful
-                            ),
-                        cap = minOf(
-                            1,
-                            StreamWalkPolicy
-                                .drainHosterCap(
-                                    manualOpen = pending
-                                        .drainManualOpen,
-                                    weak = com.xanyme.app
-                                        .ui.theme.DeviceTier.weak,
-                                    powerful = com.xanyme.app
-                                        .ui.theme.DeviceTier
-                                        .powerful
-                                ),
-                            StreamWalkPolicy
-                                .DRAIN_MAX_HOSTERS - extracted
-                        )
-                    ).map { tryable[it] }
-                        .filter { pending.remove(it) }
-                    if (batch.isEmpty()) {
-                        val capHit = extracted >=
-                            StreamWalkPolicy.DRAIN_MAX_HOSTERS ||
-                            elapsed >=
-                            StreamWalkPolicy.DRAIN_TOTAL_MS
-                        // Rounds continue until pending is
-                        // empty (1.23.18, no round cap);
-                        // pacing bounds per round stay.
-                        if (capHit && ordered.isNotEmpty() &&
-                            ordered.any { hoster ->
-                                domainKeyOf(
-                                    pending.source, hoster
-                                ) !in retainedDomains
-                            }
-                        ) {
-                            drainRound++
-                            extracted = 0
-                            roundStartedAt =
-                                System.currentTimeMillis()
-                            continue
-                        }
+                    if (!live()) {
+                        plan.cancel()
                         break
                     }
-                    // Reserve the whole batch against
-                    // the round cap BEFORE launching:
-                    // counting per outcome let a batch
-                    // overshoot the cap it was checked
-                    // against. A gate-refused member is
-                    // restored pending and the drain
-                    // stops, so the reservation never
-                    // hides a server.
-                    extracted += batch.size
-                    val budget = minOf(
-                        REMAINING_HOSTER_BUDGET_MS,
-                        StreamWalkPolicy.DRAIN_TOTAL_MS -
-                            elapsed -
-                            (batch.size - 1) * 1_000L
-                    ).coerceAtLeast(1_000L)
-                    val drainAttemptStartedAt =
-                        System.currentTimeMillis()
-                    // Written from parallel batch members:
-                    // atomic, never a plain var a sibling
-                    // thread's write can be lost from.
-                    val gateRefused =
-                        java.util.concurrent.atomic
-                            .AtomicBoolean(false)
-                    // 429 same-host stop (1.23.18): a batch
-                    // member that has not started extraction
-                    // yet never starts behind a same-root
-                    // rate limit; it returns to pending.
-                    val rateLimitedRoots =
-                        java.util.Collections
-                            .synchronizedSet(mutableSetOf<String>())
-                    val batchOutcomes =
-                        kotlinx.coroutines.coroutineScope {
-                            batch.map { hoster ->
-                                async {
-                                    val root = StreamWalkPolicy
-                                        .serialRootOf(
-                                            hostSerialKeyOf(
-                                                pending.source,
-                                                hoster
-                                            )
-                                        )
-                                    if (root in rateLimitedRoots) {
-                                        pending.restoreFront(hoster)
-                                        return@async null
-                                    }
-                                    try {
-                                        SourceRateGate.run(
-                                            pending.source,
-                                            manual = false,
-                                            road = SourceRateGate
-                                                .Road.STREAM,
-                                            clearOnSuccess = false,
-                                            sideEffectGuard = {
-                                                live()
-                                            },
-                                            breakerManualTry =
-                                                pending
-                                                    .drainManualOpen,
-                                            // Admission serial,
-                                            // extraction parallel:
-                                            // the gate mutex must
-                                            // not serialise the
-                                            // batch it admitted.
-                                            parallelBatch = true
-                                        ) {
-                                            // Join-or-create,
-                                            // atomic (gate
-                                            // P1-5): a hand
-                                            // pick extracting
-                                            // this server is
-                                            // joined, never
-                                            // duplicated; the
-                                            // drain's own
-                                            // extraction is
-                                            // registered so a
-                                            // pick joins it.
-                                            val (deferred, owned) =
-                                                synchronized(
-                                                    inFlightExtractions
-                                                ) {
-                                                    val joined =
-                                                        activeExtraction(
-                                                            pending
-                                                                .source
-                                                                .id,
-                                                            pending
-                                                                .episode
-                                                                .url,
-                                                            hoster
-                                                        )
-                                                    if (joined !=
-                                                        null
-                                                    ) {
-                                                        joined
-                                                            .deferred to
-                                                            false
-                                                    } else {
-                                                        val created =
-                                                            fillScope
-                                                                .async(
-                                                                    Dispatchers.IO
-                                                                ) {
-                                                                    fetchHosterGuarded(
-                                                                        pending.source,
-                                                                        hoster,
-                                                                        budget,
-                                                                        expandAuto = true,
-                                                                        manual = true,
-                                                                        abandonManual = false
-                                                                    )
-                                                                }
-                                                        registerExtraction(
-                                                            pending.source.id,
-                                                            pending.episode.url,
-                                                            hoster,
-                                                            created,
-                                                            System
-                                                                .currentTimeMillis() +
-                                                                budget
-                                                        )
-                                                        created to
-                                                            true
-                                                    }
-                                                }
-                                            try {
-                                                deferred.await()
-                                            } catch (
-                                                e: CancellationException
-                                            ) {
-                                                if (owned) {
-                                                    deferred
-                                                        .cancel()
-                                                }
-                                                throw e
-                                            }
-                                        }
-                                    } catch (
-                                        e: CancellationException
-                                    ) {
-                                        pending.restoreFront(hoster)
-                                        throw e
-                                    } catch (t: Throwable) {
-                                        pending.restoreFront(hoster)
-                                        gateRefused.set(true)
-                                        null
-                                    }
-                                }
-                            }.map { it.await() }
-                        }
-                    var breakerStop = false
-                    for ((next, outcomeOrNull) in
-                        batch.zip(batchOutcomes)
+                    val slotId = plan.next() ?: break
+                    val plannedHoster = bySlot[slotId]
+                        ?: continue
+                    if (pending.manualTapWaitSeconds(
+                            plannedHoster
+                        ) > 0L
                     ) {
-                        val outcome = outcomeOrNull ?: continue
-                    noteAttemptTiming(
-                        pending.source.name,
-                        "Quality drain ${next.hosterName}",
-                        System.currentTimeMillis() -
-                            drainAttemptStartedAt,
-                        if (outcome.videos.isNotEmpty()) {
-                            "ok ${outcome.videos.size} videos"
-                        } else {
-                            "no videos"
-                        }
-                    )
-                    noteWalkEvent(
-                        pending.source, next,
-                        "drain-outcome",
-                        budgetMs = budget,
-                        elapsedMs = System
-                            .currentTimeMillis() -
-                            drainAttemptStartedAt,
-                        parallelCap = StreamWalkPolicy
-                            .drainHosterCap(
-                                pending.drainManualOpen,
-                                com.xanyme.app.ui.theme
-                                    .DeviceTier.weak,
-                                com.xanyme.app.ui.theme
-                                    .DeviceTier.powerful
-                            ),
-                        perRootCap = StreamWalkPolicy
-                            .perRootCap(
-                                com.xanyme.app.ui.theme
-                                    .DeviceTier.weak,
-                                com.xanyme.app.ui.theme
-                                    .DeviceTier.powerful
-                            ),
-                        outcome = if (
-                            outcome.videos.isNotEmpty()
-                        ) {
-                            "ok ${outcome.videos.size} videos"
-                        } else {
-                            outcome.errors.firstOrNull()
-                                ?.let { plainReason(it) }
-                                ?: "no videos"
-                        }
-                    )
-                    if (outcome.videos.isNotEmpty()) {
-                        next.status = Hoster.State.READY
-                        // Success beside a 429 video never
-                        // strikes and never retains siblings.
-                        SourceRateGate.noteStreamSuccess(
-                            pending.source
-                        ) { live() }
-                        if (outcome.deadlineDeferred) {
-                            // Variants not tried in time:
-                            // back pending deferred-only,
-                            // drain stops this round
-                            // (1.23.25) — never failed,
-                            // never re-asked in a loop.
-                            pending.deferredOnlyKeys +=
-                                hosterKey(next)
-                            pending.restoreFront(next)
-                            gateRefused.set(true)
-                        }
-                    } else if (outcome.deadlineDeferred) {
-                        // Not tried in time: restore
-                        // pending + stop the round.
-                        pending.restoreFront(next)
-                        gateRefused.set(true)
-                        SourceRateGate
-                            .notePossibleRateLimit(
-                                pending.source,
-                                outcome.errors,
-                                manualOrigin = false
-                            ) { live() }
-                    } else if (
-                        isAbandonRefusalOutcome(
-                            outcome.errors
+                        // This slot/host really met a
+                        // 429: plain wait, ask nothing
+                        // behind it.
+                        done++
+                        plan.noteOutcome(
+                            rateLimited = true
                         )
-                    ) {
-                        // Never tried: back to pending,
-                        // drain stops this round instead
-                        // of refusing every sibling into
-                        // the failed list.
-                        pending.restoreFront(next)
-                        gateRefused.set(true)
-                    } else {
-                        // Failed pending is retained as a
-                        // tappable row, never consumed.
-                        next.status = Hoster.State.ERROR
-                        pending.markFailed(
-                            next,
-                            outcome.dropped
-                                .firstOrNull()?.verdict
-                        )
-                        if (drainRetainsOf(outcome.errors)) {
-                            retainedDomains +=
-                                domainKeyOf(pending.source, next)
-                        }
-                        SourceRateGate.notePossibleRateLimit(
-                            pending.source, outcome.errors,
-                            manualOrigin = false
-                        ) { live() }
-                    }
-                    // Quality-drain door: a pending server
-                    // (the Dub side a viewer came to pick)
-                    // failing on a second domain's check
-                    // records the same Unlock video server
-                    // door as the play road; it surfaces
-                    // when the panel closes, beside the
-                    // still-playing picture. 429 = no door:
-                    // judged over the WHOLE outcome before
-                    // any door is recorded — one error's
-                    // marker must not earn a door while a
-                    // sibling error is the rate limit that
-                    // says stop (reviewer P1).
-                    val drainDoor = if (
-                        outcome.deadlineDeferred
-                    ) {
-                        null
-                    } else {
-                        unlockDoorCandidate(
-                            next, outcome.errors,
-                            outcome.dropped
-                                .map { it.detail }
-                        )
-                    }
-                    if (live() && drainDoor != null) {
-                        val facts = doorFactsOf(next)
-                        SourceWebUnlock.noteVideoServerDoor(
-                            pending.source,
-                            pending.episode.episode_number
-                                .toInt(),
-                            evidence = null,
-                            rateLimited = false,
-                            mediaId = mediaId,
-                            episodeUrl = pending.episode.url,
-                            hosterType = facts.first,
-                            hosterLanguage = facts.second,
-                            resolution = facts.third,
-                            targetUrl = drainDoor.second,
-                            hostOverride = drainDoor.first
-                        )
-                    }
-                    if (live()) {
-                        parkLate(
-                            key, pending.source,
-                            pending.episode, outcome
-                        )
-                    }
-                    // ANY 429 stops the drain launching
-                    // another batch (second-review P1),
-                    // even beside a success in this one:
-                    // the landed rows park above, nothing
-                    // new is asked behind a rate limit.
-                    if (outcome.errors.any {
-                            SourceRateGate
-                                .isRateLimited(it)
-                        } || (outcome.videos.isEmpty() &&
-                            SourceRateGate
-                                .breakerRemainingSeconds(
-                                    pending.source
-                                ) > 0)
-                    ) {
-                        breakerStop = true
-                        rateLimitedRoots += StreamWalkPolicy
-                            .serialRootOf(
-                                hostSerialKeyOf(
-                                    pending.source, next
+                        onProgress(
+                            LoadAllProgress(
+                                done, plan.total, ready,
+                                failed,
+                                rateLimited = true,
+                                stopped = true,
+                                slotId = slotId,
+                                label = hosterDisplayName(
+                                    plannedHoster
                                 )
                             )
+                        )
+                        break
+                    }
+                    // Join an extraction already running
+                    // for this exact slot (hand pick /
+                    // walk) instead of extracting twice;
+                    // otherwise take the slot out of the
+                    // queues so no other road takes it.
+                    val shared = activeExtraction(
+                        sourceId, episodeUrl, plannedHoster
+                    )
+                    val hoster: Hoster
+                    val outcome: HosterOutcome
+                    if (shared != null) {
+                        hoster = plannedHoster
+                        pending.removeHosters(
+                            listOf(plannedHoster)
+                        )
+                        outcome = try {
+                            shared.deferred.await()
+                        } catch (e: CancellationException) {
+                            if (!kotlinx.coroutines
+                                    .currentCoroutineContext()
+                                    .isActive
+                            ) {
+                                pending.restoreFront(hoster)
+                                throw e
+                            }
+                            // Owner cancelled it: not
+                            // tried by us, restore and
+                            // move on serially.
+                            pending.restoreFront(hoster)
+                            done++
+                            onProgress(
+                                LoadAllProgress(
+                                    done, plan.total,
+                                    ready, failed,
+                                    slotId = slotId,
+                                    label = hosterDisplayName(
+                                        hoster
+                                    )
+                                )
+                            )
+                            publishPendingServers(key)
+                            continue
+                        }
+                    } else {
+                        val taken = pending
+                            .removeBySlot(slotId)
+                        if (taken == null) {
+                            // A hand pick took it first:
+                            // exactly once still holds.
+                            done++
+                            continue
+                        }
+                        hoster = taken
+                        outcome = try {
+                            val (deferred, owned) =
+                                synchronized(
+                                    inFlightExtractions
+                                ) {
+                                    val racing =
+                                        activeExtraction(
+                                            sourceId,
+                                            episodeUrl,
+                                            hoster
+                                        )
+                                    if (racing != null) {
+                                        racing.deferred to
+                                            false
+                                    } else {
+                                        val created =
+                                            fillScope.async(
+                                                Dispatchers.IO
+                                            ) {
+                                                fetchHosterGuarded(
+                                                    pending.source,
+                                                    hoster,
+                                                    REMAINING_HOSTER_BUDGET_MS,
+                                                    expandAuto = true,
+                                                    manual = true,
+                                                    abandonManual = true,
+                                                    resolveAllVariants = true
+                                                )
+                                            }
+                                        registerExtraction(
+                                            sourceId,
+                                            episodeUrl,
+                                            hoster,
+                                            created,
+                                            System
+                                                .currentTimeMillis() +
+                                                REMAINING_HOSTER_BUDGET_MS
+                                        )
+                                        created to true
+                                    }
+                                }
+                            try {
+                                deferred.await()
+                            } catch (
+                                e: CancellationException
+                            ) {
+                                if (owned) {
+                                    deferred.cancel()
+                                }
+                                throw e
+                            }
+                        } catch (e: CancellationException) {
+                            // cancelDrain / superseded:
+                            // the in-flight slot goes
+                            // back not-tried, nothing
+                            // behind it is asked.
+                            pending.restoreFront(hoster)
+                            plan.cancel()
+                            throw e
+                        }
+                    }
+                    done++
+                    val rateLimited = outcome.errors.any {
+                        SourceRateGate.isRateLimited(it)
+                    }
+                    when {
+                        outcome.videos.isNotEmpty() -> {
+                            ready++
+                            pending.markSlot(
+                                hoster,
+                                StreamWalkPolicy
+                                    .SlotState.READY
+                            )
+                            SourceRateGate
+                                .noteStreamSuccess(
+                                    pending.source
+                                ) { live() }
+                        }
+                        rateLimited -> {
+                            // Plain wait on this slot /
+                            // host only; back to
+                            // not-tried, plan stops.
+                            pending.restoreFront(hoster)
+                            SourceRateGate
+                                .notePossibleRateLimit(
+                                    pending.source,
+                                    outcome.errors,
+                                    manualOrigin = true
+                                ) { live() }
+                            pending.noteRateLimited(
+                                hoster,
+                                SourceRateGate
+                                    .breakerRemainingSeconds(
+                                        pending.source
+                                    ).coerceAtLeast(60L)
+                            )
+                        }
+                        outcome.deadlineDeferred ||
+                            isAbandonRefusalOutcome(
+                                outcome.errors
+                            ) -> {
+                            // Not tried in time: never
+                            // dressed as failed.
+                            pending.restoreFront(hoster)
+                        }
+                        else -> {
+                            failed++
+                            pending.markFailed(
+                                hoster,
+                                outcome.dropped
+                                    .firstOrNull()
+                                    ?.verdict
+                            )
+                            SourceRateGate
+                                .notePossibleRateLimit(
+                                    pending.source,
+                                    outcome.errors,
+                                    manualOrigin = true
+                                ) { live() }
+                            val door = unlockDoorCandidate(
+                                hoster, outcome.errors,
+                                outcome.dropped
+                                    .map { it.detail }
+                            )
+                            if (live() && door != null) {
+                                val facts =
+                                    doorFactsOf(hoster)
+                                SourceWebUnlock
+                                    .noteVideoServerDoor(
+                                        pending.source,
+                                        pending.episode
+                                            .episode_number
+                                            .toInt(),
+                                        evidence = null,
+                                        rateLimited = false,
+                                        mediaId = mediaId,
+                                        episodeUrl =
+                                            pending.episode
+                                                .url,
+                                        hosterType =
+                                            facts.first,
+                                        hosterLanguage =
+                                            facts.second,
+                                        resolution =
+                                            facts.third,
+                                        targetUrl =
+                                            door.second,
+                                        hostOverride =
+                                            door.first
+                                    )
+                            }
+                        }
+                    }
+                    if (live() &&
+                        (outcome.videos.isNotEmpty() ||
+                            outcome.dropped.isNotEmpty())
+                    ) {
+                        // Park playable videos alone; a
+                        // dropped row only when nothing
+                        // playable landed, so one slot
+                        // never shows ready AND failed.
+                        val rewritten =
+                            if (outcome.videos.isEmpty()) {
+                                outcome.videos
+                            } else {
+                                LocalProxyServers
+                                    .startAndRewrite(
+                                        createServer = {
+                                            (pending.source
+                                                as? AnimeHttpSource)
+                                                ?.createHttpServer()
+                                        },
+                                        videos =
+                                            outcome.videos
+                                    )
+                            }
+                        parkLate(
+                            key, pending.source,
+                            pending.episode,
+                            HosterOutcome(
+                                outcome.hosterName,
+                                rewritten,
+                                if (outcome.videos
+                                        .isEmpty()
+                                ) {
+                                    outcome.dropped
+                                } else {
+                                    emptyList()
+                                },
+                                outcome.errors,
+                                displayName =
+                                    outcome.displayName,
+                                identity =
+                                    outcome.identity
+                            )
+                        )
+                        rewritten.zip(outcome.videos)
+                            .forEach { (video, original) ->
+                                registerHosterIdentity(
+                                    video, outcome.identity
+                                )
+                                masterPinFor(original)
+                                    ?.let { pin ->
+                                        registerMasterPin(
+                                            video, pin
+                                        )
+                                    }
+                            }
                     }
                     publishPendingServers(key)
-                    }
-                    if (breakerStop || gateRefused.get()) break
+                    plan.noteOutcome(rateLimited)
+                    onProgress(
+                        LoadAllProgress(
+                            done, plan.total, ready,
+                            failed,
+                            rateLimited = rateLimited,
+                            stopped = plan.stopped,
+                            slotId = slotId,
+                            label = hosterDisplayName(
+                                hoster
+                            )
+                        )
+                    )
+                    if (plan.stopped) break
                 }
+            } catch (e: CancellationException) {
+                plan.cancel()
+                onProgress(
+                    LoadAllProgress(
+                        done, plan.total, ready, failed,
+                        stopped = true
+                    )
+                )
+                throw e
             } finally {
                 publishPendingServers(key)
+                noteAccountingLine(
+                    key, pending.source.name
+                )
                 pending.draining.set(false)
                 pending.drainJob = null
                 if (pending.isEmpty()) {
@@ -2645,17 +2700,18 @@ object ExtensionBridge {
                 }
             }
         }
+        return true
     }
 
-    /** Quality panel closed: stop the DRAIN between
-     *  servers (an in-flight drain extraction is
-     *  cancelled/abandoned, its late answer discarded,
-     *  the server restored pending). A manual pending
-     *  pick ([fetchPendingManual]) is not the drain:
-     *  closing the panel does not stop it. Pending
-     *  servers stay pending for the next open. */
+    /** Stop Load-all for this episode (panel close,
+     *  a hand pick, a newer resolve): cancels the
+     *  actual job — an in-flight extraction is
+     *  cancelled and its slot restored not-tried,
+     *  servers behind it are never asked. A manual
+     *  pending pick is not Load-all and is not
+     *  stopped by this. Pending rows stay listed. */
     fun cancelDrain(sourceId: Long, episodeUrl: String) {
-        livePending("$sourceId|$episodeUrl")
+        pendingByKey["$sourceId|$episodeUrl"]
             ?.drainJob?.cancel()
     }
 
@@ -2693,46 +2749,16 @@ object ExtensionBridge {
         )
     }
 
-    /** Drain yields to the viewer's tap (Patch A): a
-     *  Resume/Play tap (or any manual resolve) stops every
-     *  behind-playback Quality drain first, so background
-     *  extraction never competes with the road the viewer
-     *  just asked for. Each drain's in-flight server is
-     *  restored pending by its cancel path — nothing is
-     *  lost, and reopening Quality drains again. */
+    /** Load-all yields to the viewer's tap
+     *  (1.23.27): a Resume/Play tap (or any manual
+     *  resolve) cancels every running Load-all job
+     *  outright — no pause, no timer, no background
+     *  resume ever. In-flight slots restore to
+     *  not-tried by the cancel path; only a fresh
+     *  explicit Load-all tap starts it again. */
     fun yieldDrainsToManualTap() {
-        // Pause, never cancel away (1.23.18): the manual
-        // resolve goes first; paused drains resume on
-        // their own after the manual walk's longest road
-        // (list 12s + walk 60s + margin) if their pending
-        // set is still live and non-empty. A Quality open
-        // or hand pick resumes sooner through its own
-        // fetchRemaining call (CAS-guarded, no double).
-        val paused = pendingByKey.entries.filter {
-            it.value.draining.get()
-        }
-        paused.forEach { it.value.drainJob?.cancel() }
-        if (paused.isEmpty()) return
-        fillScope.launch {
-            delay(90_000L)
-            paused.forEach { (key, pending) ->
-                if (livePending(key) === pending &&
-                    !pending.isEmpty() &&
-                    !pending.draining.get()
-                ) {
-                    val parts = key.split("|", limit = 2)
-                    if (parts.size == 2) {
-                        fetchRemaining(
-                            parts[0].toLongOrNull() ?: 0L,
-                            parts[1],
-                            manualOpen =
-                                pending.drainManualOpen,
-                            needsSubtitleDonor =
-                                pending.needsSubtitleDonor
-                        )
-                    }
-                }
-            }
+        pendingByKey.values.forEach {
+            it.drainJob?.cancel()
         }
     }
 
@@ -2765,11 +2791,13 @@ object ExtensionBridge {
     ): List<PendingServerRow> {
         val pending = livePending("$sourceId|$episodeUrl")
             ?: return emptyList()
+        // Failed state lives beside the object in
+        // the pending ledger/queue (1.23.27), never
+        // read back off a status we wrote onto the
+        // extension's hoster. A source-stated ERROR
+        // hoster was stored failed at list time.
         val failedKeys = pending.failedSnapshot()
-            .map { hosterKey(it) }.toSet() +
-            pending.pickableSnapshot()
-                .filter { it.status == Hoster.State.ERROR }
-                .map { hosterKey(it) }.toSet()
+            .map { hosterKey(it) }.toSet()
         return pending.labelledPickable()
             .withIndex()
             .sortedWith(
@@ -2834,9 +2862,7 @@ object ExtensionBridge {
                     statusText = StreamWalkPolicy
                         .hosterStatusText(
                             hoster.hosterName,
-                            hoster.internalData,
-                            hoster.memo.toString(),
-                            hoster.status.name
+                            statusName = hoster.status.name
                         )
                 )
             }
@@ -2889,16 +2915,19 @@ object ExtensionBridge {
      * bypassing the walk's domain gate and the Sub/Dub
      * non-crossing gate entirely (the hand pick always
      * works — even a server the source stated ERROR).
-     * The breaker is checked BEFORE anything is
-     * touched; an already-running extraction of this
-     * exact slot is joined to ITS deadline+1s, never
-     * cancelled and never marked failed by the join.
-     * Only a FAILED answer parks a dropped row and
-     * marks the slot failed; NOT_TRIED /
-     * DEADLINE_DEFERRED / RATE_LIMITED restore it
-     * pending and tappable. The drain yields to the
-     * pick (serial, never parallel against one
-     * source); closing the panel stops the drain,
+     * No source-wide breaker refuses this tap
+     * (1.23.27): only a 429 this exact slot or its
+     * host actually met plain-waits it; an untouched
+     * server gets a fresh manual budget and is asked
+     * exactly once. An already-running extraction of
+     * this exact slot is joined to ITS deadline+1s,
+     * never cancelled and never marked failed by the
+     * join. Only a FAILED answer parks a dropped row
+     * and marks the slot failed (beside the object,
+     * never on it); NOT_TRIED / DEADLINE_DEFERRED /
+     * RATE_LIMITED restore it pending and tappable.
+     * Load-all yields to the pick and never resumes
+     * behind it; closing the panel stops Load-all,
      * never this pick.
      */
     suspend fun fetchPendingManual(
@@ -2916,41 +2945,16 @@ object ExtensionBridge {
         val epoch = resolveEpochs.current(key)
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
-        // Breaker BEFORE touching anything (1.23.25):
-        // no peek-take, no join, no drain pause behind
-        // a manual-strike cooldown. A background-only
-        // strike does not block this first manual try.
-        val breakerWait = SourceRateGate
-            .manualBreakerRemainingSeconds(pending.source)
-        if (breakerWait > 0) {
-            return ManualPickResult(
-                emptyList(), ManualPickState.RATE_LIMITED,
-                "Rate-limited — wait about " +
-                    "$breakerWait seconds and tap again",
-                hosterName
-            )
-        }
-        val pickStartedAtMs = System.currentTimeMillis()
         var taken: Hoster? = null
-        var drainWasActive = false
-        fun resumeDrain(deferredLeft: Boolean = false) {
+        fun finishPending() {
+            // No background resume behind a hand pick:
+            // remaining servers stay tap-to-load.
+            noteAccounting(key)
             if (pending.isEmpty()) {
                 pendingByKey.remove(key, pending)
-                publishPendingServers(key)
-            } else if (drainWasActive || deferredLeft) {
-                fetchRemaining(
-                    sourceId, episodeUrl,
-                    mediaId = mediaId,
-                    manualOpen = pending.drainManualOpen,
-                    needsSubtitleDonor =
-                        pending.needsSubtitleDonor,
-                    autoDelayMs = if (drainWasActive) {
-                        0L
-                    } else {
-                        StreamWalkPolicy.DRAIN_AUTO_DELAY_MS
-                    }
-                )
             }
+            publishPendingServers(key)
+            noteAccountingLine(key, pending.source.name)
         }
         // One extraction per identity (gate P1-5):
         // this exact slot may already be extracting on
@@ -2966,6 +2970,23 @@ object ExtensionBridge {
                 hosterName
             )
         val slotId = hosterKey(peeked)
+        // Only this slot's / host's own real 429 may
+        // plain-wait the tap (1.23.27). Any other
+        // breaker state is another server's story and
+        // never refuses this untouched server.
+        val tapWait = pending.manualTapWaitSeconds(peeked)
+        if (tapWait > 0L) {
+            return ManualPickResult(
+                emptyList(), ManualPickState.RATE_LIMITED,
+                "Rate-limited — wait about " +
+                    "$tapWait seconds and tap again",
+                slotId
+            )
+        }
+        // Fresh manual budget from the tap itself:
+        // no earlier breaker/drain time is charged
+        // against this server's try.
+        val pickStartedAtMs = System.currentTimeMillis()
         val shared = activeExtraction(
             sourceId, episodeUrl, peeked
         )
@@ -3004,11 +3025,9 @@ object ExtensionBridge {
                 // The owning road cancelled it (grace /
                 // deadline / same-host 429): fall
                 // through to an own extraction, unless
-                // the breaker now says plainly to wait.
-                val wait = SourceRateGate
-                    .manualBreakerRemainingSeconds(
-                        pending.source
-                    )
+                // this slot/host now plainly waits.
+                val wait = pending
+                    .manualTapWaitSeconds(peeked)
                 if (wait > 0) {
                     return ManualPickResult(
                         emptyList(),
@@ -3029,11 +3048,15 @@ object ExtensionBridge {
                 sourceId, episodeUrl, pending, peeked
             )
             pending.removeHosters(listOf(peeked))
+            // The hand pick supersedes Load-all: no
+            // further unselected server is asked
+            // behind the viewer's own choice.
+            pending.drainJob?.cancel()
             sharedOutcome
         } else {
-            // Drain PAUSES for the hand pick (serial:
-            // hand pick first, drain resumes after).
-            drainWasActive = pending.draining.get()
+            // Load-all stops for the hand pick
+            // (serial, and it never resumes behind
+            // the viewer's own choice).
             pending.drainJob?.let { job ->
                 job.cancel()
                 withTimeoutOrNull(
@@ -3048,7 +3071,7 @@ object ExtensionBridge {
             if (ownBudgetMs <= 0L) {
                 // No honest try left inside this tap's
                 // total: deferred, slot untouched.
-                resumeDrain()
+                finishPending()
                 return ManualPickResult(
                     emptyList(),
                     ManualPickState.DEADLINE_DEFERRED,
@@ -3057,12 +3080,14 @@ object ExtensionBridge {
                 )
             }
             val ownOutcome = try {
-                SourceRateGate.run(
-                    pending.source, manual = true,
-                    road = SourceRateGate.Road.STREAM,
-                    clearOnSuccess = false,
-                    sideEffectGuard = { live() }
-                ) {
+                // No SourceRateGate.run here: its
+                // source-wide stream breaker refused
+                // untouched servers for another
+                // server's 429 (1.23.27). This tap
+                // already passed the slot/host 429
+                // check above; a real 429 it meets is
+                // noted below, once, with no retry.
+                run {
                     val hoster = pending
                         .removeBySlot(hosterName)
                         ?: pending.removeByName(hosterName)
@@ -3135,7 +3160,7 @@ object ExtensionBridge {
             } catch (e: ManualJoinDeferredException) {
                 taken?.let { pending.restoreFront(it) }
                 publishPendingServers(key)
-                resumeDrain()
+                finishPending()
                 return ManualPickResult(
                     emptyList(),
                     ManualPickState.DEADLINE_DEFERRED,
@@ -3159,7 +3184,7 @@ object ExtensionBridge {
                 throw t
             }
             if (ownOutcome == null) {
-                resumeDrain()
+                finishPending()
                 return ManualPickResult(
                     emptyList(), ManualPickState.STALE,
                     "That server list changed — " +
@@ -3202,10 +3227,13 @@ object ExtensionBridge {
         val reason = when (state) {
             ManualPickState.PLAYABLE -> ""
             ManualPickState.RATE_LIMITED -> {
-                val wait = SourceRateGate
-                    .manualBreakerRemainingSeconds(
-                        pending.source
-                    )
+                val wait = maxOf(
+                    pending.manualTapWaitSeconds(hoster),
+                    SourceRateGate
+                        .breakerRemainingSeconds(
+                            pending.source
+                        )
+                )
                 if (wait > 0) {
                     "Rate-limited — wait about " +
                         "$wait seconds and tap again"
@@ -3228,13 +3256,17 @@ object ExtensionBridge {
         }
         when (state) {
             ManualPickState.PLAYABLE -> {
-                hoster.status = Hoster.State.READY
+                pending.markSlot(
+                    hoster,
+                    StreamWalkPolicy.SlotState.PLAYING
+                )
                 SourceRateGate.noteStreamSuccess(
                     pending.source
                 ) { live() }
             }
             ManualPickState.FAILED -> {
-                hoster.status = Hoster.State.ERROR
+                // Failed beside the object, never
+                // written onto it.
                 pending.markFailed(
                     hoster,
                     outcome.dropped.firstOrNull()?.verdict
@@ -3278,6 +3310,13 @@ object ExtensionBridge {
                     pending.source, outcome.errors,
                     manualOrigin = true
                 ) { live() }
+                pending.noteRateLimited(
+                    hoster,
+                    SourceRateGate
+                        .breakerRemainingSeconds(
+                            pending.source
+                        ).coerceAtLeast(60L)
+                )
             }
             ManualPickState.DEADLINE_DEFERRED,
             ManualPickState.NOT_TRIED -> {
@@ -3336,13 +3375,7 @@ object ExtensionBridge {
             pending.deferredOnlyKeys += hosterKey(hoster)
             pending.restoreFront(hoster)
         }
-        publishPendingServers(key)
-        if (state != ManualPickState.RATE_LIMITED) {
-            resumeDrain(deferredLeft)
-        } else if (pending.isEmpty()) {
-            pendingByKey.remove(key, pending)
-            publishPendingServers(key)
-        }
+        finishPending()
         return ManualPickResult(
             rewritten, state, reason, slotId
         )
@@ -3386,7 +3419,8 @@ object ExtensionBridge {
                         live === record?.pending)
             }
             ?: return false
-        hoster.status = Hoster.State.ERROR
+        // Failed in the ledger beside the object;
+        // the extension object is never written.
         pending.deferredOnlyKeys.remove(slotId)
         val plain = reason.ifBlank {
             "That server's link couldn't be used"
@@ -3572,13 +3606,33 @@ object ExtensionBridge {
                 }
             }
             // Self-test road: background-origin strike,
-            // never blocks the first manual Play.
+            // never blocks the first manual Play. A
+            // real 429 is also recorded on this exact
+            // slot/host for its manual-tap wait.
             SourceRateGate.notePossibleRateLimit(
                 source, outcome.errors,
                 manualOrigin = false
             ) { live() }
+            if (outcome.errors.any {
+                    SourceRateGate.isRateLimited(it)
+                }
+            ) {
+                taken?.let {
+                    pending.noteRateLimited(
+                        it,
+                        SourceRateGate
+                            .breakerRemainingSeconds(source)
+                            .coerceAtLeast(60L)
+                    )
+                }
+            }
         } else {
             // Success beside a 429 video never strikes.
+            taken?.let {
+                pending.markSlot(
+                    it, StreamWalkPolicy.SlotState.READY
+                )
+            }
             SourceRateGate.noteStreamSuccess(source) { live() }
         }
         val rewritten = if (outcome.videos.isEmpty()) {
@@ -3596,7 +3650,14 @@ object ExtensionBridge {
                 key, source, episode,
                 HosterOutcome(
                     outcome.hosterName, rewritten,
-                    outcome.dropped, outcome.errors,
+                    // No dropped row beside a success:
+                    // one slot, one state.
+                    if (outcome.videos.isEmpty()) {
+                        outcome.dropped
+                    } else {
+                        emptyList()
+                    },
+                    outcome.errors,
                     displayName = outcome.displayName,
                     identity = outcome.identity
                 )
@@ -3695,6 +3756,13 @@ object ExtensionBridge {
         // source+episode; abandonment supersedes
         // this one. Late side-effects check it.
         val epochKey = droppedKey(source, episode)
+        if (manual && probeBudgetMs == null) {
+            // A fresh Play tap supersedes any explicit
+            // Load-all still running for this episode:
+            // cancel the job, never let it ask another
+            // unselected server behind the new walk.
+            pendingByKey[epochKey]?.drainJob?.cancel()
+        }
         val epoch = resolveEpochs.begin(epochKey)
         fun live(): Boolean = epochLive(epochKey, epoch)
         // Manual by default (the viewer's Play tap goes
@@ -4061,26 +4129,17 @@ object ExtensionBridge {
                     live()
                 }
                 SourceHealth.markStreamReady(source.id)
-                // Pending servers drain automatically
-                // behind playback (1.22.54), serial and
-                // bounded, same-side first — Quality is
-                // complete without waiting in the panel.
-                // Other episodes' auto drains stop: one
-                // drain road at a time.
+                // Zero unselected network (1.23.27):
+                // pending servers stay tap-to-load
+                // behind playback; nothing drains.
+                // A previous episode's explicit
+                // Load-all is cancelled outright.
                 if (recordDoor) {
                     for ((otherKey, other) in pendingByKey) {
                         if (otherKey != key) {
                             other.drainJob?.cancel()
                         }
                     }
-                    fetchRemaining(
-                    source.id, episode.url,
-                    preferredType = preferredType,
-                    preferredLanguage = preferredLanguage,
-                    mediaId = doorMediaId,
-                        autoDelayMs = StreamWalkPolicy
-                            .DRAIN_AUTO_DELAY_MS
-                    )
                 }
             }
             rewritten
@@ -4155,11 +4214,12 @@ object ExtensionBridge {
     // Hoster-name type wins; mixed carried titles
     // read unstated (1.22.46, policy statedTypeOf).
     private fun statedTypeOf(hoster: Hoster): String =
+        // Name + carried titles only (1.23.27):
+        // internalData / memo are opaque extension
+        // state and are never mined for a type.
         StreamWalkPolicy.statedTypeOf(
             hoster.hosterName,
-            hoster.videoList.orEmpty().map { it.videoTitle },
-            hoster.internalData,
-            hoster.memo.toString()
+            hoster.videoList.orEmpty().map { it.videoTitle }
         )
 
     /** Stated type / language / resolution of one
@@ -4237,9 +4297,7 @@ object ExtensionBridge {
                     it != Hoster.NO_HOSTER_LIST
             }
             ?: "instance:" +
-                System.identityHashCode(hoster),
-        internalData = hoster.internalData,
-        memoText = hoster.memo.toString()
+                System.identityHashCode(hoster)
     )
 
     /** Parallel-launch serial key: source-root
@@ -4258,7 +4316,6 @@ object ExtensionBridge {
         hoster.videoList.orEmpty().map { it.videoUrl },
         hoster.hosterName,
         hoster.videoList.orEmpty().map { it.videoTitle },
-        hoster.internalData,
         sourceBaseUrl = sourceBaseOf(source),
         distinctId = hosterKey(hoster)
     )
@@ -4916,21 +4973,11 @@ object ExtensionBridge {
                     }
                     slots[index] = outcome
                     anyNew = true
-                    when {
-                        outcome.videos.isNotEmpty() ->
-                            ordered[index].status =
-                                Hoster.State.READY
-                        outcome.deadlineDeferred ||
-                            isAbandonRefusalOutcome(
-                                outcome.errors
-                            ) ||
-                            outcome.errors.any {
-                                SourceRateGate
-                                    .isRateLimited(it)
-                            } -> Unit
-                        else -> ordered[index].status =
-                            Hoster.State.ERROR
-                    }
+                    // Slot state lives beside the object
+                    // in the pending ledger (storePending
+                    // below); the extension's hoster is
+                    // never written — our ERROR on it
+                    // poisoned its next reuse.
                     // First success stops launching AT
                     // ONCE: in-flight work still
                     // collects (preferred grace), but
@@ -5067,11 +5114,16 @@ object ExtensionBridge {
                         live()
                     ) {
                         if (outcome.videos.isEmpty() &&
-                            outcome.deadlineDeferred
+                            (outcome.deadlineDeferred ||
+                                outcome.errors.any {
+                                    SourceRateGate
+                                        .isRateLimited(it)
+                                })
                         ) {
-                            // Not tried in time: back to
-                            // PENDING, never failed
-                            // (1.23.25).
+                            // Not tried in time / rate-
+                            // limited: back to PENDING
+                            // with its plain wait, never
+                            // failed.
                             storePending(
                                 source, episode,
                                 listOf(ordered[index])
@@ -5100,23 +5152,15 @@ object ExtensionBridge {
                             storePending(
                                 source, episode,
                                 emptyList(),
-                                // Dropped variants stay
-                                // failed-retryable, never a
-                                // dead retry row.
-                                failed = if (
-                                    outcome.dropped.isNotEmpty()
-                                ) {
-                                    listOf(ordered[index])
-                                } else {
-                                    emptyList()
-                                },
-                                answered = if (
-                                    outcome.dropped.isEmpty()
-                                ) {
-                                    listOf(ordered[index])
-                                } else {
-                                    emptyList()
-                                },
+                                // One slot, one state: a
+                                // playable answer is ready
+                                // even when a variant
+                                // dropped — never ready AND
+                                // failed (Quality clutter).
+                                failed = emptyList(),
+                                answered = listOf(
+                                    ordered[index]
+                                ),
                                 deferredOnly = if (
                                     outcome
                                         .deferredVariants
@@ -5163,6 +5207,21 @@ object ExtensionBridge {
                             manualOrigin = manual &&
                                 probeBudgetMs == null
                         ) { live() }
+                        if (outcome.errors.any {
+                                SourceRateGate
+                                    .isRateLimited(it)
+                            }
+                        ) {
+                            livePending(
+                                droppedKey(source, episode)
+                            )?.noteRateLimited(
+                                ordered[index],
+                                SourceRateGate
+                                    .breakerRemainingSeconds(
+                                        source
+                                    ).coerceAtLeast(60L)
+                            )
+                        }
                     }
                 }
                 return anyNew
@@ -5616,15 +5675,21 @@ object ExtensionBridge {
             val deadlinePending = triedHosters
                 .zip(outcomes)
                 .filter {
-                    it.second.deadlineDeferred &&
-                        it.second.videos.isEmpty()
+                    it.second.videos.isEmpty() &&
+                        (it.second.deadlineDeferred ||
+                            it.second.errors.any { e ->
+                                SourceRateGate
+                                    .isRateLimited(e)
+                            })
                 }
                 .map { it.first }
             val failedTried = triedHosters.zip(outcomes)
                 .filter {
                     !it.second.deadlineDeferred &&
-                        (it.second.videos.isEmpty() ||
-                            it.second.dropped.isNotEmpty())
+                        it.second.videos.isEmpty() &&
+                        it.second.errors.none { e ->
+                            SourceRateGate.isRateLimited(e)
+                        }
                 }
                 .map { it.first }
             val statusErrorUntried = untried.filter {
@@ -5642,9 +5707,7 @@ object ExtensionBridge {
                 preferredLanguage = preferredLanguage,
                 deferredOnly = deferredOnlyHosters,
                 answered = ordered.filterIndexed { i, _ ->
-                    slots[i]?.videos?.isNotEmpty() == true &&
-                        slots[i]?.dropped.isNullOrEmpty() &&
-                        slots[i]?.deadlineDeferred != true
+                    slots[i]?.videos?.isNotEmpty() == true
                 },
                 failedVerdicts = triedHosters
                     .zip(outcomes)
@@ -5666,6 +5729,50 @@ object ExtensionBridge {
                 // a newer manual resolve replaces it.
                 noteManualPendingIdentity(source, episode)
             }
+            // First playable slot counts as playing;
+            // every other listed slot keeps its one
+            // ledger bucket. Accounting into
+            // Diagnostics: listed = ready + notTried
+            // + failed + playing, assertable as data
+            // via serverSlotAccounting.
+            val playingHoster = triedHosters
+                .zip(outcomes)
+                .firstOrNull {
+                    it.second.videos.isNotEmpty()
+                }?.first
+            if (playingHoster != null) {
+                val pendingNow = livePending(
+                    droppedKey(source, episode)
+                )
+                if (pendingNow != null) {
+                    pendingNow.markSlot(
+                        playingHoster,
+                        StreamWalkPolicy.SlotState.PLAYING
+                    )
+                    publishPendingServers(
+                        droppedKey(source, episode)
+                    )
+                } else {
+                    // Pending set already emptied: move
+                    // one ready slot to playing in the
+                    // snapshot so accounting stays exact.
+                    val snapKey =
+                        droppedKey(source, episode)
+                    accountingByKey[snapKey]
+                        ?.takeIf { it.ready > 0 }
+                        ?.let { snap ->
+                            accountingByKey[snapKey] =
+                                snap.copy(
+                                    ready = snap.ready - 1,
+                                    playing =
+                                        snap.playing + 1
+                                )
+                        }
+                }
+            }
+            noteAccountingLine(
+                droppedKey(source, episode), source.name
+            )
         }
 
         val videos = outcomes.flatMap { it.videos }
@@ -5764,7 +5871,7 @@ object ExtensionBridge {
         budgetMs: Long,
         // Auto-rendition expansion fetches the master again;
         // it must NEVER sit on the play path (1.22.34).
-        // Only the Quality drain (fetchRemaining) asks.
+        // Only an explicit tap / Load-all asks.
         expandAuto: Boolean = false,
         // Manual road: 8s resolve share. Background/
         // self-test keep the short 5s share.
@@ -5821,16 +5928,16 @@ object ExtensionBridge {
             // Detached supervisor child (abandonable):
             // budget expiry returns at once even when
             // the source blocks; late answers are
-            // generation-discarded. Extraction ALWAYS
-            // leaves the reserve inside the same
-            // candidate budget (1.23.25, both legs):
-            // resolve/post-processing room is part of
-            // the candidate bound, never borrowed from
-            // the walk behind it.
+            // generation-discarded. Extraction is
+            // bounded BEFORE it starts to leave the
+            // resolve reserve inside the candidate
+            // (1.23.27, both legs): a slow extractor
+            // cannot eat the whole candidate and leave
+            // resolve ~1.5s to hard-fail in.
             abandonable(
                 source.id,
                 StreamWalkPolicy.extractionLegMs(
-                    remainingMs(), true
+                    remainingMs(), true, manual
                 ),
                 "server ${hoster.hosterName}",
                 onAbandon = {
@@ -5893,7 +6000,7 @@ object ExtensionBridge {
                 abandonable(
                     source.id,
                     StreamWalkPolicy.extractionLegMs(
-                        remainingMs(), true
+                        remainingMs(), true, manual
                     ),
                     "server ${hoster.hosterName} repaired-link",
                     manual = abandonManual
@@ -6070,20 +6177,18 @@ object ExtensionBridge {
             orderedVids.map { video ->
                 StreamWalkPolicy.ResolveCandidate(
                     preferred = video.preferred,
-                    groupKey = statedTypeOf(
-                        Hoster(
-                            hosterName = hoster.hosterName,
-                            videoList = listOf(video),
-                            internalData =
-                                hoster.internalData,
-                            memo = hoster.memo
-                        )
-                    ) + "|" + StreamWalkPolicy
+                    // Name + title/track facts only:
+                    // opaque internalData/memo are
+                    // never parsed for type/language.
+                    groupKey = StreamWalkPolicy
+                        .statedTypeOf(
+                            hoster.hosterName,
+                            listOf(video.videoTitle)
+                        ) + "|" + StreamWalkPolicy
                         .videoLanguageSignature(
                             video.videoTitle,
                             video.subtitleTracks.map { it.lang },
-                            video.audioTracks.map { it.lang },
-                            video.internalData
+                            video.audioTracks.map { it.lang }
                         ),
                     // Representative = nearest the
                     // viewer's Preferred quality, not a
@@ -6099,6 +6204,10 @@ object ExtensionBridge {
         )
         var deferredVariants = false
         var deadlineDeferred = false
+        // Bounded draw past this candidate, spent
+        // across every resolve of this hoster in
+        // total (1.23.27, policy cap).
+        var resolveOverdrawUsedMs = 0L
         val passIndices = orderedVids.indices.filter {
             it in resolveNow
         } + orderedVids.indices.filter { it !in resolveNow }
@@ -6174,7 +6283,9 @@ object ExtensionBridge {
             if (StreamWalkPolicy.resolveSweepDue(
                     playRoad = deferVariants,
                     playable = out.isNotEmpty(),
-                    candidateRemainingMs = remainingMs()
+                    candidateRemainingMs = remainingMs(),
+                    manual = manual,
+                    overdrawUsedMs = resolveOverdrawUsedMs
                 )
             ) {
                 sweepRemaining(passPos)
@@ -6237,16 +6348,21 @@ object ExtensionBridge {
                 }
                 continue
             }
-            // Resolve share from CANDIDATE-remaining
-            // only (1.23.25): at most 8s per video on
-            // the manual road (5s background), bounded
-            // by what this candidate's own budget still
-            // holds. No share left = sweep: stated
-            // links ride, the rest defers, never a
-            // timeout failure dressed as a dead server.
+            // Resolve share (1.23.27): at most 8s
+            // per video manual (5s background), drawn
+            // from candidate-remaining plus the
+            // bounded overdraw still unused — a slow
+            // extraction leaving 1.5s still gets a
+            // real resolve try, serially, and the
+            // total past-the-bound draw is capped.
+            // No share left = sweep: stated links
+            // ride, the rest defers, never a timeout
+            // failure dressed as a dead server.
+            val remainingAtResolveStart = remainingMs()
             val share = StreamWalkPolicy
                 .candidateResolveShareMs(
-                    manual, remainingMs()
+                    manual, remainingAtResolveStart,
+                    resolveOverdrawUsedMs
                 )
             if (share <= 0L) {
                 sweepRemaining(passPos)
@@ -6284,6 +6400,12 @@ object ExtensionBridge {
                 resolveError = t
                 null
             }
+            resolveOverdrawUsedMs += StreamWalkPolicy
+                .resolveOverdrawConsumedMs(
+                    remainingAtResolveStart,
+                    System.currentTimeMillis() -
+                        resolveStartedAt
+                )
             // A usable original address (a local-proxy
             // placeholder URL counts — the rewrite makes
             // it playable; blank/about:blank/null does
@@ -6461,59 +6583,67 @@ object ExtensionBridge {
             )
             val originalUsable = originalNormalized != null
             val resolvedUsable = resolvedNormalized != null
-            when {
-                resolved != null &&
-                    resolved.status == Video.State.ERROR -> {
-                    val err = IllegalStateException(
-                        "Server ${hoster.hosterName} " +
-                            "reported an error for " +
-                            v.videoTitle
-                                .ifBlank { "a video" }
-                    )
-                    errors += err
-                    statusErrorFailures +=
-                        "${v.videoTitle.ifBlank { "(untitled video)" }}: " +
-                        "server reported an error"
-                }
-                resolved == null && resolveError == null &&
-                    originalUsable ->
-                    // Resolve answered nothing, but the
-                    // link extraction already gave is
-                    // usable: keep it. Nothing-back means
-                    // no better link, not a dead one —
-                    // discarding it lost working servers.
-                    out += originalNormalized!!
-                resolved == null && resolveError == null -> {
-                    // Resolve answered nothing and there
-                    // is no usable original link either.
-                    val err = IllegalStateException(
-                        "Server ${hoster.hosterName} could not resolve ${v.videoTitle}"
-                    )
-                    errors += err
-                    resolveFailures +=
-                        "${v.videoTitle.ifBlank { "(untitled video)" }}: resolveVideo returned nothing"
-                }
-                !resolvedUsable && originalUsable ->
-                    out += originalNormalized!!
-                resolved != null && !resolvedUsable -> {
-                    val err = IllegalStateException(
-                        "Server ${hoster.hosterName} resolved ${v.videoTitle} to no address"
-                    )
-                    errors += err
-                    resolveFailures +=
-                        "${v.videoTitle.ifBlank { "(untitled video)" }}: " +
-                        "unusable link shape (" +
-                        urlShapeClass(resolved.videoUrl) + ")"
-                }
-                resolved != null ->
+            // One decision door (1.23.27): a usable
+            // original is never hard-failed away —
+            // not on resolve throw, nothing-back,
+            // unusable address, or resolved ERROR.
+            when (
+                StreamWalkPolicy.resolveChoice(
+                    resolvedError = resolved != null &&
+                        resolved.status ==
+                        Video.State.ERROR,
+                    resolvedUsable = resolvedUsable,
+                    originalUsable = originalUsable
+                )
+            ) {
+                StreamWalkPolicy.ResolveChoice.RESOLVED ->
                     out += resolvedNormalized!!
-                else -> {
-                    // Resolve threw and no usable original
-                    // link exists: the error is the outcome.
-                    val t = resolveError!!
-                    errors += t
-                    resolveFailures +=
-                        "${v.videoTitle.ifBlank { "(untitled video)" }}: ${t.stackTraceToString()}"
+                StreamWalkPolicy.ResolveChoice.ORIGINAL ->
+                    out += originalNormalized!!
+                StreamWalkPolicy.ResolveChoice.FAILED -> {
+                    when {
+                        resolved != null &&
+                            resolved.status ==
+                            Video.State.ERROR -> {
+                            val err = IllegalStateException(
+                                "Server ${hoster.hosterName} " +
+                                    "reported an error for " +
+                                    v.videoTitle
+                                        .ifBlank { "a video" }
+                            )
+                            errors += err
+                            statusErrorFailures +=
+                                "${v.videoTitle.ifBlank { "(untitled video)" }}: " +
+                                "server reported an error"
+                        }
+                        resolved == null &&
+                            resolveError == null -> {
+                            val err = IllegalStateException(
+                                "Server ${hoster.hosterName} could not resolve ${v.videoTitle}"
+                            )
+                            errors += err
+                            resolveFailures +=
+                                "${v.videoTitle.ifBlank { "(untitled video)" }}: resolveVideo returned nothing"
+                        }
+                        resolved != null -> {
+                            val err = IllegalStateException(
+                                "Server ${hoster.hosterName} resolved ${v.videoTitle} to no address"
+                            )
+                            errors += err
+                            resolveFailures +=
+                                "${v.videoTitle.ifBlank { "(untitled video)" }}: " +
+                                "unusable link shape (" +
+                                urlShapeClass(
+                                    resolved.videoUrl
+                                ) + ")"
+                        }
+                        else -> {
+                            val t = resolveError!!
+                            errors += t
+                            resolveFailures +=
+                                "${v.videoTitle.ifBlank { "(untitled video)" }}: ${t.stackTraceToString()}"
+                        }
+                    }
                 }
             }
         }
@@ -6550,49 +6680,25 @@ object ExtensionBridge {
         val postDeadline = StreamWalkPolicy
             .postProcessDeadlineMs(
                 System.currentTimeMillis(),
-                startedAt + budgetMs
+                // Candidate bound plus only the
+                // bounded resolve overdraw actually
+                // spent — post-processing never opens
+                // a fresh unbounded road.
+                startedAt + budgetMs +
+                    resolveOverdrawUsedMs
             )
         Diagnostics.noteAttemptStage(
             "resolve",
             serverLabel = hosterDisplayName(hoster)
         )
-        // Post-processing playlist fetches leave the
-        // play road where first playback loses nothing
-        // it needs (representative already subtitled,
-        // or hard/dub, and no separate-audio playlist
-        // to strip-verify): the hoster stays pending
-        // deferred-only and the drain — which expands
-        // masters anyway — does the fetch behind
-        // playback and parks the enriched rows. A
-        // soft/unstated representative with no
-        // subtitles keeps recovery here; subtitles
-        // are that server's whole point.
-        val representative = out.firstOrNull {
-            it.preferred
-        } ?: out.firstOrNull()
-        val deferPostProcess = !expandAuto &&
-            out.isNotEmpty() &&
-            // Only when post-processing would actually
-            // fetch: a complete row defers nothing and
-            // must not earn a drain re-extraction.
-            out.any {
-                it.audioTracks.isEmpty() ||
-                    it.subtitleTracks.isEmpty()
-            } &&
-            StreamWalkPolicy.postProcessDeferrable(
-                statedType = statedTypeOf(hoster),
-                representativeHasSubtitles =
-                    representative?.subtitleTracks
-                        ?.isNotEmpty() == true,
-                hasSeparateAudioPlaylist = out.any {
-                    video ->
-                    video.audioTracks.any { track ->
-                        StreamWalkPolicy
-                            .isPlaylistLike(track.url)
-                    }
-                },
-                drainRoad = false
-            )
+        // Post-processing stays on THIS selected
+        // server's road, inside its candidate bound
+        // (1.23.27): there is no background drain to
+        // defer it to, and deferring it meant a whole
+        // hoster re-extraction later. The shared
+        // post deadline above bounds it; when spent,
+        // recovery/strip simply skip.
+        val deferPostProcess = false
         val expansion = if (expandAuto) {
             expandAutoRenditions(
                 hoster.hosterName, out, postDeadline

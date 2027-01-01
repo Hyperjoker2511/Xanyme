@@ -2727,6 +2727,30 @@ internal fun PlayerCore(
     var pendingPickIdentity by remember {
         mutableStateOf<String?>(null)
     }
+    // Explicit Load all servers (1.23.27): default
+    // off, serial only on the viewer's tap, Stop
+    // cancels. No background/auto server loading.
+    var loadAllRunning by remember {
+        mutableStateOf(false)
+    }
+    var loadAllJob by remember {
+        mutableStateOf<Job?>(null)
+    }
+    // Core Load-all progress (1.23.27): plain counts
+    // for the panel row, plus a tick that lets the
+    // frozen Quality snapshot refresh explicitly on
+    // every progress note (and the final one, after
+    // running flips off) without background churn.
+    var loadAllProgressLabel by remember {
+        mutableStateOf("")
+    }
+    var loadAllTick by remember { mutableStateOf(0) }
+    // Generation guard: a stopped run's late
+    // progress note must never clobber a fresh
+    // Load all started right after it.
+    var loadAllGeneration by remember {
+        mutableStateOf(0)
+    }
     // Whose pending servers the Server tab shows
     // (1.23.20 root): serving identity only arrives
     // on a SUCCESSFUL load, so during loading and
@@ -2914,13 +2938,123 @@ internal fun PlayerCore(
                     false
                 )
             ) {
-                PlayerPrefs.subDelaySeriesKey(mediaId)
-                    ?.let { prefs.getInt(it, 0) } ?: 0
+                // Per series AND per donor (1.23.27):
+                // borrowed cues timed for another
+                // encode keep their own offset; own
+                // files ride the series key. The link
+                // set is usually still empty here, so
+                // the donor reload effect below lands
+                // the donor value when playback starts.
+                PlayerPrefs.subtitleOffsetMs(
+                    prefs, mediaId,
+                    videos.getOrNull(currentIndex)
+                        ?.borrowedSubtitlesFrom ?: ""
+                )
             } else {
                 0
             }
         )
     }
+    // Donor reload (1.23.27): when the playing link
+    // or its subtitle donor changes and timing is
+    // remembered, load THAT donor's stored offset
+    // (series fallback inside subtitleOffsetMs) —
+    // one donor's fix never shifts another's cues.
+    // Remember off = the session value stands; a
+    // server switch never silently resets it.
+    val subOffsetDonorLabel =
+        videos.getOrNull(currentIndex)
+            ?.borrowedSubtitlesFrom ?: ""
+    val subOffsetLinkUrl =
+        videos.getOrNull(currentIndex)?.url ?: ""
+    LaunchedEffect(
+        currentIndex, subOffsetLinkUrl,
+        subOffsetDonorLabel, subDelayRemember
+    ) {
+        if (subDelayRemember &&
+            subOffsetLinkUrl.isNotBlank()
+        ) {
+            subDelayMs = PlayerPrefs.subtitleOffsetMs(
+                prefs, mediaId, subOffsetDonorLabel
+            )
+        }
+    }
+    // Earlier-than-voice primary subtitles
+    // (1.23.27): ExoPlayer never hands over future
+    // cues, so a negative offset renders the
+    // SELECTED external/borrowed file's parsed cues
+    // looked up ahead of the voice
+    // (subtitleCueLookupPositionMs) and suppresses
+    // onCues. Embedded-only (or a file that yields
+    // no cues) keeps the honest fallback: onCues
+    // presents on time and the viewer is told, in
+    // onSubDelay / the fetch below — never faked.
+    var primaryEarlierCues by remember {
+        mutableStateOf<List<SecondaryCue>>(emptyList())
+    }
+    var primaryEarlierLoadedKey by remember {
+        mutableStateOf("")
+    }
+    val earlierLink = videos.getOrNull(currentIndex)
+    val earlierSelectedExtIdx = playerTextTracks(tracks)
+        .firstOrNull { it.selected && it.external }
+        ?.format?.id?.removePrefix("external:")
+        ?.toIntOrNull()
+    // The selected file itself, sign aside: the
+    // timing pick reads this to tell the truth
+    // before the new offset recomposes.
+    val earlierFileEntry = if (
+        subPref != "off" &&
+        earlierLink != null &&
+        !earlierLink.hardSubbed &&
+        earlierLink.subType != "hard"
+    ) {
+        earlierSelectedExtIdx?.let { idx ->
+            earlierLink.subtitleUrls.getOrNull(idx)
+        }
+    } else {
+        null
+    }
+    val earlierEntry = if (subDelayMs < 0) {
+        earlierFileEntry
+    } else {
+        null
+    }
+    val earlierFetchKey = if (
+        earlierLink != null && earlierEntry != null
+    ) {
+        earlierLink.url + "|" + earlierSelectedExtIdx +
+            "|" + earlierEntry.second
+    } else {
+        ""
+    }
+    LaunchedEffect(earlierFetchKey) {
+        if (earlierFetchKey.isBlank()) {
+            primaryEarlierCues = emptyList()
+            primaryEarlierLoadedKey = ""
+            return@LaunchedEffect
+        }
+        val link = earlierLink
+            ?: return@LaunchedEffect
+        val entry = earlierEntry
+            ?: return@LaunchedEffect
+        val cues = withContext(Dispatchers.IO) {
+            fetchSecondarySubtitleCues(
+                entry.second, subtitleHeadersFor(link)
+            )
+        }
+        primaryEarlierCues = cues
+        primaryEarlierLoadedKey = earlierFetchKey
+        if (cues.isEmpty()) {
+            playerNote = "Earlier timing couldn't " +
+                "read this subtitle file — subtitles " +
+                "stay on time"
+        }
+    }
+    val primaryEarlierActive = subDelayMs < 0 &&
+        earlierFetchKey.isNotBlank() &&
+        primaryEarlierLoadedKey == earlierFetchKey &&
+        primaryEarlierCues.isNotEmpty()
     // Gain leg of the one volume: 0 at or below 100%,
     // +600 mB (+6 dB) at 200%. The panel's percent
     // control writes it through onBoost, the swipe
@@ -3196,6 +3330,9 @@ internal fun PlayerCore(
                         currentDroppedHosters, arrival.dropped
                     )
             }
+            // During explicit Load all every arrival
+            // is an explicit snapshot refresh.
+            if (loadAllRunning) loadAllTick++
             // Every arrival refreshes the union of
             // pickable (pending + failed) servers.
             pendingServerRows = unionPendingRows(
@@ -3236,50 +3373,11 @@ internal fun PlayerCore(
     LaunchedEffect(settingsOpen, settingsSection) {
         sheetDoor = settingsSection
     }
-    LaunchedEffect(
-        settingsOpen, settingsSection, sheetDoor,
-        servingSourceId, servingEpisodeUrl
-    ) {
-        // Quality OR Server door, however reached —
-        // quick door or phone switcher tab — is the
-        // viewer's hand: drain upgrade (manualOpen)
-        // + retained-domain retry (gate P1-4).
-        // Drain only beside PLAYBACK: opening the
-        // Server tab during loading shows the pending
-        // rows for a hand tap, it must not auto-extract
-        // them in parallel with the walk still running
-        // (serial extraction, never hammering).
-        if (settingsOpen &&
-            (settingsSection == "quality" ||
-                sheetDoor == "quality" ||
-                sheetDoor == "server") &&
-            !loading && videos.isNotEmpty() &&
-            servingSourceId != 0L &&
-            servingEpisodeUrl.isNotBlank()
-        ) {
-            ExtensionBridge.fetchRemaining(
-                servingSourceId, servingEpisodeUrl,
-                preferredType =
-                    PlaybackSettings.preferredSubType(context),
-                preferredLanguage = preferredHosterLanguage(
-                    context,
-                    PlaybackSettings.preferredSubType(context)
-                ),
-                mediaId = mediaId,
-                needsSubtitleDonor =
-                    playingNeedsSubtitleDonor(),
-                // Quality-open is the viewer's hand:
-                // a background-origin breaker does not
-                // block this drain (1.22.54).
-                manualOpen = true
-            )
-        }
-        // Panel closed: the bounded drain CONTINUES
-        // behind playback (1.22.54) so Quality is
-        // complete on next open; it stops on switch/
-        // new resolve (epoch + one-drain rule), never
-        // extracts unbounded.
-    }
+    // No auto server loading (1.23.27): opening
+    // Quality loads nothing. Only a tapped server
+    // or the explicit Load all button extracts,
+    // serially. (fetchRemaining auto-drain removed
+    // from this road; cancelDrain on close/pick.)
     // Server-tab master expansion (1.23.22): opening
     // the Server tab is the ask — expand the masters
     // of the links already known (playing server
@@ -4245,7 +4343,37 @@ internal fun PlayerCore(
     // Back NEVER touches panelActivityTick/controlsTick
     // while a panel is open — a press meant to close must
     // not extend the 15 s auto-close it is escaping.
+    // Previous background work closes on the next
+    // tap, panel close and leaving the player
+    // (1.23.27): stop Load all + cancelDrain for
+    // both the serving and pending identities.
+    fun stopLoadAllAndDrain() {
+        loadAllJob?.cancel()
+        loadAllJob = null
+        loadAllRunning = false
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            ExtensionBridge.cancelDrain(
+                servingSourceId, servingEpisodeUrl
+            )
+        }
+        if (pendingSourceId != 0L &&
+            pendingEpisodeUrl.isNotBlank() &&
+            (pendingSourceId != servingSourceId ||
+                pendingEpisodeUrl != servingEpisodeUrl)
+        ) {
+            ExtensionBridge.cancelDrain(
+                pendingSourceId, pendingEpisodeUrl
+            )
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { stopLoadAllAndDrain() }
+    }
+
     fun closePanelToControls() {
+        stopLoadAllAndDrain()
         lastPanelCloseMs[0] = android.os.SystemClock.uptimeMillis()
         settingsOpen = false
         sourcesOpen = false
@@ -4833,13 +4961,20 @@ internal fun PlayerCore(
     // composition apply); this one is added from the effect
     // after apply, runs after it, and re-presents the cues
     // capped — immediately, or cleared-then-delayed when a
-    // delay is chosen. Earlier-than-voice is not offered:
-    // the player never hands over future cues, so that
-    // direction is deferred named rather than faked.
+    // delay is chosen. Earlier-than-voice (negative,
+    // 1.23.27) cannot ride this callback — the player
+    // never hands over future cues — so when the parsed
+    // selected-file road is active this listener
+    // suppresses onCues and presents the looked-ahead
+    // cue instead; embedded-only falls back to on-time
+    // presentation, told plainly, never faked as shifted.
     // Ordinary cues pass through cappedSubtitleCues as the
     // exact delivered objects; only a cue that would
     // render past two lines is rebuilt.
-    DisposableEffect(exoPlayer, subDelayMs, subSize) {
+    DisposableEffect(
+        exoPlayer, subDelayMs, subSize,
+        primaryEarlierActive, primaryEarlierCues
+    ) {
         val handler = android.os.Handler(
             android.os.Looper.getMainLooper()
         )
@@ -4857,13 +4992,38 @@ internal fun PlayerCore(
                 )
             )
         }
+        fun presentEarlier() {
+            val text = secondaryCueAt(
+                primaryEarlierCues,
+                subtitleCueLookupPositionMs(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    subDelayMs
+                )
+            )
+            present(
+                if (text.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    listOf(
+                        androidx.media3.common.text.Cue
+                            .Builder().setText(text)
+                            .build()
+                    )
+                }
+            )
+        }
         val listener = object : Player.Listener {
             override fun onCues(
                 cueGroup: androidx.media3.common.text.CueGroup
             ) {
                 val cues = cueGroup.cues
                 handler.removeCallbacksAndMessages(null)
-                if (subDelayMs <= 0) {
+                if (primaryEarlierActive) {
+                    // Suppress the on-time group; the
+                    // parsed road owns the picture.
+                    presentEarlier()
+                } else if (subDelayMs <= 0) {
                     present(cues)
                 } else {
                     subtitleViewRef?.setCues(emptyList())
@@ -4882,8 +5042,12 @@ internal fun PlayerCore(
         // once, instead of waiting for the next cue group
         // (the view may not exist yet on first composition
         // — present() then simply does nothing and the
-        // listener owns every cue that follows).
-        if (exoPlayer.currentCues.cues.isNotEmpty()) {
+        // listener owns every cue that follows). The
+        // earlier road presents its looked-ahead cue,
+        // never the on-time group.
+        if (primaryEarlierActive) {
+            presentEarlier()
+        } else if (exoPlayer.currentCues.cues.isNotEmpty()) {
             present(exoPlayer.currentCues.cues)
         }
         onDispose {
@@ -4892,9 +5056,68 @@ internal fun PlayerCore(
             // Switching timing/size (or leaving) must not
             // leave the view cleared until the next cue
             // group: re-show the current cues, capped.
-            runCatching {
-                present(exoPlayer.currentCues.cues)
+            // Leaving the earlier road re-shows on-time;
+            // entering it must not flash the on-time
+            // group (the new effect presents earlier).
+            if (!primaryEarlierActive) {
+                runCatching {
+                    present(exoPlayer.currentCues.cues)
+                }
             }
+        }
+    }
+    // Earlier road render loop (1.23.27): onCues only
+    // fires at on-time cue boundaries, so the
+    // looked-ahead cue needs its own clock — 200 ms
+    // off the live position (seek/pause included),
+    // presenting through the same capped SubtitleView
+    // road so style, size and place never change.
+    LaunchedEffect(
+        primaryEarlierActive, primaryEarlierCues,
+        subDelayMs, subSize
+    ) {
+        if (!primaryEarlierActive) {
+            return@LaunchedEffect
+        }
+        var lastText: String? = null
+        var first = true
+        while (true) {
+            val text = secondaryCueAt(
+                primaryEarlierCues,
+                subtitleCueLookupPositionMs(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    subDelayMs
+                )
+            )
+            if (first || text != lastText) {
+                first = false
+                lastText = text
+                val view = subtitleViewRef
+                if (view != null) {
+                    view.setCues(
+                        cappedSubtitleCues(
+                            if (text.isNullOrBlank()) {
+                                emptyList()
+                            } else {
+                                listOf(
+                                    androidx.media3.common
+                                        .text.Cue.Builder()
+                                        .setText(text)
+                                        .build()
+                                )
+                            },
+                            view.width, view.height,
+                            view.paddingBottom,
+                            PlayerPrefs
+                                .subtitleTextSizeFraction(
+                                    subSize
+                                )
+                        )
+                    )
+                }
+            }
+            delay(200L)
         }
     }
 
@@ -6535,6 +6758,57 @@ internal fun PlayerCore(
      * regardless of Off/hard: readiness is about the
      * track list, not the subtitle choice.
      */
+    /**
+     * Proof-of-no-text donor re-trigger (1.23.27):
+     * the playing link just proved it carries no
+     * text track, so search the LOADED set again
+     * ([borrowAfterNoTextProof] — no unselected
+     * server is ever opened here). Gained files ride
+     * the existing late-donor re-attach at the same
+     * place; the once-per-episode note is consumed
+     * with the borrowing said plainly. Returns true
+     * when the playing link gained subtitle files.
+     */
+    fun retriggerBorrowAfterNoTextProof(): Boolean {
+        if (localMode || subPref == "off" ||
+            subtitleIntentOff()
+        ) {
+            return false
+        }
+        val playing = videos.getOrNull(currentIndex)
+            ?: return false
+        if (playing.subtitleUrls.isNotEmpty() ||
+            playing.hardSubbed ||
+            playing.subType == "hard"
+        ) {
+            return false
+        }
+        val before = subtitleSignature(playing)
+        val after = borrowAfterNoTextProof(
+            videos, playing.url, prefSubLang
+        )
+        val playingAfter =
+            after.getOrNull(currentIndex) ?: return false
+        if (playingAfter.url != playing.url ||
+            playingAfter.subtitleUrls.isEmpty() ||
+            subtitleSignature(playingAfter) == before
+        ) {
+            return false
+        }
+        videos = after
+        subtitleReattachKey = playingAfter.url + "|" +
+            subtitleSignature(playingAfter)
+        noSubNoteLinkKey = "$mediaId:$episodeNumber"
+        showSubtitleNote(
+            "nosub:$mediaId:$episodeNumber",
+            "No subtitles on this server — borrowing " +
+                "them from " +
+                playingAfter.borrowedSubtitlesFrom
+                    .ifBlank { "a loaded server" } + "."
+        )
+        return true
+    }
+
     fun checkTracksSettle() {
         val link = videos.getOrNull(currentIndex)
         val current = tracks
@@ -6563,6 +6837,11 @@ internal fun PlayerCore(
             tracksSettledLinkKey = key
             tracksSettleWatchKey = null
             tracksSettleSinceMs = 0L
+            // Settled-empty is proof of no text:
+            // re-trigger the loaded-set donor search
+            // now, not only when a later arrival or
+            // the note's own settle happens by.
+            retriggerBorrowAfterNoTextProof()
         }
     }
 
@@ -6628,6 +6907,17 @@ internal fun PlayerCore(
         if (nowMs - noSubWatchSinceMs < NO_SUB_NOTE_SETTLE_MS) {
             return
         }
+        // Proof landed: one loaded-set donor search
+        // before saying anything (1.23.27). Gained
+        // files re-attach and the borrowing is said
+        // inside the re-trigger; no donor, the note
+        // names the best loaded donor if one exists
+        // (files stated but not loaded), else
+        // Quality is the door — never a dead end.
+        if (retriggerBorrowAfterNoTextProof()) {
+            clearWatch()
+            return
+        }
         noSubNoteLinkKey = key
         clearWatch()
         showSubtitleNote(
@@ -6636,7 +6926,10 @@ internal fun PlayerCore(
                 subType = effectiveType,
                 localMode = localMode,
                 hasSubtitleFiles =
-                    link.subtitleUrls.isNotEmpty()
+                    link.subtitleUrls.isNotEmpty(),
+                donorLabel = subtitleDonorChoices(
+                    videos, link, prefSubLang
+                ).firstOrNull()?.second ?: ""
             )
         )
     }
@@ -11812,86 +12105,27 @@ internal fun PlayerCore(
             )
         }
         if (loading) {
-            // Clean loading (Patch A, owner): spinner +
-            // title/episode only — no resolving/server/
-            // source names anywhere in player UI (names
-            // live in Diagnostics / Copy report). After
-            // ~9s of THIS loading state one plain line,
-            // "Still loading…". The rate-limited wait is
-            // the one stage line shown as-is: plain, no
-            // name, and it explains a real wait. The raw
-            // stage text is never displayed, so no
-            // producer can leak a name here again.
-            val resolveStage by ExtensionBridge.resolveStage
-                .collectAsState()
-            var stillLoading by remember {
-                mutableStateOf(false)
-            }
-            LaunchedEffect(Unit) {
-                kotlinx.coroutines.delay(
-                    com.xanyme.app.data.StreamWalkPolicy
-                        .CLEARANCE_FAST_BAIL_MS
-                )
-                stillLoading = true
-            }
-            // Plain stage words from the existing
-            // resolve state, allowlisted exact strings
-            // only — a stage line can never carry a
-            // server/source name onto this screen,
-            // whatever a producer wrote. The serial
-            // envelope is untouched: these words only
-            // say which leg is already running.
-            val stageLine = when {
-                resolveStage?.startsWith("Rate-limited") == true ->
-                    resolveStage
-                resolveStage == "Finding servers…" ||
-                    resolveStage == "Loading server…" ->
-                    resolveStage
-                stillLoading -> "Still loading…"
-                else -> null
-            }
-            Column(
+            // Clean loading (1.23.27, owner): spinner
+            // ONLY plus the Back bar — no Finding
+            // servers, no title, no Source/Servers
+            // text anywhere on this screen.
+            Box(
                 modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
+                contentAlignment = Alignment.Center
             ) {
                 if (isTv) {
-                    com.xanyme.app.ui.theme.MotionProgressIndicator(
-                        color = AccentStore.currentOnDark.color,
-                        modifier = Modifier.size(du(52f))
-                    )
-                    Text(
-                        if (title.isNotBlank()) {
-                            "$title — $episodeLabel"
-                        } else {
-                            episodeLabel
-                        },
-                        color = Color(0xFFCCCCCC),
-                        fontSize = su(14f),
-                        modifier = Modifier.padding(top = du(14f))
-                    )
-                    stageLine?.let { line ->
-                        Text(
-                            line,
-                            color = Color.White,
-                            fontSize = su(16f),
-                            modifier = Modifier.padding(top = du(6f))
+                    com.xanyme.app.ui.theme
+                        .MotionProgressIndicator(
+                            color = AccentStore
+                                .currentOnDark.color,
+                            modifier = Modifier.size(du(52f))
                         )
-                    }
                 } else {
-                    com.xanyme.app.ui.theme.MotionProgressIndicator(color = AccentStore.currentOnDark.color)
-                    Text(
-                        if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
-                        color = Color(0xFFCCCCCC),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(top = 16.dp)
-                    )
-                    stageLine?.let { line ->
-                        Text(
-                            line,
-                            color = Color.White,
-                            modifier = Modifier.padding(top = 4.dp)
+                    com.xanyme.app.ui.theme
+                        .MotionProgressIndicator(
+                            color = AccentStore
+                                .currentOnDark.color
                         )
-                    }
                 }
             }
         } else if (streamError != null) {
@@ -12221,8 +12455,13 @@ internal fun PlayerCore(
         val secondaryCueText = if (
             secondarySubLabel != "Off" && subPref != "off"
         ) {
-            secondaryCueAt(
-                secondaryCues, positionMs + subDelayMs
+            // Same sign rule as the primary road
+            // (1.23.27): positive = later, so look
+            // up behind the voice; negative = earlier,
+            // look ahead. positionMs + delay was the
+            // opposite direction.
+            secondaryCueAtOffset(
+                secondaryCues, positionMs, subDelayMs
             )
         } else {
             null
@@ -12428,21 +12667,6 @@ internal fun PlayerCore(
                 } else {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.currentOnDark.color
-                    )
-                }
-                if (switchStillLoading) {
-                    Text(
-                        "Still loading…",
-                        color = Color.White,
-                        fontSize = if (isTv) su(16f) else 15.sp,
-                        modifier = Modifier
-                            .padding(top = 12.dp)
-                            .clip(
-                                androidx.compose.foundation.shape
-                                    .RoundedCornerShape(16.dp)
-                            )
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -13977,6 +14201,140 @@ internal fun PlayerCore(
         }
         },
         {
+        // Explicit Load all servers (1.23.27):
+        // the core road — serial, exactly once per
+        // listed slot including failed retries, a
+        // 429 stops the whole plan, Stop cancels
+        // through cancelDrain, answers publish live
+        // through lateArrivals (merged above without
+        // moving the playing index). Default off —
+        // only this tap starts it, never auto.
+        fun stopLoadAllServers() {
+            stopLoadAllAndDrain()
+            if (pendingPickBusy != null &&
+                pendingPickJob?.isActive != true
+            ) {
+                pendingPickBusy = null
+            }
+        }
+        fun startLoadAllServers() {
+            if (loadAllRunning) return
+            val sid = pendingSourceId
+            val epUrl = pendingEpisodeUrl
+            if (sid == 0L || epUrl.isBlank()) {
+                playerNote =
+                    "Servers can't be loaded here"
+                return
+            }
+            // A hand pick in flight wins; Load all
+            // never runs beside it (serial, one road).
+            if (pendingPickJob?.isActive == true) {
+                playerNote = "Trying that server\u2026"
+                return
+            }
+            loadAllRunning = true
+            loadAllJob = null
+            val generation = ++loadAllGeneration
+            loadAllProgressLabel =
+                "Loading servers one by one\u2026"
+            loadAllTick++
+            val started = ExtensionBridge.loadAllServers(
+                sid, epUrl,
+                onProgress = { progress ->
+                    // Core calls from its IO scope:
+                    // every UI write hops to main.
+                    scope.launch {
+                        if (generation !=
+                            loadAllGeneration
+                        ) {
+                            return@launch
+                        }
+                        loadAllTick++
+                        pendingServerRows =
+                            unionPendingRows(
+                                sid, epUrl,
+                                ExtensionBridge
+                                    .pendingServerRows(
+                                        sid, epUrl
+                                    )
+                            )
+                        val finished = progress.stopped ||
+                            (progress.total > 0 &&
+                                progress.done >=
+                                progress.total)
+                        loadAllProgressLabel = when {
+                            progress.rateLimited ->
+                                "A server asked us to " +
+                                    "wait — stopped " +
+                                    "loading. Try " +
+                                    "again later."
+                            progress.stopped &&
+                                progress.done <
+                                progress.total ->
+                                "Stopped — " +
+                                    "${progress.done} " +
+                                    "of " +
+                                    "${progress.total} " +
+                                    "checked"
+                            finished ->
+                                "Checked " +
+                                    "${progress.total} " +
+                                    "servers \u00b7 " +
+                                    "${progress.ready} " +
+                                    "ready" +
+                                    if (progress.failed >
+                                        0
+                                    ) {
+                                        " \u00b7 " +
+                                            "${progress.failed}" +
+                                            " failed"
+                                    } else {
+                                        ""
+                                    }
+                            else ->
+                                "Loading servers one " +
+                                    "by one\u2026 " +
+                                    "${progress.done} " +
+                                    "of " +
+                                    "${progress.total}"
+                        }
+                        if (finished) {
+                            loadAllRunning = false
+                            loadAllJob = null
+                            if (pendingPickJob
+                                    ?.isActive != true
+                            ) {
+                                pendingPickBusy = null
+                            }
+                            if (progress.rateLimited) {
+                                playerNote =
+                                    "A server asked " +
+                                        "us to wait — " +
+                                        "stopped loading"
+                            }
+                        }
+                    }
+                },
+                mediaId = mediaId
+            )
+            if (!started) {
+                // Nothing pending (or a core Load all
+                // already owns the drain): never leave
+                // the row claiming work that is not
+                // ours. Failed rows stay tappable and
+                // Load all retries them when listed.
+                loadAllRunning = false
+                loadAllProgressLabel = ""
+                loadAllTick++
+                pendingServerRows = unionPendingRows(
+                    sid, epUrl,
+                    ExtensionBridge.pendingServerRows(
+                        sid, epUrl
+                    )
+                )
+                playerNote = "No servers left to load"
+            }
+        }
         // The ONE hand-pick road (1.23.20): a pending/
         // failed server tapped in the Quality/Server
         // tab, in EVERY state — playing, loading, or
@@ -14324,7 +14682,23 @@ internal fun PlayerCore(
                                                 pickResumeMs
                                         )
                                     } else {
-                                        playerNote = "Playing"
+                                        playerNote =
+                                            playingToastLabel(
+                                                videoLinkServerName(
+                                                    link,
+                                                    effectiveTypeForLink(
+                                                        link
+                                                    )
+                                                ),
+                                                effectiveTypeForLink(
+                                                    link
+                                                ),
+                                                videoLinkResolution(
+                                                    link
+                                                )?.let {
+                                                    "${it}p"
+                                                } ?: ""
+                                            )
                                     }
                                 } else {
                                     pickFailed(
@@ -14371,31 +14745,10 @@ internal fun PlayerCore(
                                     )
                             )
                     }
-                    // The pick cancelled the drain to stay
-                    // serial; a successful pick resumes it
-                    // behind the still-open panel. A failed
-                    // pick does not restart it (no hammering
-                    // a challenged road).
-                    if (played) {
-                        ExtensionBridge.fetchRemaining(
-                            sid, epUrl,
-                            preferredType = PlaybackSettings
-                                .preferredSubType(context),
-                            preferredLanguage =
-                                preferredHosterLanguage(
-                                    context,
-                                    PlaybackSettings
-                                        .preferredSubType(context)
-                                ),
-                            mediaId = mediaId,
-                            manualOpen = settingsOpen &&
-                                (settingsSection == "quality" ||
-                                    sheetDoor == "quality" ||
-                                    sheetDoor == "server"),
-                            needsSubtitleDonor =
-                                playingNeedsSubtitleDonor()
-                        )
-                    }
+                    // No drain resumes behind the
+                    // panel (1.23.27): background work
+                    // stays closed until the viewer
+                    // taps a server or Load all.
                 }
             }
         }
@@ -14772,6 +15125,19 @@ internal fun PlayerCore(
                     qualityPendingRows = pendingServerRows,
                     qualityPendingBusy = pendingPickBusy,
                     onPendingServer = { pickPendingServer(it) },
+                    loadAllRunning = loadAllRunning,
+                    loadAllProgressLabel =
+                        loadAllProgressLabel,
+                    loadAllTick = loadAllTick,
+                    onLoadAllServers = {
+                        startLoadAllServers()
+                    },
+                    onStopLoadAllServers = {
+                        stopLoadAllServers()
+                    },
+                    onQualityPick = {
+                        stopLoadAllAndDrain()
+                    },
                     currentQuality = qualityRowIdx
                         .indexOf(currentIndex).coerceAtLeast(0),
                     onQuality = { idx ->
@@ -14918,6 +15284,23 @@ internal fun PlayerCore(
                     borrowedSubtitlesFrom =
                         currentLink?.borrowedSubtitlesFrom
                             ?: "",
+                    // Best loaded donor by name for
+                    // the no-subtitle note (1.23.27),
+                    // loaded set only — computed only
+                    // when the note can show.
+                    subtitleDonorLabel =
+                        if (subtitleOptions.isEmpty() &&
+                            tracksReady
+                        ) {
+                            currentLink?.let { link ->
+                                subtitleDonorChoices(
+                                    videos, link,
+                                    prefSubLang
+                                ).firstOrNull()?.second
+                            } ?: ""
+                        } else {
+                            ""
+                        },
                     streamInfoSummary = streamInfoSummary,
                     unsupportedAudioNote = unsupportedAudioNote,
                     unsupportedSubtitleNote = unsupportedSubtitleNote,
@@ -15073,16 +15456,45 @@ internal fun PlayerCore(
                             .setPlayerBackground(context, v)
                     },
                     subDelayMs = subDelayMs,
-                    onSubDelay = {
-                        subDelayMs = it
-                        // Remembered per series only when
-                        // the remember row is on (Patch F3).
+                    onSubDelay = { picked ->
+                        val clamped = PlayerPrefs
+                            .clampSubtitleOffsetMs(picked)
+                        subDelayMs = clamped
+                        // Earlier with no selected
+                        // subtitle file cannot shift
+                        // embedded cues: say so plainly
+                        // instead of faking it (the
+                        // fetch road says it too when a
+                        // file yields no cues).
+                        if (clamped < 0 &&
+                            earlierFileEntry == null &&
+                            tracksReady
+                        ) {
+                            playerNote = "Earlier " +
+                                "timing needs a " +
+                                "subtitle file on " +
+                                "this server — " +
+                                "subtitles stay " +
+                                "on time"
+                        }
+                        // Remembered per series AND per
+                        // donor only when the remember
+                        // row is on (Patch F3, 1.23.27):
+                        // borrowed files write their
+                        // donor key, own files the
+                        // series key (subOffsetDonorKey
+                        // falls back to it).
                         if (subDelayRemember) {
-                            PlayerPrefs.subDelaySeriesKey(mediaId)
-                                ?.let { key ->
-                                    prefs.edit().putInt(key, it)
-                                        .apply()
-                                }
+                            PlayerPrefs.subOffsetDonorKey(
+                                mediaId,
+                                currentLink
+                                    ?.borrowedSubtitlesFrom
+                                    ?: ""
+                            )?.let { key ->
+                                prefs.edit()
+                                    .putInt(key, clamped)
+                                    .apply()
+                            }
                         }
                     },
                     subDelayRemember = subDelayRemember,
@@ -15093,17 +15505,44 @@ internal fun PlayerCore(
                                 .KEY_SUB_DELAY_REMEMBER_SERIES,
                             remember
                         )
-                        // On: save the current delay for
-                        // this series now. Off: forget it,
-                        // so the next episode is on-time.
-                        PlayerPrefs.subDelaySeriesKey(mediaId)
-                            ?.let { key ->
-                                if (remember) {
-                                    editor.putInt(key, subDelayMs)
-                                } else {
-                                    editor.remove(key)
-                                }
+                        // On: save the current offset
+                        // for this series+donor now.
+                        // Off: forget the series key
+                        // and every donor key for this
+                        // series, so the next episode
+                        // is on-time on every server.
+                        if (remember) {
+                            PlayerPrefs.subOffsetDonorKey(
+                                mediaId,
+                                currentLink
+                                    ?.borrowedSubtitlesFrom
+                                    ?: ""
+                            )?.let { key ->
+                                editor.putInt(
+                                    key, subDelayMs
+                                )
                             }
+                        } else {
+                            PlayerPrefs
+                                .subDelaySeriesKey(mediaId)
+                                ?.let { editor.remove(it) }
+                            mediaId?.takeIf { it > 0 }
+                                ?.let { id ->
+                                    val prefix =
+                                        "player_sub_" +
+                                            "offset_ms_" +
+                                            id + "_"
+                                    prefs.all.keys
+                                        .filter {
+                                            it.startsWith(
+                                                prefix
+                                            )
+                                        }
+                                        .forEach {
+                                            editor.remove(it)
+                                        }
+                                }
+                        }
                         editor.apply()
                     },
                     boostMb = boostMb,

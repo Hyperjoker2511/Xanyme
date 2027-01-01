@@ -535,10 +535,9 @@ internal data class PlannedServerQuality(
 
 /**
  * Quality rows inside one server: Auto first, then
- * EVERY height row inline — every separate-Video link
- * and every master variant, duplicate heights and
- * all (bitrate/detail tells them apart; nothing is
- * collapsed or hidden behind an expand tap). The
+ * every height ONCE, full inside the expanded
+ * server — duplicate heights from links/variants
+ * merge into one row with details stated once. The
  * expanded master's own Auto link is represented by
  * the Auto row itself when no playing-master variants
  * own that choice; beside variants it stays as its
@@ -584,11 +583,44 @@ internal fun planServerQualities(
             detail = link.detail
         )
     }
-    val sorted = heightRows.sortedByDescending {
+    // Deduped full qualities (1.23.27): Auto once,
+    // each height once. A playing variant and its
+    // same-height link are ONE row (variant wins on
+    // the playing server, it pins in place); details
+    // merge stated-once short. Height-less rows keep
+    // one row per distinct detail (bitrate rows).
+    val deduped = heightRows
+        .groupBy { row ->
+            row.height?.takeIf { it > 0 }?.let { "h:$it" }
+                ?: ("d:" + (row.detail ?: "")
+                    .lowercase().trim())
+        }
+        .values.map { group ->
+            val winner = group.maxWithOrNull(
+                compareBy<PlannedServerQuality> {
+                    if (it.playing) 2 else 0
+                }.thenBy {
+                    if (it.selected) 1 else 0
+                }.thenBy {
+                    if (it.action ==
+                        ServerQualityAction.VARIANT
+                    ) 1 else 0
+                }
+            ) ?: group.first()
+            winner.copy(
+                selected = group.any { it.selected },
+                playing = group.any { it.playing },
+                detail = dedupeDetailParts(
+                    *group.mapNotNull { it.detail }
+                        .toTypedArray()
+                )
+            )
+        }
+    val sorted = deduped.sortedByDescending {
         it.height ?: 0
     }
     if (sorted.size <= 1 && masterAuto == null) {
-        return sorted
+        return onePlayingMarker(sorted)
     }
     val bestLink = links.maxWithOrNull(
         compareBy<ServerLinkQuality> { it.height ?: 0 }
@@ -613,7 +645,8 @@ internal fun planServerQualities(
             action = ServerQualityAction.AUTO_VARIANT,
             linkIndex = -1,
             selected = variants.none { it.selected },
-            playing = false
+            playing = variants.none { it.selected } &&
+                variants.any { it.playingNow }
         )
     } else {
         PlannedServerQuality(
@@ -626,7 +659,7 @@ internal fun planServerQualities(
             playing = false
         )
     }
-    return listOf(auto) + sorted
+    return onePlayingMarker(listOf(auto) + sorted)
 }
 
 
@@ -805,3 +838,288 @@ internal fun failedServerRowDetail(
         verdict + " \u00b7 " + status
     }
 }
+
+// ---- 1.23.27 YouTube-style Quality flow ----
+// First choice is the type (Dub/Sub/Soft/Hard, split
+// by language only where a type really splits), then
+// one-line servers in that choice only, tap expands
+// deduped qualities. Pure logic, unit-tested.
+
+/** Short stated-once detail: split on the middot,
+ *  drop repeats (each height/bitrate/language
+ *  stated once), cap the parts. */
+internal fun dedupeDetailParts(
+    vararg details: String
+): String? {
+    val seen = mutableSetOf<String>()
+    val parts = mutableListOf<String>()
+    for (detail in details) {
+        for (raw in detail.split("\u00b7")) {
+            val part = raw.trim()
+            if (part.isBlank()) continue
+            if (!seen.add(part.lowercase())) continue
+            parts += part
+            if (parts.size >= 4) break
+        }
+        if (parts.size >= 4) break
+    }
+    return parts.joinToString(" \u00b7 ")
+        .takeIf { it.isNotBlank() }
+}
+
+/** Exactly one Playing marker: the selected row if
+ *  any, else the first playing row; every other row
+ *  loses the marker (Auto playing + its height row
+ *  playing was two markers for one stream). */
+internal fun onePlayingMarker(
+    rows: List<PlannedServerQuality>
+): List<PlannedServerQuality> {
+    val winner = rows.indexOfFirst {
+        it.selected && it.playing
+    }.takeIf { it >= 0 }
+        ?: rows.indexOfFirst { it.playing }
+    if (winner < 0) return rows
+    return rows.mapIndexed { i, row ->
+        if (i == winner || !row.playing) row
+        else row.copy(playing = false)
+    }
+}
+
+private val QUALITY_LANGUAGES = listOf(
+    "English", "Hindi", "Japanese", "Korean",
+    "Chinese", "Spanish", "Portuguese", "French",
+    "German", "Italian", "Russian", "Arabic",
+    "Tamil", "Telugu", "Malayalam", "Bengali",
+    "Urdu", "Thai", "Vietnamese", "Indonesian"
+)
+
+/** Stated language inside a pending/dropped name. */
+internal fun qualityLanguageInName(name: String): String =
+    QUALITY_LANGUAGES.firstOrNull {
+        Regex("""\b""" + it + """\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(name)
+    } ?: ""
+
+/** One first-choice row: a type, split by language
+ *  only where that type has more than one stated
+ *  language. Counts are the frozen snapshot's. */
+internal data class QualityTypeChoice(
+    val key: String,
+    val type: String,
+    val language: String,
+    val label: String,
+    val readyCount: Int,
+    val pendingCount: Int,
+    val failedCount: Int,
+    val isCurrent: Boolean
+) {
+    val totalCount: Int get() =
+        readyCount + pendingCount + failedCount
+}
+
+internal fun qualityChoiceKey(
+    type: String,
+    language: String,
+    split: Boolean
+): String = if (split) {
+    type + "|" + language.lowercase()
+} else {
+    type
+}
+
+internal fun buildQualityTypeChoices(
+    blocks: List<ServerTabBlock>,
+    pending:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    droppedNames: List<String>,
+    currentType: String,
+    currentLanguage: String = ""
+): List<QualityTypeChoice> {
+    data class Entry(
+        val type: String, val language: String,
+        val kind: Int // 0 ready, 1 pending, 2 failed
+    )
+    val entries = mutableListOf<Entry>()
+    blocks.forEach {
+        entries += Entry(
+            qualityTypeSectionOf(it.group),
+            it.language.trim(), 0
+        )
+    }
+    pending.forEach {
+        entries += Entry(
+            qualityTypeSectionOf(it.type, it.name),
+            qualityLanguageInName(it.name),
+            if (it.failed) 2 else 1
+        )
+    }
+    droppedNames.forEach {
+        entries += Entry(
+            qualityTypeSectionOf("", it),
+            qualityLanguageInName(it), 2
+        )
+    }
+    // Display order Dub, Sub, Soft, Hard, Not stated;
+    // the playing type leads so TV focus lands home.
+    val order = listOf("dub", "sub", "soft", "hard", "")
+    val choices = mutableListOf<QualityTypeChoice>()
+    for (type in order) {
+        val mine = entries.filter { it.type == type }
+        if (mine.isEmpty()) continue
+        val languages = mine.map { it.language }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+        val split = languages.size > 1
+        val groups: List<Pair<String, List<Entry>>> =
+            if (split) {
+                (languages + "").map { lang ->
+                    lang to mine.filter {
+                        it.language.equals(lang, true)
+                    }
+                }.filter { it.second.isNotEmpty() }
+            } else {
+                listOf(
+                    (languages.firstOrNull() ?: "") to mine
+                )
+            }
+        for ((language, group) in groups) {
+            val typeLabel = qualityTypeSectionLabel(type)
+            choices += QualityTypeChoice(
+                key = qualityChoiceKey(type, language, split),
+                type = type,
+                language = language,
+                label = if (language.isBlank()) {
+                    typeLabel
+                } else {
+                    typeLabel + " \u00b7 " + language
+                },
+                readyCount = group.count { it.kind == 0 },
+                pendingCount = group.count { it.kind == 1 },
+                failedCount = group.count { it.kind == 2 },
+                isCurrent = type == currentType &&
+                    (!split || language.equals(
+                        currentLanguage, true
+                    ) || currentLanguage.isBlank())
+            )
+        }
+    }
+    val current = choices.filter { it.isCurrent }
+    return current + choices.filter { !it.isCurrent }
+}
+
+/** Does a ready block belong to this choice? A
+ *  non-split choice (key == type) takes every
+ *  language of the type; a split choice takes only
+ *  its language (blank = unstated only). */
+internal fun qualityChoiceMatches(
+    choice: QualityTypeChoice,
+    type: String,
+    language: String
+): Boolean {
+    if (choice.type != type) return false
+    val split = choice.key.contains("|")
+    return !split ||
+        choice.language.equals(language.trim(), true)
+}
+
+/** Now Playing line: server, type, language and
+ *  quality, each stated once, blanks skipped. */
+internal fun nowPlayingLabel(
+    server: String,
+    type: String,
+    language: String,
+    quality: String
+): String = listOf(
+    server.trim(),
+    qualityTypeSectionLabel(type)
+        .takeIf { type.isNotBlank() } ?: "",
+    language.trim(),
+    quality.trim()
+).filter { it.isNotBlank() }
+    .distinctBy { it.lowercase() }
+    .joinToString(" \u00b7 ")
+
+/** Toast on a pick: Playing server, type, quality. */
+internal fun playingToastLabel(
+    server: String,
+    type: String,
+    quality: String
+): String {
+    val rest = listOf(
+        qualityTypeSectionLabel(type)
+            .takeIf { type.isNotBlank() } ?: "",
+        quality.trim()
+    ).filter { it.isNotBlank() }
+        .joinToString(" \u00b7 ")
+    val name = server.trim().ifBlank { "server" }
+    return if (rest.isBlank()) {
+        "Playing $name"
+    } else {
+        "Playing $name \u00b7 $rest"
+    }
+}
+
+/** Frozen accounting line, plain counts stated once. */
+internal fun serverAccountingLabel(
+    ready: Int,
+    pending: Int,
+    failed: Int
+): String = listOfNotNull(
+    if (ready > 0) "$ready ready" else null,
+    if (pending > 0) "$pending tap to load" else null,
+    if (failed > 0) "$failed failed" else null
+).joinToString(" \u00b7 ")
+
+/** Frozen Quality snapshot: background arrivals do
+ *  not change the open panel (no ghost/repeat/count
+ *  churn). An empty snapshot fills once; an explicit
+ *  user refresh (Load all) replaces it. */
+internal data class QualityPanelSnapshot(
+    val rows: List<StreamEngine.QualityPanelRow>,
+    val pending:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    val droppedNames: List<String>,
+    val droppedSlotIds: List<String>,
+    val droppedReasons: Map<String, String>
+) {
+    val isEmpty: Boolean get() =
+        rows.isEmpty() && pending.isEmpty() &&
+            droppedNames.isEmpty()
+}
+
+internal fun frozenQualitySnapshot(
+    current: QualityPanelSnapshot?,
+    fresh: QualityPanelSnapshot,
+    explicitRefresh: Boolean
+): QualityPanelSnapshot = when {
+    current == null -> fresh
+    explicitRefresh -> fresh
+    current.isEmpty && !fresh.isEmpty -> fresh
+    else -> current
+}
+
+internal enum class QualityStage { CHOICES, SERVERS }
+
+/** Back inside Quality: collapse an expanded
+ *  server first, then back to the type choices,
+ *  then leave Quality (settings list / close). */
+internal fun qualityBackAction(
+    stage: QualityStage,
+    expanded: Boolean
+): String = when {
+    expanded -> "collapse"
+    stage == QualityStage.SERVERS -> "choices"
+    else -> "leave"
+}
+
+/** Next server for the explicit serial Load all:
+ *  first untried, never a failed/429 row, never
+ *  one already attempted this run. */
+internal fun nextLoadAllPending(
+    pending:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    attempted: Set<String>
+): com.xanyme.app.data.ExtensionBridge.PendingServerRow? =
+    pending.firstOrNull {
+        !it.failed && pendingRowIdentity(it) !in attempted
+    }

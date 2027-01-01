@@ -219,53 +219,131 @@ object StreamWalkPolicy {
         if (manual) RESOLVE_SHARE_MS
         else RESOLVE_SHARE_BACKGROUND_MS
 
+    /** Resolve room reserved BEFORE extraction
+     *  (1.23.27): a slow extractor may not eat the
+     *  whole candidate and leave resolve ~1.5s to
+     *  hard-fail in. Extraction is bounded to the
+     *  candidate minus this reserve; the reserve is
+     *  part of the candidate, never borrowed from a
+     *  sibling. */
+    const val RESOLVE_RESERVE_MS = 4_000L
+    const val RESOLVE_RESERVE_BACKGROUND_MS = 3_000L
+
+    fun resolveReserveMs(manual: Boolean): Long =
+        if (manual) RESOLVE_RESERVE_MS
+        else RESOLVE_RESERVE_BACKGROUND_MS
+
+    /** Bounded draw BEYOND a spent candidate
+     *  (1.23.27): when extraction still overran
+     *  (repaired-link retry, carried list landing
+     *  late), the first resolve may draw at most
+     *  this much past the candidate bound, serially,
+     *  once per hoster in total — never an open-ended
+     *  extension and never parallel. */
+    const val RESOLVE_OVERDRAW_MAX_MS = 4_000L
+    const val RESOLVE_OVERDRAW_MAX_BACKGROUND_MS =
+        3_000L
+
+    fun resolveOverdrawMaxMs(manual: Boolean): Long =
+        if (manual) RESOLVE_OVERDRAW_MAX_MS
+        else RESOLVE_OVERDRAW_MAX_BACKGROUND_MS
+
     /**
-     * Resolve share drawn ONLY from what this
-     * candidate's own budget still holds (1.23.25):
-     * the usual cap (8s manual / 5s background),
-     * bounded by candidate-remaining. It never draws
-     * on the wider walk deadline — a candidate that
-     * ate its whole budget defers its unresolved
-     * links to a tap instead of borrowing sibling
-     * time and overrunning its own bound. Pure.
+     * Resolve share for one video (1.23.27): the
+     * usual cap (8s manual / 5s background), drawn
+     * from candidate-remaining PLUS the bounded
+     * overdraw still unused for this hoster. A
+     * candidate with 1.5s left therefore still gets
+     * a real resolve try (5.5s manual), while the
+     * total past-the-bound draw across every variant
+     * of the hoster never exceeds the overdraw cap.
+     * Pure.
      */
     fun candidateResolveShareMs(
         manual: Boolean,
-        candidateRemainingMs: Long
-    ): Long = minOf(
-        resolveShareMs(manual),
-        candidateRemainingMs.coerceAtLeast(0L)
-    )
+        candidateRemainingMs: Long,
+        overdrawUsedMs: Long = 0L
+    ): Long {
+        val overdrawLeft = (resolveOverdrawMaxMs(manual) -
+            overdrawUsedMs.coerceAtLeast(0L))
+            .coerceAtLeast(0L)
+        return minOf(
+            resolveShareMs(manual),
+            candidateRemainingMs.coerceAtLeast(0L) +
+                overdrawLeft
+        )
+    }
+
+    /** Overdraw one resolve actually consumed: the
+     *  part of its elapsed time that ran past what
+     *  the candidate still held when it started. */
+    fun resolveOverdrawConsumedMs(
+        candidateRemainingAtStartMs: Long,
+        resolveElapsedMs: Long
+    ): Long = (resolveElapsedMs.coerceAtLeast(0L) -
+        candidateRemainingAtStartMs.coerceAtLeast(0L))
+        .coerceAtLeast(0L)
 
     /**
-     * Resolve-loop sweep decision (1.23.25): stop
-     * resolving further variants when the candidate
-     * budget is spent, or — on the play road only —
-     * once something playable already landed. The
-     * caller then lets stated links ride and defers
-     * the rest (deadlineDeferred, never failed).
-     * The drain road (playRoad false) resolves every
-     * variant until the budget itself is spent. Pure.
+     * Resolve-loop sweep decision: stop resolving
+     * further variants when candidate-remaining
+     * plus the bounded overdraw is spent, or — on
+     * the play road only — once something playable
+     * already landed. The caller then lets stated
+     * links ride and defers the rest
+     * (deadlineDeferred, never failed). Pure.
      */
     fun resolveSweepDue(
         playRoad: Boolean,
         playable: Boolean,
-        candidateRemainingMs: Long
-    ): Boolean = candidateRemainingMs <= 0L ||
-        (playRoad && playable)
+        candidateRemainingMs: Long,
+        manual: Boolean = true,
+        overdrawUsedMs: Long = 0L
+    ): Boolean = candidateResolveShareMs(
+        manual, candidateRemainingMs, overdrawUsedMs
+    ) <= 0L || (playRoad && playable)
 
-    /** Extraction leg inside a candidate budget:
-     *  the reserve is subtracted only when post-
-     *  processing will run (see above). */
+    /** Extraction leg inside a candidate budget
+     *  (1.23.27): the resolve reserve is ALWAYS
+     *  held back before extraction starts (a lazy
+     *  hoster's videos may still need resolveVideo),
+     *  and the post-processing reserve rides inside
+     *  it when post-processing will run. A tiny
+     *  candidate still gets a 1s extraction floor;
+     *  the bounded overdraw then covers resolve. */
     fun extractionLegMs(
         candidateBudgetMs: Long,
-        postProcessWillRun: Boolean
-    ): Long = (candidateBudgetMs -
+        postProcessWillRun: Boolean,
+        manual: Boolean = true
+    ): Long = (candidateBudgetMs - maxOf(
+        resolveReserveMs(manual),
         if (postProcessWillRun) {
             POST_PROCESS_RESERVE_MS
         } else {
             0L
-        }).coerceAtLeast(1_000L)
+        }
+    )).coerceAtLeast(1_000L)
+
+    /** What one resolveVideo answer means for the
+     *  original link (1.23.27): a usable original is
+     *  NEVER hard-failed away — not when resolve
+     *  throws, answers nothing, answers an unusable
+     *  address, or answers ERROR. Only a usable
+     *  resolved link replaces it. Pure. */
+    enum class ResolveChoice {
+        RESOLVED, ORIGINAL, FAILED
+    }
+
+    fun resolveChoice(
+        resolvedError: Boolean,
+        resolvedUsable: Boolean,
+        originalUsable: Boolean
+    ): ResolveChoice = when {
+        !resolvedError && resolvedUsable ->
+            ResolveChoice.RESOLVED
+        originalUsable -> ResolveChoice.ORIGINAL
+        else -> ResolveChoice.FAILED
+    }
 
     /** Nested remaining (1.22.46): a sequential leg
      *  gets the cap or what the TOTAL deadline still
@@ -631,60 +709,30 @@ object StreamWalkPolicy {
         }
     }
 
-    /** One stated type value as a source wrote it
-     *  ("soft-sub", "Dubbed", "subtitle") read to the
-     *  canonical type, or "" when it names none. */
-    private fun canonicalStatedType(value: String): String =
-        when (
-            value.trim().lowercase()
-                .replace(Regex("[\\s_-]+"), "-")
-        ) {
-            "hard", "hard-sub", "h-sub", "hsub" -> "hard"
-            "soft", "soft-sub", "s-sub", "ssub" -> "soft"
-            "dub", "dubbed" -> "dub"
-            "sub", "subs", "subbed", "subtitle",
-            "subtitles", "subtitled" -> "sub"
-            else -> ""
-        }
-
     /**
-     * Type a structured string states EXPLICITLY
-     * (1.23.25): the whole value is a type, or a
-     * type/kind/category key names one — internalData
-     * ("type=dub") and memo JSON
-     * ({"type":"soft-sub"}) alike. Arbitrary opaque
-     * ids are never mined: a slug segment that happens
-     * to read "sub" is not evidence. Pure.
+     * Opaque extension data is NEVER parsed for a
+     * type (1.23.27): internalData / memo are the
+     * extension's own private state (AnimeX-style
+     * ids, tokens, JSON whose keys mean whatever
+     * that extension meant) — mining "type=dub" out
+     * of them invented Sub/Dub facts the source
+     * never stated to the host and mis-sorted /
+     * mis-gated servers. Identity may carry the
+     * opaque value whole (hashed, unparsed); type
+     * comes only from the hoster name and carried
+     * video titles. Kept as a named door so no
+     * caller re-invents the mining. Pure.
      */
-    fun statedTypeFromKeyedText(text: String): String {
-        val raw = text.trim()
-        if (raw.isBlank()) return ""
-        canonicalStatedType(raw).takeIf {
-            it.isNotBlank()
-        }?.let { return it }
-        val keyed = Regex(
-            """(?:stream[_ -]?type|audio[_ -]?type|""" +
-                """sub(?:title)?[_ -]?type|type|kind|""" +
-                """category|version)\s*["']?\s*[:=]\s*""" +
-                """["']?([a-z][a-z _-]{0,20})""",
-            RegexOption.IGNORE_CASE
-        ).findAll(raw)
-        for (match in keyed) {
-            val type = canonicalStatedType(
-                match.groupValues[1]
-            )
-            if (type.isNotBlank()) return type
-        }
-        return ""
-    }
+    fun statedTypeFromKeyedText(text: String): String = ""
 
     /**
-     * Status words a source stated for one server
-     * (1.23.25), verbatim-ish, or "" when it stated
-     * none: a status/state/health/availability key in
-     * internalData or memo, a bracketed/dashed status
-     * segment in the hoster name ("Vid [Working]"),
-     * else a non-idle hoster status name. Nothing is
+     * Status words a source stated for one server,
+     * verbatim-ish, or "" when it stated none: a
+     * bracketed/dashed status segment in the hoster
+     * NAME ("Vid [Working]"), else a non-idle
+     * hoster status name. internalData / memo are
+     * opaque extension state and are never parsed
+     * for status either (1.23.27). Nothing is
      * invented from silence. Pure.
      */
     fun hosterStatusText(
@@ -693,21 +741,6 @@ object StreamWalkPolicy {
         memoText: String = "",
         statusName: String = ""
     ): String {
-        fun keyed(text: String): String {
-            val match = Regex(
-                """(?:status|state|health|availability)""" +
-                    """\s*["']?\s*[:=]\s*["']?""" +
-                    """([a-z][a-z _-]{0,30})""",
-                RegexOption.IGNORE_CASE
-            ).find(text) ?: return ""
-            return match.groupValues[1].trim()
-                .trimEnd('.', ',', ';')
-                .take(40)
-        }
-        keyed(memoText).takeIf { it.isNotBlank() }
-            ?.let { return it }
-        keyed(internalData).takeIf { it.isNotBlank() }
-            ?.let { return it }
         val statusWords = Regex(
             """\b(working|broken|dead|online|offline|""" +
                 """ready|error|loading|slow|fast|down|up)\b""",
@@ -715,7 +748,7 @@ object StreamWalkPolicy {
         )
         val segment = Regex(
             """[\[(]([^\])]{1,40})[\])]|""" +
-                """[-–—:]\s*([^-–—:]{1,40})$"""
+                """[-\u2013\u2014:]\s*([^-\u2013\u2014:]{1,40})$"""
         ).findAll(hosterName)
             .map {
                 it.groupValues[1].ifBlank {
@@ -737,13 +770,14 @@ object StreamWalkPolicy {
         }
     }
 
-    /** Stated type of one hoster (1.22.46, widened
-     *  1.23.25): a structured type in internalData /
-     *  memo wins, then the hoster NAME's stated type;
-     *  carried video titles only speak when neither
-     *  states one, and titles stating BOTH sides read
-     *  unstated (mixed) instead of whichever word a
-     *  joined string happened to match first. A
+    /** Stated type of one hoster (1.23.27): the
+     *  hoster NAME's stated type wins; carried
+     *  video titles speak only when the name states
+     *  none, and titles stating BOTH sides read
+     *  unstated (mixed). internalData / memo are
+     *  opaque and never parsed for type — the
+     *  parameters stay so callers pass facts in one
+     *  shape, and are deliberately unread. A
      *  specific soft/hard title outranks a generic
      *  sub title on the same side. */
     fun statedTypeOf(
@@ -752,11 +786,6 @@ object StreamWalkPolicy {
         internalData: String = "",
         memoText: String = ""
     ): String {
-        val keyed = statedTypeFromKeyedText(memoText)
-            .ifBlank {
-                statedTypeFromKeyedText(internalData)
-            }
-        if (keyed.isNotBlank()) return keyed
         val fromName = statedType(hosterName)
         if (fromName.isNotBlank()) return fromName
         val types = videoTitles.map { statedType(it) }
@@ -1607,17 +1636,20 @@ object StreamWalkPolicy {
         .map { it.key }
 
     /**
-     * Identity of one pending/failed server (gate
-     * P1-2, widened 1.23.25): name + address + internal
-     * data PLUS the typed identity, every language the
-     * carried titles / internal data state, the stated
-     * type parsed from name / internalData / memo, a
-     * memo fingerprint, and the ORIGINAL hoster index
-     * where the caller knows it. Same-named Sub / Soft
-     * / Dub twins at one address — differing only in
-     * stated type, memo, or list position — are
-     * different rows and never collapse into one slot.
-     * Pure.
+     * Stable slot identity of one listed server
+     * (1.23.27): the ORIGINAL list index plus an
+     * unparsed fingerprint of name + address +
+     * opaque internalData/memo carried whole.
+     * Twins identical in every stated fact still
+     * differ by index, so each listed slot shows
+     * exactly once and a tap extracts exactly that
+     * twin. Nothing here is parsed: no type, no
+     * language and no status is read out of the
+     * opaque values, and carried titles (which
+     * change after extraction) never move the slot.
+     * The bridge additionally pins the slot to the
+     * hoster OBJECT at list time, so later mutation
+     * of the object cannot rename its slot. Pure.
      */
     fun hosterPendingKey(
         hosterName: String,
@@ -1627,32 +1659,191 @@ object StreamWalkPolicy {
         hosterIndex: Int = -1,
         memoText: String = ""
     ): String {
-        val identity = hosterIdentity(
-            hosterName, carriedTitles, internalData,
+        val fingerprint = listOf(
+            hosterName.trim().lowercase(),
+            hosterUrl.trim(),
+            internalData,
             memoText
-        )
-        val memoMark = if (memoText.isBlank()) {
-            "-"
-        } else {
-            (memoText.hashCode().toLong()
-                and 0x7fffffffL).toString(16)
-        }
-        return hosterName.trim().lowercase() + "|" +
-            hosterUrl.trim() + "|" + internalData +
-            "|id:" + identity.key +
-            "|type:" + statedTypeOf(
-                hosterName, carriedTitles, internalData,
-                memoText
-            ).ifBlank { "-" } +
-            "|idx:" + hosterIndex +
-            "|memo:" + memoMark +
-            "|langs:" + languageSegment(
-                hosterName, carriedTitles
-            ) +
-            "|idata-langs:" + internalDataLanguages(
-                internalData
-            ).joinToString("+")
+        ).joinToString("\u0001")
+        val mark = (fingerprint.hashCode().toLong()
+            and 0x7fffffffL).toString(16)
+        return "slot:idx:$hosterIndex|fp:$mark"
     }
+
+    /** One listed server slot's state, held BESIDE
+     *  the extension object (1.23.27) — never
+     *  written onto it. Writing status=ERROR onto
+     *  the extension's hoster poisoned every later
+     *  reuse of that object (the walk then skipped
+     *  a server only WE had failed). */
+    enum class SlotState {
+        NOT_TRIED, FAILED, READY, PLAYING
+    }
+
+    /** Slot accounting for one episode's server
+     *  list: every listed slot is in exactly one
+     *  bucket, so listed always equals
+     *  ready + notTried + failed + playing. */
+    data class SlotAccounting(
+        val listed: Int = 0,
+        val ready: Int = 0,
+        val notTried: Int = 0,
+        val failed: Int = 0,
+        val playing: Int = 0
+    ) {
+        val balanced: Boolean
+            get() = listed ==
+                ready + notTried + failed + playing
+
+        fun line(): String =
+            "slots listed=$listed ready=$ready " +
+                "notTried=$notTried failed=$failed " +
+                "playing=$playing"
+    }
+
+    /**
+     * Ledger of listed slots and their states
+     * (1.23.27). Registering the same slot twice
+     * never double-counts it; a state move replaces
+     * the slot's one bucket, so accounting stays
+     * balanced by construction and twins (distinct
+     * slot ids) each count once. Pure, thread-safe.
+     */
+    class SlotLedger {
+        private val states =
+            java.util.concurrent.ConcurrentHashMap<
+                String, SlotState>()
+
+        /** List a slot if new; an already-listed
+         *  slot keeps its current state. */
+        fun register(
+            slotId: String,
+            state: SlotState = SlotState.NOT_TRIED
+        ) {
+            if (slotId.isBlank()) return
+            states.putIfAbsent(slotId, state)
+        }
+
+        /** Move a listed slot to [state] (listing
+         *  it first when unknown). */
+        fun mark(slotId: String, state: SlotState) {
+            if (slotId.isBlank()) return
+            states[slotId] = state
+        }
+
+        /** Back to not-tried after a cancel / 429 /
+         *  deadline restore — unless the slot is
+         *  already ready/playing and only its
+         *  deferred variants are pending, in which
+         *  case it keeps counting once as ready. */
+        fun restore(slotId: String, deferredOnly: Boolean) {
+            if (slotId.isBlank()) return
+            val current = states[slotId]
+            if (deferredOnly &&
+                (current == SlotState.READY ||
+                    current == SlotState.PLAYING)
+            ) {
+                return
+            }
+            states[slotId] = SlotState.NOT_TRIED
+        }
+
+        fun stateOf(slotId: String): SlotState? =
+            states[slotId]
+
+        fun slotIds(): Set<String> = states.keys.toSet()
+
+        fun accounting(): SlotAccounting {
+            var ready = 0
+            var notTried = 0
+            var failed = 0
+            var playing = 0
+            for (state in states.values) {
+                when (state) {
+                    SlotState.READY -> ready++
+                    SlotState.NOT_TRIED -> notTried++
+                    SlotState.FAILED -> failed++
+                    SlotState.PLAYING -> playing++
+                }
+            }
+            return SlotAccounting(
+                listed = states.size,
+                ready = ready,
+                notTried = notTried,
+                failed = failed,
+                playing = playing
+            )
+        }
+    }
+
+    /**
+     * Explicit Load-all plan (1.23.27): the listed
+     * slots in order, each exactly once, strictly
+     * serial — [next] hands out one slot at a time
+     * and only after the previous outcome is noted.
+     * A 429 stops the whole plan at once (nothing
+     * else is asked behind a rate limit); a cancel
+     * stops it too. There is no background plan:
+     * this exists only behind the viewer's explicit
+     * Load-all tap. Pure.
+     */
+    class LoadAllPlan(slotIds: List<String>) {
+        private val queue = ArrayDeque(
+            slotIds.filter { it.isNotBlank() }
+                .distinct()
+        )
+        val total: Int = queue.size
+        var attempted: Int = 0
+            private set
+        var stopped: Boolean = false
+            private set
+        var rateLimited: Boolean = false
+            private set
+
+        @Synchronized
+        fun next(): String? {
+            if (stopped) return null
+            val slot = queue.removeFirstOrNull()
+                ?: return null
+            attempted++
+            return slot
+        }
+
+        /** Note one outcome; a 429 stops all. */
+        @Synchronized
+        fun noteOutcome(rateLimited: Boolean) {
+            if (rateLimited) {
+                this.rateLimited = true
+                stopped = true
+                queue.clear()
+            }
+        }
+
+        @Synchronized
+        fun cancel() {
+            stopped = true
+            queue.clear()
+        }
+
+        @Synchronized
+        fun remaining(): Int = queue.size
+    }
+
+    /** Manual-tap breaker wait (1.23.27): ONLY a
+     *  429 that this exact slot or its host
+     *  actually met may refuse the viewer's tap,
+     *  with a plain wait. A source-wide breaker
+     *  from another server/host never refuses an
+     *  untouched server — the tap gets a fresh
+     *  manual budget and asks exactly that server.
+     *  Pure. */
+    fun manualTapWaitSeconds(
+        slotRateLimitWaitSeconds: Long,
+        hostRateLimitWaitSeconds: Long
+    ): Long = maxOf(
+        slotRateLimitWaitSeconds.coerceAtLeast(0L),
+        hostRateLimitWaitSeconds.coerceAtLeast(0L)
+    )
 
     /** Identity-aware video key (gate P1-3): the
      *  bridge dedupe key plus the hoster identity, so
@@ -3021,14 +3212,11 @@ object StreamWalkPolicy {
      *  title/episode, then "Still loading…" after
      *  ~9s; the rate-limited wait below stays plain
      *  and named-free too. */
-    fun stageFetchingServers(sourceName: String): String =
-        "Finding servers…"
+    fun stageFetchingServers(sourceName: String): String = "" // 1.23.27 spinner only, no stage text
 
-    fun stageResolving(hosterName: String): String =
-        "Loading server…"
+    fun stageResolving(hosterName: String): String = ""
 
-    fun stageVerifying(hosterName: String): String =
-        "Still loading…"
+    fun stageVerifying(hosterName: String): String = ""
 
     /**
      * 429 circuit breaker cooldown: the server's stated

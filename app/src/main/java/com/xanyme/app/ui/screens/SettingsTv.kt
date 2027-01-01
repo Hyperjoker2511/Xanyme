@@ -1913,7 +1913,7 @@ internal fun TvSettingsHub(
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Remember subtitle timing",
-                                        subtitle = "Keep each series' subtitle delay",
+                                        subtitle = "Keep each series' subtitle timing, earlier or later",
                                         checked = tvSubDelayRemember
                                     ) {
                                         tvSubDelayRemember = it

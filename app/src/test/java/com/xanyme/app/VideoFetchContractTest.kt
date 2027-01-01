@@ -612,13 +612,13 @@ class VideoFetchContractTest {
             val rows = ExtensionBridge.pendingServerRows(
                 source.id, ep.url
             ).filter { it.rawHosterName == "Vid" }
-            // Sub / Soft / Dub twins: three rows, three
-            // slots, three original indices, stated types.
+            // Three twins differing only in opaque
+            // internalData: three rows, three slots,
+            // three original indices. Type is NOT
+            // mined out of internalData (1.23.27), so
+            // every row honestly states no type.
             assertEquals(3, rows.size)
-            assertEquals(
-                setOf("sub", "soft", "dub"),
-                rows.map { it.type }.toSet()
-            )
+            assertTrue(rows.all { it.type.isBlank() })
             assertEquals(
                 3, rows.map { it.slotId }.toSet().size
             )
@@ -632,8 +632,10 @@ class VideoFetchContractTest {
             )
             assertEquals(ManualPickState.STALE, stale.state)
             assertTrue(source.fetchedHosterUrls.isEmpty())
-            // Exact tap extracts exactly the Dub twin.
-            val dubRow = rows.first { it.type == "dub" }
+            // Exact tap extracts exactly the third
+            // twin (the one whose opaque data the
+            // extension reads as its dub road).
+            val dubRow = rows.first { it.hosterIndex == 3 }
             val picked = ExtensionBridge.fetchPendingManual(
                 source.id, ep.url, dubRow.slotId
             )
