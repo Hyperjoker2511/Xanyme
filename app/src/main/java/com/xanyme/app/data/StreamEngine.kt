@@ -25,8 +25,11 @@ object StreamEngine {
     const val FIRST_HOSTER_CAP_MS = 18_000L
     const val LATER_HOSTER_CAP_MS = 15_000L
     const val STILL_LOADING_MS = 8_000L
-    const val HEDGE_DELAY_MS = 4_000L
-    const val HEDGE_MAX_CONCURRENT = 2
+    // Hedging is deleted (tap-to-load, serial only):
+    // these stay as named zeroes so no caller can
+    // re-arm a parallel road from a constant.
+    const val HEDGE_DELAY_MS = 0L
+    const val HEDGE_MAX_CONCURRENT = 0
 
     /** Serial fallback: flip to true to revert hedging
      *  without touching the walk. Persisted override below. */
@@ -134,18 +137,20 @@ object StreamEngine {
         val recent429: Boolean,
         val serialFallback: Boolean
     )
-    fun canHedge(input: HedgeInput): Boolean =
-        input.manual && !input.serialFallback &&
-            input.concurrent < HEDGE_MAX_CONCURRENT &&
-            input.sameSide && input.independentHosts &&
-            !input.recent429
+    /** Never: unselected servers are not opened in
+     *  parallel or background, hedged or otherwise.
+     *  The walk is serial, first playable exits, and
+     *  only an explicit Load-all asks the rest —
+     *  serially. Kept as a named door so no caller
+     *  re-invents the hedge decision. */
+    fun canHedge(input: HedgeInput): Boolean = false
 
     enum class HedgeEvent { WINNER, RATE_LIMITED, FAILED }
     /** ANY 429 is a hard stop: cancel the hedge, strike the
      *  breaker, no retry and no Unlock hammering. */
     fun hedgeAction(event: HedgeEvent): String = when (event) {
-        HedgeEvent.RATE_LIMITED -> "cancel-hedge+breaker+stop"
-        HedgeEvent.WINNER -> "cancel-loser+play"
+        HedgeEvent.RATE_LIMITED -> "breaker+stop"
+        HedgeEvent.WINNER -> "play"
         HedgeEvent.FAILED -> "continue-serial"
     }
 
@@ -331,15 +336,22 @@ object StreamEngine {
     /** Quality intent stays on the same side. */
     fun qualityIntentAllowed(intentSide: String, candidateSide: String): Boolean =
         intentSide.isBlank() || candidateSide.isBlank() ||
+            sideOf(intentSide).isBlank() ||
+            sideOf(candidateSide).isBlank() ||
             sideOf(intentSide) == sideOf(candidateSide)
+    /** Sub side (hard/soft/generic sub) vs Dub side.
+     *  A dual Sub&Dub ("multi") is NEUTRAL — it carries
+     *  both sides, so no gate may skip it for either
+     *  viewer and no intent check may block it. */
     fun sideOf(type: String): String = when (type.lowercase()) {
         "dub" -> "dub"
-        "hard", "soft" -> "sub"
-        else -> type.lowercase()
+        "hard", "soft", "sub" -> "sub"
+        else -> ""
     }
 
     // ---- Priority order (drag / D-pad reorder) -------------
-    val DEFAULT_PRIORITY = listOf("hard", "soft", "dub")
+    val DEFAULT_PRIORITY =
+        listOf("hard", "soft", "sub", "dub")
     fun encodePriority(order: List<String>): String =
         "v$STORE_VERSION:" + order.filter { it in DEFAULT_PRIORITY }
             .distinct().joinToString(",")
@@ -348,7 +360,21 @@ object StreamEngine {
             raw.startsWith("v$STORE_VERSION:")
         } ?: return DEFAULT_PRIORITY
         val parsed = body.split(",").filter { it in DEFAULT_PRIORITY }.distinct()
-        return parsed + DEFAULT_PRIORITY.filter { it !in parsed }
+        // Missing types (a stored order from before
+        // generic "sub" was first-class) slot into
+        // their canonical place — sub before dub,
+        // never appended behind it.
+        val missing = DEFAULT_PRIORITY.filter { it !in parsed }
+        if (missing.isEmpty()) return parsed
+        val out = parsed.toMutableList()
+        for (type in missing) {
+            val canonical = DEFAULT_PRIORITY.indexOf(type)
+            val at = out.indexOfFirst {
+                DEFAULT_PRIORITY.indexOf(it) > canonical
+            }
+            if (at < 0) out += type else out.add(at, type)
+        }
+        return out
     }
     fun movePriority(order: List<String>, index: Int, delta: Int): List<String> {
         val target = index + delta
@@ -410,7 +436,12 @@ object StreamEngine {
         // Server tab plans it as the Auto row itself
         // instead of a height-less link row beside a
         // synthetic Auto.
-        val isMasterAuto: Boolean = false
+        val isMasterAuto: Boolean = false,
+        // Exact pending slot this row names (tap-to-load
+        // / deferred-variant identity): the row tap
+        // extracts/resolves THIS slot, never a
+        // same-named twin. "" = no slot stated.
+        val slotId: String = ""
     )
 
     /** Stable identity of one Quality row. */
@@ -425,15 +456,38 @@ object StreamEngine {
             }
         }
 
-    /** Type section of a Quality group label: language
-     *  words in the group must not split one server's
-     *  rows across sections. */
+    /** Type section of a Quality group label, from
+     *  WHOLE WORDS only: a generic "Sub" is its own
+     *  first-class section (never "Type not stated",
+     *  never behind Dub), bare "Soft" / "Hard" state
+     *  their type, and a dual Sub&Dub group is
+     *  "multi" (neutral — it carries both sides).
+     *  Substring traps state nothing: "Dubai",
+     *  "Hardcore", "Softly" and "Subaru" are unknown.
+     *  Language words in the group never split one
+     *  server's rows across sections. */
     fun qualitySectionOf(group: String): String {
-        val g = group.lowercase()
+        val tokens = group.lowercase()
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotEmpty() }
+        val tokenSet = tokens.toSet()
+        val hard = "hard" in tokenSet || "hsub" in tokenSet ||
+            tokens.zipWithNext().any {
+                it.first == "h" && it.second == "sub"
+            }
+        val soft = "soft" in tokenSet
+        val dub = "dub" in tokenSet || "dubbed" in tokenSet
+        val sub = "sub" in tokenSet || "subs" in tokenSet ||
+            "subbed" in tokenSet
+        // Both sides stated: multi/neutral, never
+        // whichever word happened to match first.
+        if (dub && (hard || soft || sub)) return "multi"
         return when {
-            "hard" in g -> "hard"
-            "soft" in g -> "soft"
-            "dub" in g -> "dub"
+            hard -> "hard"
+            soft -> "soft"
+            sub -> "sub"
+            dub -> "dub"
+            "multi" in tokenSet -> "multi"
             else -> "unknown"
         }
     }
@@ -442,7 +496,9 @@ object StreamEngine {
         when (section) {
             "hard" -> "Hard sub"
             "soft" -> "Soft sub"
+            "sub" -> "Sub"
             "dub" -> "Dub"
+            "multi" -> "Sub & Dub"
             else -> "Type not stated"
         }
 
@@ -453,8 +509,9 @@ object StreamEngine {
      *  second Sub/Dub section at the bottom. The viewer's
      *  preferred type may lead (panel passes its order);
      *  the rest keep canonical order, Unknown last. */
-    val QUALITY_SECTION_ORDER =
-        listOf("hard", "soft", "dub", "unknown")
+    val QUALITY_SECTION_ORDER = listOf(
+        "hard", "soft", "sub", "dub", "multi", "unknown"
+    )
 
     fun qualitySectionOrder(preferredType: String): List<String> {
         val pref = preferredType.lowercase()
@@ -750,8 +807,9 @@ object StreamEngine {
             if (show) row else row.copy(server = "")
         }
     }
-    /** Clean loading: no server/source names outside
-     *  Diagnostics — only the plain still-loading word. */
-    fun loadingLabel(elapsedMs: Long): String =
-        if (elapsedMs >= STILL_LOADING_MS) "Still loading…" else ""
+    /** Clean loading: spinner only, always. No
+     *  server/source names and no stage words on the
+     *  player loading screen, however long it takes;
+     *  names live in Diagnostics only. */
+    fun loadingLabel(elapsedMs: Long): String = ""
 }

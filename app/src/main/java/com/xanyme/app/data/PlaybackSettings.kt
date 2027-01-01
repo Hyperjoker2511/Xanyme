@@ -1,8 +1,11 @@
 package com.xanyme.app.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.preference.PreferenceManager
+import androidx.media3.common.C
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 
 /**
  * Playback buffer settings (1.15.0, spec C-B8) — the viewer's
@@ -13,11 +16,17 @@ import androidx.media3.exoplayer.DefaultLoadControl
  * the preset in Settings → Playback (Worker F's rows) takes effect
  * on the next player build, never mid-stream.
  *
- * The triples are the spec's, verbatim: Light (15/45/1.5/3 s),
- * Standard (30/90/2.5/5 s — also C-B8's named defaults),
- * Generous (60/180/2.5/5 s), as
+ * Durations (Gemini full version, sifted): Light
+ * (15/30/1.5/2.5 s, back 5 s), Standard (20/50/1.5/3 s,
+ * back 8 s), Generous (30/90/1.5/3 s, back 12 s), as
  * minBuffer / maxBuffer / bufferForPlayback /
- * bufferForPlaybackAfterRebuffer.
+ * bufferForPlaybackAfterRebuffer / backBuffer. A RAM-tiered
+ * byte cap rides beside the durations (see
+ * [resolveTargetBufferBytes]): time thresholds alone let a
+ * high-bitrate stream balloon memory on a weak box, and a
+ * byte cap alone starves a low-bitrate stream of time —
+ * both bounds apply, size wins
+ * (setPrioritizeTimeOverSizeThresholds(false)).
  */
 object PlaybackSettings {
 
@@ -27,12 +36,90 @@ object PlaybackSettings {
         val minBufferMs: Int,
         val maxBufferMs: Int,
         val bufferForPlaybackMs: Int,
-        val bufferForPlaybackAfterRebufferMs: Int
+        val bufferForPlaybackAfterRebufferMs: Int,
+        val backBufferMs: Int
     ) {
-        LIGHT(15_000, 45_000, 1_500, 3_000),
-        STANDARD(30_000, 90_000, 2_500, 5_000),
-        GENEROUS(60_000, 180_000, 2_500, 5_000)
+        LIGHT(15_000, 30_000, 1_500, 2_500, 5_000),
+        STANDARD(20_000, 50_000, 1_500, 3_000, 8_000),
+        GENEROUS(30_000, 90_000, 1_500, 3_000, 12_000)
     }
+
+    /** RAM tier for the byte cap: weak = low-RAM device
+     *  or <= 3200 MiB total, high = >= 7500 MiB, else mid. */
+    enum class RamTier { WEAK, MID, HIGH }
+
+    fun ramTier(totalMemBytes: Long, lowRam: Boolean): RamTier =
+        when {
+            lowRam || totalMemBytes <= 3_200L * 1024L * 1024L ->
+                RamTier.WEAK
+            totalMemBytes >= 7_500L * 1024L * 1024L ->
+                RamTier.HIGH
+            else -> RamTier.MID
+        }
+
+    /** Byte cap for one preset on one RAM tier, in bytes:
+     *  LIGHT 24/36/48 MiB, STANDARD 32/48/64 MiB,
+     *  GENEROUS 40/64/80 MiB (weak/mid/high). Pure. */
+    fun targetBufferBytes(
+        preset: BufferPreset,
+        tier: RamTier
+    ): Int {
+        val mib = when (preset) {
+            BufferPreset.LIGHT -> when (tier) {
+                RamTier.WEAK -> 24
+                RamTier.MID -> 36
+                RamTier.HIGH -> 48
+            }
+            BufferPreset.STANDARD -> when (tier) {
+                RamTier.WEAK -> 32
+                RamTier.MID -> 48
+                RamTier.HIGH -> 64
+            }
+            BufferPreset.GENEROUS -> when (tier) {
+                RamTier.WEAK -> 40
+                RamTier.MID -> 64
+                RamTier.HIGH -> 80
+            }
+        }
+        return mib * 1024 * 1024
+    }
+
+    /** Testable byte-cap resolution from raw RAM facts. */
+    fun resolveTargetBufferBytes(
+        preset: BufferPreset,
+        totalMemBytes: Long,
+        lowRam: Boolean
+    ): Int = targetBufferBytes(
+        preset, ramTier(totalMemBytes, lowRam)
+    )
+
+    /** Byte cap for [preset] on THIS device. An unreadable
+     *  ActivityManager reads weak — the safe cap, never
+     *  the generous one, on an unknown box. */
+    fun resolveTargetBufferBytes(
+        context: Context,
+        preset: BufferPreset
+    ): Int {
+        val am = context.getSystemService(
+            Context.ACTIVITY_SERVICE
+        ) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        return resolveTargetBufferBytes(
+            preset,
+            totalMemBytes = info.totalMem,
+            lowRam = am?.isLowRamDevice ?: true
+        )
+    }
+
+    /** One allocator shared by every player build:
+     *  segment pool survives a player rebuild (switch /
+     *  next episode) instead of re-allocating, and
+     *  trim-on-reset hands memory back when a player
+     *  releases. */
+    private val sharedAllocator = DefaultAllocator(
+        true, C.DEFAULT_BUFFER_SEGMENT_SIZE
+    )
 
     val defaultPreset: BufferPreset = BufferPreset.STANDARD
 
@@ -123,18 +210,48 @@ object PlaybackSettings {
             .apply()
     }
 
-    /** The [DefaultLoadControl] for the persisted preset. */
+    /** The [DefaultLoadControl] for the persisted preset
+     *  on this device's RAM tier. */
     fun loadControl(context: Context): DefaultLoadControl =
-        loadControl(preset(context))
+        loadControl(context, preset(context))
 
-    /** The [DefaultLoadControl] for one preset (pure builder). */
+    /** The [DefaultLoadControl] for one preset on this
+     *  device's RAM tier: durations + byte cap + trimmed
+     *  back buffer, size thresholds win over time. */
+    fun loadControl(
+        context: Context,
+        preset: BufferPreset
+    ): DefaultLoadControl = loadControl(
+        preset, resolveTargetBufferBytes(context, preset)
+    )
+
+    /** The [DefaultLoadControl] for one preset with no
+     *  device facts: the mid-tier byte cap (callers with
+     *  a Context should use the RAM-tiered road above). */
     fun loadControl(preset: BufferPreset): DefaultLoadControl =
+        loadControl(
+            preset,
+            targetBufferBytes(preset, RamTier.MID)
+        )
+
+    private fun loadControl(
+        preset: BufferPreset,
+        targetBufferBytes: Int
+    ): DefaultLoadControl =
         DefaultLoadControl.Builder()
+            .setAllocator(sharedAllocator)
             .setBufferDurationsMs(
                 preset.minBufferMs,
                 preset.maxBufferMs,
                 preset.bufferForPlaybackMs,
                 preset.bufferForPlaybackAfterRebufferMs
             )
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            // Back buffer trimmed to the preset's
+            // seconds and NOT retained from keyframe:
+            // rewind room without holding decoded
+            // segments past the trim point.
+            .setBackBuffer(preset.backBufferMs, false)
             .build()
 }

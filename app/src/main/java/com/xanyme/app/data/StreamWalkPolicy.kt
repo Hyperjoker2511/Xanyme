@@ -314,9 +314,15 @@ object StreamWalkPolicy {
     fun extractionLegMs(
         candidateBudgetMs: Long,
         postProcessWillRun: Boolean,
-        manual: Boolean = true
+        manual: Boolean = true,
+        // Resolve reserve is held back ONLY when a
+        // resolveVideo leg can actually follow — an
+        // AnimeHttpSource. A plain source's videos are
+        // final as stated; reserving resolve room for
+        // it only starved its extraction.
+        resolveWillRun: Boolean = true
     ): Long = (candidateBudgetMs - maxOf(
-        resolveReserveMs(manual),
+        if (resolveWillRun) resolveReserveMs(manual) else 0L,
         if (postProcessWillRun) {
             POST_PROCESS_RESERVE_MS
         } else {
@@ -427,17 +433,13 @@ object StreamWalkPolicy {
         firstFrameSeen: Boolean,
         bufferedAheadMs: Long,
         manualOpen: Boolean
-    ): Boolean = when {
-        manualOpen -> true
-        elapsedSinceResolveMs >= DRAIN_AUTO_DELAY_MS ->
-            true
-        firstFrameSeen &&
-            bufferedAheadMs >=
-            DRAIN_MIN_BUFFERED_AHEAD_MS &&
-            elapsedSinceResolveMs >=
-            DRAIN_AUTO_MIN_DELAY_MS -> true
-        else -> false
-    }
+    ): Boolean = false
+    // Tap-to-load only: there is NO auto drain — not
+    // behind playback, not on Quality open, not on a
+    // first-frame signal. Unselected servers are asked
+    // only by their own tap or an explicit serial
+    // Load-all. Kept as a named door so no caller
+    // re-arms a background road from a timer.
 
     /** First-frame watchdog (switch black ~20s in the
      *  1.23.21 proof): nothing advancing for this long
@@ -684,29 +686,120 @@ object StreamWalkPolicy {
      *  tellable apart. Ordering + non-crossing only;
      *  the player's parse stays display truth. */
     fun statedType(text: String): String {
-        val lower = text.lowercase()
-        val hard = Regex("""\b(h-?sub|hard\s?-?sub)""")
-            .containsMatchIn(lower)
-        val dub = Regex("""\bdub(bed)?\b""")
-            .containsMatchIn(lower)
-        val soft = Regex("""\bsoft\s?-?sub\b""")
-            .containsMatchIn(lower)
-        val sub = Regex("""\b(sub|subbed|subs)\b""")
-            .containsMatchIn(lower)
+        // Whole words only: "Dubai", "Hardcore",
+        // "Softly", "Subaru" state nothing. Bare
+        // "Soft" / "Hard" state their type ("Yuki
+        // Soft" is a soft-sub server); "hard sub" /
+        // "h-sub" read hard, never generic sub.
+        val tokens = text.lowercase()
+            .split(Regex("[^a-z]+"))
+            .filter { it.isNotEmpty() }
+        val tokenSet = tokens.toSet()
+        val hard = "hard" in tokenSet || "hsub" in tokenSet ||
+            tokens.zipWithNext().any {
+                it.first == "h" && it.second == "sub"
+            }
+        val soft = "soft" in tokenSet
+        val dub = "dub" in tokenSet || "dubbed" in tokenSet
+        val sub = "sub" in tokenSet || "subs" in tokenSet ||
+            "subbed" in tokenSet
         // Both sides stated ("Sub/Dub · Server", a
-        // Seanime both-provider, a dual hoster) is
-        // MIXED, never whichever word matched first:
-        // reading it as Dub made the walk skip it for a
-        // Sub viewer (and vice versa) though it carries
-        // their side. Unstated = always may try.
-        if (dub && (hard || soft || sub)) return ""
+        // dual hoster) is MULTI — neutral, carrying
+        // both sides — never whichever word matched
+        // first and never unstated: reading it as Dub
+        // made the walk skip it for a Sub viewer (and
+        // vice versa) though it carries their side.
+        if (dub && (hard || soft || sub)) return "multi"
         return when {
             hard -> "hard"
-            dub -> "dub"
             soft -> "soft"
             sub -> "sub"
+            dub -> "dub"
+            "multi" in tokenSet -> "multi"
             else -> ""
         }
+    }
+
+    /**
+     * Type evidence from a hoster URL, STRICT: whole
+     * path segments / segment tokens and whole query
+     * key-or-value tokens only — "/watch/sub/1",
+     * "/embed/soft-sub", "?type=dub", "?dub=1" state a
+     * type; "/dubai/", "/hardcore", "?next=/dub/" and
+     * an opaque pipe id ("slug|1|sub|vid" — extension
+     * data, not an address) state nothing. The host
+     * itself is never evidence. Pure.
+     */
+    fun statedTypeFromHosterUrl(hosterUrl: String): String {
+        val raw = hosterUrl.trim().lowercase()
+        if (raw.isBlank() || raw == "no_hoster_list" ||
+            '|' in raw
+        ) {
+            return ""
+        }
+        val isAddress = "://" in raw || raw.startsWith("/") ||
+            raw.startsWith("./") || raw.startsWith("../") ||
+            '/' in raw
+        if (!isAddress) return ""
+        val noFragment = raw.substringBefore('#')
+        val path = noFragment.substringBefore('?')
+        val query = noFragment.substringAfter('?', "")
+        val pathOnly = if ("://" in path) {
+            path.substringAfter("://")
+                .substringAfter('/', "")
+        } else {
+            path.trimStart('/')
+        }
+        val words = mutableListOf<String>()
+        // STRICT whole segments only: a segment that
+        // IS a type word ("sub", "dub", "soft"), or
+        // exactly a type compound ("soft-sub",
+        // "hard-sub", "sub-dub"). A slug merely
+        // containing a type token ("subbed-anime",
+        // "dub-episode-1") states nothing.
+        val segmentWords = setOf(
+            "hard", "soft", "sub", "subs", "subbed",
+            "dub", "dubbed", "hsub", "multi"
+        )
+        for (segment in pathOnly.split('/')) {
+            val tokens = segment.split(Regex("[^a-z]+"))
+                .filter { it.isNotEmpty() }
+            when {
+                tokens.size == 1 &&
+                    tokens[0] in segmentWords ->
+                    words += tokens[0]
+                tokens == listOf("soft", "sub") ||
+                    tokens == listOf("hard", "sub") ||
+                    tokens == listOf("h", "sub") ||
+                    tokens == listOf("sub", "dub") ||
+                    tokens == listOf("dub", "sub") ->
+                    words += tokens
+            }
+        }
+        // Query: a type key naming a type value, or a
+        // bare type key switched on (?dub=1). A value
+        // under an unrelated key is not evidence.
+        val typeKeys = setOf(
+            "type", "audio", "subtype", "sub_type",
+            "track", "mode"
+        )
+        val typeWords = setOf(
+            "hard", "soft", "sub", "subs", "subbed",
+            "dub", "dubbed", "hsub", "multi"
+        )
+        for (pair in query.split('&', ';')) {
+            if (pair.isBlank()) continue
+            val key = pair.substringBefore('=').trim()
+            val value = pair.substringAfter('=', "").trim()
+            when {
+                key in typeKeys && value in typeWords ->
+                    words += value
+                key in typeWords &&
+                    value in setOf("", "1", "true", "yes") ->
+                    words += key
+            }
+        }
+        return statedType(words.joinToString(" "))
     }
 
     /**
@@ -770,31 +863,57 @@ object StreamWalkPolicy {
         }
     }
 
-    /** Stated type of one hoster (1.23.27): the
-     *  hoster NAME's stated type wins; carried
-     *  video titles speak only when the name states
-     *  none, and titles stating BOTH sides read
-     *  unstated (mixed). internalData / memo are
-     *  opaque and never parsed for type — the
-     *  parameters stay so callers pass facts in one
-     *  shape, and are deliberately unread. A
-     *  specific soft/hard title outranks a generic
-     *  sub title on the same side. */
+    /** Stated type of one hoster: evidence ONLY from
+     *  whole words in the hoster NAME, its stated
+     *  status text, carried video titles, carried
+     *  subtitle/audio track labels (separate subtitle
+     *  tracks are soft-sub evidence; an audio label
+     *  stating dub is dub evidence), and strict
+     *  whole-segment hoster-URL tokens/query (see
+     *  [statedTypeFromHosterUrl]). internalData / memo
+     *  are opaque extension state and are NEVER
+     *  parsed — the parameters stay so callers pass
+     *  facts in one shape, and are deliberately
+     *  unread. The name wins when it states a type;
+     *  otherwise every other evidence source votes,
+     *  both sides voting reads "multi" (neutral), and
+     *  a specific soft/hard outranks generic sub on
+     *  the same side. */
     fun statedTypeOf(
         hosterName: String,
         videoTitles: List<String> = emptyList(),
         internalData: String = "",
-        memoText: String = ""
+        memoText: String = "",
+        statusText: String = "",
+        hosterUrl: String = "",
+        subtitleTrackLabels: List<String> = emptyList(),
+        audioTrackLabels: List<String> = emptyList(),
+        hasSubtitleTracks: Boolean = false
     ): String {
         val fromName = statedType(hosterName)
         if (fromName.isNotBlank()) return fromName
-        val types = videoTitles.map { statedType(it) }
-            .filter { it.isNotBlank() }
-        if (types.isEmpty()) return ""
-        val sides = types.map { sideOf(it) }.toSet()
-        if (sides.size > 1) return ""
-        return types.firstOrNull { it != "sub" }
-            ?: types.first()
+        val types = mutableListOf<String>()
+        types += statedType(statusText)
+        types += videoTitles.map { statedType(it) }
+        types += subtitleTrackLabels.map { statedType(it) }
+        types += audioTrackLabels.map { statedType(it) }
+        // Separate subtitle files ride a soft-sub
+        // server; their mere presence is that
+        // evidence even when labels state only a
+        // language.
+        if (hasSubtitleTracks ||
+            subtitleTrackLabels.isNotEmpty()
+        ) {
+            types += "soft"
+        }
+        types += statedTypeFromHosterUrl(hosterUrl)
+        val stated = types.filter { it.isNotBlank() }
+        if (stated.isEmpty()) return ""
+        if ("multi" in stated) return "multi"
+        val sides = stated.map { sideOf(it) }.toSet()
+        if (sides.size > 1) return "multi"
+        return stated.firstOrNull { it != "sub" }
+            ?: stated.first()
     }
 
     /** Canonical language for a name token or a viewer
@@ -909,34 +1028,6 @@ object StreamWalkPolicy {
         canonical.trim().lowercase()
             .replaceFirstChar { it.uppercase() }
 
-    /** Languages an opaque internal-data string states
-     *  EXPLICITLY: the whole value is a language/code,
-     *  or a lang/language/audio/dub/sub key names one.
-     *  Arbitrary ids/URLs are never mined for a language
-     *  the source did not state. */
-    fun internalDataLanguages(internalData: String): List<String> {
-        val raw = internalData.trim().lowercase()
-        if (raw.isBlank()) return emptyList()
-        val whole = canonicalLanguage(raw)
-        if (whole.isNotBlank() &&
-            raw.split(Regex("[^a-z]+"))
-                .filter { it.isNotBlank() }.size == 1
-        ) {
-            return listOf(whole)
-        }
-        val keyed = Regex(
-            """(?:lang|language|audio|dub|sub(?:title)?s?)\s*["']?\s*[:=]\s*["']?([a-z]{2,12})"""
-        ).findAll(raw)
-            .mapNotNull {
-                val token = it.groupValues[1]
-                LANGUAGE_TOKENS[token]
-                    ?: NAME_CODE_TOKENS[token]
-                    ?: LANGUAGE_CODES[token]
-            }
-            .distinct().sorted().toList()
-        return keyed
-    }
-
     /**
      * The plain row label for one server (pending /
      * failed / Quality): the source's own name, with its
@@ -958,9 +1049,9 @@ object StreamWalkPolicy {
         val langs = nameLangs.ifEmpty {
             videoTitles.flatMap { statedLanguages(it) }
                 .distinct().sorted()
-        }.ifEmpty {
-            internalDataLanguages(internalData)
         }
+        // internalData is opaque: never parsed for a
+        // language either.
         val plain = langs.joinToString(" + ") {
             plainLanguageName(it)
         }
@@ -1030,10 +1121,7 @@ object StreamWalkPolicy {
                         .takeIf { lang -> lang.isNotBlank() }
                 }.orEmpty()
             }
-            .ifBlank {
-                internalDataLanguages(internalData)
-                    .firstOrNull().orEmpty()
-            }
+            // (internalData never parsed: opaque.)
         return HosterIdentity(
             name = if (raw == "no_hoster_list") "" else raw,
             displayLabel = hosterDisplayLabel(
@@ -1199,21 +1287,14 @@ object StreamWalkPolicy {
 
     /** Grace before selecting a faster success while
      *  another server is still in flight. Pure. */
-    fun graceMs(chosenOrRememberedInFlight: Boolean): Long =
-        if (chosenOrRememberedInFlight) {
-            PREFERRED_GRACE_MS
-        } else {
-            FAST_GRACE_MS
-        }
+    fun graceMs(chosenOrRememberedInFlight: Boolean): Long = 0L
+    // Serial walk, first playable exits at once: no
+    // grace wait for a sibling that was never opened
+    // in parallel.
 
     /** Collect window for in-flight successes after the
      *  selecting success. Pure. */
-    fun collectMs(chosenOrRememberedInFlight: Boolean): Long =
-        if (chosenOrRememberedInFlight) {
-            INFLIGHT_COLLECT_MS
-        } else {
-            FAST_GRACE_MS
-        }
+    fun collectMs(chosenOrRememberedInFlight: Boolean): Long = 0L
 
     /**
      * May playlist post-processing (track recovery /
@@ -1244,12 +1325,12 @@ object StreamWalkPolicy {
             statedType.lowercase().contains("hard")
     }
 
-    fun parallelHosterCap(manual: Boolean, drain: Boolean): Int =
-        when {
-            drain -> PARALLEL_HOSTERS_DRAIN
-            manual -> PARALLEL_HOSTERS_MANUAL
-            else -> 1
-        }
+    /** Serial only, every road: one server at a time.
+     *  Unselected servers are never opened in parallel
+     *  or background (it can break websites / get the
+     *  app banned); only a tap or explicit serial
+     *  Load-all asks the next one. */
+    fun parallelHosterCap(manual: Boolean, drain: Boolean): Int = 1
 
     /** Adaptive tier cap: weak safe default, powerful
      *  unlocks heavier parallel; background stays 1. */
@@ -1258,15 +1339,7 @@ object StreamWalkPolicy {
         drain: Boolean,
         weak: Boolean,
         powerful: Boolean
-    ): Int = when {
-        !manual && !drain -> 1
-        drain && weak -> 1
-        drain && powerful -> 3
-        drain -> PARALLEL_HOSTERS_DRAIN
-        weak -> 2
-        powerful -> 4
-        else -> PARALLEL_HOSTERS_MANUAL
-    }
+    ): Int = 1
 
     /**
      * Drain concurrency: the behind-playback auto
@@ -1283,17 +1356,7 @@ object StreamWalkPolicy {
         manualOpen: Boolean,
         weak: Boolean,
         powerful: Boolean
-    ): Int = if (manualOpen) {
-        parallelHosterCap(
-            manual = true, drain = false,
-            weak = weak, powerful = powerful
-        )
-    } else {
-        parallelHosterCap(
-            manual = false, drain = true,
-            weak = weak, powerful = powerful
-        )
-    }
+    ): Int = 1
 
     /**
      * Is this hoster on the SOURCE's own root?
@@ -1489,11 +1552,7 @@ object StreamWalkPolicy {
         }
         val language = languageSegment(
             hosterName, videoTitles
-        ).let { segment ->
-            if (segment != "-") segment else
-                internalDataLanguages(internalData)
-                    .joinToString("+").ifBlank { "-" }
-        }
+        )
         val side = sideOf(
             statedTypeOf(
                 hosterName, videoTitles, internalData
@@ -1511,19 +1570,17 @@ object StreamWalkPolicy {
     /** Per-host-root parallel cap (1.23.18): weak 2,
      *  strong 2, powerful 3 — different family/language/
      *  side on one root may run together, never a flood. */
-    fun perRootCap(weak: Boolean, powerful: Boolean): Int =
-        when {
-            weak -> 2
-            powerful -> 3
-            else -> 2
-        }
+    fun perRootCap(weak: Boolean, powerful: Boolean): Int = 1
 
     /** Guarded hedge (1.23.18): strong/powerful MANUAL
      *  only, one extra same-domain candidate after ~7s
      *  with no success yet, never on weak, never after a
      *  429. Pure decision; the walk wires it. */
-    const val HEDGE_DELAY_MS = 7_000L
+    const val HEDGE_DELAY_MS = 0L
 
+    /** Never: hedging opens an unselected server
+     *  beside the selected one. Serial tap-to-load
+     *  only. Kept as a named door. */
     fun hedgeAllowed(
         manual: Boolean,
         weak: Boolean,
@@ -1531,9 +1588,7 @@ object StreamWalkPolicy {
         hasSuccess: Boolean,
         rateLimited: Boolean,
         alreadyHedged: Boolean
-    ): Boolean = manual && !weak &&
-        elapsedMs >= HEDGE_DELAY_MS &&
-        !hasSuccess && !rateLimited && !alreadyHedged
+    ): Boolean = false
 
     /**
      * Which launchable candidate may hedge (gate P1-6):
@@ -1573,48 +1628,9 @@ object StreamWalkPolicy {
         rateLimited: Boolean,
         alreadyHedged: Boolean,
         sourceRootIndices: Set<Int> = emptySet()
-    ): Int? {
-        if (inFlightSerialKeys.isEmpty()) return null
-        val inFlightKeys = inFlightSerialKeys.values.toSet()
-        val rootCounts = inFlightSerialKeys.values
-            .groupingBy { serialRootOf(it) }.eachCount()
-        for (index in candidateIndices) {
-            val serialKey = serialKeyOf(index)
-            if (serialKey.isBlank()) continue
-            val sourceRoot = index in sourceRootIndices
-            if (serialKey in inFlightKeys && !sourceRoot) {
-                continue
-            }
-            val root = serialRootOf(serialKey)
-            val rootCount = rootCounts[root] ?: 0
-            // External: per-root cap binds the hedge.
-            // Source-root: one past the cap, no more.
-            val cap = if (sourceRoot) {
-                perRootCap + 1
-            } else {
-                perRootCap
-            }
-            if (rootCount == 0 || rootCount >= cap) {
-                continue
-            }
-            val oldestStart = inFlightSerialKeys.entries
-                .filter { serialRootOf(it.value) == root }
-                .mapNotNull { inFlightStartedAtMs[it.key] }
-                .minOrNull() ?: continue
-            if (hedgeAllowed(
-                    manual = manual,
-                    weak = weak,
-                    elapsedMs = nowMs - oldestStart,
-                    hasSuccess = hasSuccess,
-                    rateLimited = rateLimited,
-                    alreadyHedged = alreadyHedged
-                )
-            ) {
-                return index
-            }
-        }
-        return null
-    }
+    ): Int? = null
+    // No hedge candidate exists: the next server is
+    // asked only after this one answers, or by tap.
 
     /**
      * Same-host in-flight indices a 429 may cancel
@@ -1677,7 +1693,7 @@ object StreamWalkPolicy {
      *  reuse of that object (the walk then skipped
      *  a server only WE had failed). */
     enum class SlotState {
-        NOT_TRIED, FAILED, READY, PLAYING
+        NOT_TRIED, LOADING, FAILED, READY, PLAYING
     }
 
     /** Slot accounting for one episode's server
@@ -1689,16 +1705,23 @@ object StreamWalkPolicy {
         val ready: Int = 0,
         val notTried: Int = 0,
         val failed: Int = 0,
-        val playing: Int = 0
+        val playing: Int = 0,
+        // Loading slots are a sub-count OF notTried
+        // (asked, no answer yet — neither ready nor
+        // failed), so the headline accounting stays
+        // listed = ready + notTried + failed + playing
+        // with loading <= notTried.
+        val loading: Int = 0
     ) {
         val balanced: Boolean
             get() = listed ==
-                ready + notTried + failed + playing
+                ready + notTried + failed + playing &&
+                loading in 0..notTried && playing <= 1
 
         fun line(): String =
             "slots listed=$listed ready=$ready " +
-                "notTried=$notTried failed=$failed " +
-                "playing=$playing"
+                "notTried=$notTried loading=$loading " +
+                "failed=$failed playing=$playing"
     }
 
     /**
@@ -1713,22 +1736,58 @@ object StreamWalkPolicy {
         private val states =
             java.util.concurrent.ConcurrentHashMap<
                 String, SlotState>()
+        private val lock = Any()
 
         /** List a slot if new; an already-listed
-         *  slot keeps its current state. */
+         *  slot keeps its current state. Registering
+         *  as PLAYING demotes any other playing slot. */
         fun register(
             slotId: String,
             state: SlotState = SlotState.NOT_TRIED
         ) {
             if (slotId.isBlank()) return
-            states.putIfAbsent(slotId, state)
+            synchronized(lock) {
+                if (states.putIfAbsent(slotId, state) ==
+                    null && state == SlotState.PLAYING
+                ) {
+                    demoteOthersLocked(slotId)
+                }
+            }
         }
 
         /** Move a listed slot to [state] (listing
-         *  it first when unknown). */
+         *  it first when unknown). PLAYING always
+         *  routes through [markPlaying] so two slots
+         *  can never both count as playing. */
         fun mark(slotId: String, state: SlotState) {
             if (slotId.isBlank()) return
-            states[slotId] = state
+            if (state == SlotState.PLAYING) {
+                markPlaying(slotId)
+                return
+            }
+            synchronized(lock) { states[slotId] = state }
+        }
+
+        /** This slot is THE playing one: every other
+         *  PLAYING slot demotes to READY (it answered
+         *  and stays pickable), so playing <= 1 by
+         *  construction, however many roads mark. */
+        fun markPlaying(slotId: String) {
+            if (slotId.isBlank()) return
+            synchronized(lock) {
+                demoteOthersLocked(slotId)
+                states[slotId] = SlotState.PLAYING
+            }
+        }
+
+        private fun demoteOthersLocked(keepSlotId: String) {
+            for ((id, state) in states) {
+                if (id != keepSlotId &&
+                    state == SlotState.PLAYING
+                ) {
+                    states[id] = SlotState.READY
+                }
+            }
         }
 
         /** Back to not-tried after a cancel / 429 /
@@ -1738,14 +1797,16 @@ object StreamWalkPolicy {
          *  case it keeps counting once as ready. */
         fun restore(slotId: String, deferredOnly: Boolean) {
             if (slotId.isBlank()) return
-            val current = states[slotId]
-            if (deferredOnly &&
-                (current == SlotState.READY ||
-                    current == SlotState.PLAYING)
-            ) {
-                return
+            synchronized(lock) {
+                val current = states[slotId]
+                if (deferredOnly &&
+                    (current == SlotState.READY ||
+                        current == SlotState.PLAYING)
+                ) {
+                    return
+                }
+                states[slotId] = SlotState.NOT_TRIED
             }
-            states[slotId] = SlotState.NOT_TRIED
         }
 
         fun stateOf(slotId: String): SlotState? =
@@ -1753,27 +1814,34 @@ object StreamWalkPolicy {
 
         fun slotIds(): Set<String> = states.keys.toSet()
 
-        fun accounting(): SlotAccounting {
-            var ready = 0
-            var notTried = 0
-            var failed = 0
-            var playing = 0
-            for (state in states.values) {
-                when (state) {
-                    SlotState.READY -> ready++
-                    SlotState.NOT_TRIED -> notTried++
-                    SlotState.FAILED -> failed++
-                    SlotState.PLAYING -> playing++
+        fun accounting(): SlotAccounting =
+            synchronized(lock) {
+                var ready = 0
+                var notTried = 0
+                var failed = 0
+                var playing = 0
+                var loading = 0
+                for (state in states.values) {
+                    when (state) {
+                        SlotState.READY -> ready++
+                        SlotState.NOT_TRIED -> notTried++
+                        SlotState.LOADING -> {
+                            notTried++
+                            loading++
+                        }
+                        SlotState.FAILED -> failed++
+                        SlotState.PLAYING -> playing++
+                    }
                 }
+                SlotAccounting(
+                    listed = states.size,
+                    ready = ready,
+                    notTried = notTried,
+                    failed = failed,
+                    playing = playing,
+                    loading = loading
+                )
             }
-            return SlotAccounting(
-                listed = states.size,
-                ready = ready,
-                notTried = notTried,
-                failed = failed,
-                playing = playing
-            )
-        }
     }
 
     /**
@@ -1983,32 +2051,16 @@ object StreamWalkPolicy {
         cap: Int,
         perRootCap: Int
     ): List<Int> {
-        if (cap <= 0) return emptyList()
-        val domains = inFlightDomains.toMutableSet()
-        val rootCounts = inFlightDomains
-            .groupingBy { serialRootOf(it) }
-            .eachCount().toMutableMap()
-        val out = mutableListOf<Int>()
-        for (index in candidateIndices) {
-            if (out.size >= cap) break
-            val domain = domainOf(index)
-            if (domain.isNotBlank() && domain in domains) {
-                continue
-            }
-            val root = serialRootOf(domain)
-            if (domain.isNotBlank() &&
-                (rootCounts[root] ?: 0) >= perRootCap
-            ) {
-                continue
-            }
-            if (domain.isNotBlank()) {
-                domains += domain
-                rootCounts[root] =
-                    (rootCounts[root] ?: 0) + 1
-            }
-            out += index
+        // Serial: at most ONE candidate launches, and
+        // never beside one already in flight. The
+        // batch machinery is neutered to a sequential
+        // next-candidate pick.
+        if (cap <= 0 || inFlightDomains.isNotEmpty()) {
+            return emptyList()
         }
-        return out
+        val next = candidateIndices.firstOrNull()
+            ?: return emptyList()
+        return listOf(next)
     }
 
     /** Soft-subtitle donor rank for the Quality drain
@@ -2535,7 +2587,7 @@ object StreamWalkPolicy {
                 langs += statedLanguages(it)
             }
         }
-        langs += internalDataLanguages(internalData)
+        // internalData is opaque: never parsed.
         return langs.sorted().joinToString("+")
     }
 
@@ -2573,20 +2625,25 @@ object StreamWalkPolicy {
      *  the list, so source order survives otherwise. */
     fun typeRank(statedType: String, preferredType: String?): Int =
         when (preferredType?.lowercase()) {
+            // "multi" carries BOTH sides: it ranks
+            // with the viewer's side, never behind the
+            // other side and never as unknown. Generic
+            // "sub" is first-class on the sub side.
             "dub" -> when (statedType) {
-                "dub" -> 0; "soft", "sub" -> 1
-                "hard" -> 2; else -> 3
+                "dub" -> 0; "multi" -> 1
+                "soft", "sub" -> 2; "hard" -> 3
+                else -> 4
             }
             "soft" -> when (statedType) {
-                "soft" -> 0; "sub" -> 1; "hard" -> 2
-                "dub" -> 3; else -> 4
+                "soft" -> 0; "sub", "multi" -> 1
+                "hard" -> 2; "dub" -> 3; else -> 4
             }
             "sub" -> when (statedType) {
-                "sub" -> 0; "soft" -> 1; "hard" -> 2
-                "dub" -> 3; else -> 4
+                "sub" -> 0; "soft", "multi" -> 1
+                "hard" -> 2; "dub" -> 3; else -> 4
             }
             "hard" -> when (statedType) {
-                "hard" -> 0; "soft", "sub" -> 1
+                "hard" -> 0; "soft", "sub", "multi" -> 1
                 "dub" -> 2; else -> 3
             }
             else -> 0
@@ -2979,20 +3036,18 @@ object StreamWalkPolicy {
     }
 
     /**
-     * Domain failure (the road itself is down) vs item
-     * failure (this one server/item gave nothing; a
-     * sibling may answer). DOMAIN needs PROVEN domain
-     * evidence only: timeout, connect/DNS/TLS/socket,
-     * HTTP 403/419/429/5xx, or challenge evidence.
-     * Everything else — including every plain human
-     * extraction error our sources and repo extractors
-     * throw ("did not return a stream", "could not
-     * extract stream", "didn't answer") and anything
-     * unrecognised — is ITEM: the sibling server gets
-     * its try, exactly as before the domain
-     * short-circuit existed. Unknown-as-DOMAIN was the
-     * universal regression: the first plain failure
-     * poisoned its whole group untried.
+     * Domain failure vs item failure, sifted: ONLY a
+     * 429 or a bot-challenge is DOMAIN (stop asking
+     * that road's siblings — hammering a rate limit /
+     * challenge helps nobody and can get the app
+     * banned). EVERYTHING else is ITEM: 403/419/5xx,
+     * TLS, DNS, connect, socket and timeout failures
+     * poison NO sibling — the next server (a different
+     * embed, a different quality, a mirror) keeps its
+     * try, serially, inside the one deadline. The old
+     * proven-domain list (403/5xx/connect as DOMAIN)
+     * skipped working siblings behind one embed's
+     * refusal.
      */
     fun classifyFailure(
         errorName: String,
@@ -3002,51 +3057,23 @@ object StreamWalkPolicy {
         if (isAbandonRefusal(errorName, message)) {
             return FailureKind.ITEM
         }
-        val name = errorName.lowercase()
-        val msg = message.lowercase()
-        // Proven domain evidence FIRST: a challenge /
-        // 429 / timeout page whose body also says
-        // "not found" is a domain failure — item words
-        // inside it must not stack sibling tries.
-        if (httpCode == 429 || httpCode == 403 ||
-            httpCode == 419 ||
-            (httpCode != null && httpCode in 500..599)
+        return if (
+            isRateLimitEvidence(errorName, message, httpCode) ||
+            isChallengeEvidence(message)
         ) {
-            return FailureKind.DOMAIN
+            FailureKind.DOMAIN
+        } else {
+            FailureKind.ITEM
         }
-        if (isChallengeEvidence(msg) ||
-            isRateLimitEvidence(errorName, message, httpCode)
-        ) {
-            return FailureKind.DOMAIN
-        }
-        if (name.contains("timeout") ||
-            name.contains("unknownhost") ||
-            name.contains("connect") ||
-            name.contains("socket") ||
-            name.contains("ssl") ||
-            name.contains("certificate") ||
-            msg.contains("timed out") ||
-            msg.contains("took too long") ||
-            Regex(
-                """\bhttp\s*(?:error\s*)?(403|419|5\d\d)\b"""
-            ).containsMatchIn(msg)
-        ) {
-            return FailureKind.DOMAIN
-        }
-        // Item evidence and everything unrecognised:
-        // 404/410, no videos, plain extraction errors.
-        return FailureKind.ITEM
     }
 
     /**
-     * Classify a whole error list. DOMAIN only when
-     * every (non-refusal) error carries proven domain
-     * evidence, or when any error is a 429/challenge
-     * (stop hammering that road at once). One plain
-     * error beside a timeout means the road answered
-     * something — a sibling may try. AbandonCap
-     * refusals are excluded entirely: they neither
-     * poison nor dilute proven evidence.
+     * Classify a whole error list: DOMAIN only when
+     * any real error is a 429 / bot-challenge (stop
+     * that road at once). Every other mix — 403 beside
+     * a timeout, 5xx beside a plain extraction error —
+     * is ITEM and siblings keep their try. AbandonCap
+     * refusals are excluded entirely.
      */
     fun classifyOutcome(
         errors: List<Triple<String, String, Int?>>
@@ -3055,14 +3082,7 @@ object StreamWalkPolicy {
             isAbandonRefusal(it.first, it.second)
         }
         if (real.isEmpty()) return FailureKind.ITEM
-        if (real.any {
-                isRateLimitEvidence(it.first, it.second, it.third) ||
-                    isChallengeEvidence(it.second)
-            }
-        ) {
-            return FailureKind.DOMAIN
-        }
-        return if (real.all {
+        return if (real.any {
                 classifyFailure(it.first, it.second, it.third) ==
                     FailureKind.DOMAIN
             }
@@ -3117,24 +3137,14 @@ object StreamWalkPolicy {
     }
 
     /**
-     * Failure kind FOR THE WALK GATE: a timeout-only
-     * outcome never domain-skips its siblings —
-     * distinct servers behind one root (generic /
-     * same-family source-root embeds included) each
-     * keep their try, bounded by the parallel and
-     * per-root caps. Proven dead-road evidence
-     * (connect/DNS/TLS, 403/419/429/5xx, challenge)
-     * still classifies DOMAIN and skips the group;
-     * those siblings stay pending for a hand pick.
-     * Pure.
+     * Failure kind FOR THE WALK GATE: only 429 /
+     * bot-challenge stops siblings (DOMAIN); 403/419/
+     * 5xx/TLS/DNS/connect/timeout are ITEM and the
+     * next server keeps its serial try. Pure.
      */
     fun walkFailureKind(
         errors: List<Triple<String, String, Int?>>
-    ): FailureKind = if (isTimeoutOnlyOutcome(errors)) {
-        FailureKind.ITEM
-    } else {
-        classifyOutcome(errors)
-    }
+    ): FailureKind = classifyOutcome(errors)
 
     /** Quality-drain retention: only challenge/429
      *  siblings stay retained untried behind the panel
@@ -3251,6 +3261,8 @@ object StreamWalkPolicy {
     fun sideOf(type: String): String = when (type) {
         "dub" -> "dub"
         "hard", "soft", "sub" -> "sub"
+        // "multi" (dual Sub&Dub) is neutral: both
+        // sides, so no gate skips it for either.
         else -> ""
     }
 
@@ -3290,10 +3302,10 @@ object StreamWalkPolicy {
         elapsedMs: Long,
         extracted: Int
     ): DrainDecision = when {
-        elapsedMs >= DRAIN_TOTAL_MS ->
-            DrainDecision.STOP_BUDGET
-        extracted >= DRAIN_MAX_HOSTERS ->
-            DrainDecision.STOP_COUNT
+        // Explicit Load-all asks every listed slot
+        // exactly once, serially: no elapsed/count
+        // cap hides the rest. Only a 429/challenge
+        // domain retains its siblings untried.
         domainKey in failedDomains ->
             DrainDecision.RETAIN_FAILED_DOMAIN
         else -> DrainDecision.TRY
@@ -3482,29 +3494,18 @@ object StreamWalkPolicy {
         @Synchronized
         fun tryReserve(manual: Boolean = false): Boolean {
             if (manual) {
-                // First manual exempt: when no manual
-                // call is in flight, the viewer's own
-                // Play / hand pick is never refused by
-                // lingering abandoned calls — abandon
-                // must not self-poison the next tap.
-                // Later parallel manual calls stay
-                // bounded by the tier caps below.
-                if (manualInFlight == 0) {
-                    inFlight++
-                    manualInFlight++
-                    return true
-                }
-                if (manualAbandoned >= manualMaxAbandoned) {
-                    return false
-                }
-                // Manual total counts the MANUAL lane
-                // only: a background drain in flight must
-                // never refuse the viewer's hand pick.
-                if (manualInFlight + manualAbandoned >=
-                    manualMaxTotal
-                ) {
-                    return false
-                }
+                // Manual exempt, always: the viewer's
+                // own Play / rapid hand tap is NEVER
+                // refused by lingering abandoned calls.
+                // Roads are serial, so a rapid tap means
+                // the viewer changed their mind — our
+                // own admission cap must not answer
+                // "not tried" to their hand. Counts
+                // still track for Diagnostics; only the
+                // background lane is capped.
+                inFlight++
+                manualInFlight++
+                return true
             } else {
                 if (backgroundAbandoned >= maxAbandoned) {
                     return false

@@ -4,31 +4,25 @@ import com.xanyme.app.data.StreamEngine
 import kotlin.math.roundToInt
 
 // ============================================================
-// Pure logic for the player settings sheet: list-first
-// eight groups (Playback, Quality, Audio, Subtitles,
-// Gestures & seek, Player layout, Speed, Advanced), the
-// Quality group holding servers with their qualities
-// inside each server, one 0-200% volume with a visible
-// boost row, source-default subtitles first. The old
-// door strings ("audio"/"subs"/"server"/"speed"/
-// "player") stay the wire format PlayerScreen reads:
-// Quality reports "server" so its checking/drain logic
-// runs exactly as before, the list and every other
-// group report "player" (Audio/Subs/Speed keep their
-// own doors). No Compose here — every rule is
-// unit-testable off-device.
+// Pure logic for the player settings sheet: flat
+// YouTube-style six rows (Quality & Servers,
+// Subtitles, Audio, Playback speed, Display & Fit,
+// More), one list at a time, tap-to-load servers
+// (never parallel/background; explicit serial Load
+// all only). Door strings PlayerScreen reads stay:
+// Quality reports "server", Audio/Subs/Speed keep
+// their doors, the list and other groups "player".
+// No Compose here — unit-testable off-device.
 // ============================================================
 
-/** The eight settings groups, list order. */
+/** The flat six settings rows, list order. */
 internal val PLAYER_SETTINGS_GROUPS = listOf(
-    "playback" to "Playback",
-    "quality" to "Quality",
-    "audio" to "Audio",
+    "quality" to "Quality & Servers",
     "subtitles" to "Subtitles",
-    "gestures" to "Gestures & seek",
-    "layout" to "Player layout",
-    "speed" to "Speed",
-    "advanced" to "Advanced"
+    "audio" to "Audio",
+    "speed" to "Playback speed",
+    "display" to "Display & Fit",
+    "more" to "More"
 )
 
 /**
@@ -40,9 +34,12 @@ internal fun playerSettingsGroupForDoor(
     door: String?
 ): String? = when (door) {
     "audio" -> "audio"
-    "subs" -> "subtitles"
+    "subs", "subtitles" -> "subtitles"
     "server", "quality" -> "quality"
     "speed" -> "speed"
+    "display", "layout", "fit" -> "display"
+    // Legacy doors land in More, never a dead group.
+    "more", "playback", "gestures", "advanced" -> "more"
     else -> null
 }
 
@@ -80,14 +77,15 @@ internal fun playerSettingsBackReturnsToList(
 internal fun playerSettingsSectionsForGroup(
     group: String?
 ): List<String> = when (group) {
-    "playback" -> listOf("episode", "skipnext", "sleep", "background")
     "quality" -> listOf("quality")
+    "subtitles" -> listOf("subs")
     "audio" -> listOf("audio")
-    "subtitles" -> listOf("subs", "sublook")
-    "gestures" -> listOf("touch", "skipamount", "timedisplay")
-    "layout" -> listOf("fit", "playerbg", "bright", "screen")
     "speed" -> listOf("speed")
-    "advanced" -> listOf("diagnostics", "decoder", "stats", "download", "external")
+    "display" -> listOf("fit", "bright")
+    "more" -> listOf(
+        "skipnext", "sleep", "lock", "decoder",
+        "external", "stats", "download"
+    )
     else -> emptyList()
 }
 
@@ -140,26 +138,39 @@ internal fun qualitySectionHeaderLabel(
             "\\btype not stated\\b",
             RegexOption.IGNORE_CASE
         ),
-        "Not stated"
+        ""
     )
     .replace(Regex("\\s+"), " ")
     .trim()
-    .ifBlank { "Not stated" }
+    .ifBlank { "" }
     .uppercase()
 
-/** Lazy keys for pending/failed server rows: name
- *  AND index, so two same-named servers never share
- *  a key (a shared key recycles one row's state
- *  onto the other — the ghost-overlap shape). */
+/** Lazy keys for server rows: the slotId IS the
+ *  identity, never a list position — a position key
+ *  recycles one server's row state onto another
+ *  when arrivals shift the list (ghost overlap).
+ *  Slotless legacy rows fall back to their stable
+ *  name identity, still position-free. */
+internal fun serverSlotRowKey(slotId: String): String =
+    "server:slot:" + slotId.trim()
+
 internal fun serverPendingRowKey(
-    index: Int,
-    name: String
-): String = "server:pending:$index:$name"
+    slotId: String,
+    name: String = ""
+): String = if (slotId.isNotBlank()) {
+    serverSlotRowKey(slotId)
+} else {
+    "server:slot:name:" + name.trim().lowercase()
+}
 
 internal fun serverDroppedRowKey(
-    index: Int,
-    name: String
-): String = "server:dropped:$index:$name"
+    slotId: String,
+    name: String = ""
+): String = if (slotId.isNotBlank()) {
+    "server:dropped:" + slotId.trim()
+} else {
+    "server:dropped:name:" + name.trim().lowercase()
+}
 
 /**
  * Plain words for a failed server, shown at its row:
@@ -248,7 +259,7 @@ internal fun qualityTypeSectionLabel(section: String): String =
         "soft" -> "Soft sub"
         "dub" -> "Dub"
         "hard" -> "Hard sub"
-        else -> "Not stated"
+        else -> ""
     }
 
 /**
@@ -264,23 +275,50 @@ internal fun qualityTypeSectionOf(
     typeOrGroup: String,
     fallback: String = ""
 ): String {
-    fun sectionOf(words: String): String? {
-        val g = words.lowercase()
-        return when {
-            Regex("""\b(h-?sub|hard\s?-?sub(bed)?|hardsubbed)\b""")
-                .containsMatchIn(g) || g.trim() == "hard" -> "hard"
-            Regex("""\b(soft|multi)\s?-?sub(bed|s)?\b""")
-                .containsMatchIn(g) || g.trim() == "soft" -> "soft"
-            Regex("""\bdub(bed|bing)?\b""")
-                .containsMatchIn(g) -> "dub"
-            Regex("""\bsub(bed|s)?\b""")
-                .containsMatchIn(g) -> "sub"
-            else -> null
-        }
+    // One text at a time: the stated type/group
+    // first; the fallback name is read only when it
+    // states nothing. Opaque extension payloads are
+    // never mined for type words.
+    fun typesIn(words: String): Set<String> {
+        val g = " " + words.lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ") + " "
+        val found = mutableSetOf<String>()
+        if (Regex("\\b(h sub|hard sub|hardsub|hardsubbed|hard)\\b")
+                .containsMatchIn(g)
+        ) found += "hard"
+        if (Regex("\\b(soft sub|softsub|softsubbed|soft|multi sub|multisub)\\b")
+                .containsMatchIn(g)
+        ) found += "soft"
+        if (Regex("\\b(dub|dubbed|dubbing)\\b")
+                .containsMatchIn(g)
+        ) found += "dub"
+        // Bare Sub (incl. subbed/subs) is its own
+        // type; the "sub" inside hard/soft sub is
+        // already claimed above and must not also
+        // count as bare Sub.
+        val bare = g
+            .replace(Regex("\\b(hard|soft|multi) sub\\b"), " ")
+            .replace(Regex("\\b(hardsub|softsub|multisub)\\b"), " ")
+        if (Regex("\\b(sub|subbed|subs)\\b")
+                .containsMatchIn(bare)
+        ) found += "sub"
+        return found
     }
-    return sectionOf(typeOrGroup)
-        ?: sectionOf(fallback)
-        ?: ""
+    val stated = typesIn(typeOrGroup)
+        .ifEmpty { typesIn(fallback) }
+    return when {
+        stated.isEmpty() -> ""
+        // Dual audio+subtitle server (Dub plus a
+        // subtitle type): neutral, never forced
+        // into either bucket.
+        "dub" in stated && stated.size > 1 -> ""
+        stated.size == 1 -> stated.first()
+        // Hard+soft both stated: hard is what the
+        // picture carries; soft+bare sub reads soft.
+        "hard" in stated -> "hard"
+        "soft" in stated -> "soft"
+        else -> stated.first()
+    }
 }
 
 /** Stable identity of one pending row for union/busy:
@@ -402,7 +440,12 @@ internal fun resolveDroppedRetryRow(
 internal fun volumePercent(
     volumeLevel: Float,
     boostMb: Int
-): Int = if (boostMb > 0) {
+): Int = if (volumeLevel < 0.99f) {
+    // Below full player volume the level IS the
+    // percent; a stale boost must not mask it
+    // (50% level + old boost read as 150%).
+    (volumeLevel * 100f).roundToInt().coerceIn(0, 200)
+} else if (boostMb > 0) {
     (100 + boostMb / 6).coerceIn(0, 200)
 } else {
     (volumeLevel * 100f).roundToInt().coerceIn(0, 200)
@@ -432,6 +475,9 @@ internal fun autoSubtitleLabel(language: String?): String {
  *  its quality rows inside it. */
 internal data class ServerTabBlock(
     val key: String,
+    // Slot identity of this ready server; the row
+    // key derives from it, never from position.
+    val slotId: String = "",
     val sectionHeader: String,
     val group: String,
     val server: String,
@@ -456,13 +502,18 @@ internal fun buildServerTabBlocks(
     val blocks = LinkedHashMap<String, ServerTabBlock>()
     fun add(section: String, pos: Int) {
         val row = rows.getOrNull(pos) ?: return
-        val key = qualityServerKey(
+        // Server-level slot: group+server+language
+        // (stableKey is per-height and would split
+        // one server into a block per quality).
+        val slotId = qualityServerKey(
             row.group, row.server, row.language
         )
+        val key = serverSlotRowKey(slotId)
         val existing = blocks[key]
         blocks[key] = if (existing == null) {
             ServerTabBlock(
                 key = key,
+                slotId = slotId,
                 // Section from the row's own type words:
                 // a generic Sub server is the distinct
                 // Sub section, whatever header the
@@ -534,32 +585,34 @@ internal data class PlannedServerQuality(
 )
 
 /**
- * Quality rows inside one server: Auto first, then
- * every height ONCE, full inside the expanded
- * server — duplicate heights from links/variants
- * merge into one row with details stated once. The
- * expanded master's own Auto link is represented by
- * the Auto row itself when no playing-master variants
- * own that choice; beside variants it stays as its
- * own link row. A single resulting row is the one
- * quality, shown inline like any other.
+ * Quality rows inside one server, flat: heights
+ * descending, each height ONCE (dedupe winner:
+ * playing, then selected, then variant over link),
+ * variant keys stable by height. An adaptive master
+ * (>=2 distinct variant heights) gets Auto once;
+ * Auto also stands alone only when the list would
+ * otherwise be empty beside a real master-Auto
+ * link. A single fixed quality (one 1080p link)
+ * shows just "1080p" — no fake Auto, no orphan
+ * "Not stated" row. Heightless links drop when
+ * real heights exist; the master-Auto link itself
+ * is represented by the Auto row, never listed.
+ * Exactly one Playing marker survives.
  */
 internal fun planServerQualities(
     links: List<ServerLinkQuality>,
     variants: List<ServerVariantQuality>
 ): List<PlannedServerQuality> {
-    val masterAuto = links.firstOrNull {
-        it.isMasterAuto
-    }?.takeIf { variants.isEmpty() }
-    val heightRows = mutableListOf<PlannedServerQuality>()
-    variants.forEachIndexed { vi, variant ->
-        heightRows += PlannedServerQuality(
-            key = "variant:" + variant.height + ":" + vi,
-            label = if (variant.height > 0) {
-                "${variant.height}p"
-            } else {
-                "Not stated"
-            },
+    val masterAuto = links.firstOrNull { it.isMasterAuto }
+    val variantHeights = variants.map { it.height }
+        .filter { it > 0 }.distinct()
+    val adaptiveMaster = variantHeights.size >= 2
+    val rows = mutableListOf<PlannedServerQuality>()
+    variants.forEach { variant ->
+        if (variant.height <= 0) return@forEach
+        rows += PlannedServerQuality(
+            key = "variant:" + variant.height,
+            label = "${variant.height}p",
             height = variant.height,
             action = ServerQualityAction.VARIANT,
             linkIndex = -1,
@@ -568,14 +621,17 @@ internal fun planServerQualities(
             detail = variant.detail
         )
     }
-    links.forEachIndexed { li, link ->
-        if (masterAuto != null && link === masterAuto) {
-            return@forEachIndexed
-        }
-        heightRows += PlannedServerQuality(
-            key = "link:" + link.linkIndex + ":" + li,
-            label = link.height?.let { "${it}p" } ?: "Not stated",
-            height = link.height,
+    links.forEach { link ->
+        if (link.isMasterAuto) return@forEach
+        val h = link.height?.takeIf { it > 0 }
+        rows += PlannedServerQuality(
+            key = if (h != null) {
+                "link:" + h + ":" + link.linkIndex
+            } else {
+                "link:heightless:" + link.linkIndex
+            },
+            label = h?.let { "${it}p" } ?: "Not stated",
+            height = h,
             action = ServerQualityAction.LINK,
             linkIndex = link.linkIndex,
             selected = link.isCurrent,
@@ -583,13 +639,13 @@ internal fun planServerQualities(
             detail = link.detail
         )
     }
-    // Deduped full qualities (1.23.27): Auto once,
-    // each height once. A playing variant and its
-    // same-height link are ONE row (variant wins on
-    // the playing server, it pins in place); details
-    // merge stated-once short. Height-less rows keep
-    // one row per distinct detail (bitrate rows).
-    val deduped = heightRows
+    val hasHeights = rows.any { (it.height ?: 0) > 0 }
+    val kept = if (hasHeights) {
+        rows.filter { (it.height ?: 0) > 0 }
+    } else {
+        rows
+    }
+    val deduped = kept
         .groupBy { row ->
             row.height?.takeIf { it > 0 }?.let { "h:$it" }
                 ?: ("d:" + (row.detail ?: "")
@@ -616,29 +672,9 @@ internal fun planServerQualities(
                 )
             )
         }
-    val sorted = deduped.sortedByDescending {
-        it.height ?: 0
-    }
-    if (sorted.size <= 1 && masterAuto == null) {
-        return onePlayingMarker(sorted)
-    }
-    val bestLink = links.maxWithOrNull(
-        compareBy<ServerLinkQuality> { it.height ?: 0 }
-            .thenBy { if (it.isCurrent) 1 else 0 }
-    )
-    val auto = if (masterAuto != null) {
-        PlannedServerQuality(
-            key = "auto",
-            label = "Auto",
-            height = null,
-            action = ServerQualityAction.AUTO_LINK,
-            linkIndex = masterAuto.linkIndex,
-            selected = masterAuto.isCurrent,
-            playing = masterAuto.isCurrent,
-            detail = masterAuto.detail
-        )
-    } else if (variants.isNotEmpty()) {
-        PlannedServerQuality(
+        .sortedByDescending { it.height ?: 0 }
+    val auto = when {
+        adaptiveMaster -> PlannedServerQuality(
             key = "auto",
             label = "Auto",
             height = null,
@@ -648,20 +684,23 @@ internal fun planServerQualities(
             playing = variants.none { it.selected } &&
                 variants.any { it.playingNow }
         )
-    } else {
-        PlannedServerQuality(
-            key = "auto",
-            label = "Auto",
-            height = bestLink?.height,
-            action = ServerQualityAction.AUTO_LINK,
-            linkIndex = bestLink?.linkIndex ?: -1,
-            selected = false,
-            playing = false
-        )
+        deduped.isEmpty() && masterAuto != null ->
+            PlannedServerQuality(
+                key = "auto",
+                label = "Auto",
+                height = null,
+                action = ServerQualityAction.AUTO_LINK,
+                linkIndex = masterAuto.linkIndex,
+                selected = masterAuto.isCurrent,
+                playing = masterAuto.isCurrent,
+                detail = masterAuto.detail
+            )
+        else -> null
     }
-    return onePlayingMarker(listOf(auto) + sorted)
+    return onePlayingMarker(
+        listOfNotNull(auto) + deduped
+    )
 }
-
 
 // ---- 1.23.25 AniZen road, own code ----
 // Typed state replaces label guessing at the seams
@@ -786,12 +825,16 @@ internal fun manifestHeights(
     trackWidths: List<Int>,
     manifestHeights: List<Int>
 ): List<Int> {
+    // Width RANGES, not exact widths: cropped /
+    // anamorphic masters (3824, 1912, 1272, 848,
+    // 640-ish) still state their height class.
     val inferred = trackWidths.mapNotNull { width ->
         when (width) {
-            1920 -> 1080
-            1280 -> 720
-            854 -> 480
-            640 -> 360
+            in 3820..3860 -> 2160
+            in 1900..1940 -> 1080
+            in 1260..1300 -> 720
+            in 840..864 -> 480
+            in 620..660 -> 360
             else -> null
         }
     }
@@ -961,7 +1004,7 @@ internal fun buildQualityTypeChoices(
     }
     // Display order Dub, Sub, Soft, Hard, Not stated;
     // the playing type leads so TV focus lands home.
-    val order = listOf("dub", "sub", "soft", "hard", "")
+    val order = listOf("dub", "sub", "soft", "hard")
     val choices = mutableListOf<QualityTypeChoice>()
     for (type in order) {
         val mine = entries.filter { it.type == type }
@@ -1098,18 +1141,108 @@ internal fun frozenQualitySnapshot(
     else -> current
 }
 
-internal enum class QualityStage { CHOICES, SERVERS }
+/** Quality pages: ONE list at a time. The server
+ *  list is the landing page (no mandatory type
+ *  gate); qualities and the type filter are pages
+ *  Back returns from to the server list. CHOICES /
+ *  SERVERS stay as legacy aliases of TYPE_FILTER /
+ *  SERVER_LIST for older callers. */
+internal enum class QualityPage {
+    SERVER_LIST, SERVER_QUALITIES, TYPE_FILTER
+}
 
-/** Back inside Quality: collapse an expanded
- *  server first, then back to the type choices,
- *  then leave Quality (settings list / close). */
+internal enum class QualityStage {
+    SERVER_LIST, SERVER_QUALITIES, TYPE_FILTER,
+    CHOICES, SERVERS
+}
+
+internal fun QualityStage.toPage(): QualityPage =
+    when (this) {
+        QualityStage.SERVER_QUALITIES ->
+            QualityPage.SERVER_QUALITIES
+        QualityStage.TYPE_FILTER, QualityStage.CHOICES ->
+            QualityPage.TYPE_FILTER
+        else -> QualityPage.SERVER_LIST
+    }
+
+/** Back inside Quality: qualities/filter return to
+ *  the server list (focus restored to the row that
+ *  opened them); the server list leaves Quality. */
 internal fun qualityBackAction(
     stage: QualityStage,
-    expanded: Boolean
+    expanded: Boolean = false
 ): String = when {
-    expanded -> "collapse"
-    stage == QualityStage.SERVERS -> "choices"
+    expanded ||
+        stage.toPage() == QualityPage.SERVER_QUALITIES ->
+        "serverList"
+    stage.toPage() == QualityPage.TYPE_FILTER ->
+        "serverList"
     else -> "leave"
+}
+
+internal fun qualityBackAction(
+    page: QualityPage
+): String = if (page == QualityPage.SERVER_LIST) {
+    "leave"
+} else {
+    "serverList"
+}
+
+/** Server-list accounting: every listed row is
+ *  exactly one of ready / not tried / failed /
+ *  playing, and playing is at most one. */
+internal data class ServerAccounting(
+    val ready: Int,
+    val notTried: Int,
+    val failed: Int,
+    val playing: Int
+) {
+    val listed: Int get() =
+        ready + notTried + failed + playing
+}
+
+internal fun serverAccounting(
+    readyServers: Int,
+    notTried: Int,
+    failed: Int,
+    playing: Boolean
+): ServerAccounting {
+    val playingCount = if (playing) 1 else 0
+    return ServerAccounting(
+        ready = (readyServers - playingCount)
+            .coerceAtLeast(0),
+        notTried = notTried.coerceAtLeast(0),
+        failed = failed.coerceAtLeast(0),
+        playing = playingCount
+    )
+}
+
+/** Type filter row shows only when it can help:
+ *  at least two known types and under half the
+ *  servers untyped. Never a "Not stated" bucket. */
+internal fun showTypeFilter(types: List<String>): Boolean {
+    if (types.isEmpty()) return false
+    val known = types.filter { it.isNotBlank() }
+    return known.distinct().size >= 2 &&
+        known.size * 2 > types.size
+}
+
+/** Dropped rows already carried by a pending row
+ *  (same slotId) are the same server once; slotless
+ *  dropped rows keep their name identity. Returns
+ *  indices into [droppedSlotIds] to keep. */
+internal fun dedupeDroppedIndices(
+    droppedSlotIds: List<String>,
+    pendingSlotIds: Collection<String>
+): List<Int> {
+    val pending = pendingSlotIds
+        .filter { it.isNotBlank() }.toSet()
+    val seen = mutableSetOf<String>()
+    return droppedSlotIds.indices.filter { i ->
+        val slot = droppedSlotIds[i].trim()
+        slot.isBlank() ||
+            (slot !in pending && seen.add(slot))
+    }
 }
 
 /** Next server for the explicit serial Load all:
@@ -1123,3 +1256,18 @@ internal fun nextLoadAllPending(
     pending.firstOrNull {
         !it.failed && pendingRowIdentity(it) !in attempted
     }
+
+/** Subtitle pages: one list at a time, Back
+ *  returns to MAIN with focus on the opening row. */
+internal enum class SubtitleSubPage {
+    MAIN, DONOR_PICK, SYNC, STYLE, SIZE, POSITION, COLOR
+}
+
+/** Load-all must stop on a rate limit: hammering a
+ *  429 gets the app banned (owner rule). */
+internal fun loadAllRateLimited(
+    pending:
+        List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>
+): Boolean = pending.any {
+    it.verdict.httpStatus == 429
+}

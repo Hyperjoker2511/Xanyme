@@ -515,8 +515,16 @@ internal fun wantedAudioLanguage(
     manualThisSession: Boolean,
     manualLang: String?,
     intentAudio: String?,
-    preferredLang: String
+    preferredLang: String,
+    audioIntent: AudioIntent? = null
 ): String = when {
+    // Explicit Dub tap beats a stale remembered "orig"
+    // (Gemini 2B-4): orig must never silence Dub.
+    audioIntent is AudioIntent.ExplicitDub ->
+        audioIntent.languageHint?.takeIf { it.isNotBlank() }
+            ?: preferredLang
+    audioIntent is AudioIntent.ExplicitTrack ->
+        audioIntent.language.orEmpty()
     manualThisSession && manualLang == "orig" -> ""
     manualThisSession && !manualLang.isNullOrBlank() ->
         manualLang
@@ -539,7 +547,8 @@ internal fun originalAudioPickIndex(trackLangs: List<String>): Int =
 internal fun separateAudioPickIndex(
     trackLangs: List<String>,
     preferredLangs: List<String>,
-    intent: String?
+    intent: String?,
+    hasEmbeddedAudio: Boolean = true
 ): Int {
     if (trackLangs.isEmpty()) return -1
     for (preferred in preferredLangs) {
@@ -550,7 +559,10 @@ internal fun separateAudioPickIndex(
             // embedded/original audio (-1), never a
             // fall-through to a preferred-language
             // dub file or the first dub track.
-            return originalAudioPickIndex(trackLangs)
+            val orig = originalAudioPickIndex(trackLangs)
+            // Video-only stream: never drop audio for an
+            // unlabelled original; first real track wins.
+            return if (orig >= 0 || hasEmbeddedAudio) orig else 0
         }
         val hit = trackLangs.indices.firstOrNull {
             languageMatches(preferred, trackLangs[it])
@@ -1606,7 +1618,8 @@ internal fun noSubtitlePanelNote(
     // caller holds the loaded link set: the note then
     // offers that donor by name instead of a dead end.
     // Blank = no donor known to this caller.
-    donorLabel: String = ""
+    donorLabel: String = "",
+    pendingDonorLabel: String = ""
 ): String = when {
     hardSubbed || subType == "hard" ->
         "Subtitles are built into the video (hard subs) — " +
@@ -1628,24 +1641,15 @@ internal fun noSubtitlePanelNote(
         "This file carries no subtitles — " +
             "nothing for the app to show."
     donorLabel.isNotBlank() ->
-        "No subtitles on this server. Next: borrow " +
-            "subtitles from $donorLabel, or change " +
-            "server in Quality."
-    subType == "dub" ->
-        "No subtitles on this Dub server. Next: open " +
-            "Quality and pick a Soft sub or Hard sub " +
-            "server — its subtitles can also be borrowed " +
-            "for this Dub server when it is loaded."
-    subType == "soft" || subType == "sub" ->
-        "No subtitles on this server. Next: open " +
-            "Quality and pick another Soft sub or Hard " +
-            "sub server, or borrow subtitles from a " +
-            "loaded server there."
+        "No subtitles on this server — tap Subtitles " +
+            "to load from $donorLabel."
+    pendingDonorLabel.isNotBlank() ->
+        "No subtitles on this server — open Subtitles " +
+            "to load from $pendingDonorLabel."
     else ->
-        "No subtitles on this server. Next: open " +
-            "Quality and pick a Soft sub or Hard sub " +
-            "server, or borrow subtitles from a loaded " +
-            "server there."
+        "No subtitles on this server — open Subtitles " +
+            "to pick a donor server, or switch server " +
+            "in Quality."
 }
 
 /**
@@ -1664,7 +1668,8 @@ internal fun noSubtitlePlayerNote(
     subType: String,
     localMode: Boolean,
     hasSubtitleFiles: Boolean,
-    donorLabel: String = ""
+    donorLabel: String = "",
+    pendingDonorLabel: String = ""
 ): String = when {
     // Files given but not loaded outranks the local/stream
     // split: a downloaded file whose subtitle files failed
@@ -1673,7 +1678,7 @@ internal fun noSubtitlePlayerNote(
         "Subtitle files didn't load in this file."
     hasSubtitleFiles ->
         "Subtitles didn't load in this stream — " +
-            "open Quality and try Soft sub or Hard sub" +
+            "open Subtitles to load from another server" +
             if (donorLabel.isNotBlank()) {
                 ", or borrow from $donorLabel."
             } else {
@@ -1681,19 +1686,15 @@ internal fun noSubtitlePlayerNote(
             }
     localMode -> "This file carries no subtitles."
     donorLabel.isNotBlank() ->
-        "No subtitles on this server — borrow them " +
-            "from $donorLabel in Subtitles, or change " +
-            "server in Quality."
-    subType == "dub" ->
-        "This Dub server has no subtitles — open " +
-            "Quality and try Soft sub or Hard sub."
-    subType == "soft" || subType == "sub" ->
-        "No subtitles in this stream — open Quality " +
-            "and try another Soft sub or Hard sub " +
-            "server, or borrow subtitles there."
+        "No subtitles on this server — tap Subtitles " +
+            "to load from $donorLabel."
+    pendingDonorLabel.isNotBlank() ->
+        "No subtitles on this server — open Subtitles " +
+            "to load from $pendingDonorLabel."
     else ->
-        "This server has no subtitles — open Quality " +
-            "and try Soft sub or Hard sub."
+        "No subtitles on this server — open Subtitles " +
+            "to pick a donor server, or switch server " +
+            "in Quality."
 }
 
 /**
@@ -2621,21 +2622,56 @@ internal fun secondaryCueAtOffset(
 )
 
 /**
- * How a signed offset applies on the primary cue road
- * as wired today: ExoPlayer hands over a cue group at
- * its start, so a positive offset is a presentation
- * delay (hold the group, then show it) and a negative
- * offset cannot be presented from that callback at
- * all — earlier needs the parsed-cue road
- * ([secondaryCueAtOffset] over fetched file cues) or a
- * Media3 subtitle-configuration time offset. This
- * helper is the honest split, so no caller fakes the
- * earlier direction by presenting immediately and
- * calling it shifted.
+ * Signed subtitle offset at parse time (Gemini): shifts
+ * every cue by -30s..+30s so EARLIER works on primary
+ * external AND embedded text, zero extra HTTP. Wired in
+ * prepare() via DefaultMediaSourceFactory.
  */
-internal fun subtitlePresentationDelayMs(offsetMs: Int): Long =
-    PlayerPrefs.clampSubtitleOffsetMs(offsetMs)
-        .coerceAtLeast(0).toLong()
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class OffsetSubtitleParserFactory(
+    private val offsetMsProvider: () -> Int
+) : androidx.media3.extractor.text.SubtitleParser.Factory {
+    private val delegate =
+        androidx.media3.extractor.text.DefaultSubtitleParserFactory()
+    override fun supportsFormat(format: Format): Boolean =
+        delegate.supportsFormat(format)
+    override fun getCueReplacementBehavior(format: Format): Int =
+        delegate.getCueReplacementBehavior(format)
+    override fun create(format: Format):
+        androidx.media3.extractor.text.SubtitleParser {
+        val inner = delegate.create(format)
+        return object : androidx.media3.extractor.text.SubtitleParser {
+            override fun parse(
+                data: ByteArray, offset: Int, length: Int,
+                outputOptions: androidx.media3.extractor.text.SubtitleParser.OutputOptions,
+                output: java.util.function.Consumer<androidx.media3.extractor.text.CuesWithTiming>
+            ) {
+                val shiftUs = PlayerPrefs
+                    .clampSubtitleOffsetMs(offsetMsProvider())
+                    .toLong() * 1_000L
+                if (shiftUs == 0L) {
+                    inner.parse(data, offset, length, outputOptions, output)
+                    return
+                }
+                inner.parse(data, offset, length, outputOptions) { cues ->
+                    val start = if (cues.startTimeUs ==
+                        androidx.media3.common.C.TIME_UNSET) {
+                        cues.startTimeUs
+                    } else {
+                        (cues.startTimeUs + shiftUs).coerceAtLeast(0L)
+                    }
+                    val dur = cues.durationUs
+                    output.accept(
+                        androidx.media3.extractor.text.CuesWithTiming(
+                            cues.cues, start, dur
+                        )
+                    )
+                }
+            }
+            override fun reset() = inner.reset()
+        }
+    }
+}
 
 /** Bounded streaming read: at most [limit] bytes
  *  ever land in memory, however large the answer
@@ -3446,6 +3482,57 @@ internal fun borrowSiblingSubtitles(
 }
 
 /**
+ * Pending (unloaded) subtitle donors ranked zero-network
+ * (Gemini): same family first, then Soft, then Sub;
+ * never Dub/Hard/failed. Naming only — extraction happens
+ * solely on the viewer's explicit donor tap.
+ */
+internal fun rankedPendingSubtitleDonors(
+    pending: List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
+    recipient: VideoLink
+): List<com.xanyme.app.data.ExtensionBridge.PendingServerRow> {
+    fun family(name: String): String = name.lowercase()
+        .replace(Regex("""\b(sub|dub|soft|hard|server)\b"""), " ")
+        .replace(Regex("[^a-z0-9]+"), " ").trim()
+    val recipientFamily = family(
+        recipient.hoster.name.ifBlank { videoLinkLabel(recipient) }
+    )
+    return pending.withIndex().filter { (_, row) ->
+        !row.failed && row.type.lowercase() !in setOf("dub", "hard")
+    }.sortedWith(
+        compareBy<IndexedValue<com.xanyme.app.data.ExtensionBridge.PendingServerRow>> {
+            val f = family(it.value.rawHosterName.ifBlank { it.value.name })
+            if (recipientFamily.isNotBlank() && f == recipientFamily) 0 else 1
+        }.thenBy {
+            when (it.value.type.lowercase()) {
+                "soft" -> 0; "sub" -> 1; "" -> 2; else -> 3
+            }
+        }.thenBy { it.index }
+    ).map { it.value }
+}
+
+/** Borrow from the ONE donor the viewer tapped (Gemini). */
+internal fun borrowSubtitlesFromExplicitDonor(
+    links: List<VideoLink>,
+    recipientIndex: Int,
+    donor: VideoLink
+): List<VideoLink> {
+    if (recipientIndex !in links.indices ||
+        donor.subtitleUrls.isEmpty()
+    ) return links
+    return links.mapIndexed { i, link ->
+        if (i != recipientIndex) link else link.copy(
+            subtitleUrls = donor.subtitleUrls,
+            borrowedSubtitlesFrom = videoLinkLabel(donor)
+                .ifBlank { "another server" },
+            borrowedSubtitleHeaders =
+                com.xanyme.app.data.StreamEngine
+                    .borrowedHeaders(donor.headers)
+        )
+    }
+}
+
+/**
  * Proof-of-no-text re-trigger (1.23.27): the playing
  * link just proved it carries no text track, so run
  * the donor search again over the LOADED set only —
@@ -3566,7 +3653,8 @@ internal fun List<Video>.toLinks(
     // player re-ranks by the show's intent when it has one.
     return com.xanyme.app.data.LinkConversion(
         links = rankLinkIndices(
-            withBorrowed, null, preferredSubType
+            withBorrowed, null, preferredSubType,
+            preferredQuality = com.xanyme.app.data.PlaybackSettings.cachedPreferredQuality
         ).map { withBorrowed[it] },
         dropped = dropped.toList()
     )
@@ -3814,7 +3902,6 @@ object VideoResolver {
         }
         if (breakerWait > 0) return null
         val startedAt = System.currentTimeMillis()
-        ExtensionBridge.setResolveStage("Loading…", manual)
         return try {
             val anime = eu.kanade.tachiyomi.animesource
                 .model.SAnime.create().apply {
@@ -4179,9 +4266,6 @@ object VideoResolver {
             val attemptStartedAt =
                 System.currentTimeMillis()
             var stage = "Finding the show"
-            ExtensionBridge.setResolveStage(
-                "Loading…", manual
-            )
             try {
                 // Round 1: each source attempt is hard-bounded —
                 // a hanging source fails over to the next instead
@@ -4236,10 +4320,6 @@ object VideoResolver {
                         throw out.error
                 }
                 stage = "Loading episodes"
-                ExtensionBridge.setResolveStage(
-                    "Loading…",
-                    manual
-                )
                 // Exact whole-number episode only: a
                 // fractional special (5.5) or the list
                 // position must never stand in for the
@@ -4249,11 +4329,6 @@ object VideoResolver {
                         it.episode_number.toInt() == episode
                 } ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
-                ExtensionBridge.setResolveStage(
-                    com.xanyme.app.data.StreamWalkPolicy
-                        .stageFetchingServers(source.name),
-                    manual
-                )
                 val altProbeMs = if (manual) {
                     policy.FAILOVER_ALT_PROBE_MS
                 } else {
@@ -4710,8 +4785,8 @@ internal fun fetchStreamHeadDetailed(
     }
     val client = eu.kanade.tachiyomi.network.NetworkHelper
         .get().client.newBuilder()
-        .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
     fun probeOnce(
@@ -4758,6 +4833,7 @@ internal fun fetchStreamHeadDetailed(
 
     val (first, firstCode) = probeOnce(headers, withRange = true, fallbackFlag = false)
     if (first != null) return first
+    if (firstCode == 429) return null // 429: never retry/probe again
     if (firstCode == 400 || firstCode == 405 || firstCode == 416) {
         val (noRange, _) = probeOnce(headers, withRange = false, fallbackFlag = false)
         if (noRange != null) return noRange
@@ -4767,10 +4843,6 @@ internal fun fetchStreamHeadDetailed(
         if (fallbackHeaders.size != headers.size) {
             val (fb, fbCode) = probeOnce(fallbackHeaders, withRange = true, fallbackFlag = true)
             if (fb != null) return fb
-            if (fbCode == 400 || fbCode == 405 || fbCode == 416) {
-                val (fbNoRange, _) = probeOnce(fallbackHeaders, withRange = false, fallbackFlag = true)
-                if (fbNoRange != null) return fbNoRange
-            }
         }
     }
     return null
@@ -5309,7 +5381,7 @@ internal object PlayerPrefs {
         -500, 0, 500, 1_000, 1_500, 2_000, 3_000, 4_000,
         5_000, 7_500, 10_000, 15_000, 20_000, 30_000
     )
-    val BOOST_CHOICES_MB = listOf(0, 300, 600, 1000)
+    val BOOST_CHOICES_MB = listOf(0, 200, 400, 600)
 
     /**
      * Caption text height as a fraction of the video view
@@ -6401,7 +6473,7 @@ internal fun videoVariantOptions(
             selected = manualHeight > 0 &&
                 height == manualLanded,
             playingNow = playingNow,
-            key = "qv:$height:$bitrate:${g.hashCode()}:$i"
+            key = "qv:$height:$bitrate:${format.id.orEmpty()}:$i"
         )
     }.sortedWith(
         compareByDescending<VideoVariantOption> { it.height }
@@ -6940,7 +7012,7 @@ internal fun playerTextTracks(current: Tracks?): List<PlayerTextTrack> =
                     group = group,
                     index = i,
                     format = fmt,
-                    key = "$gi:$i:${fmt.id}|${fmt.language}|${fmt.label}",
+                    key = "txt:${fmt.id}|${fmt.language}|${fmt.label}|${fmt.selectionFlags}|$i",
                     selected = group.isTrackSelected(i),
                     supported = group.isTrackSupported(i)
                 )
@@ -7218,6 +7290,85 @@ internal fun playerOrientation(
 }
 
 
+
+/** Wall-clock playback watchdog (Gemini): defer-safe,
+ *  same-link retries never reset the clock. */
+internal enum class WatchdogPhase { IDLE, RESOLVING, PREPARING_FIRST_FRAME, PLAYING, REBUFFERING, TERMINAL_FAILED }
+internal enum class WatchdogAction { NONE, CANCEL_RESOLVE_AND_FAILOVER, TRY_DECODER_FALLBACK_KEEP_CLOCK, FAILOVER_NEXT_SERVER }
+internal data class PlaybackWatchdogState(
+    val phase: WatchdogPhase = WatchdogPhase.IDLE,
+    val phaseStartedAtMs: Long = 0L,
+    val linkKey: String = "",
+    val resolveDeadlineMs: Long = 18_000L,
+    val lastPositionMs: Long = -1L,
+    val lastProgressAtMs: Long = 0L,
+    val firstFrameRendered: Boolean = false,
+    val decoderFallbackTried: Boolean = false,
+    val actionInFlight: Boolean = false
+) {
+    fun onResolveStart(nowMs: Long, isManualSingleTap: Boolean) = copy(
+        phase = WatchdogPhase.RESOLVING, phaseStartedAtMs = nowMs,
+        resolveDeadlineMs = if (isManualSingleTap) 18_000L else 45_000L,
+        firstFrameRendered = false, decoderFallbackTried = false, actionInFlight = false)
+    fun onPrepare(nowMs: Long, linkKey: String): PlaybackWatchdogState =
+        if (linkKey == this.linkKey && phase != WatchdogPhase.IDLE &&
+            phase != WatchdogPhase.TERMINAL_FAILED) {
+            copy(actionInFlight = false) // same link: clock preserved
+        } else copy(phase = WatchdogPhase.PREPARING_FIRST_FRAME,
+            phaseStartedAtMs = nowMs, linkKey = linkKey,
+            lastPositionMs = -1L, lastProgressAtMs = nowMs,
+            firstFrameRendered = false, decoderFallbackTried = false,
+            actionInFlight = false)
+    fun onFirstFrame(nowMs: Long, positionMs: Long) = copy(
+        phase = WatchdogPhase.PLAYING, phaseStartedAtMs = nowMs,
+        firstFrameRendered = true, lastPositionMs = positionMs,
+        lastProgressAtMs = nowMs, actionInFlight = false)
+    fun evaluate(nowMs: Long, playing: Boolean, buffering: Boolean,
+        positionMs: Long, paused: Boolean, defer: Boolean): Pair<PlaybackWatchdogState, WatchdogAction> {
+        if (defer || paused || actionInFlight) return copy(actionInFlight = false) to WatchdogAction.NONE
+        var st = this
+        if (lastPositionMs >= 0 && positionMs - lastPositionMs >= 250L) {
+            st = st.copy(lastPositionMs = positionMs, lastProgressAtMs = nowMs)
+            if (phase == WatchdogPhase.REBUFFERING && !buffering &&
+                positionMs - lastPositionMs >= 500L) {
+                st = st.copy(phase = WatchdogPhase.PLAYING, phaseStartedAtMs = nowMs)
+            }
+            if (firstFrameRendered || phase == WatchdogPhase.PLAYING ||
+                phase == WatchdogPhase.REBUFFERING) {
+                return st to WatchdogAction.NONE
+            }
+            // Audio advancing, picture black: fall through to
+            // decoder-fallback / hard-failover deadlines.
+        }
+        val elapsed = nowMs - phaseStartedAtMs
+        val noProgress = nowMs - maxOf(lastProgressAtMs, phaseStartedAtMs)
+        return when (phase) {
+            WatchdogPhase.RESOLVING ->
+                if (elapsed >= resolveDeadlineMs)
+                    copy(actionInFlight = true) to WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER
+                else st to WatchdogAction.NONE
+            WatchdogPhase.PREPARING_FIRST_FRAME -> when {
+                !firstFrameRendered && positionMs > 0 && elapsed >= 15_000L ->
+                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                !firstFrameRendered && positionMs > 0 && elapsed >= 10_000L && !decoderFallbackTried ->
+                    copy(decoderFallbackTried = true) to WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK
+                noProgress >= 10_000L ->
+                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                else -> st to WatchdogAction.NONE
+            }
+            WatchdogPhase.PLAYING ->
+                if (buffering) copy(phase = WatchdogPhase.REBUFFERING,
+                    phaseStartedAtMs = nowMs, lastProgressAtMs = nowMs) to WatchdogAction.NONE
+                else st to WatchdogAction.NONE
+            WatchdogPhase.REBUFFERING ->
+                if (elapsed >= 20_000L)
+                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                else st to WatchdogAction.NONE
+            else -> st to WatchdogAction.NONE
+        }
+    }
+}
+
 /**
  * Source-door matcher notes (1.22.54 Patch 1): NEVER
  * an all-source fan-out during loading. Deferred
@@ -7252,8 +7403,7 @@ internal suspend fun refineSourceOptionsDeferred(
         return
     }
     val gate = kotlinx.coroutines.sync.Semaphore(
-        com.xanyme.app.data.StreamWalkPolicy
-            .MATCHER_FANOUT_CONCURRENCY
+        1 /* serial: explicit Source switcher only, no fan-out */
     )
     coroutineScope {
         // Last-played first (Patch A): its note lands
@@ -7340,4 +7490,14 @@ internal fun nextUntriedLinkIndex(
         if (idx !in tried) return idx
     }
     return null
+}
+
+
+internal fun heightFromWidth(width: Int): Int = when (width) {
+    in 3820..3860 -> 2160
+    in 1900..1940 -> 1080
+    in 1260..1300 -> 720
+    in 840..864 -> 480
+    in 620..660 -> 360
+    else -> 0
 }

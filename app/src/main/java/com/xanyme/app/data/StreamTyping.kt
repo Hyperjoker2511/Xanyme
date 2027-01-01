@@ -45,44 +45,161 @@ object StreamTyping {
         ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".flac", ".wav"
     )
 
+    /** One normalization for every typing read: trim,
+     *  lowercase, unescape the two escapes sources
+     *  actually emit inside URLs (\/ and &amp;), so
+     *  "HTTPS:\\/\\/CDN\\/PL.M3U8?A=1&amp;B=2" types
+     *  exactly like its plain form. */
+    private fun normalized(url: String): String =
+        url.trim().lowercase()
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+
     internal fun hasProgressiveExtension(url: String): Boolean {
-        val path = url.lowercase().substringBefore('?').substringBefore('#')
+        val path = normalized(url)
+            .substringBefore('?').substringBefore('#')
         return PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }
     }
 
+    /**
+     * Explicit format the URL itself declares, or null.
+     * Precedence, strictest evidence first:
+     *  1. RTSP scheme.
+     *  2. A progressive extension in the PATH wins over
+     *     every query hint (movie.mp4?x=.m3u8 is a file,
+     *     never a playlist) — returns null so Media3
+     *     infers/sniffs the container.
+     *  3. Path extension: .m3u8/.m3u HLS, .mpd DASH,
+     *     .ism/.isml SmoothStreaming, .txt/.text HLS
+     *     (disguised playlist text).
+     *  4. Query declaration: a .m3u8/.mpd/.ism token in
+     *     the query (the convicted ?t.m3u8 shape), or a
+     *     format key (mime/type/format/output/container)
+     *     naming hls/m3u8/dash/mpd/ss/smoothstreaming.
+     *     An unrelated key's value never types a stream.
+     *  5. Whole path segments: hls / master / playlist
+     *     (extensionless) read HLS, dash reads DASH,
+     *     smoothstreaming reads SS. A segment must BE
+     *     the word (or start master-/playlist-), never
+     *     merely contain it ("masterful", "playlists"
+     *     and "hls2" declare nothing).
+     * Anything else is null — no format is invented.
+     */
     fun explicitMime(url: String): String? {
-        val u = url.lowercase()
-        val path = u.substringBefore('?').substringBefore('#')
-        val progressive = PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }
+        val u = normalized(url)
+        if (u.isEmpty()) return null
+        if (u.startsWith("rtsp://") ||
+            u.startsWith("rtsps://")
+        ) {
+            return MimeTypes.APPLICATION_RTSP
+        }
+        val noFragment = u.substringBefore('#')
+        val path = noFragment.substringBefore('?')
+        val query = noFragment.substringAfter('?', "")
+        // Progressive path extension wins over the query.
+        if (PROGRESSIVE_EXTENSIONS.any { path.endsWith(it) }) {
+            return null
+        }
+        when {
+            path.endsWith(".m3u8") || path.endsWith(".m3u") ->
+                return MimeTypes.APPLICATION_M3U8
+            path.endsWith(".mpd") ->
+                return MimeTypes.APPLICATION_MPD
+            path.endsWith(".ism") || path.endsWith(".isml") ||
+                path.contains(".ism/manifest") ||
+                path.contains(".isml/manifest") ->
+                return MimeTypes.APPLICATION_SS
+            path.endsWith(".txt") || path.endsWith(".text") ->
+                return MimeTypes.APPLICATION_M3U8
+        }
+        // Query declaration.
+        if (query.isNotEmpty()) {
+            val formatKeys = setOf(
+                "mime", "type", "format", "output",
+                "container", "streamtype", "stream_type"
+            )
+            for (pair in query.split('&', ';')) {
+                if (pair.isBlank()) continue
+                val key = pair.substringBefore('=')
+                    .trim()
+                val value = pair.substringAfter('=', "")
+                    .trim()
+                // Bare token (?t.m3u8, ?m3u8): the
+                // token itself declares the format.
+                val bare = if (value.isEmpty()) key else ""
+                when {
+                    bare.endsWith(".m3u8") ||
+                        bare == "m3u8" || bare == "hls" ->
+                        return MimeTypes.APPLICATION_M3U8
+                    bare.endsWith(".mpd") || bare == "mpd" ->
+                        return MimeTypes.APPLICATION_MPD
+                    bare.endsWith(".ism") ||
+                        bare.endsWith(".isml") ->
+                        return MimeTypes.APPLICATION_SS
+                }
+                if (key in formatKeys) {
+                    when (value) {
+                        "hls", "m3u8", "application/x-mpegurl",
+                        "application%2fx-mpegurl",
+                        "application/vnd.apple.mpegurl",
+                        "application%2fvnd.apple.mpegurl" ->
+                            return MimeTypes.APPLICATION_M3U8
+                        "dash", "mpd", "application/dash+xml",
+                        "application%2fdash+xml" ->
+                            return MimeTypes.APPLICATION_MPD
+                        "ss", "ism", "smoothstreaming",
+                        "application/vnd.ms-sstr+xml",
+                        "application%2fvnd.ms-sstr+xml" ->
+                            return MimeTypes.APPLICATION_SS
+                    }
+                }
+                // A declared playlist/manifest address
+                // riding as a value (?file=pl.m3u8):
+                // the extension token is the evidence,
+                // bounded so ".m3u8x" declares nothing.
+                if (Regex("""\.m3u8(?![a-z0-9])""")
+                        .containsMatchIn(value)
+                ) {
+                    return MimeTypes.APPLICATION_M3U8
+                }
+                if (Regex("""\.mpd(?![a-z0-9])""")
+                        .containsMatchIn(value)
+                ) {
+                    return MimeTypes.APPLICATION_MPD
+                }
+                if (Regex("""\.isml?(?![a-z0-9])""")
+                        .containsMatchIn(value)
+                ) {
+                    return MimeTypes.APPLICATION_SS
+                }
+            }
+        }
+        // Whole-segment path evidence (extensionless
+        // master/playlist included). The authority is
+        // not a segment: a host named "hls.example"
+        // declares nothing.
+        val pathOnly = if ("://" in path) {
+            path.substringAfter("://")
+                .substringAfter('/', "")
+        } else {
+            path.trimStart('/')
+        }
+        val segments = pathOnly.split('/')
+            .filter { it.isNotEmpty() }
+        fun segmentIs(word: String): Boolean =
+            segments.any { segment ->
+                segment == word ||
+                    segment.startsWith("$word-") ||
+                    segment.startsWith("$word_") ||
+                    segment.startsWith("$word.")
+            }
         return when {
-            u.startsWith("rtsp://") || u.startsWith("rtsps://") -> MimeTypes.APPLICATION_RTSP
-            path.endsWith(".m3u8") || u.contains(".m3u8") -> MimeTypes.APPLICATION_M3U8
-            path.endsWith(".mpd") || u.contains(".mpd") -> MimeTypes.APPLICATION_MPD
-            !progressive && (
-                path.endsWith(".ism") ||
-                    path.endsWith(".isml") ||
-                    path.contains(".ism/manifest") ||
-                    path.contains(".isml/manifest") ||
-                    u.contains("format=smoothstreaming") ||
-                    u.contains("mime=ism") ||
-                    u.contains("type=ss")
-                ) -> MimeTypes.APPLICATION_SS
-            !progressive && (
-                u.contains("mime=hls") ||
-                    u.contains("type=hls") ||
-                    u.contains("format=hls") ||
-                    u.contains("type=m3u8") ||
-                    u.contains("format=m3u8") ||
-                    path.contains("/hls/")
-                ) -> MimeTypes.APPLICATION_M3U8
-            !progressive && (
-                u.contains("mime=dash") ||
-                    u.contains("type=dash") ||
-                    u.contains("format=dash") ||
-                    u.contains("type=mpd") ||
-                    u.contains("format=mpd") ||
-                    path.contains("/dash/")
-                ) -> MimeTypes.APPLICATION_MPD
+            segmentIs("dash") -> MimeTypes.APPLICATION_MPD
+            segmentIs("smoothstreaming") ->
+                MimeTypes.APPLICATION_SS
+            segmentIs("hls") || segmentIs("master") ||
+                segmentIs("playlist") ->
+                MimeTypes.APPLICATION_M3U8
             else -> null
         }
     }

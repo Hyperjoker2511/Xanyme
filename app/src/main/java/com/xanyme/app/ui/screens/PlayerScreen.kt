@@ -260,17 +260,7 @@ fun PlayerScreen(
     // The switcher's notes refine as the matcher answers,
     // one source at a time — the list itself is instant
     // (instantSourceOptions), never awaitAll-gated.
-    LaunchedEffect(mediaId) {
-        val m = AniListApi.mediaById(mediaId) ?: return@LaunchedEffect
-        refineSourceOptionsDeferred(
-            m, db,
-            lastPlayed = LastPlayedStore.load(context, mediaId)
-        ) { updated ->
-            sourceOptions = sourceOptions.map {
-                if (it.key == updated.key) updated else it
-            }
-        }
-    }
+    // Source notes refine only on explicit Source switcher open (serial).
     val isAutoPick = sourceId == null && (savedPick == null || savedPick == "auto")
     // Patch B: the viewer's chosen server/type for
     // this show leads the extraction walk (exact-name,
@@ -645,21 +635,7 @@ fun SessionPlayerScreen(
     var sessionTriedIds by remember {
         mutableStateOf(setOf(req.source.id))
     }
-    LaunchedEffect(sessionMediaId) {
-        val mid = sessionMediaId ?: return@LaunchedEffect
-        runCatching { db.source().pick(mid)?.sourceId }.getOrNull()
-            ?.let { sessionActiveKey = it }
-        val m = AniListApi.mediaById(mid) ?: return@LaunchedEffect
-        sessionEpisodeDurationMins = m.duration
-        refineSourceOptionsDeferred(
-            m, db,
-            lastPlayed = LastPlayedStore.load(context, mid)
-        ) { updated ->
-            sessionSourceOptions = sessionSourceOptions.map {
-                if (it.key == updated.key) updated else it
-            }
-        }
-    }
+    // Source notes refine only on explicit Source switcher open (serial).
 
     // Title-search road for a session with no AniList
     // identity: search the other source by this show's
@@ -1869,6 +1845,13 @@ internal fun PlayerCore(
         mutableStateOf(true)
     }
     var firstFrameFired by remember { mutableStateOf(false) }
+    var watchdogState by remember { mutableStateOf(PlaybackWatchdogState()) }
+    var autoPendingFallbacks by remember { mutableStateOf(0) }
+    var sameLinkRetryCount by remember { mutableStateOf(0) }
+    var donorPickBusySlot by remember { mutableStateOf<String?>(null) }
+    var donorNoFilesSlot by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var donorNoFilesMessage by remember { mutableStateOf<String?>(null) }
+    var manifestTick by remember { mutableStateOf(0) }
     var bufferingAccumMs by remember {
         mutableLongStateOf(0L)
     }
@@ -2763,24 +2746,6 @@ internal fun PlayerCore(
     val pendingPlayerOpenedAtMs = remember {
         System.currentTimeMillis()
     }
-    // Server-tab master expansion (1.23.22): the
-    // signature of the known link set already
-    // expanded this play, and when a rate-limited
-    // pass last stopped — a fresh tab open inside
-    // the wait never re-asks, no Unlock, no retry
-    // row for a 429.
-    var masterExpandDoneKey by remember {
-        mutableStateOf("")
-    }
-    var masterExpandWaitKey by remember {
-        mutableStateOf("")
-    }
-    var masterExpandWaitAtMs by remember {
-        mutableLongStateOf(0L)
-    }
-    var masterExpandInFlightKey by remember {
-        mutableStateOf("")
-    }
     val pendingFlow by ExtensionBridge
         .pendingServersFlow.collectAsState()
     val manualPendingIdentity by ExtensionBridge
@@ -3378,211 +3343,7 @@ internal fun PlayerCore(
     // or the explicit Load all button extracts,
     // serially. (fetchRemaining auto-drain removed
     // from this road; cancelDrain on close/pick.)
-    // Server-tab master expansion (1.23.22): opening
-    // the Server tab is the ask — expand the masters
-    // of the links already known (playing server
-    // first) into every declared height, so a
-    // 1080p-labelled master shows its 720/360 rows
-    // without a re-resolve. Only on tab open, only
-    // beside a rendered first frame (never competing
-    // with the opening buffer or a switch resolve),
-    // serial per server inside one shared budget,
-    // off the main thread. A 429 stops the whole
-    // pass: rows already expanded stand, the viewer
-    // is told plainly to wait, and no Unlock/retry
-    // is offered for it. Merged rows append through
-    // the late-arrival merge, so the playing index
-    // never moves under the viewer.
-    LaunchedEffect(
-        settingsOpen, settingsSection, sheetDoor,
-        servingSourceId, servingEpisodeUrl,
-        firstFrameRendered, currentIndex, videos.size
-    ) {
-        if (!settingsOpen || localMode || loading ||
-            sourceSwitching || !firstFrameRendered ||
-            videos.isEmpty() ||
-            servingSourceId == 0L ||
-            servingEpisodeUrl.isBlank() ||
-            !(settingsSection == "quality" ||
-                sheetDoor == "quality" ||
-                sheetDoor == "server")
-        ) {
-            return@LaunchedEffect
-        }
-        // Tap-to-load: Server tab open expands ONLY
-        // the playing server's master (its qualities);
-        // other servers are not touched until tapped.
-        val playingLink = videos.getOrNull(currentIndex)
-        val groups = knownMasterGroups(
-            videos, currentIndex
-        ).filter { group ->
-            playingLink != null && group.links.any {
-                it.url == playingLink.url &&
-                    it.hoster.key == playingLink.hoster.key
-            }
-        }.take(1)
-        if (groups.isEmpty()) return@LaunchedEffect
-        val expandKey = servingSourceId.toString() +
-            "|" + servingEpisodeUrl + "|" +
-            groups.flatMap { it.links }
-                .joinToString(",") {
-                    it.url + "#" + it.hoster.key
-                }
-        if (expandKey == masterExpandDoneKey) {
-            return@LaunchedEffect
-        }
-        if (expandKey == masterExpandWaitKey &&
-            System.currentTimeMillis() -
-            masterExpandWaitAtMs < 60_000L
-        ) {
-            return@LaunchedEffect
-        }
-        // Door sync on open can relaunch this effect
-        // while a pass runs: one pass per key, never
-        // two serial passes overlapping on one host.
-        if (expandKey == masterExpandInFlightKey) {
-            return@LaunchedEffect
-        }
-        masterExpandInFlightKey = expandKey
-        val servingAtStart =
-            servingSourceId to servingEpisodeUrl
-        val baseUrl = (LoadedExtensions
-            .byId(servingSourceId)
-            as? eu.kanade.tachiyomi.animesource
-                .online.AnimeHttpSource)?.baseUrl
-        val preferredSubType =
-            PlaybackSettings.preferredSubType(context)
-        try {
-        // Bounded pass completes even if the door
-        // sync relaunches the effect: rows merge for
-        // this open or the next, never half-asked.
-        val outcome = withContext(
-            kotlinx.coroutines.NonCancellable +
-                Dispatchers.IO
-        ) {
-            val deadlineMs =
-                System.currentTimeMillis() + 6_000L
-            val incoming = mutableListOf<VideoLink>()
-            var rateLimited = false
-            // Serial, playing server first: one
-            // master parse at a time across every
-            // group, inside the shared budget.
-            for (group in groups) {
-                val remainingMs = deadlineMs -
-                    System.currentTimeMillis()
-                if (rateLimited || remainingMs < 800L) {
-                    break
-                }
-                val expanded = try {
-                    ExtensionBridge.expandKnownMasters(
-                        group.serverLabel,
-                        group.links.map {
-                            it.toKnownVideo()
-                        },
-                        budgetMs = remainingMs
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    null
-                } ?: continue
-                incoming += expanded.videos.toLinks(
-                    baseUrl, preferredSubType,
-                    hoster = group.hoster
-                ).links
-                if (expanded.rateLimited) {
-                    rateLimited = true
-                }
-            }
-            incoming to rateLimited
-        }
-        // Source/episode moved while expanding: the
-        // rows belong to the old play, never merged
-        // into the new one.
-        if (servingAtStart.first != servingSourceId ||
-            servingAtStart.second != servingEpisodeUrl ||
-            loading || videos.isEmpty()
-        ) {
-            return@LaunchedEffect
-        }
-        if (outcome.second) {
-            masterExpandWaitKey = expandKey
-            masterExpandWaitAtMs =
-                System.currentTimeMillis()
-            playerNote =
-                "Server asked us to wait — " +
-                    "qualities will load later."
-        } else {
-            // Typed result (1.23.25): passthrough /
-            // silent failure is RetryableFailure and
-            // never marks done; only a real multi-
-            // height expansion (or verified single)
-            // closes this key for the episode.
-            val heights = outcome.first
-                .mapNotNull { it.resolution }
-                .filter { it > 0 }.distinct()
-            val result = when {
-                heights.size >= 2 ->
-                    MasterExpandResult.Expanded(heights)
-                // One passthrough height proves
-                // nothing about the master: retry
-                // next Quality open, never lock 720
-                // away for the episode.
-                heights.size == 1 ->
-                    MasterExpandResult
-                        .RetryableFailure(
-                            "single-height passthrough"
-                        )
-                else -> MasterExpandResult
-                    .RetryableFailure(
-                        "master expansion empty"
-                    )
-            }
-            if (masterExpandIsDone(result)) {
-                masterExpandDoneKey = expandKey
-            }
-        }
-        if (outcome.first.isEmpty()) {
-            return@LaunchedEffect
-        }
-        val playingBefore =
-            videos.getOrNull(currentIndex)
-        val beforeSignature =
-            subtitleSignature(playingBefore)
-        val (mergedLinks, _) = mergeIncomingLinks(
-            videos, outcome.first
-        )
-        if (mergedLinks == videos) {
-            return@LaunchedEffect
-        }
-        val union = borrowSiblingSubtitles(
-            mergedLinks, provenNoTextUrls()
-        )
-        videos = union
-        // Same borrowed-subtitle re-attach truth as
-        // a drain arrival: only when the playing
-        // link actually gained files it may show.
-        val playingAfter =
-            union.getOrNull(currentIndex)
-        if (playingAfter != null &&
-            playingAfter.url == playingBefore?.url &&
-            subtitleSignature(playingAfter) !=
-            beforeSignature &&
-            playingAfter.subtitleUrls.isNotEmpty() &&
-            subPref != "off" &&
-            !subtitleIntentOff() &&
-            !playingAfter.hardSubbed &&
-            playingAfter.subType != "hard"
-        ) {
-            subtitleReattachKey = playingAfter.url +
-                "|" + subtitleSignature(playingAfter)
-        }
-        } finally {
-            if (masterExpandInFlightKey == expandKey) {
-                masterExpandInFlightKey = ""
-            }
-        }
-    }
+    // Quality open: zero extra HTTP; stated variants + Media3 tracks only.
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
     var isFillerEpisode by remember { mutableStateOf(false) }
@@ -4521,7 +4282,7 @@ internal fun PlayerCore(
                 // Unified volume's player leg only (<=100%);
                 // the boost leg rides the LoudnessEnhancer
                 // effect below, re-attached per session.
-                volume = 1f // system media volume is the leg; no double attenuation on rebuild
+                volume = volumeLevelForPercent(volumePercent(volumeLevel, boostMb)).coerceIn(0f, 1f)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
@@ -4730,6 +4491,12 @@ internal fun PlayerCore(
     // never drift apart. The panel percent control calls
     // onVolume(player leg) then onBoost(gain leg); the
     // swipe calls applyUnifiedVolume with percent/100.
+    fun isFixedVolumeDevice(): Boolean = runCatching {
+        val am = context.getSystemService(
+            android.content.Context.AUDIO_SERVICE
+        ) as android.media.AudioManager
+        am.isVolumeFixed
+    }.getOrDefault(false)
     fun applyVolumeLegs(
         playerLeg: Float,
         gainMb: Int,
@@ -4743,10 +4510,11 @@ internal fun PlayerCore(
         val gain = gainMb.coerceIn(0, 600)
         volumeLevel = leg
         boostMb = gain
-        // Phone-connected: 0-100% IS the phone media
-        // volume; player leg stays full so no hidden
-        // low leg caps the phone buttons. Above 100%
-        // system is max and gain adds boost.
+        // Fixed-volume TV: setStreamVolume silently
+        // no-ops, so player leg owns 0-100, boost 101-200.
+        if (isFixedVolumeDevice()) {
+            exoPlayer.volume = if (gain > 0) 1f else leg
+        } else {
         exoPlayer.volume = 1f
         runCatching {
             val am = context.getSystemService(
@@ -4773,10 +4541,8 @@ internal fun PlayerCore(
                 volumeLevel = 1f
             }
         }.onFailure {
-            // Fixed-volume TV / audio service failure:
-            // fall back to player leg so display and
-            // sound still agree.
-            exoPlayer.volume = leg
+            exoPlayer.volume = if (gain > 0) 1f else leg
+        }
         }
         val live = volumeEnhancerRef[0]
         if (live != null &&
@@ -4809,6 +4575,7 @@ internal fun PlayerCore(
     // at max (lowering phone volume clears boost, so
     // screen and sound can never disagree).
     fun syncVolumeFromPhone() {
+        if (isFixedVolumeDevice()) return // never wipe leg/boost
         runCatching {
             val am = context.getSystemService(
                 android.content.Context.AUDIO_SERVICE
@@ -4866,6 +4633,9 @@ internal fun PlayerCore(
             override fun onAudioSessionIdChanged(
                 audioSessionId: Int
             ) {
+                exoPlayer.volume = if (isFixedVolumeDevice()) {
+                    if (boostMb > 0) 1f else volumeLevel
+                } else 1f
                 attachVolumeBoost(audioSessionId)
             }
         }
@@ -5228,7 +4998,13 @@ internal fun PlayerCore(
             // memory must not silently re-apply in
             // onTracksChanged over this Dub tap.
             serverAudioIntent = "dub"
+            if (manualAudioLang == "orig") {
+                manualAudioLang = null
+                manualAudioThisSession = false
+            }
         }
+        mergeFallbackUsed = false
+        mergeHeardRetryUsed = false
         if ((userDefault == "hard" || userDefault == "soft") &&
             manualAudioLang == null && !explicitDub
         ) {
@@ -5393,6 +5169,7 @@ internal fun PlayerCore(
         // machinery exactly like a streamed one.
         val sourceFactory = if (localMode) {
             DefaultMediaSourceFactory(context)
+                .setSubtitleParserFactory(OffsetSubtitleParserFactory { subDelayMs })
                 .setDataSourceFactory(DefaultDataSource.Factory(context))
         } else {
             val sharedClient =
@@ -5448,6 +5225,7 @@ internal fun PlayerCore(
             // link's per-source headers/cookies ride the upstream
             // factory untouched and only the bytes are cached.
             DefaultMediaSourceFactory(context)
+                .setSubtitleParserFactory(OffsetSubtitleParserFactory { subDelayMs })
                 .setDataSourceFactory(
                     PlaybackCache.factory(context, DefaultDataSource.Factory(context, httpFactory))
                 )
@@ -5645,10 +5423,19 @@ internal fun PlayerCore(
         stallFired = false
         // Patch B: a fresh prepare owes a first frame
         // again; buffering evidence restarts with it.
+        watchdogState = if (reattachSubtitles &&
+            watchdogState.phase == WatchdogPhase.PLAYING) {
+            watchdogState.copy(actionInFlight = false)
+        } else {
+            watchdogState.onPrepare(
+                android.os.SystemClock.elapsedRealtime(),
+                playLink.url + "|" + playLink.hoster.key
+            )
+        }
         firstFramePrepareAtMs =
             android.os.SystemClock.elapsedRealtime()
         firstFrameWaitedMs = 0L
-        firstFrameRendered = false
+        if (!reattachSubtitles) firstFrameRendered = false
         firstFrameFired = false
         bufferingAccumMs = 0L
         bufferingSinceMs = 0L
@@ -5814,6 +5601,9 @@ internal fun PlayerCore(
         // Stage-2 load that may be calling us from its catch).
         if (resolveJobKind != "load") resolveJob?.cancel()
         resolveJobKind = "failover"
+        ExtensionBridge.cancelDrain(servingSourceId, servingEpisodeUrl)
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(), false)
         loading = true
         resolveJob = scope.launch {
             val next = try {
@@ -5952,9 +5742,11 @@ internal fun PlayerCore(
         // resolving must not walk the ladder against the
         // incoming source; re-arm and let the switch land.
         if (sourceSwitching || loading) {
+            watchdogState = watchdogState.copy(actionInFlight = false)
             stallFired = false
             return
         }
+        watchdogState = watchdogState.copy(actionInFlight = true)
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
                 db, activeSourceName ?: "Unknown source", "",
@@ -5996,6 +5788,58 @@ internal fun PlayerCore(
                 )
                 playerNote = baseNote
                 prepare(videos[currentIndex], positionMs, true)
+            }
+            !localMode && servingSourceId != 0L &&
+                servingEpisodeUrl.isNotBlank() &&
+                autoPendingFallbacks < 2 &&
+                pendingServerRows.any { !it.failed } -> {
+                // Serial pending fallback (Gemini): one
+                // untried server at a time, max 2, 429 stops.
+                val nextRow = pendingServerRows.first { !it.failed }
+                autoPendingFallbacks++
+                val generation = ++sourceGeneration
+                currentResolveGeneration = generation
+                loading = true
+                watchdogState = watchdogState.onResolveStart(
+                    android.os.SystemClock.elapsedRealtime(), true)
+                resolveJob?.cancel(); resolveJobKind = "failover"
+                resolveJob = scope.launch {
+                    val pick = ExtensionBridge.fetchPendingManual(
+                        servingSourceId, servingEpisodeUrl,
+                        nextRow.slotId.ifBlank { nextRow.name }, mediaId)
+                    if (generation != sourceGeneration) return@launch
+                    if (pick.state == com.xanyme.app.data.ManualPickState.PLAYABLE &&
+                        pick.videos.isNotEmpty()) {
+                        val baseUrl = (LoadedExtensions.byId(servingSourceId)
+                            as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+                        val incoming = pick.videos.toLinks(baseUrl,
+                            PlaybackSettings.preferredSubType(context)).links
+                        if (incoming.isNotEmpty()) {
+                            val (merged, fresh) = mergeIncomingLinks(videos, incoming)
+                            val target = manualPendingTargetIndex(merged, incoming, fresh,
+                                playbackIntent?.resolution)
+                                .takeIf { it in merged.indices }
+                                ?: fresh.firstOrNull() ?: 0
+                            videos = merged; currentIndex = target; loading = false
+                            prepare(merged[target], positionMs, true)
+                            return@launch
+                        }
+                    }
+                    loading = false
+                    if (pick.state == com.xanyme.app.data.ManualPickState.RATE_LIMITED) {
+                        streamError = pick.reason.ifBlank {
+                            "This server asked us to wait — pick another server in Quality." }
+                        watchdogState = watchdogState.copy(
+                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                    } else if (nextSourceLoader != null) tryNextSource()
+                    else {
+                        streamError = if (blackStream)
+                            "This server showed no picture — open Quality to pick another server."
+                        else "This server stopped loading — open Quality to pick another server."
+                        watchdogState = watchdogState.copy(
+                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                    }
+                }
             }
             nextSourceLoader != null -> {
                 // tryNextSource announces the switch itself
@@ -6809,6 +6653,47 @@ internal fun PlayerCore(
         return true
     }
 
+    fun loadSubtitleDonor(slotId: String, donorLabel: String) {
+        if (localMode || servingSourceId == 0L ||
+            servingEpisodeUrl.isBlank() || donorPickBusySlot != null) return
+        if (videos.getOrNull(currentIndex) == null) return
+        donorPickBusySlot = slotId; donorNoFilesMessage = null
+        ExtensionBridge.cancelDrain(servingSourceId, servingEpisodeUrl)
+        val generation = sourceGeneration
+        scope.launch {
+            try {
+                val result = ExtensionBridge.fetchSubtitleDonorManual(
+                    servingSourceId, servingEpisodeUrl, slotId, mediaId)
+                if (generation != sourceGeneration) return@launch
+                if (result.state != com.xanyme.app.data.ManualPickState.PLAYABLE ||
+                    result.videos.isEmpty()) {
+                    donorNoFilesMessage = result.reason.ifBlank {
+                        "$donorLabel didn't answer." }
+                    return@launch
+                }
+                val baseUrl = (LoadedExtensions.byId(servingSourceId)
+                    as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl
+                val incoming = result.videos.toLinks(baseUrl,
+                    PlaybackSettings.preferredSubType(context)).links
+                val (merged, _) = mergeIncomingLinks(videos, incoming)
+                val donorWithFiles = incoming.firstOrNull { it.subtitleUrls.isNotEmpty() }
+                if (donorWithFiles == null) {
+                    videos = merged
+                    donorNoFilesSlot = slotId to donorLabel
+                    donorNoFilesMessage = "$donorLabel has no separate subtitle file."
+                    return@launch
+                }
+                val updated = borrowSubtitlesFromExplicitDonor(merged, currentIndex, donorWithFiles)
+                videos = updated
+                val playingAfter = updated.getOrNull(currentIndex) ?: return@launch
+                subDelayMs = PlayerPrefs.subtitleOffsetMs(
+                    prefs, mediaId, playingAfter.borrowedSubtitlesFrom)
+                subtitleReattachKey = playingAfter.url + "|" + subtitleSignature(playingAfter)
+                noSubNoteLinkKey = "$mediaId:$episodeNumber"
+            } finally { donorPickBusySlot = null }
+        }
+    }
+
     fun checkTracksSettle() {
         val link = videos.getOrNull(currentIndex)
         val current = tracks
@@ -6929,7 +6814,10 @@ internal fun PlayerCore(
                     link.subtitleUrls.isNotEmpty(),
                 donorLabel = subtitleDonorChoices(
                     videos, link, prefSubLang
-                ).firstOrNull()?.second ?: ""
+                ).firstOrNull()?.second ?: "",
+                pendingDonorLabel =
+                    rankedPendingSubtitleDonors(pendingServerRows, link)
+                        .firstOrNull()?.name ?: ""
             )
         )
     }
@@ -8856,7 +8744,7 @@ internal fun PlayerCore(
                 val audioKey = itemKey?.let {
                     it + "|intent:" + audioIntentRevision +
                         "|" + audioGroupsNow.joinToString(",") { g ->
-                        (0 until g.length).joinToString("/") { t ->
+                        g.mediaTrackGroup.id + ":" + (0 until g.length).joinToString("/") { t ->
                             val fmt = g.getTrackFormat(t)
                             (fmt.language ?: "") + ":" +
                                 (fmt.label ?: "") +
@@ -8889,13 +8777,16 @@ internal fun PlayerCore(
                     // by language; "lang:<code>" overrides to the
                     // embedded track of that language; "orig" is
                     // the video's own audio (nothing to do).
-                    val audioMemory = showAudioKey?.let { prefs.getString(it, null) }
+                    val explicitServerSwitch = typedAudioIntent is AudioIntent.ExplicitDub ||
+                        typedAudioIntent is AudioIntent.ExplicitSub
+                    val audioMemory = if (explicitServerSwitch || manualAudioThisSession) null
+                        else showAudioKey?.let { prefs.getString(it, null) }
                     var memoryApplied = false
                     var memorySelectedLang: String? = null
                     if (audioMemory != null && audioMemory != "orig") {
                         if (audioMemory.startsWith("ext:") && link != null) {
                             val lang = audioMemory.removePrefix("ext:")
-                            val idx = link.audioUrls.indexOfFirst { it.first == lang }
+                            val idx = link.audioUrls.indexOfFirst { languageMatches(lang, it.first) }
                             if (idx >= 0 && audioPick != idx) {
                                 audioPick = idx
                                 mergeFallbackUsed = false; mergeHeardRetryUsed = false
@@ -8918,7 +8809,7 @@ internal fun PlayerCore(
                                     // is silence with a claim on
                                     // it; fall through to the
                                     // never-silent pin instead.
-                                    if (g.isTrackSupported(t) && fmt.language != null && fmt.language.equals(lang, ignoreCase = true)) {
+                                    if (g.isTrackSupported(t) && (languageMatches(lang, fmt.language) || languageMatches(lang, fmt.label))) {
                                         hit = t
                                         break
                                     }
@@ -8964,7 +8855,8 @@ internal fun PlayerCore(
                             manualAudioThisSession,
                             manualAudioLang,
                             playbackIntent?.audioLang,
-                            prefAudioLang
+                            prefAudioLang,
+                            typedAudioIntent
                         )
                     if (!memoryApplied &&
                         (audioMemory == null ||
@@ -9458,6 +9350,9 @@ internal fun PlayerCore(
                 // future cap talk; caps unchanged).
                 if (firstFrameRendered) return
                 firstFrameRendered = true
+                watchdogState = watchdogState.onFirstFrame(
+                    android.os.SystemClock.elapsedRealtime(),
+                    exoPlayer.currentPosition.coerceAtLeast(0L))
                 // Engine signal (1.23.22): first frame
                 // with its buffered-ahead media releases
                 // the behind-playback drain early and
@@ -9703,7 +9598,26 @@ internal fun PlayerCore(
                     com.xanyme.app.data.StreamTyping
                         .forgetHls(failedLink.url)
                 }
+                fun httpResponseCodeOf(t: Throwable?): Int? {
+                    var cur = t
+                    while (cur != null) {
+                        if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return cur.responseCode
+                        cur = cur.cause
+                    }
+                    return null
+                }
+                val streamHttpCode = httpResponseCodeOf(error.cause) ?: httpResponseCodeOf(error)
+                val isStreamRateLimited = streamHttpCode == 429 ||
+                    com.xanyme.app.data.SourceRateGate.isRateLimited(error)
                 when {
+                    !localMode && isStreamRateLimited -> {
+                        ExtensionBridge.cancelDrain(servingSourceId, servingEpisodeUrl)
+                        watchdogState = watchdogState.copy(
+                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                        buffering = false; loading = false
+                        streamError = "This server asked us to wait (HTTP 429) — wait a moment or pick another server in Quality."
+                        showSourceOffer = nextSourceLoader != null
+                    }
                     // Local mode (1.16.0): a downloaded file that
                     // fails has no ladder to climb — no other
                     // link, no other source, nothing a retry
@@ -9725,7 +9639,7 @@ internal fun PlayerCore(
                     // ONCE as the plain video — a bad dub file (dead
                     // host, unusable URL) must never kill the whole
                     // episode (the 1.1.6 breakage).
-                    audioPick >= 0 && !mergeHeardRetryUsed && failedLink != null && exoPlayer.currentPosition > positionMs + 3_000L && !containerUnsupported -> {
+                    audioPick >= 0 && !mergeHeardRetryUsed && failedLink != null && firstFrameRendered && exoPlayer.currentPosition > carriedPlaceMs + 3_000L && !containerUnsupported -> {
                         // Audio was heard and playback
                         // advanced: warning/fallback
                         // would be false. Retry the
@@ -9775,6 +9689,7 @@ internal fun PlayerCore(
                         streamSniffRetriedIndex = currentIndex
                         buffering = true
                         val targetIdx = currentIndex
+                        val sniffGen = sourceGeneration
                         val targetUrl = failedLink.url
                         val resumeAt = positionMs
                         val origHeaders = streamHeadersFor(failedLink)
@@ -9786,9 +9701,17 @@ internal fun PlayerCore(
                             val head = withContext(Dispatchers.IO) {
                                 fetchStreamHeadDetailed(targetUrl, origHeaders)
                             }
-                            if (currentIndex != targetIdx ||
+                            if (sniffGen != sourceGeneration ||
+                                currentIndex != targetIdx ||
                                 videos.getOrNull(currentIndex)?.url != targetUrl
                             ) {
+                                return@launch
+                            }
+                            if (head?.httpCode == 429) {
+                                buffering = false
+                                watchdogState = watchdogState.copy(
+                                    phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                                streamError = "This server asked us to wait (HTTP 429) — pick another server in Quality."
                                 return@launch
                             }
                             val sniffed = head?.let {
@@ -9838,7 +9761,8 @@ internal fun PlayerCore(
                                 }
                                 else -> null
                             }
-                            if (nextOverride != null) {
+                            if (nextOverride != null && sameLinkRetryCount < 2) {
+                                sameLinkRetryCount++
                                 val retryWithFb = useFb || (isHtml && canFallbackHeaders)
                                 if (retryWithFb) headerRetriedIndex = targetIdx
                                 prepare(
@@ -9870,13 +9794,8 @@ internal fun PlayerCore(
                                         com.xanyme.app.data.plainStreamHeadline(chain), chain
                                     )
                                 }
-                                if (nextSourceLoader != null) {
-                                    tryNextSource()
-                                } else {
-                                    buffering = false
-                                    streamError = com.xanyme.app.data.plainStreamHeadline(chain)
-                                    showSourceOffer = false
-                                }
+                                buffering = false
+                                handleStall(blackStream = !firstFrameRendered)
                             }
                         }
                     }
@@ -10495,56 +10414,6 @@ internal fun PlayerCore(
         }
     }
 
-    // Patch B: prefetch waits until the first buffer
-    // is filled (prefetchDue — 30s ahead / fully
-    // buffered remainder / halfway fallback for short
-    // episodes) so resolving the next episode never
-    // competes with this episode's opening buffer.
-    // The ticker updates position/buffered every
-    // 500ms, re-checking the gate until it opens.
-    LaunchedEffect(isPlaying, positionMs, bufferedMs, durationMs) {
-        // Tap-to-load only: no next-episode server is
-        // opened in background while watching this one.
-        return@LaunchedEffect
-        if (!isPlaying || prefetchLaunched) return@LaunchedEffect
-        if (!prefetchDue(
-                positionMs, durationMs, bufferedMs,
-                weakDevice = com.xanyme.app.ui.theme
-                    .DeviceTier.weak
-            )) {
-            return@LaunchedEffect
-        }
-        val nl = nextLoader ?: return@LaunchedEffect
-        val nk = nextPrefetchKey ?: return@LaunchedEffect
-        prefetchLaunched = true
-        scope.launch {
-            try {
-                val prefetched = nl()
-                if (prefetched.videos.isNotEmpty()) {
-                    // Prefetch ranks by the show's intent too;
-                    // Stage 2 re-ranks on arrival regardless.
-                    NextLinkHolder.put(
-                        nk,
-                        prefetched.copy(
-                            videos = rankedLinks(
-                                prefetched.videos,
-                                prefetched.sourceName
-                            )
-                        )
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                com.xanyme.app.data.Diagnostics.record(
-                    db, activeSourceName ?: "Unknown source", "", "Prefetching the next episode",
-                    "Next-episode prefetch didn't finish; the next episode will load when it's opened.",
-                    t.fullReason()
-                )
-            }
-        }
-    }
-
     // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
     // they stay while paused, buffering or choosing in a menu.
     LaunchedEffect(
@@ -10694,55 +10563,47 @@ internal fun PlayerCore(
             // (paused, ended, held) resets the clock, so
             // the watchdog can only fire on a stream that
             // owes the viewer motion and gives none.
-            val shouldBePlaying = exoPlayer.playWhenReady &&
-                exoPlayer.playbackState != Player.STATE_ENDED &&
-                exoPlayer.playbackState != Player.STATE_IDLE &&
-                streamError == null && !loading && resumePrompt == null &&
-                videos.isNotEmpty()
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            when {
-                !shouldBePlaying -> {
-                    stallLastPositionMs = positionMs
-                    stallLastAdvanceAtMs = nowMs
-                    stallFired = false
+            if (exoPlayer.volume == 0f && volumeLevel > 0f) applyVolumeLegs()
+            val (nextWatchdog, watchdogAction) = watchdogState.evaluate(
+                nowMs = nowMs,
+                playing = exoPlayer.playWhenReady,
+                buffering = buffering || loading,
+                positionMs = livePos,
+                paused = !exoPlayer.playWhenReady,
+                defer = sourceSwitching || streamError != null ||
+                    resumePrompt != null || unlockPending != null
+            )
+            watchdogState = nextWatchdog
+            when (watchdogAction) {
+                WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
+                    pendingPickJob?.cancel()
+                    loading = false
+                    buffering = false
+                    handleStall(blackStream = !firstFrameRendered)
                 }
-                stallLastPositionMs < 0L -> {
-                    stallLastPositionMs = positionMs
-                    stallLastAdvanceAtMs = nowMs
+                WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK -> {
+                    if (!softwareRetryUsed && !localMode) {
+                        softwareRetryUsed = true
+                        val link = videos.getOrNull(currentIndex)
+                        if (link != null) {
+                            val oldPlayer = exoPlayer
+                            val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
+                            val newPlayer = buildPlayer(softwareDecoders = true)
+                            playerListenerRef?.let { l ->
+                                oldPlayer.removeListener(l)
+                                newPlayer.addListener(l)
+                            }
+                            exoPlayer = newPlayer
+                            prepare(link, resumePos, true)
+                            oldPlayer.release()
+                        }
+                    }
                 }
-                kotlin.math.abs(livePos - stallLastPositionMs) > 250L -> {
-                    stallLastPositionMs = livePos
-                    stallLastAdvanceAtMs = nowMs
-                    stallFired = false
+                WatchdogAction.FAILOVER_NEXT_SERVER -> {
+                    handleStall(blackStream = !firstFrameRendered)
                 }
-                !stallFired && nowMs - stallLastAdvanceAtMs >= STALL_THRESHOLD_MS -> {
-                    stallFired = true
-                    handleStall()
-                }
-            }
-            // Black-stream first-frame watchdog
-            // (Patch B, tightened 1.23.22):
-            // owed-picture time accumulates only
-            // while playback should be playing — a
-            // viewer pause / external hold / resolve
-            // in flight never counts. Nothing
-            // advancing (still buffering, no picture)
-            // walks the ladder at the policy's 10s;
-            // playback advancing with a black picture
-            // keeps the 20s bar. Only
-            // onRenderedFirstFrame clears it.
-            if (shouldBePlaying && !firstFrameRendered) {
-                firstFrameWaitedMs += 500L
-                if (firstFrameWatchdogDue(
-                        firstFrameWaitedMs,
-                        firstFrameRendered,
-                        firstFrameFired,
-                        advancing = exoPlayer.isPlaying
-                    )
-                ) {
-                    firstFrameFired = true
-                    handleStall(blackStream = true)
-                }
+                WatchdogAction.NONE -> Unit
             }
             // Tracks-ready settle (reviewer P1): empty
             // groups become settled-empty only after the
@@ -10836,7 +10697,7 @@ internal fun PlayerCore(
                     val format = g.getTrackFormat(i)
                     TrackOption(
                         subtitleTrackLabel(format), g.isTrackSelected(i),
-                        g, i, format, key = "sub:$gi:$i:${format.id ?: ""}"
+                        g, i, format, key = "sub:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
                     )
                 }
         } ?: emptyList()
@@ -10863,7 +10724,7 @@ internal fun PlayerCore(
                             val format = g.getTrackFormat(i)
                             TrackOption(
                                 audioTrackLabel(format), g.isTrackSelected(i),
-                                g, i, format, key = "aud:$gi:$i:${format.id ?: ""}"
+                                g, i, format, key = "aud:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
                             )
                         }
                 } ?: emptyList()
@@ -10898,12 +10759,26 @@ internal fun PlayerCore(
             variantManualHeight
         }
     } ?: variantManualHeight
-    val playingManifestHeights = remember(tracks, currentIndex) {
-        val manifest = exoPlayer.currentManifest
-            as? HlsManifest
-        manifest?.multivariantPlaylist?.variants
-            ?.map { it.format.height }
-            .orEmpty()
+    val playingManifestHeights = remember(tracks, currentIndex, manifestTick) {
+        when (val manifest = exoPlayer.currentManifest) {
+            is HlsManifest -> manifest.multivariantPlaylist?.variants
+                ?.map { v ->
+                    if (v.format.height > 0) v.format.height
+                    else heightFromWidth(v.format.width)
+                }
+                ?.filter { it > 0 }.orEmpty()
+            is androidx.media3.exoplayer.dash.manifest.DashManifest ->
+                manifest.periods.flatMap { period ->
+                    period.adaptationSets
+                        .filter { it.type == C.TRACK_TYPE_VIDEO }
+                        .flatMap { set -> set.representations }
+                        .map { rep ->
+                            if (rep.format.height > 0) rep.format.height
+                            else heightFromWidth(rep.format.width)
+                        }
+                }.filter { it > 0 }
+            else -> emptyList()
+        }
     }
     val variantOptions = manifestVariantOptions(
         tracks, effectiveVariantHeight,
@@ -11900,7 +11775,7 @@ internal fun PlayerCore(
                 null
             } else {
                 {
-                    settingsSection = "server"
+                    settingsSection = "quality"
                     settingsOpen = true
                 }
             }
@@ -12263,7 +12138,7 @@ internal fun PlayerCore(
                         Spacer(modifier = Modifier.padding(8.dp))
                         OutlinedButton(
                             onClick = {
-                                settingsSection = "server"
+                                settingsSection = "quality"
                                 settingsOpen = true
                             },
                             modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
@@ -13090,7 +12965,7 @@ internal fun PlayerCore(
             // parked above where the bottom chrome sits.
             // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
-            if (!screenLocked &&
+            if (!screenLocked && !loading &&
                 !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) seekNote?.let { note ->
@@ -13109,7 +12984,7 @@ internal fun PlayerCore(
                     )
                 }
             }
-            if (!screenLocked &&
+            if (!screenLocked && !loading &&
                 !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
                 externalPickerChoices == null
             ) playerNote?.let { note ->
@@ -14397,7 +14272,9 @@ internal fun PlayerCore(
             externalPreparing = false
             pendingPickBusy = slotId
             pendingPickIdentity = "$sid|$epUrl|$slotId"
-            playerNote = "Trying that server…"
+            ExtensionBridge.cancelDrain(sid, epUrl)
+            autoPendingFallbacks = 0
+            watchdogState = watchdogState.onResolveStart(android.os.SystemClock.elapsedRealtime(), true)
             if (wasEmpty) {
                 loading = true
             }
@@ -14651,7 +14528,7 @@ internal fun PlayerCore(
                                                 // paused prepare
                                                 // behind a
                                                 // spinner.
-                                                wasEmpty -> true
+                                                wasEmpty || streamError != null || !firstFrameRendered -> true
                                                 else -> exoPlayer
                                                     .playWhenReady
                                             }
@@ -14682,13 +14559,7 @@ internal fun PlayerCore(
                                                 pickResumeMs
                                         )
                                     } else {
-                                        playerNote =
-                                            playingToastLabel(
-                                                videoLinkServerName(
-                                                    link,
-                                                    effectiveTypeForLink(
-                                                        link
-                                                    )
+                                        playerNote = null // no premature Playing toast; first frame confirms
                                                 ),
                                                 effectiveTypeForLink(
                                                     link
@@ -14779,14 +14650,7 @@ internal fun PlayerCore(
                         com.xanyme.app.ui.theme.MotionMode.Off ->
                             0f
                     }
-                    alpha = if (
-                        com.xanyme.app.ui.theme.XMotion.mode ==
-                        com.xanyme.app.ui.theme.MotionMode.Reduced
-                    ) {
-                        panelProgress.coerceIn(0f, 1f)
-                    } else {
-                        1f
-                    }
+                    alpha = 1f
                 }
             ) {
                 val qualityRowIdx = remember(videos, qualityTypes, currentIndex) {
@@ -14862,6 +14726,7 @@ internal fun PlayerCore(
                                     )
                                 },
                                 linkIndex = idx,
+                                slotId = videos[idx].hoster.key,
                                 stableKey = qualityRowStableKey(
                                     videos[idx], rowTypeForRow
                                 ) + if (bandwidthOnly) {
@@ -15301,6 +15166,33 @@ internal fun PlayerCore(
                         } else {
                             ""
                         },
+                    pendingSubtitleDonor = currentLink?.let { link ->
+                        rankedPendingSubtitleDonors(pendingServerRows, link)
+                            .firstOrNull()?.name
+                    } ?: "",
+                    donorNoFilesNote = donorNoFilesMessage ?: "",
+                    onLoadSubtitlesFromDonor = {
+                        currentLink?.let { link ->
+                            rankedPendingSubtitleDonors(pendingServerRows, link)
+                                .firstOrNull()?.let { donor ->
+                                    loadSubtitleDonor(donor.slotId, donor.name)
+                                }
+                        }
+                    },
+                    onLoadSubtitlesFromAnotherServer = {
+                        currentLink?.let { link ->
+                            rankedPendingSubtitleDonors(pendingServerRows, link)
+                                .firstOrNull()?.let { donor ->
+                                    loadSubtitleDonor(donor.slotId, donor.name)
+                                }
+                        }
+                    },
+                    onLoadSubtitlesFromServer = { donor ->
+                        loadSubtitleDonor(donor.slotId, donor.name)
+                    },
+                    onSwitchServerForSubtitles = {
+                        settingsSection = "quality"
+                    },
                     streamInfoSummary = streamInfoSummary,
                     unsupportedAudioNote = unsupportedAudioNote,
                     unsupportedSubtitleNote = unsupportedSubtitleNote,
