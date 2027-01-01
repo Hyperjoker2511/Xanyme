@@ -26,6 +26,7 @@ import com.xanyme.app.ui.screens.subDubPill
 import com.xanyme.app.ui.screens.volumeLevelForPercent
 import com.xanyme.app.ui.screens.volumePercent
 import com.xanyme.app.ui.screens.QualityPanelSnapshot
+import com.xanyme.app.ui.screens.QualityPage
 import com.xanyme.app.ui.screens.QualityStage
 import com.xanyme.app.ui.screens.ServerTabBlock
 import com.xanyme.app.ui.screens.buildQualityTypeChoices
@@ -53,11 +54,19 @@ class PlayerServerTab12322Test {
 
     @Test
     fun eightGroupsGearListQualityDoorPreserved() {
+        // Flat six gear groups (1.23.28), YouTube-style:
+        // no Playback/Gestures/Layout/Advanced groups.
         assertEquals(
             listOf(
-                "Playback", "Quality", "Audio",
-                "Subtitles", "Gestures & seek",
-                "Player layout", "Speed", "Advanced"
+                "quality", "subtitles", "audio",
+                "speed", "display", "more"
+            ),
+            PLAYER_SETTINGS_GROUPS.map { it.first }
+        )
+        assertEquals(
+            listOf(
+                "Quality & Servers", "Subtitles", "Audio",
+                "Playback speed", "Display & Fit", "More"
             ),
             PLAYER_SETTINGS_GROUPS.map { it.second }
         )
@@ -81,12 +90,34 @@ class PlayerServerTab12322Test {
         assertEquals(
             "speed", playerSettingsGroupForDoor("speed")
         )
+        assertEquals(
+            "display", playerSettingsGroupForDoor("display")
+        )
+        assertEquals(
+            "display", playerSettingsGroupForDoor("layout")
+        )
+        assertEquals(
+            "display", playerSettingsGroupForDoor("fit")
+        )
+        // Legacy doors land in More, never a dead group.
+        assertEquals(
+            "more", playerSettingsGroupForDoor("more")
+        )
+        assertEquals(
+            "more", playerSettingsGroupForDoor("playback")
+        )
+        assertEquals(
+            "more", playerSettingsGroupForDoor("gestures")
+        )
+        assertEquals(
+            "more", playerSettingsGroupForDoor("advanced")
+        )
         // Quality reports "server" (screen checking);
         // list and other groups report "player".
         assertEquals("server", playerSheetDoorForGroup("quality"))
         assertEquals("player", playerSheetDoorForGroup(null))
-        assertEquals("player", playerSheetDoorForGroup("playback"))
-        assertEquals("player", playerSheetDoorForGroup("layout"))
+        assertEquals("player", playerSheetDoorForGroup("display"))
+        assertEquals("player", playerSheetDoorForGroup("more"))
         assertEquals("audio", playerSheetDoorForGroup("audio"))
         assertEquals("subs", playerSheetDoorForGroup("subtitles"))
         assertEquals("speed", playerSheetDoorForGroup("speed"))
@@ -100,6 +131,17 @@ class PlayerServerTab12322Test {
         assertEquals(
             emptyList<String>(),
             playerSheetSectionsForDoor(null)
+        )
+        assertEquals(
+            listOf("fit", "bright"),
+            playerSheetSectionsForDoor("layout")
+        )
+        assertEquals(
+            listOf(
+                "skipnext", "sleep", "lock", "decoder",
+                "external", "stats", "download"
+            ),
+            playerSheetSectionsForDoor("advanced")
         )
         // Each section in exactly one group.
         val all = PLAYER_SETTINGS_GROUPS.flatMap {
@@ -161,6 +203,11 @@ class PlayerServerTab12322Test {
         assertEquals(
             "DUB", qualitySectionHeaderLabel("Dub")
         )
+        // Generic Sub is first-class: its own header,
+        // never folded into Soft sub.
+        assertEquals(
+            "SUB", qualitySectionHeaderLabel("Sub")
+        )
         assertEquals(
             "HARD SUB",
             qualitySectionHeaderLabel("Hard sub")
@@ -169,13 +216,12 @@ class PlayerServerTab12322Test {
             "SOFT SUB",
             qualitySectionHeaderLabel("Soft sub")
         )
+        // No "Not stated" bucket/header (1.23.28):
+        // an unstated type renders no header at all.
         assertEquals(
-            "NOT STATED",
-            qualitySectionHeaderLabel("Type not stated")
+            "", qualitySectionHeaderLabel("Type not stated")
         )
-        assertEquals(
-            "NOT STATED", qualitySectionHeaderLabel("  ")
-        )
+        assertEquals("", qualitySectionHeaderLabel("  "))
     }
 
     @Test
@@ -311,6 +357,9 @@ class PlayerServerTab12322Test {
         assertEquals("1080p", single[0].label)
         assertEquals(7, single[0].linkIndex)
 
+        // Separate fixed links: NO fake Auto row
+        // (1.23.28) — heights only, best first, the
+        // playing link selected/playing exactly once.
         val multi = planServerQualities(
             links = listOf(
                 ServerLinkQuality(360, 1, false),
@@ -320,15 +369,17 @@ class PlayerServerTab12322Test {
             variants = emptyList()
         )
         assertEquals(
-            listOf("Auto", "1080p", "720p", "360p"),
+            listOf("1080p", "720p", "360p"),
             multi.map { it.label }
         )
+        assertTrue(multi.none { it.label == "Auto" })
         assertEquals(
-            ServerQualityAction.AUTO_LINK,
-            multi[0].action
+            ServerQualityAction.LINK, multi[0].action
         )
         assertEquals(2, multi[0].linkIndex)
-        assertTrue(multi[1].selected)
+        assertTrue(multi[0].selected)
+        assertTrue(multi[0].playing)
+        assertEquals(1, multi.count { it.playing })
 
         // Playing master variants pin inside the
         // server; duplicate heights merge into ONE
@@ -461,21 +512,24 @@ class PlayerServerTab12322Test {
             ),
             variants = emptyList()
         )
+        // No adaptive master: no Auto at all, each
+        // height exactly once.
         assertEquals(
-            listOf("Auto", "1080p", "720p"),
+            listOf("1080p", "720p"),
             planned.map { it.label }
         )
         assertEquals(
-            1, planned.count { it.label == "Auto" }
+            0, planned.count { it.label == "Auto" }
         )
         assertEquals(
             1, planned.count { it.playing }
         )
+        assertTrue(planned[0].playing)
         // Details stated once, short.
         assertEquals(
             "2.5 Mbps \u00b7 English audio \u00b7 " +
                 "English subs",
-            planned[1].detail
+            planned[0].detail
         )
         assertEquals(
             "1080p \u00b7 720p",
@@ -539,17 +593,33 @@ class PlayerServerTab12322Test {
             first,
             frozenQualitySnapshot(empty, first, false)
         )
+        // One list at a time (1.23.28): the server
+        // list is the landing page — Back leaves
+        // Quality; qualities/type-filter return to
+        // the server list. No collapse/choices stage.
         assertEquals(
-            "collapse",
+            "serverList",
             qualityBackAction(QualityStage.SERVERS, true)
         )
         assertEquals(
-            "choices",
+            "leave",
             qualityBackAction(QualityStage.SERVERS, false)
         )
         assertEquals(
-            "leave",
+            "serverList",
             qualityBackAction(QualityStage.CHOICES, false)
+        )
+        assertEquals(
+            "leave",
+            qualityBackAction(QualityPage.SERVER_LIST)
+        )
+        assertEquals(
+            "serverList",
+            qualityBackAction(QualityPage.SERVER_QUALITIES)
+        )
+        assertEquals(
+            "serverList",
+            qualityBackAction(QualityPage.TYPE_FILTER)
         )
         // Load all: serial untried only, never failed
         // or already attempted.

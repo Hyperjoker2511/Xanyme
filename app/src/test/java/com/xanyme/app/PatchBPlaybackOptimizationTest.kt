@@ -160,9 +160,25 @@ class PatchBPlaybackOptimizationTest {
                 "PlayerLogic.kt"
         )
         assertTrue(logic.contains("storedPlaybackIntent("))
-        // The auto walk consults the rank for its
-        // preferred-index grace (rows 635/653)...
-        assertTrue(bridge.contains("fun isPreferredIndex"))
+        // The auto walk consults the rank in
+        // orderHosters: chosen rank is the FIRST sort
+        // key (ahead of selected/type/language), and
+        // a lazy chosen server is exempt from the
+        // lazy hold. No preferred-index grace remains.
+        assertFalse(bridge.contains("fun isPreferredIndex"))
+        assertTrue(bridge.contains("val chosenSeparates"))
+        assertTrue(
+            bridge.contains("chosenRanks[it.index]")
+        )
+        val orderAt = bridge.indexOf("private fun orderHosters(")
+        val chosenAt = bridge.indexOf(
+            "chosenRanks[it.index]", orderAt
+        )
+        val selectedAt = bridge.indexOf(
+            "selectedRanks[it.index]", orderAt
+        )
+        assertTrue(orderAt >= 0)
+        assertTrue(chosenAt in (orderAt + 1) until selectedAt)
         // ...but the manual pick road never does: the
         // pending pick extracts its named server
         // directly, never re-ranked or gate-blocked.
@@ -252,7 +268,37 @@ class PatchBPlaybackOptimizationTest {
         )
         assertTrue(player.contains("prepare->first-frame "))
         assertTrue(player.contains("buffering \${bufferingMs}ms"))
+        // 1.23.28 watchdog owns the black-picture
+        // road: first frame stamps the watchdog, and
+        // its actions (decoder fallback keeping the
+        // clock, then failover) drive handleStall.
         assertTrue(
+            player.contains(
+                "watchdogState = watchdogState.onFirstFrame("
+            )
+        )
+        assertTrue(player.contains("watchdogState.evaluate("))
+        assertTrue(
+            player.contains(
+                "WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK"
+            )
+        )
+        assertTrue(
+            player.contains(
+                "WatchdogAction.FAILOVER_NEXT_SERVER"
+            )
+        )
+        assertTrue(
+            player.contains(
+                "WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER"
+            )
+        )
+        assertTrue(
+            player.contains(
+                "handleStall(blackStream = !firstFrameRendered)"
+            )
+        )
+        assertFalse(
             player.contains("handleStall(blackStream = true)")
         )
     }
@@ -293,15 +339,24 @@ class PatchBPlaybackOptimizationTest {
 
     @Test
     fun prefetchGateWired() {
+        // 1.23.28: NO next-episode prefetch/background
+        // loading at all (tap-to-load rule). The pure
+        // prefetchDue gate above stays unit-tested, but
+        // PlayerScreen must never wire or launch it:
+        // no gate call, no launched flag set, and the
+        // next-episode loader is never invoked behind
+        // playback.
         val player = sourceText(
             "src/main/java/com/xanyme/app/ui/screens/" +
                 "PlayerScreen.kt"
         )
-        assertTrue(
-            player.contains(
-                "prefetchDue("
-            )
+        assertFalse(player.contains("prefetchDue("))
+        assertFalse(
+            player.contains("prefetchLaunched = true")
         )
+        assertFalse(player.contains("nextLoader?.invoke"))
+        assertFalse(player.contains("nextLoader()"))
+        assertFalse(player.contains("nextLoader?.let"))
     }
 
     private fun sourceText(path: String): String {

@@ -90,10 +90,29 @@ class StreamWalkPolicyTest {
             StreamWalkPolicy.Decision.TRY,
             gate.decide(k, "soft")
         )
+        // 1.23.28: a timeout is ITEM — it poisons NO
+        // sibling; the other qualities keep their
+        // serial try inside the one deadline.
         gate.recordFailure(
             k,
             StreamWalkPolicy.classifyFailure(
                 "TimeoutException", "server timed out", null
+            )
+        )
+        assertEquals(
+            StreamWalkPolicy.Decision.TRY,
+            gate.decide(key("Soft sub · 720p · Yameii"), "soft")
+        )
+        assertEquals(
+            StreamWalkPolicy.Decision.TRY,
+            gate.decide(key("Soft sub · 360p · Yameii"), "soft")
+        )
+        // Only a 429 / bot-challenge is DOMAIN and
+        // skips the remaining same-domain qualities.
+        gate.recordFailure(
+            k,
+            StreamWalkPolicy.classifyFailure(
+                "HttpException", "HTTP 429", 429
             )
         )
         assertEquals(
@@ -131,18 +150,37 @@ class StreamWalkPolicyTest {
 
     @Test
     fun domainSignalsClassifyDomain() {
+        // ONLY 429 / bot-challenge stops siblings
+        // (DOMAIN). Everything else is ITEM: timeout,
+        // connect, DNS, 403/419/5xx poison no sibling.
+        for ((name, msg, code) in listOf(
+            Triple("HttpException", "HTTP 429", 429),
+            Triple(
+                "HttpException",
+                "cf-mitigated: challenge", 403
+            )
+        )) {
+            assertEquals(
+                "$name $msg",
+                StreamWalkPolicy.FailureKind.DOMAIN,
+                StreamWalkPolicy.classifyFailure(name, msg, code)
+            )
+        }
         for ((name, msg, code) in listOf(
             Triple("TimeoutException", "timed out", null),
-            Triple("HttpException", "HTTP 429", 429),
-            Triple("HttpException", "cf-mitigated: challenge", 403),
-            Triple("ConnectException", "failed to connect", null),
-            Triple("UnknownHostException", "no host", null),
+            Triple(
+                "ConnectException", "failed to connect", null
+            ),
+            Triple(
+                "UnknownHostException", "no host", null
+            ),
+            Triple("HttpException", "HTTP 403", 403),
             Triple("HttpException", "HTTP 419", 419),
             Triple("HttpException", "HTTP 503", 503)
         )) {
             assertEquals(
                 "$name $msg",
-                StreamWalkPolicy.FailureKind.DOMAIN,
+                StreamWalkPolicy.FailureKind.ITEM,
                 StreamWalkPolicy.classifyFailure(name, msg, code)
             )
         }
@@ -217,10 +255,24 @@ class StreamWalkPolicyTest {
         // Generic Sub is its OWN type, never soft.
         assertEquals("sub", StreamWalkPolicy.statedType("Sub · 1080p"))
         assertEquals("sub", StreamWalkPolicy.statedType("Vid Subbed"))
-        assertEquals("", StreamWalkPolicy.statedType("Sub/Dub · Vid"))
+        // Both sides stated is MULTI (dual hoster):
+        // neutral, carrying both sides — never
+        // unstated and never word-order Dub/Sub.
+        assertEquals(
+            "multi", StreamWalkPolicy.statedType("Sub/Dub · Vid")
+        )
+        assertEquals(
+            "multi",
+            StreamWalkPolicy.statedType("Dub Soft sub · Vid")
+        )
         assertEquals(
             "sub", StreamWalkPolicy.sideOf("sub")
         )
+        assertEquals(
+            "dub", StreamWalkPolicy.sideOf("dub")
+        )
+        // Multi is neutral: no gate skips it.
+        assertEquals("", StreamWalkPolicy.sideOf("multi"))
     }
 
     @Test
@@ -438,8 +490,10 @@ class StreamWalkPolicyTest {
                 403
             )
         )
+        // A timeout is ITEM even with item words
+        // beside it: it stops no sibling.
         assertEquals(
-            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.ITEM,
             StreamWalkPolicy.classifyFailure(
                 "TimeoutException",
                 "timed out, video not found", null
@@ -488,17 +542,29 @@ class StreamWalkPolicyTest {
             StreamWalkPolicy.DrainDecision.RETAIN_FAILED_DOMAIN,
             p.drainDecision("a|b", setOf("a|b"), 0L, 0)
         )
+        // Explicit Load-all asks every listed slot
+        // exactly once, serially: NO elapsed/count cap
+        // hides the rest (1.23.28) — at and far past
+        // the old 60s / 8-hoster bounds it still tries.
         assertEquals(
-            StreamWalkPolicy.DrainDecision.STOP_BUDGET,
+            StreamWalkPolicy.DrainDecision.TRY,
             p.drainDecision("a|b", emptySet(), p.DRAIN_TOTAL_MS, 0)
         )
         assertEquals(
-            StreamWalkPolicy.DrainDecision.STOP_COUNT,
+            StreamWalkPolicy.DrainDecision.TRY,
             p.drainDecision(
                 "a|b", emptySet(), 0L, p.DRAIN_MAX_HOSTERS
             )
         )
-        // Manual panel drain: 60s / 8 hosters / 18s each.
+        assertEquals(
+            StreamWalkPolicy.DrainDecision.TRY,
+            p.drainDecision(
+                "a|b", emptySet(),
+                p.DRAIN_TOTAL_MS * 10, p.DRAIN_MAX_HOSTERS * 10
+            )
+        )
+        // Legacy bound constants stay stated for the
+        // per-hoster cap; they no longer stop a drain.
         assertEquals(60_000L, p.DRAIN_TOTAL_MS)
         assertEquals(8, p.DRAIN_MAX_HOSTERS)
         assertEquals(18_000L, p.REMAINING_HOSTER_MS)
@@ -642,12 +708,35 @@ class StreamWalkPolicyTest {
             )
         )
         // Name unstated, titles both sides: mixed =
-        // unstated (may try), never dub-by-word-order.
+        // MULTI (dual, neutral — may try for either
+        // side), never unstated, never dub-by-order.
         assertEquals(
-            "",
+            "multi",
             p.statedTypeOf(
                 "Yameii",
                 listOf("Dub 1080p", "Soft sub 720p")
+            )
+        )
+        assertTrue(
+            p.failoverTypeAllowed(
+                "soft",
+                listOf(
+                    p.statedTypeOf(
+                        "Yameii",
+                        listOf("Dub 1080p", "Soft sub 720p")
+                    )
+                )
+            )
+        )
+        assertTrue(
+            p.failoverTypeAllowed(
+                "dub",
+                listOf(
+                    p.statedTypeOf(
+                        "Yameii",
+                        listOf("Dub 1080p", "Soft sub 720p")
+                    )
+                )
             )
         )
         // Name unstated, titles one side: that side.
@@ -900,13 +989,23 @@ class StreamWalkPolicyTest {
         val p = StreamWalkPolicy
         fun e(name: String, msg: String, code: Int? = null) =
             Triple(name, msg, code)
-        // All proven domain evidence: DOMAIN.
+        // Timeout + 5xx: neither is domain evidence
+        // any more — ITEM, siblings keep their try.
         assertEquals(
-            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyOutcome(
                 listOf(
                     e("TimeoutException", "timed out"),
                     e("HttpException", "HTTP 503", 503)
+                )
+            )
+        )
+        assertEquals(
+            StreamWalkPolicy.FailureKind.ITEM,
+            p.classifyOutcome(
+                listOf(
+                    e("ConnectException", "failed to connect"),
+                    e("HttpException", "HTTP 403", 403)
                 )
             )
         )
@@ -1004,8 +1103,10 @@ class StreamWalkPolicyTest {
                 )
             )
         )
+        // Beside a timeout: still ITEM (a timeout is
+        // no longer domain evidence either).
         assertEquals(
-            StreamWalkPolicy.FailureKind.DOMAIN,
+            StreamWalkPolicy.FailureKind.ITEM,
             p.classifyOutcome(
                 listOf(
                     refusal,
@@ -1015,8 +1116,32 @@ class StreamWalkPolicyTest {
                 )
             )
         )
-        // Drain never retains on a refusal.
+        // Beside a real 429 the refusal neither
+        // poisons nor dilutes: DOMAIN stands.
+        assertEquals(
+            StreamWalkPolicy.FailureKind.DOMAIN,
+            p.classifyOutcome(
+                listOf(
+                    refusal,
+                    Triple(
+                        "HttpException", "HTTP 429", 429
+                    )
+                )
+            )
+        )
+        // Drain never retains on a refusal alone, and
+        // retains only on the real 429 beside it.
         assertTrue(!p.drainRetains(listOf(refusal)))
+        assertTrue(
+            p.drainRetains(
+                listOf(
+                    refusal,
+                    Triple(
+                        "HttpException", "HTTP 429", 429
+                    )
+                )
+            )
+        )
     }
 
     @Test
@@ -1332,7 +1457,7 @@ class StreamWalkPolicyTest {
         assertTrue(accounting.balanced)
         assertEquals(
             "slots listed=3 ready=0 notTried=1 " +
-                "failed=1 playing=1",
+                "loading=0 failed=1 playing=1",
             accounting.line()
         )
         // Failed -> restored counts once, not-tried.
@@ -1347,6 +1472,31 @@ class StreamWalkPolicyTest {
             StreamWalkPolicy.SlotState.PLAYING, ledger.stateOf(slots[0])
         )
         assertTrue(ledger.accounting().balanced)
+        // Loading is a sub-count of notTried, counted
+        // exactly once in the headline accounting.
+        ledger.mark(slots[2], StreamWalkPolicy.SlotState.LOADING)
+        accounting = ledger.accounting()
+        assertEquals(3, accounting.listed)
+        assertEquals(2, accounting.notTried)
+        assertEquals(1, accounting.loading)
+        assertEquals(1, accounting.playing)
+        assertTrue(accounting.balanced)
+        assertEquals(
+            "slots listed=3 ready=0 notTried=2 " +
+                "loading=1 failed=0 playing=1",
+            accounting.line()
+        )
+        // A second PLAYING mark demotes the first to
+        // READY: playing stays exactly one.
+        ledger.mark(slots[1], StreamWalkPolicy.SlotState.PLAYING)
+        accounting = ledger.accounting()
+        assertEquals(1, accounting.playing)
+        assertEquals(1, accounting.ready)
+        assertEquals(
+            StreamWalkPolicy.SlotState.READY,
+            ledger.stateOf(slots[0])
+        )
+        assertTrue(accounting.balanced)
     }
 
     @Test

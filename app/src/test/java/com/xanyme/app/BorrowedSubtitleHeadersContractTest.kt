@@ -228,14 +228,22 @@ class BorrowedSubtitleHeadersContractTest {
         )
         assertEquals(1, choices.size)
         assertTrue(choices[0].second.contains("Yuki"))
-        assertTrue(
+        // 1.23.28 wording: the note sends the viewer
+        // to Subtitles to load from the named donor
+        // (generic Sub is first-class, no dead end).
+        assertEquals(
+            "No subtitles on this server \u2014 tap " +
+                "Subtitles to load from " +
+                choices[0].second + ".",
             noSubtitlePlayerNote(
                 "sub", false, false, choices[0].second
-            ).contains("borrow")
+            )
         )
-        assertTrue(
+        assertEquals(
+            "No subtitles on this server \u2014 open " +
+                "Subtitles to pick a donor server, or " +
+                "switch server in Quality.",
             noSubtitlePlayerNote("sub", false, false)
-                .contains("Quality")
         )
     }
 

@@ -281,21 +281,30 @@ class ResumeLastPlayedContractTest {
             "src/main/java/com/xanyme/app/ui/screens/" +
                 "PlayerLogic.kt"
         )
-        val directAt = logic.indexOf("tryLastPlayedDirect(")
+        // The direct CALL (inside resolveDetailed,
+        // wrapped in its own budget) runs before the
+        // AniList media fetch / matching fallback.
+        val resolveAt = logic.indexOf(
+            "suspend fun resolveDetailed("
+        )
+        val directAt = logic.indexOf(
+            "tryLastPlayedDirect(", resolveAt
+        )
         val mediaAt = logic.indexOf(
             "val media = AniListApi.mediaById(mediaId)"
         )
-        assertTrue(directAt in 0 until mediaAt)
+        assertTrue(resolveAt >= 0)
+        assertTrue(directAt in (resolveAt + 1) until mediaAt)
+        assertTrue(
+            logic.contains("directRoadBudgetMs(manual)")
+        )
         assertTrue(logic.contains("lastPlayedFastPathAllowed("))
         assertTrue(logic.contains("yieldDrainsToManualTap()"))
         assertTrue(logic.contains("orderLastPlayedFirst("))
-        // Clean loading: the direct road names no server
-        // or source in its stage line.
-        assertTrue(
-            logic.contains(
-                "ExtensionBridge.setResolveStage(\"Loading…\", manual)"
-            )
-        )
+        // Spinner-only loading (1.23.28): the resolver
+        // sets NO stage text at all, so no server or
+        // source name can reach the loading screen.
+        assertFalse(logic.contains("setResolveStage("))
     }
 
     @Test

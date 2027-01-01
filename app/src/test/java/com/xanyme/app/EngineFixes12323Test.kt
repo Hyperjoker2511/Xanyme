@@ -259,14 +259,37 @@ class EngineFixes12323Test {
     }
 
     @Test fun diagnosticsFirstInAdvanced() {
+        // Flat six groups (1.23.28): no Advanced group;
+        // the legacy advanced door lands in More, and
+        // inside More the ADVANCED header + diagnostics
+        // rows come before every other More row.
         assertEquals(
-            "diagnostics",
+            listOf(
+                "skipnext", "sleep", "lock", "decoder",
+                "external", "stats", "download"
+            ),
+            playerSettingsSectionsForGroup("more")
+        )
+        assertEquals(
+            emptyList<String>(),
             playerSettingsSectionsForGroup("advanced")
-                .first()
         )
         val panels = src("ui/screens/PlayerPanels.kt")
-        assertTrue(panels.contains("Copy playback report"))
-        assertTrue(panels.contains("View diagnostics"))
+        val moreAt = panels.indexOf("if (group == \"more\")")
+        val headAt = panels.indexOf("\"ADVANCED\"", moreAt)
+        val copyAt = panels.indexOf(
+            "\"Copy playback report\"", moreAt
+        )
+        val diagAt = panels.indexOf(
+            "\"View diagnostics\"", moreAt
+        )
+        val decoderAt = panels.indexOf(
+            "label = \"Decoder\"", moreAt
+        )
+        assertTrue(moreAt >= 0)
+        assertTrue(headAt in (moreAt + 1) until copyAt)
+        assertTrue(copyAt < diagAt)
+        assertTrue(diagAt < decoderAt)
         val player = src("ui/screens/PlayerScreen.kt")
         assertTrue(player.contains("onCopyLatestReport = {"))
         assertTrue(player.contains("onOpenDiagnostics = {"))
@@ -387,11 +410,21 @@ class EngineFixes12323Test {
                 .contains("peekBySlot"))
         assertTrue(player.contains("panelOpenNow"))
         val panels = src("ui/screens/PlayerPanels.kt")
-        assertTrue(panels.contains("frozenAudioKeys"))
+        // Ghost guard is now frozen snapshots (Quality
+        // rows + Audio/Subtitles track rows on entry),
+        // never a frozenAudioKeys set; server rows keep
+        // their own lazy content type.
+        assertFalse(panels.contains("frozenAudioKeys"))
+        assertTrue(panels.contains("frozenQualitySnapshot("))
+        assertTrue(panels.contains("var audioSnapshot"))
+        assertTrue(panels.contains("var subtitleSnapshot"))
         assertTrue(
-            panels.contains("contentType = { \"server_slot\" }") ||
-                panels.contains("server_slot")
+            panels.contains("contentType = { \"yt_server\" }")
         )
+        // Tap-to-load only: pending rows say so, and
+        // Load all is the explicit serial door.
+        assertTrue(panels.contains("\"Tap to load\""))
+        assertTrue(panels.contains("Load all servers"))
     }
 
     // 1.23.27: generic Sub (AniYT) is a borrowing
@@ -419,14 +452,20 @@ class EngineFixes12323Test {
         assertFalse(
             subtitleBorrowRecipient(hard, setOf(hard.url))
         )
-        assertTrue(
+        assertEquals(
+            "No subtitles on this server \u2014 open " +
+                "Subtitles to pick a donor server, or " +
+                "switch server in Quality.",
             noSubtitlePanelNote(false, "sub")
-                .contains("Quality")
         )
-        assertTrue(
+        // Loaded donor is named with the exact next
+        // tap (Subtitles), never a borrow dead end.
+        assertEquals(
+            "No subtitles on this server \u2014 tap " +
+                "Subtitles to load from Yuki Soft sub.",
             noSubtitlePanelNote(
                 false, "sub", donorLabel = "Yuki Soft sub"
-            ).contains("borrow subtitles from Yuki")
+            )
         )
     }
 
