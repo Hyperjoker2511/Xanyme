@@ -2125,6 +2125,24 @@ internal fun qualityRowLanguage(
         ?: titleLanguageOf(link)
         ?: ""
 
+/** Stable identity of one Quality row (1.23.26):
+ * type + hoster identity + resolution + language +
+ * URL host. Same-name Sub/Soft/Dub twins differ by
+ * type; duplicate links differ by linkIndex at the
+ * call site. Never shown to the user. */
+internal fun qualityRowStableKey(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val host = runCatching {
+        java.net.URI(link.url).host ?: ""
+    }.getOrDefault("")
+    return effectiveType + "|" + link.hoster.key +
+        "|" + (link.resolution ?: 0) + "|" +
+        qualityRowLanguage(link, effectiveType)
+            .lowercase() + "|" + host.lowercase()
+}
+
 internal fun qualityGroupLabel(
     link: VideoLink,
     effectiveType: String = effectiveSubType(link)

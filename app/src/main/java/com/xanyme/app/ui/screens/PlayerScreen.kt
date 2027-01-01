@@ -1356,7 +1356,6 @@ fun LocalPlayerScreen(
     }
 }
 
-@Composable
 /**
  * Direct Copy report on the error surface (1.23.25):
  * one tap copies the scrubbed Diagnostics report
@@ -1407,6 +1406,7 @@ internal fun CopyReportButton(
     }
 }
 
+@Composable
 internal fun PlayerErrorView(
     stage: String,
     reason: String,
