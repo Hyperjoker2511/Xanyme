@@ -11,9 +11,9 @@ class Gemini12328Test {
     @Test fun watchdogResolveDeadline() {
         val st = PlaybackWatchdogState().onResolveStart(0L, true)
         assertEquals(WatchdogAction.NONE,
-            st.evaluate(17_000L, true, true, 0L, false, false).second)
+            st.evaluate(31_000L, true, true, 0L, false, false).second)
         assertEquals(WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER,
-            st.evaluate(18_000L, true, true, 0L, false, false).second)
+            st.evaluate(32_000L, true, true, 0L, false, false).second)
     }
     @Test fun watchdogDeferDoesNotConsume() {
         val st = PlaybackWatchdogState().onResolveStart(0L, true)

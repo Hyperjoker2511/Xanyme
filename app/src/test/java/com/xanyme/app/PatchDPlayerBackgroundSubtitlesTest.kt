@@ -260,7 +260,7 @@ class PatchDPlayerBackgroundSubtitlesTest {
             .substringAfter("Subtitle presentation consumer")
             .substringBefore("One speed-choice write path")
         assertTrue(consumer.contains("cappedSubtitleCues("))
-        assertTrue(consumer.contains("postDelayed"))
+        assertFalse(consumer.contains("postDelayed")) // parser shifts cues; no double delay
         assertTrue(consumer.contains("present(cues)"))
         // Preview: one shared component, every surface.
         assertTrue(panels().contains("SubtitlePreviewText("))
