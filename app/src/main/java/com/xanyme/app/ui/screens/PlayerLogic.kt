@@ -2669,6 +2669,8 @@ internal class OffsetSubtitleParserFactory(
                     )
                     })
             }
+            override fun getCueReplacementBehavior(): Int =
+                inner.cueReplacementBehavior
             override fun reset() = inner.reset()
         }
     }
