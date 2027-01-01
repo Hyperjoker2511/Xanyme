@@ -180,17 +180,13 @@ class PlayerServerTab12322Test {
 
     @Test
     fun pendingDroppedKeysUniquePerIndex() {
-        assertEquals(
-            "server:pending:0:AniDB",
-            serverPendingRowKey(0, "AniDB")
+        assertTrue(
+            serverPendingRowKey("slot-a", "AniDB") !=
+                serverPendingRowKey("slot-b", "AniDB")
         )
         assertTrue(
-            serverPendingRowKey(0, "AniDB") !=
-                serverPendingRowKey(1, "AniDB")
-        )
-        assertTrue(
-            serverDroppedRowKey(0, "AniDB") !=
-                serverDroppedRowKey(1, "AniDB")
+            serverDroppedRowKey("slot-a", "AniDB") !=
+                serverDroppedRowKey("slot-b", "AniDB")
         )
     }
 

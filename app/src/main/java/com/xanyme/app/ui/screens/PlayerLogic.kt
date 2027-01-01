@@ -2621,6 +2621,10 @@ internal fun secondaryCueAtOffset(
     cues, subtitleCueLookupPositionMs(positionMs, offsetMs)
 )
 
+internal fun subtitlePresentationDelayMs(offsetMs: Int): Long =
+    PlayerPrefs.clampSubtitleOffsetMs(offsetMs)
+        .coerceAtLeast(0).toLong()
+
 /**
  * Signed subtitle offset at parse time (Gemini): shifts
  * every cue by -30s..+30s so EARLIER works on primary
