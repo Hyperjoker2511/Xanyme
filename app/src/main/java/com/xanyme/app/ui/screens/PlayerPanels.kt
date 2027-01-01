@@ -2223,6 +2223,17 @@ internal fun PlayerSettingsPanel(
                                     }?.joinToString(
                                         " \u00b7 "
                                     ) { "${it}p" },
+                                    // Full what server gives:
+                                    // audio/subtitle languages
+                                    // verbatim from its rows,
+                                    // nothing hidden.
+                                    block.rows.map {
+                                        it.value.detail
+                                    }.filter {
+                                        it.isNotBlank()
+                                    }.distinct()
+                                        .joinToString(" \u00b7 ")
+                                        .ifBlank { null },
                                     when {
                                         singleQuality -> null
                                         blockExpanded ->
