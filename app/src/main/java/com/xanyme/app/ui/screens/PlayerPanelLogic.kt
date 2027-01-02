@@ -940,22 +940,31 @@ internal fun planServerQualities(
         // never drop it or invent a height. A
         // variant stating neither stays dropped.
         if (variant.height <= 0 &&
-            variant.bitrate <= 0
+            variant.bitrate <= 0 &&
+            variant.title.isBlank()
         ) {
             return@forEach
         }
         val bandwidthOnly = variant.height <= 0
         rows += PlannedServerQuality(
-            key = if (bandwidthOnly) {
-                "bw:" + variant.bitrate
-            } else {
-                "h:" + variant.height
+            key = when {
+                bandwidthOnly &&
+                    variant.bitrate > 0 ->
+                    "bw:" + variant.bitrate
+                bandwidthOnly ->
+                    "t:" + variant.slotId + ":" +
+                        variant.title.lowercase() + ":" +
+                        (variant.detail ?: "").lowercase()
+                else -> "h:" + variant.height
             },
-            label = if (bandwidthOnly) {
-                plainBitrateLabel(variant.bitrate)
-                    ?: "Quality"
-            } else {
-                "${variant.height}p"
+            label = when {
+                bandwidthOnly &&
+                    variant.bitrate > 0 ->
+                    plainBitrateLabel(variant.bitrate)
+                        ?: "Quality"
+                bandwidthOnly ->
+                    variant.title.ifBlank { "Quality" }
+                else -> "${variant.height}p"
             },
             height = variant.height.takeIf { it > 0 },
             action = if (variant.slotId.isBlank()) {
@@ -1004,7 +1013,8 @@ internal fun planServerQualities(
     }
     val kept = if (hasRealQualities) {
         rows.filter {
-            (it.height ?: 0) > 0 || it.bitrate > 0
+            (it.height ?: 0) > 0 || it.bitrate > 0 ||
+                it.title.isNotBlank()
         }
     } else {
         rows

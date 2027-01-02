@@ -55,7 +55,7 @@ class TapToLoad12323Test {
         )
         assertTrue(bridge.contains("DetailsScheduler("))
         assertTrue(bridge.contains("detailsOnly = true"))
-        assertTrue(bridge.contains("val parallelCap = 1"))
+        assertTrue(bridge.contains("val parallelCap = if (manual"))
         val panels = src(
             "app/src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt"
         )

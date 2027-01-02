@@ -5023,7 +5023,7 @@ internal fun PlayerCore(
     // phone media volume; boost only while phone is
     // at max (lowering phone volume clears boost, so
     // screen and sound can never disagree).
-    fun syncVolumeFromPhone() {
+    fun syncVolumeFromPhone(healZero: Boolean = false) {
         if (isFixedVolumeDevice()) return // never wipe leg/boost
         runCatching {
             val am = context.getSystemService(
@@ -5032,9 +5032,26 @@ internal fun PlayerCore(
             val max = am.getStreamMaxVolume(
                 android.media.AudioManager.STREAM_MUSIC
             ).coerceAtLeast(1)
-            val cur = am.getStreamVolume(
+            var cur = am.getStreamVolume(
                 android.media.AudioManager.STREAM_MUSIC
             )
+            // Zero heal (1.23.31): phone stream 0
+            // with a saved nonzero level restores
+            // the saved level (min one step) instead
+            // of opening silent at 0%.
+            if (healZero && cur == 0) {
+                val saved = prefs.getFloat(
+                    PlayerPrefs.KEY_VOLUME, 1f
+                )
+                if (saved > 0f) {
+                    cur = kotlin.math.round(saved * max)
+                        .toInt().coerceIn(1, max)
+                    am.setStreamVolume(
+                        android.media.AudioManager
+                            .STREAM_MUSIC, cur, 0
+                    )
+                }
+            }
             volumeLevel = cur.toFloat() / max
             if (cur < max && boostMb > 0) {
                 boostMb = 0
@@ -5048,7 +5065,7 @@ internal fun PlayerCore(
             exoPlayer.volume = 1f
         }
     }
-    LaunchedEffect(Unit) { syncVolumeFromPhone() }
+    LaunchedEffect(Unit) { syncVolumeFromPhone(healZero = true) }
     DisposableEffect(context) {
         val observer = object :
             android.database.ContentObserver(
@@ -6110,10 +6127,7 @@ internal fun PlayerCore(
                             )
                         continue
                     }
-                    if (triedCount >= com.xanyme.app
-                            .data.StreamWalkPolicy
-                            .SAME_SOURCE_FAILOVER_MAX
-                    ) {
+                    if (triedCount >= 1) {
                         attempts += com.xanyme.app.data
                             .Diagnostics
                             .FailoverAttempt(

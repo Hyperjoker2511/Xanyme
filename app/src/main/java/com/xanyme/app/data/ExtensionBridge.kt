@@ -1321,6 +1321,28 @@ object ExtensionBridge {
      * nothing here is a fetched link yet, only the source's
      * own server list for this episode.
      */
+
+    /** Stated height from a title: 1080p, 1280x720,
+     *  or a bare known height token (720). One parser
+     *  for stated variants so dimension/bare titles
+     *  never lose 720p (1.23.31). */
+    internal fun statedHeightFromTitle(
+        title: String
+    ): Int? {
+        val known = setOf(2160,1440,1080,720,576,480,360,240,144)
+        Regex("""\b(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
+            .find(title)?.groupValues?.get(1)
+            ?.toIntOrNull()?.takeIf { it in known }
+            ?.let { return it }
+        Regex("""\b\d{3,4}\s*[xX×]\s*(\d{3,4})\b""")
+            .find(title)?.groupValues?.get(1)
+            ?.toIntOrNull()?.takeIf { it in known }
+            ?.let { return it }
+        return Regex("""\b(2160|1440|1080|720|576|480|360|240|144)\b""")
+            .find(title)?.groupValues?.get(1)
+            ?.toIntOrNull()
+    }
+
     private class PendingHosters(
         val source: AnimeCatalogueSource,
         val episode: SEpisode,
@@ -1500,14 +1522,9 @@ object ExtensionBridge {
                                 slotId = slotId,
                                 height = video.resolution
                                     ?.takeIf { it > 0 }
-                                    ?: Regex(
-                                        """\b(\d{3,4})\s?p\b""",
-                                        RegexOption
-                                            .IGNORE_CASE
-                                    ).find(video.videoTitle)
-                                        ?.groupValues
-                                        ?.get(1)
-                                        ?.toIntOrNull(),
+                                    ?: statedHeightFromTitle(
+                                        video.videoTitle
+                                    ),
                                 bitrate = video.bitrate
                                     ?.takeIf { it > 0 },
                                 title = video.videoTitle,
@@ -2571,6 +2588,11 @@ object ExtensionBridge {
                 val slot = hosterKey(it)
                 slot !in pending.deferredOnlyKeys &&
                     slot !in failedKeys &&
+                    pending.ledger.stateOf(slot) !in
+                        setOf(
+                            StreamWalkPolicy.SlotState.READY,
+                            StreamWalkPolicy.SlotState.PLAYING
+                        ) &&
                     (includeFailedServers ||
                         pending.ledger.stateOf(slot) !=
                         StreamWalkPolicy.SlotState.FAILED)
@@ -2887,7 +2909,9 @@ object ExtensionBridge {
                         SourceRateGate.isRateLimited(it)
                     }
                     when {
-                        outcome.videos.isNotEmpty() -> {
+                        outcome.videos.isNotEmpty() ||
+                            outcome.pendingVariants
+                                .isNotEmpty() -> {
                             readyCount.incrementAndGet()
                             if (outcome
                                     .pendingVariants
@@ -4109,9 +4133,9 @@ object ExtensionBridge {
             val v = variant.video
             (height != null && height > 0 &&
                 (v.resolution == height ||
-                    v.videoTitle.contains(
-                        "${height}p", ignoreCase = true
-                    ))) ||
+                    statedHeightFromTitle(
+                        v.videoTitle
+                    ) == height)) ||
                 (titleHint.isNotBlank() &&
                     v.videoTitle.equals(
                         titleHint, ignoreCase = true
@@ -4172,9 +4196,45 @@ object ExtensionBridge {
             if (SourceRateGate.isRateLimited(t)) throw t
             null
         }
-        val resolvedNormalized = resolved
+        var resolvedNormalized = resolved
             ?.takeIf { it.status != Video.State.ERROR }
             ?.let { normalized(it) }
+        // Legacy shape (1.23.31): videoUrl "null"/
+        // blank with getVideoUrl implemented — ask
+        // it once on the tap, like other apps,
+        // instead of "unusable link shape".
+        if (resolvedNormalized == null &&
+            original == null
+        ) {
+            val legacyUrl = try {
+                abandonable(
+                    source.id,
+                    (budget / 2).coerceAtLeast(1_000L),
+                    "legacy video url ${video.videoTitle}",
+                    manual = true, countInCap = false
+                ) {
+                    withSourceBase(source) {
+                        @Suppress("DEPRECATION")
+                        source.getVideoUrl(video)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (SourceRateGate.isRateLimited(t)) {
+                    throw t
+                }
+                null
+            }
+            if (!legacyUrl.isNullOrBlank()) {
+                resolvedNormalized = normalized(
+                    VideoAbiCompat.carryVideoState(
+                        video,
+                        video.copy(videoUrl = legacyUrl)
+                    )
+                )
+            }
+        }
         when {
             resolvedNormalized == null -> original
             original == null -> resolvedNormalized
@@ -6036,7 +6096,23 @@ object ExtensionBridge {
         var triedCount = 0
         val triedHosters = mutableListOf<Hoster>()
         var untried: List<Hoster> = ordered
-        val parallelCap = 1
+        // Bounded race like other apps (1.23.31):
+        // weak 1 / normal 2 / powerful 3 candidates,
+        // first playable exits, 429 stops launching.
+        // Serial candidate-by-candidate made one slow
+        // dead server hold AniSnatch for its full cap.
+        val parallelCap = if (manual &&
+            probeBudgetMs == null
+        ) {
+            StreamWalkPolicy.detailsConcurrency(
+                weak = com.xanyme.app.ui.theme
+                    .DeviceTier.weak,
+                powerful = com.xanyme.app.ui.theme
+                    .DeviceTier.powerful
+            )
+        } else {
+            1
+        }
         val slots = arrayOfNulls<HosterOutcome>(ordered.size)
         val candidateIndices = mutableListOf<Int>()
         for ((index, hoster) in ordered.withIndex()) {
@@ -6507,16 +6583,24 @@ object ExtensionBridge {
                                         !nonLazyWaiting)
                             }
                         }
-                    // Sequential: exactly the next
-                    // candidate, and only when nothing
-                    // is in flight.
-                    val batch = if (inFlight.isEmpty()) {
-                        launchable.firstOrNull()
-                            ?.let { listOf(it) }
-                            .orEmpty()
-                    } else {
-                        emptyList()
-                    }
+                    // Bounded race: fill free lanes
+                    // with the next candidates in
+                    // extension/preference order.
+                    val inFlightRoots = inFlight.keys
+                        .map {
+                            domainKeyOf(source, ordered[it])
+                        }.toSet()
+                    val batchRoots = mutableSetOf<String>()
+                    val batch = launchable.filter { index ->
+                        val root = domainKeyOf(
+                            source, ordered[index]
+                        )
+                        root !in inFlightRoots &&
+                            batchRoots.add(root)
+                    }.take(
+                        (parallelCap - inFlight.size)
+                            .coerceAtLeast(0)
+                    )
                     for (index in batch) {
                         // A sibling that already answered
                         // 429 while this batch was
@@ -6622,6 +6706,10 @@ object ExtensionBridge {
                     delay(50L)
                     waitedMs += 50L
                     if (waitedMs > 60_000L) break
+                    if (firstSuccessAtMs > 0L &&
+                        System.currentTimeMillis() -
+                        firstSuccessAtMs >= 3_000L
+                    ) break
                 }
                 collectCompleted()
                 val successes = slots.indices.filter {
@@ -6649,7 +6737,17 @@ object ExtensionBridge {
                     inFlight.clear()
                     break
                 }
-                if (successes.isNotEmpty()) {
+                // Preference grace: a fast lower
+                // server does not beat an earlier
+                // preferred server still extracting
+                // for up to 3s.
+                val graceWaiting = successes.isNotEmpty() &&
+                    inFlight.keys.any {
+                        it < successes.min()
+                    } && firstSuccessAtMs > 0L &&
+                    System.currentTimeMillis() -
+                    firstSuccessAtMs < 3_000L
+                if (successes.isNotEmpty() && !graceWaiting) {
                     // First playable exits AT ONCE:
                     // no grace/collect wait, no sibling
                     // opened behind it. The rest stay
@@ -7203,6 +7301,68 @@ object ExtensionBridge {
                 audioTracks = tracks(video.audioTracks)
             ))
         }
+        // Details-only = list like other apps
+        // (1.23.31): getVideoList already answered;
+        // every stated Video is a quality row, NO
+        // representative resolveVideo (that extra
+        // resolve marked 8/9 AnimeX servers failed
+        // before a tap). Usable stated links ride;
+        // master playlists expand details-only
+        // (playlist fetch, no segments) so 720p
+        // inside a master shows; placeholder links
+        // stay pending variants for their tap.
+        if (detailsOnly) {
+            val usable = orderedVids
+                .filter {
+                    it.status != Video.State.ERROR &&
+                        it.initialized
+                }
+                .mapNotNull { normalizedVideo(it) }
+                .distinctBy { videoDedupeKey(it) }
+            // Expand only a single-master shape:
+            // separate stated qualities already are
+            // rows, fetching each variant playlist
+            // is fan-out for no new height.
+            val statedHeights = usable.mapNotNull {
+                it.resolution?.takeIf { h -> h > 0 }
+                    ?: statedHeightFromTitle(it.videoTitle)
+            }.distinct()
+            val expansion = if (usable.size <= 1 ||
+                statedHeights.size <= 1
+            ) {
+                expandAutoRenditions(
+                    hoster.hosterName, usable.take(1),
+                    System.currentTimeMillis() +
+                        minOf(6_000L, remainingMs()
+                            .coerceAtLeast(0L))
+                ).let { exp ->
+                    ExpansionOutcome(
+                        exp.videos + usable.drop(1),
+                        exp.rateLimited
+                    )
+                }
+            } else {
+                ExpansionOutcome(usable)
+            }
+            return HosterOutcome(
+                hoster.hosterName,
+                expansion.videos,
+                emptyList(),
+                if (expansion.rateLimited) {
+                    listOf(HttpException(429))
+                } else {
+                    emptyList()
+                },
+                displayName = hosterDisplayName(hoster),
+                deferredVariants = true,
+                identity = hosterIdentityOf(hoster),
+                pendingVariants = orderedVids.filter {
+                    it.status != Video.State.ERROR &&
+                        !(it.initialized &&
+                            normalizedVideo(it) != null)
+                }
+            )
+        }
         val out = mutableListOf<Video>()
         val resolveFailures = mutableListOf<String>()
         // Stated-ERROR videos: named only when nothing
@@ -7368,7 +7528,10 @@ object ExtensionBridge {
                     deferredVariants = true
                     pendingVariants += v
                     if (stated != null &&
-                        out.none { it.videoUrl == stated.videoUrl }
+                        out.none {
+                            videoDedupeKey(it) ==
+                                videoDedupeKey(stated)
+                        }
                     ) {
                         out += stated
                     }

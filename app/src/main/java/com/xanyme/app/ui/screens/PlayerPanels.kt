@@ -86,6 +86,9 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1791,13 +1794,22 @@ internal fun PlayerSettingsPanel(
                     }
                 )
                 .then(
-                    if (bottomSheet) {
-                        Modifier.clip(
+                    when {
+                        bottomSheet -> Modifier.clip(
                             RoundedCornerShape(
                                 topStart = 28.dp, topEnd = 28.dp
                             )
                         )
-                    } else Modifier
+                        // Mobile C floating rounded
+                        // panel (phone landscape).
+                        !isTv -> Modifier
+                            .padding(
+                                end = 16.dp, top = 16.dp,
+                                bottom = 16.dp
+                            )
+                            .clip(RoundedCornerShape(28.dp))
+                        else -> Modifier
+                    }
                 )
                 // Unified dark overlay surface token (stays dark even in Light theme).
                 .background(com.xanyme.app.ui.theme.PlayerOverlayColors.Surface.copy(alpha = 1f))
@@ -1913,7 +1925,9 @@ internal fun PlayerSettingsPanel(
                 )
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    if (isTv) {
+                    if (group == null) {
+                        ""
+                    } else if (isTv) {
                         "$episodeLabel · Use ↑ ↓ and OK · " +
                             if (playerSettingsBackReturnsToList(
                                     group, openedViaList
@@ -1935,6 +1949,19 @@ internal fun PlayerSettingsPanel(
                         androidx.compose.ui.text.style
                             .TextAlign.End,
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (group == null && !isTv &&
+                episodeLabel.isNotBlank()
+            ) {
+                Text(
+                    episodeLabel,
+                    color = PlayerOverlayColors.Muted,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style
+                        .TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 14.dp)
                 )
             }
             val panelListState = remember(
@@ -2047,8 +2074,6 @@ internal fun PlayerSettingsPanel(
             ) {
                 // ---------- GROUP LIST (gear) ----------
                 if (group == null) {
-                    // Source row only where switching
-                    // exists (never a dead row, local).
                     val gearGroups = if (canSwitchSource) {
                         PLAYER_SETTINGS_GROUPS
                     } else {
@@ -2056,87 +2081,235 @@ internal fun PlayerSettingsPanel(
                             it.first != "source"
                         }
                     }
-                    items(
-                        gearGroups.size,
-                        key = { gi ->
-                            "group:" + gearGroups[gi].first
-                        },
-                        contentType = { "yt_group" }
-                    ) { gi ->
-                        val (groupKey, groupLabel) =
-                            gearGroups[gi]
-                        PlayerSettingsSummaryRow(
-                            label = groupLabel,
-                            value = when (groupKey) {
-                                "quality" ->
-                                    nowPlayingText.ifBlank {
-                                        if (untriedPendingRows
-                                                .isNotEmpty()
-                                        ) {
-                                            "Tap to load"
-                                        } else {
-                                            serverStatusSummary
-                                                .ifBlank {
-                                                    "No server yet"
+                    fun gearValue(groupKey: String): String =
+                        when (groupKey) {
+                            "quality" ->
+                                nowPlayingText.ifBlank {
+                                    if (untriedPendingRows
+                                            .isNotEmpty()
+                                    ) {
+                                        "Tap to load"
+                                    } else {
+                                        serverStatusSummary
+                                            .ifBlank {
+                                                "No server yet"
+                                            }
+                                    }
+                                }
+                            "source" ->
+                                sourceName?.takeIf {
+                                    it.isNotBlank()
+                                }?.removePrefix("Auto \u00b7 ")
+                                    ?: "Auto"
+                            "audio" ->
+                                currentAudioLabel +
+                                if (boostMb > 0) {
+                                    " \u00b7 " +
+                                        volumeBoostValueLabel(
+                                            boostMb
+                                        )
+                                } else {
+                                    ""
+                                }
+                            "subtitles" -> currentSubLabel
+                            "speed" -> if (speed == 1f) {
+                                "1.0\u00d7"
+                            } else {
+                                "${speed}\u00d7"
+                            }
+                            "display" -> listOf(
+                                "Fit", "Fill", "Stretch"
+                            ).getOrElse(resizePref) { "Fit" }
+                            else -> ""
+                        }
+                    fun gearClick(groupKey: String) {
+                        if (groupKey == "source") {
+                            if (canSwitchSource) {
+                                onSwitchSource()
+                            }
+                        } else {
+                            openGroup(groupKey)
+                        }
+                    }
+                    if (!isTv) {
+                        // Mobile C anime cards: big
+                        // Quality/Source/Subtitles/Audio
+                        // cards, then grouped Speed/
+                        // Display/More rows.
+                        val cardGroups = gearGroups.take(4)
+                        val rowGroups = gearGroups.drop(4)
+                        items(
+                            cardGroups.chunked(2).size,
+                            key = { ri -> "groupcards:$ri" },
+                            contentType = { "yt_group_cards" }
+                        ) { ri ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp),
+                                horizontalArrangement =
+                                    androidx.compose.foundation
+                                        .layout.Arrangement
+                                        .spacedBy(10.dp)
+                            ) {
+                                cardGroups.chunked(2)[ri]
+                                    .forEach { (groupKey, groupLabel) ->
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(112.dp)
+                                                .clip(
+                                                    RoundedCornerShape(16.dp)
+                                                )
+                                                .background(
+                                                    PlayerOverlayColors
+                                                        .SurfaceRaised
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    PlayerOverlayColors
+                                                        .PillBorder,
+                                                    RoundedCornerShape(16.dp)
+                                                )
+                                                .clickable {
+                                                    gearClick(groupKey)
                                                 }
+                                                .padding(14.dp)
+                                        ) {
+                                            if (groupKey == "subtitles") {
+                                                Text(
+                                                    "CC",
+                                                    color = PlayerOverlayColors.OnSurface,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color.White.copy(alpha = 0.08f))
+                                                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(Color.White.copy(alpha = 0.08f))
+                                                        .padding(6.dp)
+                                                ) {
+                                                    PlayerSettingsIconTile(
+                                                        groupLabel, false, false
+                                                    )
+                                                }
+                                            }
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                groupLabel,
+                                                color = PlayerOverlayColors.OnSurface,
+                                                fontSize = 16.sp,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                gearValue(groupKey),
+                                                color = PlayerOverlayColors.Muted,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
-                                "source" ->
-                                    sourceName?.takeIf {
-                                        it.isNotBlank()
-                                    } ?: "Auto"
-                                "audio" ->
-                                    currentAudioLabel +
-                                    if (boostMb > 0) {
-                                        " \u00b7 " +
-                                            volumeBoostValueLabel(
-                                                boostMb
+                                if (cardGroups.chunked(2)[ri].size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        if (rowGroups.isNotEmpty()) {
+                            item(
+                                key = "grouprows",
+                                contentType = "yt_group_rows"
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            PlayerOverlayColors
+                                                .SurfaceRaised
+                                        )
+                                        .border(
+                                            1.dp,
+                                            PlayerOverlayColors
+                                                .PillBorder,
+                                            RoundedCornerShape(16.dp)
+                                        )
+                                        .padding(horizontal = 14.dp)
+                                ) {
+                                    rowGroups.forEachIndexed { idx, (groupKey, groupLabel) ->
+                                        PlayerSettingsSummaryRow(
+                                            label = groupLabel,
+                                            value = gearValue(groupKey),
+                                            expanded = false,
+                                            isTv = false,
+                                            claimFocus = false,
+                                            onClick = { gearClick(groupKey) },
+                                            showIcon = true
+                                        )
+                                        if (idx < rowGroups.lastIndex) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(1.dp)
+                                                    .background(
+                                                        PlayerOverlayColors
+                                                            .PillBorder
+                                                    )
                                             )
-                                    } else {
-                                        ""
+                                        }
                                     }
-                                "subtitles" -> currentSubLabel
-                                "speed" -> if (speed == 1f) {
-                                    "Normal (1\u00d7)"
-                                } else {
-                                    "${speed}\u00d7"
                                 }
-                                "display" -> listOf(
-                                    "Fit", "Fill", "Stretch"
-                                ).getOrElse(resizePref) { "Fit" }
-                                else -> PlayerPrefs
-                                    .SKIP_MODE_LABELS[
-                                    PlayerPrefs
-                                        .SKIP_MODE_CHOICES
-                                        .indexOf(skipMode)
-                                        .coerceAtLeast(0)
-                                ]
+                            }
+                        }
+                    } else {
+                        // TV Option A right panel: tall
+                        // flat rows, dividers, focus ring.
+                        items(
+                            gearGroups.size,
+                            key = { gi ->
+                                "group:" + gearGroups[gi].first
                             },
-                            expanded = false,
-                            isTv = isTv,
-                            claimFocus =
-                                listFocusGroup == groupKey ||
-                                    (listFocusGroup == null &&
-                                        gi == 0),
-                            onClick = {
-                                if (groupKey == "source") {
-                                    // Seventh gear row:
-                                    // straight to the
-                                    // source switcher
-                                    // (phone+TV), current
-                                    // name shown above.
-                                    if (canSwitchSource) {
-                                        onSwitchSource()
-                                    }
-                                } else {
-                                    openGroup(groupKey)
+                            contentType = { "yt_group" }
+                        ) { gi ->
+                            val (groupKey, groupLabel) =
+                                gearGroups[gi]
+                            Column {
+                                PlayerSettingsSummaryRow(
+                                    label = groupLabel,
+                                    value = gearValue(groupKey),
+                                    expanded = false,
+                                    isTv = true,
+                                    claimFocus =
+                                        listFocusGroup == groupKey ||
+                                            (listFocusGroup == null &&
+                                                gi == 0),
+                                    onClick = { gearClick(groupKey) },
+                                    focusKey = "group:$groupKey",
+                                    focusRestore = focusRestore,
+                                    focusGate = gateFor("group:$groupKey"),
+                                    showIcon = true,
+                                    topLevel = true
+                                )
+                                if (gi < gearGroups.lastIndex) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(
+                                                PlayerOverlayColors
+                                                    .PillBorder
+                                            )
+                                    )
                                 }
-                            },
-                            focusKey = "group:$groupKey",
-                            focusRestore = focusRestore,
-                            focusGate = gateFor("group:$groupKey"),
-                            showIcon = true
-                        )
+                            }
+                        }
                     }
                 }
                 if (group == "more") {
@@ -4824,12 +4997,20 @@ internal fun playerSettingsRowIcon(label: String): ImageVector {
             Icons.Filled.PlayArrow
         "gestures" in l -> Icons.Filled.FastForward
         "layout" in l -> Icons.Filled.AspectRatio
+        l == "audio" -> Icons.Filled.Audiotrack
         "audio" in l || "volume" in l || "boost" in l ->
             Icons.Filled.VolumeUp
         "quality" in l || "resolution" in l ||
             "auto" == l || l.endsWith("p") &&
             l.dropLast(1).all { it.isDigit() } ->
             Icons.Filled.HighQuality
+        l == "source" ->
+            Icons.Filled.RadioButtonChecked
+        "quality & servers" == l ->
+            Icons.Filled.GridView
+        "display & fit" == l ->
+            Icons.Filled.Fullscreen
+        l == "more" -> Icons.Filled.MoreHoriz
         "server" in l || "source" in l ->
             Icons.Filled.SwapHoriz
         "speed" in l || l.endsWith("\u00d7") ->
@@ -4892,7 +5073,8 @@ internal fun PlayerSettingsSummaryRow(
     showChevron: Boolean = true,
     enabled: Boolean = true,
     big: Boolean = false,
-    showIcon: Boolean = false
+    showIcon: Boolean = false,
+    topLevel: Boolean = false
 ) {
     if (focusKey != null && focusRestore != null && focusGate != null) {
         val pending = focusRestore.pendingKey
@@ -4907,7 +5089,10 @@ internal fun PlayerSettingsSummaryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isTv) du(52f) else 56.dp)
+            .height(
+                if (topLevel && isTv) du(64f)
+                else if (isTv) du(52f) else 56.dp
+            )
             .then(
                 if (claimFocus && LocalFocusEntryArmed.current) {
                     Modifier.tvClaimFocusUntilDelivered(isTv)
@@ -4952,7 +5137,9 @@ internal fun PlayerSettingsSummaryRow(
         Text(
             label,
             color = PlayerOverlayColors.OnSurface,
-            fontSize = if (isTv) su(16f) else 16.sp,
+            fontSize = if (topLevel && isTv) {
+                su(18f)
+            } else if (isTv) su(16f) else 16.sp,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style
                 .TextOverflow.Ellipsis,
@@ -4962,7 +5149,9 @@ internal fun PlayerSettingsSummaryRow(
             Text(
                 value,
                 color = PlayerOverlayColors.Muted,
-                fontSize = if (isTv) su(14f) else 14.sp,
+                fontSize = if (topLevel && isTv) {
+                    su(15f)
+                } else if (isTv) su(14f) else 14.sp,
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style
                     .TextOverflow.Ellipsis,
