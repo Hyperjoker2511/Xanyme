@@ -1010,33 +1010,54 @@ internal fun planServerQualities(
     // 1.23.33 show-ALL: heightless/Auto-master rows
     // survive beside real heights (may be the 720p).
     val kept = rows
+    // Semantic dedupe (1.23.36): same height from
+    // link + stated + manifest is ONE row unless a
+    // known bitrate or distinguishing language/title
+    // truly differs. Unknown bitrate merges into the
+    // known row; distinct known bitrates both stay
+    // (show-all). Winner manifest > link > stated.
+    fun distinguishing(row: PlannedServerQuality): String {
+        val text = ((row.detail ?: "") + " " + row.title)
+            .lowercase()
+        val langs = listOf("english", "hindi", "japanese",
+            "korean", "chinese", "spanish", "french",
+            "german", "portuguese", "russian", "arabic",
+            "tamil", "telugu", "malayalam", "kannada",
+            "bengali", "marathi", "punjabi", "urdu",
+            "sdh", "forced", "commentary")
+            .filter {
+                Regex("\\b" + it + "\\b")
+                    .containsMatchIn(text)
+            }
+        return langs.joinToString(",")
+    }
     val deduped = kept
         .groupBy { row ->
-            // Exact-duplicate collapse only: distinct
-            // bitrate/detail at same height both kept.
             listOf(
-                row.slotId,
                 row.height?.toString() ?: "heightless",
-                row.bitrate.toString(),
-                (row.detail ?: "").lowercase().trim(),
-                row.title.lowercase().trim(),
-                // Heightless rows are distinct choices
-                // per link, never collapsed together.
+                distinguishing(row),
                 if (row.height == null && row.bitrate == 0)
                     row.key else ""
             ).joinToString("|")
         }
-        .values.map { group ->
+        .values.flatMap { sameHeight ->
+            val known = sameHeight.filter { it.bitrate > 0 }
+                .groupBy { it.bitrate }
+            val unknown = sameHeight.filter { it.bitrate <= 0 }
+            // Unknown bitrate is its own identity:
+            // merging it into the highest known row
+            // made a tap land on a different variant.
+            val groups = known.values.toList() +
+                listOfNotNull(
+                    unknown.takeIf { it.isNotEmpty() }
+                )
+            groups.map { group ->
             val winner = group.maxWithOrNull(
                 compareBy<PlannedServerQuality> {
                     if (it.playing) 2 else 0
                 }.thenBy {
                     if (it.selected) 1 else 0
                 }.thenBy {
-                    // A playable link beats a stated
-                    // variant at the same height; a
-                    // manifest variant of the playing
-                    // stream beats both (1.23.30).
                     when (it.action) {
                         ServerQualityAction.VARIANT -> 2
                         ServerQualityAction.LINK,
@@ -1046,6 +1067,13 @@ internal fun planServerQualities(
                 }
             ) ?: group.first()
             winner.copy(
+                key = if (winner.height == null) {
+                    winner.key
+                } else {
+                    "q:" + winner.height + ":" +
+                        distinguishing(winner) + ":" +
+                        group.maxOf { it.bitrate }
+                },
                 selected = group.any { it.selected },
                 playing = group.any { it.playing },
                 bitrate = group.maxOf { it.bitrate },
@@ -1054,6 +1082,7 @@ internal fun planServerQualities(
                         .toTypedArray()
                 )
             )
+            }
         }
         // Heights descending, then bandwidth rows
         // by bitrate descending (gate P2).

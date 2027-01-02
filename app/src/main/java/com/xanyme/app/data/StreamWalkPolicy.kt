@@ -165,16 +165,19 @@ object StreamWalkPolicy {
         // Playing: the serving source's set owns it.
         preferLatestManual: Boolean = false
     ): String? {
+        val serving = servingKey.takeUnless {
+            it.startsWith("0|")
+        }.orEmpty()
         if (preferLatestManual &&
             !latestManualKey.isNullOrBlank() &&
             latestManualKey in pendingKeys
         ) {
             return latestManualKey
         }
-        if (servingKey.isNotBlank() &&
-            servingKey in pendingKeys
+        if (serving.isNotBlank() &&
+            serving in pendingKeys
         ) {
-            return servingKey
+            return serving
         }
         if (!latestManualKey.isNullOrBlank() &&
             latestManualKey in pendingKeys
@@ -190,12 +193,17 @@ object StreamWalkPolicy {
         // Serving identity known but its set already
         // drained empty: still the player's identity
         // (rows simply read empty), never a stranger's.
-        if (servingKey.isNotBlank() &&
-            !servingKey.endsWith("|")
+        if (serving.isNotBlank() &&
+            !serving.endsWith("|")
         ) {
-            return servingKey
+            return serving
         }
-        return pendingKeys.singleOrNull()
+        // 1.23.36 identity stamp, no wildcard: a lone
+        // live set is NOT adopted. It may be stale from
+        // another anime/episode (Naruto/Ep1 class).
+        // Only serving/manual/episode identity above
+        // may name this player's pending set.
+        return null
     }
     // Post-processing (track recovery / strip / auto
     // expansion) lives INSIDE the candidate budget, but
@@ -620,6 +628,28 @@ object StreamWalkPolicy {
         linkKind(url) in setOf(
             LinkKind.HLS, LinkKind.DASH, LinkKind.SS
         )
+
+    /** Signed-looking URL (1.23.36): token/signature/
+     *  expiry query keys. Probing/expanding it in
+     *  details/background can burn a single-use link
+     *  before tap; stated rows show, tap prepares
+     *  directly. Plain CDN URLs unaffected. Pure. */
+    fun looksSignedUrl(url: String): Boolean {
+        val q = url.substringAfter('?', "")
+            .substringBefore('#')
+        if (q.isBlank()) return false
+        val keys = q.split('&').map {
+            it.substringBefore('=').trim().lowercase()
+        }
+        return keys.any {
+            it in setOf("token", "signature", "sig",
+                "expires", "expiry", "nonce", "auth",
+                "access_token", "x-amz-signature",
+                "x-amz-expires", "hdnts", "hdnea") ||
+                it.endsWith("_token") ||
+                it.endsWith("signature")
+        }
+    }
 
     /**
      * Union of separate audio/subtitle tracks across

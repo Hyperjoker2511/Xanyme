@@ -11726,7 +11726,9 @@ internal fun PlayerCore(
                 paused = explicitUserPaused,
                 defer = streamError != null ||
                     resumePrompt != null || unlockPending != null,
-                explicitUserPaused = explicitUserPaused
+                explicitUserPaused = explicitUserPaused,
+                playbackSpeed = exoPlayer.playbackParameters.speed,
+                isLive = exoPlayer.isCurrentMediaItemLive
             )
             if (nextWatchdog.advanceProven &&
                 !watchdogState.advanceProven &&
@@ -11741,7 +11743,7 @@ internal fun PlayerCore(
                     if (link != null && !localMode) {
                         playerNote =
                             "Stream stopped loading — retrying"
-                        prepare(link, livePos, true)
+                        prepare(link, livePos, exoPlayer.playWhenReady)
                     }
                 }
                 WatchdogAction.DROP_QUALITY -> {
@@ -11761,8 +11763,9 @@ internal fun PlayerCore(
                             .build()
                     playerNote =
                         "Stream is slow — trying ${nextH}p"
-                    prepare(
-                        videos[currentIndex], livePos, true)
+                    // In place (1.23.36): prepare() clears
+                    // max size, undoing the drop. ABR
+                    // switches down without reprepare.
                 }
                 WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
                     pendingPickJob?.cancel()
@@ -12294,13 +12297,20 @@ internal fun PlayerCore(
      * so hard/soft/dub and Dub intent ride through. The
      * height is remembered for later episodes/servers.
      */
-    fun selectVariant(height: Int) {
+    fun selectVariant(
+        height: Int, bitrate: Int = 0,
+        persist: Boolean = true
+    ) {
         variantManualHeight = height.coerceAtLeast(0)
-        prefs.edit()
+        if (persist) prefs.edit()
             .putInt(
                 "player_variant_height", variantManualHeight
             )
             .apply()
+        if (height <= 0 && bitrate > 0) {
+            selectVariantByBitrate(bitrate)
+            return
+        }
         if (height <= 0) {
             exoPlayer.trackSelectionParameters =
                 exoPlayer.trackSelectionParameters.buildUpon()
@@ -12313,9 +12323,19 @@ internal fun PlayerCore(
             pickOutcome = playerNote.orEmpty()
             return
         }
-        val target = manifestVariantOptions(
+        val options = manifestVariantOptions(
             tracks, height, playingManifestHeights
-        ).firstOrNull { it.selected }
+        ).filter { it.height == height }
+        val target = when {
+            bitrate > 0 -> options
+                .filter { it.bitrate > 0 }
+                .minByOrNull {
+                    kotlin.math.abs(it.bitrate - bitrate)
+                } ?: options.firstOrNull { it.selected }
+                ?: options.firstOrNull()
+            else -> options.firstOrNull { it.selected }
+                ?: options.firstOrNull()
+        }
         val group = target?.group
         if (target == null || group == null) {
             // Manifest-only height (track row not
@@ -12336,6 +12356,9 @@ internal fun PlayerCore(
         appliedVariantLinkKey = currentTracksKey
         exoPlayer.trackSelectionParameters =
             exoPlayer.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(
+                    Int.MAX_VALUE, Int.MAX_VALUE
+                )
                 .setOverrideForType(
                     TrackSelectionOverride(
                         group.mediaTrackGroup,
@@ -16193,7 +16216,9 @@ internal fun PlayerCore(
                                     } else {
                                         selectVariant(
                                             link.masterPinHeight
-                                                ?: 0
+                                                ?: 0,
+                                            link.bitrate ?: 0,
+                                            persist = false
                                         )
                                     }
                                 }
@@ -16279,7 +16304,9 @@ internal fun PlayerCore(
                                     )
                                 } else {
                                     selectVariant(
-                                        link.masterPinHeight ?: 0
+                                        link.masterPinHeight ?: 0,
+                                        link.bitrate ?: 0,
+                                        persist = false
                                     )
                                 }
                             }
@@ -16288,7 +16315,7 @@ internal fun PlayerCore(
                     },
                     variantOptions = variantOptions,
                     variantManualHeight = effectiveVariantHeight,
-                    onVariant = { selectVariant(it) },
+                    onVariant = { h, br -> selectVariant(h, br) },
                     // Stated qualities of every
                     // details-filled server (1.23.30),
                     // refreshed on fill progress ticks;

@@ -4287,21 +4287,43 @@ object ExtensionBridge {
             ?: return null
         val kept = pending.pendingVariants(slotId)
         if (kept.isEmpty()) return null
-        val match = kept.firstOrNull { variant ->
+        // Scored AND-match (1.23.36): title+height+
+        // bitrate > height+bitrate > height+title >
+        // height-only-if-unique. Ambiguous = null,
+        // never first-guess wrong variant.
+        fun score(variant: PendingVariant): Int {
             val v = variant.video
-            (height != null && height > 0 &&
+            val h = height != null && height > 0 &&
                 (v.resolution == height ||
                     statedHeightFromTitle(
                         v.videoTitle
-                    ) == height)) ||
-                (titleHint.isNotBlank() &&
-                    v.videoTitle.equals(
-                        titleHint, ignoreCase = true
-                    )) ||
-                // Bandwidth-only variant (gate
-                // P2): bitrate is its identity.
-                (bitrate > 0 && v.bitrate == bitrate)
-        } ?: return null
+                    ) == height)
+            val t = titleHint.isNotBlank() &&
+                v.videoTitle.equals(
+                    titleHint, ignoreCase = true
+                )
+            val b = bitrate > 0 && v.bitrate == bitrate
+            return when {
+                h && t && b -> 4
+                h && b -> 3
+                h && t -> 2
+                t && b -> 2
+                h -> 1
+                b && (height == null || height <= 0) -> 1
+                t && (height == null || height <= 0) &&
+                    bitrate <= 0 -> 1
+                else -> 0
+            }
+        }
+        val scored = kept.map { it to score(it) }
+            .filter { it.second > 0 }
+        val best = scored.maxOfOrNull { it.second }
+            ?: return null
+        val winners = scored.filter { it.second == best }
+        if (winners.size > 1 &&
+            winners.map { it.first.video.videoUrl }
+                .distinct().size > 1) return null
+        val match = winners.first().first
         return resolveVariantManual(
             pending.source, match.video,
             StreamWalkPolicy.MANUAL_PENDING_MS
@@ -8903,6 +8925,7 @@ object ExtensionBridge {
         var rateLimited = false
         for (candidate in videos) {
             if (rateLimited ||
+                StreamWalkPolicy.looksSignedUrl(candidate.videoUrl) ||
                 !StreamWalkPolicy.isPlaylistLike(candidate.videoUrl) ||
                 System.currentTimeMillis() > deadlineMs - 400L
             ) { out += candidate; continue }

@@ -134,13 +134,13 @@ class PendingServerUniversalFixTest {
                 preferLatestManual = true
             )
         )
-        // Episode URL identity, then single live set.
+        // Episode URL identity only. A lone live set
+        // is never adopted (stale-set identity guard).
         assertEquals(
             "9|/ep2",
             p.pendingIdentityKey(keys, "0|", "/ep2", null)
         )
-        assertEquals(
-            "7|/ep1",
+        assertNull(
             p.pendingIdentityKey(
                 setOf("7|/ep1"), "0|", "", null
             )

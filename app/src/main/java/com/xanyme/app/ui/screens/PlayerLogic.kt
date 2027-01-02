@@ -3965,10 +3965,14 @@ object VideoResolver {
                     ).sortedBy { it.episode_number }
                 } ?: return null
             }
-            val ep = knownEp ?: episodes.firstOrNull {
-                it.episode_number % 1f == 0f &&
-                    it.episode_number.toInt() == episode
-            } ?: return null
+            val ep = knownEp ?: episodes.getOrNull(
+                com.xanyme.app.data.TitleMatcher
+                    .exactEpisodePick(
+                        episodes.map { it.episode_number },
+                        episodes.map { it.name },
+                        episode
+                    )
+            ) ?: return null
             val leadServer = preferredServer.takeIf {
                 it.isNotBlank() &&
                     ((preferredServerSourceName.isBlank() &&
@@ -3996,8 +4000,15 @@ object VideoResolver {
                 )
             } ?: return null
             if (videos.isEmpty()) return null
+            val agreedVideos = videos.filter {
+                com.xanyme.app.data.TitleMatcher
+                    .videoEpisodeAgrees(
+                        it.videoTitle, it.videoUrl, episode
+                    )
+            }
+            if (agreedVideos.isEmpty()) return null
             val dropped = ExtensionBridge.takeDropped(source, ep)
-            val links = videos.toLinks(
+            val links = agreedVideos.toLinks(
                 (source as? eu.kanade.tachiyomi.animesource
                     .online.AnimeHttpSource)?.baseUrl,
                 preferredSubType
@@ -4378,10 +4389,16 @@ object VideoResolver {
                 // fractional special (5.5) or the list
                 // position must never stand in for the
                 // asked episode — plain failure instead.
-                val ep = match.episodes.firstOrNull {
-                    it.episode_number % 1f == 0f &&
-                        it.episode_number.toInt() == episode
-                } ?: throw StageException(stage, "Episode $episode is not in this source's list")
+                val ep = match.episodes.getOrNull(
+                    com.xanyme.app.data.TitleMatcher
+                        .exactEpisodePick(
+                            match.episodes.map {
+                                it.episode_number
+                            },
+                            match.episodes.map { it.name },
+                            episode
+                        )
+                ) ?: throw StageException(stage, "Episode $episode is not in this source's list")
                 stage = "Loading videos"
                 val altProbeMs = if (manual) {
                     policy.FAILOVER_ALT_PROBE_MS
@@ -4455,6 +4472,20 @@ object VideoResolver {
                     )
                 } ?: throw java.util.concurrent.TimeoutException()
                 if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
+                val agreedVideos = videos.filter {
+                    com.xanyme.app.data.TitleMatcher
+                        .videoEpisodeAgrees(
+                            it.videoTitle, it.videoUrl,
+                            episode
+                        )
+                }
+                if (agreedVideos.isEmpty()) {
+                    throw StageException(
+                        stage,
+                        "Servers answered with a " +
+                            "different episode — not played"
+                    )
+                }
                 // Type-constrained auto failover
                 // (1.22.45): after a first source failed
                 // (or on the next-source road), a source
@@ -4509,7 +4540,7 @@ object VideoResolver {
                 // Malformed individual links are skipped, not
                 // fatal; the list is ranked by the viewer's
                 // preferred sub-type (hard first by default).
-                val links = videos.toLinks(
+                val links = agreedVideos.toLinks(
                     (source as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)?.baseUrl,
                     preferredSubType
                 ).links
@@ -4750,6 +4781,7 @@ internal fun fetchSubtitleHead(
     // Cross-host subtitle CDNs often return HTTP 401/403 when sent the
     // video hoster's Referer/Origin/Cookie. Retry once with clean headers
     // (User-Agent + Accept only) before calling the subtitle dead.
+    if (afterRange.second == 429) return afterRange
     if (afterRange.second == 401 || afterRange.second == 403) {
         val cleaned = cleanSubtitleHeadersFor(headers)
         if (cleaned.size != headers.size) {
@@ -4862,13 +4894,17 @@ internal data class StreamHeadResult(
     val usedFallbackHeaders: Boolean = false,
     // Winning probe headers ride to prepare,
     // never discarded for a boolean.
-    val winningHeaders: Map<String, String>? = null
+    val winningHeaders: Map<String, String>? = null,
+    val finalUrl: String? = null
 )
 
 internal fun fetchStreamHeadDetailed(
     streamUrl: String,
     headers: Map<String, String>
 ): StreamHeadResult? {
+    if (com.xanyme.app.data.StreamWalkPolicy
+            .looksSignedUrl(streamUrl)
+    ) return null
     if (!streamUrl.startsWith("http://", ignoreCase = true) &&
         !streamUrl.startsWith("https://", ignoreCase = true)
     ) {
@@ -4917,7 +4953,8 @@ internal fun fetchStreamHeadDetailed(
                     contentType = response.header("Content-Type"),
                     httpCode = code,
                     usedFallbackHeaders = fallbackFlag,
-                    winningHeaders = if (fallbackFlag) hdrs else null
+                    winningHeaders = if (fallbackFlag) hdrs else null,
+                    finalUrl = response.request.url.toString()
                 ) to code
             }
         }.getOrDefault(null to 0)
@@ -4931,7 +4968,10 @@ internal fun fetchStreamHeadDetailed(
         return StreamHeadResult(ByteArray(0), null, 429, false)
     }
     if (firstCode == 400 || firstCode == 405 || firstCode == 416) {
-        val (noRange, _) = probeOnce(headers, withRange = false, fallbackFlag = false)
+        val (noRange, noRangeCode) = probeOnce(headers, withRange = false, fallbackFlag = false)
+        if (noRangeCode == 429) {
+            return StreamHeadResult(ByteArray(0), null, 429, false)
+        }
         if (noRange != null) return noRange
     }
     if (firstCode == 401 || firstCode == 403) {
@@ -7446,7 +7486,8 @@ internal data class PlaybackWatchdogState(
     val hasMaster: Boolean = false,
     val attemptStartedAtMs: Long = -1L,
     val firstFramePositionMs: Long = -1L,
-    val advanceProven: Boolean = false
+    val advanceProven: Boolean = false,
+    val graceUntilMs: Long = 0L
 ) {
     fun onResolveStart(nowMs: Long, isManualSingleTap: Boolean) = copy(
         phase = WatchdogPhase.RESOLVING, phaseStartedAtMs = nowMs,
@@ -7478,12 +7519,21 @@ internal data class PlaybackWatchdogState(
         lastProgressAtMs = nowMs, actionInFlight = false)
     fun evaluate(nowMs: Long, playing: Boolean, buffering: Boolean,
         positionMs: Long, paused: Boolean, defer: Boolean,
-        explicitUserPaused: Boolean = false
+        explicitUserPaused: Boolean = false,
+        playbackSpeed: Float = 1f,
+        isLive: Boolean = false
     ): Pair<PlaybackWatchdogState, WatchdogAction> {
         if (actionInFlight) return copy(lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
-        // Defer ONLY on explicit user pause: prompts,
-        // doors, sheets never freeze the watchdog.
-        if (explicitUserPaused) {
+        // Honour intent (1.23.36): explicit pause,
+        // system/audio-focus pause (!playing), ended/
+        // idle/error/resume hold (defer) never
+        // accumulate stall and never force-resume.
+        // Prompts/doors/sheets while playWhenReady
+        // stays true still do not freeze it.
+        if (explicitUserPaused || paused || defer ||
+            (!playing &&
+                (phase == WatchdogPhase.PLAYING ||
+                    phase == WatchdogPhase.REBUFFERING))) {
             val shift = if (lastEvaluateAtMs > 0L) nowMs - lastEvaluateAtMs else 0L
             return copy(
                 phaseStartedAtMs = phaseStartedAtMs + shift,
@@ -7495,8 +7545,28 @@ internal data class PlaybackWatchdogState(
             (nowMs - lastEvaluateAtMs).coerceIn(0L, 2_000L) else 0L
         var st = copy(lastEvaluateAtMs = nowMs)
         val posDelta = if (lastPositionMs >= 0L) positionMs - lastPositionMs else 0L
-        val realAdvance = posDelta >= 250L &&
-            (wallDelta == 0L || posDelta >= wallDelta * 4 / 5)
+        // Seek / ad / live discontinuity (1.23.36): a
+        // jump far beyond wall-clock*speed (either
+        // direction) is a new position, not advance
+        // proof and not a stall. Rebase, keep budget.
+        val speed = playbackSpeed.coerceIn(0.25f, 4f)
+        val expectedDelta = (wallDelta * speed).toLong()
+        val discontinuity = lastPositionMs >= 0L && wallDelta > 0L &&
+            (posDelta < -250L || posDelta > expectedDelta + 4_000L)
+        if (discontinuity &&
+            (phase == WatchdogPhase.PLAYING ||
+                phase == WatchdogPhase.REBUFFERING)) {
+            return copy(lastEvaluateAtMs = nowMs,
+                lastPositionMs = positionMs,
+                lastProgressAtMs = nowMs,
+                graceUntilMs = nowMs + 3_000L,
+                sustainedAdvanceMs = 0L) to WatchdogAction.NONE
+        }
+        // Speed-aware real rate: 0.5x advancing 500ms
+        // per wall second is healthy, not drip.
+        val realAdvance = posDelta >= 125L &&
+            (wallDelta == 0L ||
+                posDelta * 5 >= expectedDelta * 4)
         if (realAdvance) {
             val sustained = sustainedAdvanceMs + wallDelta
             st = st.copy(lastPositionMs = positionMs, lastProgressAtMs = nowMs,
@@ -7519,7 +7589,9 @@ internal data class PlaybackWatchdogState(
             // Frozen READY or buffering or drip: all
             // accumulate, none resets.
             st = st.copy(
-                accumulatedStallMs = accumulatedStallMs + wallDelta,
+                accumulatedStallMs = accumulatedStallMs +
+                    if (nowMs < graceUntilMs) 0L
+                    else wallDelta,
                 sustainedAdvanceMs = 0L,
                 phase = if (buffering) WatchdogPhase.REBUFFERING else phase)
             if (posDelta > 0L) st = st.copy(lastPositionMs = positionMs)

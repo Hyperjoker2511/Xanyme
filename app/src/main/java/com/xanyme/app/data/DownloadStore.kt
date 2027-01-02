@@ -40,14 +40,29 @@ data class DownloadItem(
     // enriched by DownloadStore.all()/get(), never a
     // second source of truth.
     val resolution: Int? = null,
-    val audioPaths: List<String> = emptyList()
+    val audioPaths: List<String> = emptyList(),
+    // Identity (1.23.36): what was chosen, stated
+    // plainly on the row. Blank = not stated, never
+    // invented. droppedNote names tracks that did
+    // not land beside a DONE download.
+    val serverName: String = "",
+    val typeLabel: String = "",
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = "",
+    val droppedNote: String = ""
 )
 
 /** Download card badges (Aperture adopt), pure: quality
  *  and CC only when actually known — never invented. */
 fun downloadBadges(item: DownloadItem): List<String> = listOfNotNull(
+    item.typeLabel.takeIf { it.isNotBlank() },
+    item.audioLanguage.takeIf { it.isNotBlank() }
+        ?.let { "$it audio" },
+    item.subtitleLanguage.takeIf { it.isNotBlank() }
+        ?.let { "$it subs" },
     item.resolution?.takeIf { it > 0 }?.let { "${it}p" },
-    if (item.subtitlePaths.isNotEmpty()) "CC" else null
+    if (item.subtitlePaths.isNotEmpty()) "CC" else null,
+    item.droppedNote.takeIf { it.isNotBlank() }
 )
 
 /**
@@ -238,6 +253,11 @@ object DownloadStore {
             put("subtitlePaths", JSONArray(item.subtitlePaths))
             put("audioPaths", JSONArray(item.audioPaths))
             put("progressPercent", item.progressPercent)
+            put("serverName", item.serverName)
+            put("typeLabel", item.typeLabel)
+            put("audioLanguage", item.audioLanguage)
+            put("subtitleLanguage", item.subtitleLanguage)
+            put("droppedNote", item.droppedNote)
             put("sourceName", row.sourceName)
             put("videoUrl", row.videoUrl)
             val headers = JSONArray()
@@ -331,7 +351,12 @@ object DownloadStore {
                         createdAt = o.optLong("createdAt"),
                         subtitlePaths = subPaths,
                         audioPaths = audioPaths,
-                        progressPercent = o.optInt("progressPercent", -1)
+                        progressPercent = o.optInt("progressPercent", -1),
+                        serverName = o.optString("serverName"),
+                        typeLabel = o.optString("typeLabel"),
+                        audioLanguage = o.optString("audioLanguage"),
+                        subtitleLanguage = o.optString("subtitleLanguage"),
+                        droppedNote = o.optString("droppedNote")
                     ),
                     sourceName = o.optString("sourceName"),
                     videoUrl = o.optString("videoUrl"),

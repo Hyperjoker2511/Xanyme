@@ -686,7 +686,7 @@ internal fun PlayerSettingsPanel(
     // the plain only-quality note, never invented rows.
     variantOptions: List<VideoVariantOption> = emptyList(),
     variantManualHeight: Int = 0,
-    onVariant: (Int) -> Unit = {},
+    onVariant: (Int, Int) -> Unit = { _, _ -> },
     // Stated variants per slot from the details
     // fill (1.23.30): full stated qualities of
     // every filled server, resolved on tap only.
@@ -1461,6 +1461,7 @@ internal fun PlayerSettingsPanel(
                             height = variant.height,
                             selected = variant.selected,
                             playingNow = variant.playingNow,
+                            bitrate = variant.bitrate,
                             detail = run {
                                 val base = variant.detail
                                     .ifBlank { null }
@@ -1510,8 +1511,14 @@ internal fun PlayerSettingsPanel(
             .firstOrNull { it.playingNow }
         val identity = playingIdentityLine(
             type = nowPlayingType.ifBlank { null },
-            audioLanguage = row.language
-                .ifBlank { null },
+            // Actual selected track wins over stated
+            // row language (1.23.36 stated-vs-actual).
+            audioLanguage = audioOptions
+                .firstOrNull { it.selected }?.label
+                ?.substringBefore(" \u00b7")?.trim()
+                ?.takeIf { it.isNotBlank() &&
+                    !it.startsWith("Auto", true) }
+                ?: row.language.ifBlank { null },
             subtitleLanguage = subtitleOptions
                 .firstOrNull { it.selected }?.label
                 ?.substringBefore(" \u00b7")?.trim()
@@ -2174,7 +2181,7 @@ internal fun PlayerSettingsPanel(
                         val rowGroups = gearGroups.drop(4)
                         items(
                             cardGroups.chunked(2).size,
-                            key = { ri -> "groupcards:$ri" },
+                            key = { ri -> "groupcards:" + cardGroups.chunked(2)[ri].joinToString("+") { it.first } },
                             contentType = { "yt_group_cards" }
                         ) { ri ->
                             Row(
@@ -2188,9 +2195,11 @@ internal fun PlayerSettingsPanel(
                             ) {
                                 cardGroups.chunked(2)[ri]
                                     .forEach { (groupKey, groupLabel) ->
+                                      Box(Modifier.weight(1f)) {
+                                      androidx.compose.runtime.key(groupKey) {
                                         Column(
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .fillMaxWidth()
                                                 .height(112.dp)
                                                 .clip(
                                                     RoundedCornerShape(16.dp)
@@ -2251,6 +2260,8 @@ internal fun PlayerSettingsPanel(
                                             )
                                         }
                                     }
+                                      }
+                                      }
                                 if (cardGroups.chunked(2)[ri].size == 1) {
                                     Spacer(Modifier.weight(1f))
                                 }
@@ -2750,12 +2761,13 @@ internal fun PlayerSettingsPanel(
                                     when (quality.action) {
                                         ServerQualityAction
                                             .AUTO_VARIANT ->
-                                            onVariant(0)
+                                            onVariant(0, 0)
                                         ServerQualityAction
                                             .VARIANT ->
                                             onVariant(
                                                 quality.height
-                                                    ?: 0
+                                                    ?: 0,
+                                                quality.bitrate
                                             )
                                         ServerQualityAction
                                             .STATED_VARIANT ->

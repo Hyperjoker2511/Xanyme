@@ -238,7 +238,40 @@ object TitleMatcher {
             if (unstated.isNotEmpty()) return unstated.first()
             return -1
         }
+        // Duplicate exact episodes stating different
+        // seasons with no wanted season known:
+        // ambiguous, fail honestly never first-guess.
+        val statedSeasons = exact.mapNotNull {
+            seasonOf(names.getOrElse(it) { "" })
+        }.distinct()
+        if (statedSeasons.size > 1) return -1
         return exact.first()
+    }
+
+    /** Hoster/video compare (1.23.36): an explicit
+     *  episode token in video title/URL stating a
+     *  different episode rejects that video (Ep1
+     *  embed under Ep19). Unstated agrees. Pure. */
+    internal fun videoEpisodeAgrees(
+        title: String, url: String, wanted: Int
+    ): Boolean {
+        val titleText = title.lowercase()
+        val urlText = url.lowercase()
+        val checks = listOf(
+            Regex("""(?<![a-z])(?:episode|ep)[\s._-]*(\d{1,4})(?!\d)""") to titleText,
+            Regex("""\bs\d{1,2}e(\d{1,4})(?!\d)""") to titleText,
+            Regex("""[?&]ep=(\d{1,4})(?!\d)""") to urlText,
+            Regex("""(?<![a-z])ep[-_/](\d{1,4})(?!\d)""") to urlText
+        )
+        for ((rx, text) in checks) {
+            val found = rx.findAll(text)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .toList()
+            if (found.isNotEmpty() && wanted !in found) {
+                return false
+            }
+        }
+        return true
     }
 
     suspend fun match(

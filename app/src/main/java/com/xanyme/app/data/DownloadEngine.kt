@@ -1618,6 +1618,23 @@ object DownloadEngine {
                         return null
                     }
                     row.copy(
+                        item = row.item.copy(
+                            serverName = link.serverLabel
+                                .ifBlank { link.quality },
+                            typeLabel = when (link.subType) {
+                                "dub" -> "Dub"
+                                "hard" -> "Hard sub"
+                                "soft" -> "Soft sub"
+                                else -> row.item.typeLabel
+                            },
+                            audioLanguage = link.audioUrls
+                                .firstOrNull()?.first
+                                ?: row.item.audioLanguage,
+                            subtitleLanguage = link
+                                .subtitleUrls
+                                .firstOrNull()?.first
+                                ?: row.item.subtitleLanguage
+                        ),
                         sourceName = out.sourceName,
                         videoUrl = link.url,
                         headers = link.headers.entries.map { it.key to it.value },
@@ -1670,7 +1687,26 @@ object DownloadEngine {
                 eu.kanade.tachiyomi.network.normalizeUrlForHttp(t.url, baseUrl)?.let { t.lang to it }
             }
         }
+        val type = com.xanyme.app.ui.screens.parseSubType(
+            video.videoTitle,
+            video.subtitleTracks.isNotEmpty(),
+            video.audioTracks.map { it.lang }
+        )
         return row.copy(
+            item = row.item.copy(
+                serverName = StreamWalkPolicy
+                    .hosterDisplayLabel(video.videoTitle),
+                typeLabel = when (type) {
+                    "dub" -> "Dub"
+                    "hard" -> "Hard sub"
+                    "soft" -> "Soft sub"
+                    else -> ""
+                },
+                audioLanguage = video.audioTracks
+                    .firstOrNull()?.lang.orEmpty(),
+                subtitleLanguage = video.subtitleTracks
+                    .firstOrNull()?.lang.orEmpty()
+            ),
             sourceName = source.name,
             videoUrl = url,
             headers = headers,
@@ -1779,7 +1815,18 @@ object DownloadEngine {
                     plainError = null,
                     progressPercent = 100,
                     subtitlePaths = subtitlePaths,
-                    audioPaths = audioPaths
+                    audioPaths = audioPaths,
+                    droppedNote = if (
+                        subtitlePaths.size <
+                            stored.subtitleTracks.size
+                    ) {
+                        droppedRenditionNote(listOf(
+                            (stored.subtitleTracks.size -
+                                subtitlePaths.size)
+                                .toString() +
+                                " subtitle track(s)"
+                        )).orEmpty()
+                    } else ""
                 )
             )
         )
