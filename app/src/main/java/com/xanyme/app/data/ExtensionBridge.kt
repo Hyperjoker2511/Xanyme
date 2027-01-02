@@ -1442,16 +1442,18 @@ object ExtensionBridge {
     internal fun statedHeightFromTitle(
         title: String
     ): Int? {
-        val known = setOf(2160,1440,1080,720,576,480,360,240,144)
+        // Any stated height counts (420p/540p too);
+        // bare tokens keep a known set incl. 420/540
+        // to avoid year/number false positives.
         Regex("""\b(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
             .find(title)?.groupValues?.get(1)
-            ?.toIntOrNull()?.takeIf { it in known }
+            ?.toIntOrNull()?.takeIf { it in 144..4320 }
             ?.let { return it }
         Regex("""\b\d{3,4}\s*[xX×]\s*(\d{3,4})\b""")
             .find(title)?.groupValues?.get(1)
-            ?.toIntOrNull()?.takeIf { it in known }
+            ?.toIntOrNull()?.takeIf { it in 144..4320 }
             ?.let { return it }
-        return Regex("""\b(2160|1440|1080|720|576|480|360|240|144)\b""")
+        return Regex("""\b(2160|1440|1080|720|576|540|480|420|360|320|270|240|144)\b""")
             .find(title)?.groupValues?.get(1)
             ?.toIntOrNull()
     }
@@ -3485,6 +3487,15 @@ object ExtensionBridge {
      * played in Diagnostics — labels only, never a
      * URL.
      */
+    /** Advance proof: position moved >=4s past
+     *  first frame — only now health records. */
+    fun noteAdvanceProof(sourceId: Long) {
+        if (sourceId != 0L) SourceHealth.markStreamReady(sourceId)
+    }
+    fun noteStallStrike(sourceId: Long) {
+        if (sourceId != 0L) SourceHealth.markStreamFailing(
+            sourceId, "stopped loading")
+    }
     fun noteFirstFrame(
         sourceId: Long,
         episodeUrl: String,
@@ -5498,7 +5509,7 @@ object ExtensionBridge {
                 SourceRateGate.noteStreamSuccess(source) {
                     live()
                 }
-                SourceHealth.markStreamReady(source.id)
+                // Health only after advance proof (1.23.35), not extraction.
                 // A previous episode's details fill
                 // is cancelled outright (1.23.30);
                 // this episode's fill starts only
@@ -6245,18 +6256,10 @@ object ExtensionBridge {
         // first playable exits, 429 stops launching.
         // Serial candidate-by-candidate made one slow
         // dead server hold AniSnatch for its full cap.
-        val parallelCap = if (manual &&
-            probeBudgetMs == null
-        ) {
-            StreamWalkPolicy.detailsConcurrency(
-                weak = com.xanyme.app.ui.theme
-                    .DeviceTier.weak,
-                powerful = com.xanyme.app.ui.theme
-                    .DeviceTier.powerful
-            )
-        } else {
-            1
-        }
+        // Serial first candidate (1.23.35): parallel
+        // race starved AniSnatch and competed with
+        // itself; first proved plays, rest pending.
+        val parallelCap = 1
         val slots = arrayOfNulls<HosterOutcome>(ordered.size)
         val candidateIndices = mutableListOf<Int>()
         for ((index, hoster) in ordered.withIndex()) {
@@ -6850,10 +6853,7 @@ object ExtensionBridge {
                     delay(50L)
                     waitedMs += 50L
                     if (waitedMs > 60_000L) break
-                    if (firstSuccessAtMs > 0L &&
-                        System.currentTimeMillis() -
-                        firstSuccessAtMs >= 3_000L
-                    ) break
+                    if (firstSuccessAtMs > 0L) break
                 }
                 collectCompleted()
                 val successes = slots.indices.filter {
@@ -6885,12 +6885,7 @@ object ExtensionBridge {
                 // server does not beat an earlier
                 // preferred server still extracting
                 // for up to 3s.
-                val graceWaiting = successes.isNotEmpty() &&
-                    inFlight.keys.any {
-                        it < successes.min()
-                    } && firstSuccessAtMs > 0L &&
-                    System.currentTimeMillis() -
-                    firstSuccessAtMs < 3_000L
+                val graceWaiting = false // grace 0: first proved exits at once
                 if (successes.isNotEmpty() && !graceWaiting) {
                     // First playable exits AT ONCE:
                     // no grace/collect wait, no sibling
@@ -7305,7 +7300,10 @@ object ExtensionBridge {
             // apps. Repaired address when scheme
             // crash gave one, else original hoster
             // exactly as stated.
-            if (SourceRateGate.isRateLimited(t) ||
+            // No timeout/failure retry (1.23.35):
+            // only a repaired scheme address retries.
+            if (repaired == null ||
+                SourceRateGate.isRateLimited(t) ||
                 remainingMs() < 3_000L
             ) {
                 return HosterOutcome(
@@ -7320,7 +7318,6 @@ object ExtensionBridge {
                     identity = hosterIdentityOf(hoster)
                 )
             }
-            kotlinx.coroutines.delay(400L)
             try {
                 abandonable(
                     source.id,
@@ -8139,17 +8136,13 @@ object ExtensionBridge {
         // playlist fetch only, no segments. A
         // variant playlist parses to no renditions
         // and rides unchanged.
-        val expansion = if (out.isNotEmpty()) {
-            val expandDeadline = if (expandAuto ||
-                resolveAllVariants
-            ) {
-                postDeadline
-            } else {
-                minOf(
-                    postDeadline,
-                    System.currentTimeMillis() + 1_500L
-                )
-            }
+        // Expansion OFF the play road (1.23.35):
+        // details fill / panel / explicit roads only,
+        // never before first frame.
+        val expansion = if (out.isNotEmpty() &&
+            (expandAuto || resolveAllVariants)
+        ) {
+            val expandDeadline = postDeadline
             expandHighestPlaylist(
                 hoster.hosterName, out, expandDeadline
             )
@@ -8900,37 +8893,24 @@ object ExtensionBridge {
         deadlineMs: Long
     ): ExpansionOutcome {
         if (videos.isEmpty()) return ExpansionOutcome(videos)
-        val sorted = videos.sortedByDescending {
-            it.resolution?.takeIf { h -> h > 0 }
-                ?: statedHeightFromTitle(it.videoTitle)
-                ?: 0
-        }
-        for (candidate in sorted) {
-            if (!StreamWalkPolicy.isPlaylistLike(
-                    candidate.videoUrl
-                )
-            ) continue
-            if (System.currentTimeMillis() >
-                deadlineMs - 400L
-            ) break
+        // Every playlist-like candidate expands
+        // serially (1.23.35): highest-only left a
+        // second master (JP/EN) unexpanded forever.
+        // Known-dead/429 stops launching; union of
+        // all expanded + untouched rest.
+        val out = mutableListOf<Video>()
+        var rateLimited = false
+        for (candidate in videos) {
+            if (rateLimited ||
+                !StreamWalkPolicy.isPlaylistLike(candidate.videoUrl) ||
+                System.currentTimeMillis() > deadlineMs - 400L
+            ) { out += candidate; continue }
             val exp = expandAutoRenditions(
-                hosterName, listOf(candidate), deadlineMs
-            )
-            if (exp.rateLimited) {
-                return ExpansionOutcome(
-                    exp.videos +
-                        videos.filter { it !== candidate },
-                    true
-                )
-            }
-            if (exp.videos.size > 1) {
-                return ExpansionOutcome(
-                    exp.videos +
-                        videos.filter { it !== candidate }
-                )
-            }
+                hosterName, listOf(candidate), deadlineMs)
+            out += exp.videos
+            if (exp.rateLimited) rateLimited = true
         }
-        return ExpansionOutcome(videos)
+        return ExpansionOutcome(out, rateLimited)
     }
 
     private fun expandAutoRenditions(

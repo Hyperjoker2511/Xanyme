@@ -89,6 +89,10 @@ internal fun parseHlsMediaRenditions(
 /** Remove one attribute from an HLS tag line — used when a
  *  rendition group could not land, so the rewritten master
  *  does not name a group that is not in it. */
+internal fun droppedRenditionNote(names: List<String>): String? =
+    names.filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }
+        ?.let { "Some tracks were not downloaded: " + it.joinToString(", ") }
+
 internal fun stripHlsAttribute(line: String, name: String): String =
     line.replace(Regex(""",?\s*$name=("[^"]*"|[^,]*)"""), "")
         .replace(":,", ":")

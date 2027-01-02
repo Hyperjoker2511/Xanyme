@@ -167,6 +167,16 @@ object UnlockHostMarker {
         if (rateLimited || isRateLimitEvidence(evidence)) {
             return null
         }
+        // Challenge gate only (1.23.35): timeout/500
+        // never earns Unlock; 401/403/challenge does.
+        val ev = evidence.orEmpty()
+        val challenge = Regex(
+            """\b(401|403)\b|challenge|captcha|cloudflare""",
+            RegexOption.IGNORE_CASE).containsMatchIn(ev)
+        val transient = Regex(
+            """timeout|timed out|\b500\b|\b502\b|\b503\b""",
+            RegexOption.IGNORE_CASE).containsMatchIn(ev)
+        if (transient && !challenge) return null
         return parseHost(evidence)
     }
 

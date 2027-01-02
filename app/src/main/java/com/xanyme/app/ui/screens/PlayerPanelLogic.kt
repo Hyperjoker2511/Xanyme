@@ -1015,10 +1015,15 @@ internal fun planServerQualities(
             // Exact-duplicate collapse only: distinct
             // bitrate/detail at same height both kept.
             listOf(
-                row.height?.toString() ?: "",
+                row.slotId,
+                row.height?.toString() ?: "heightless",
                 row.bitrate.toString(),
                 (row.detail ?: "").lowercase().trim(),
-                row.title.lowercase().trim()
+                row.title.lowercase().trim(),
+                // Heightless rows are distinct choices
+                // per link, never collapsed together.
+                if (row.height == null && row.bitrate == 0)
+                    row.key else ""
             ).joinToString("|")
         }
         .values.map { group ->
@@ -1067,7 +1072,9 @@ internal fun planServerQualities(
                 }
         )
     val auto = when {
-        adaptiveMaster -> PlannedServerQuality(
+        adaptiveMaster || (masterAuto != null &&
+            deduped.mapNotNull { it.height }.distinct().size >= 2) ->
+            PlannedServerQuality(
             key = "auto",
             label = "Auto",
             height = null,
@@ -1641,7 +1648,8 @@ internal fun appendQualitySnapshot(
         row: StreamEngine.QualityPanelRow
     ): String = row.slotId.trim().ifBlank {
         StreamEngine.qualityContentId(row)
-    } + "|" + row.linkIndex
+    } + "|h:" + (row.resolution ?: 0) +
+        "|" + StreamEngine.qualityContentId(row)
     fun droppedKey(
         names: List<String>,
         slotIds: List<String>,

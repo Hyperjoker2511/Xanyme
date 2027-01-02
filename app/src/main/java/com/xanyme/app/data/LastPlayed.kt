@@ -233,6 +233,10 @@ fun lastPlayedFastPathAllowed(
     val id = identity ?: return false
     if (!id.usable) return false
     if (id.mediaId > 0 && id.mediaId != mediaId) return false
+    // Media-0 identity never serves a named show,
+    // and a blank title is no identity (1.23.35).
+    if (mediaId > 0 && id.mediaId == 0) return false
+    if (id.animeTitle.isBlank()) return false
     if (id.sourceId in exclude) return false
     if (id.sourceId !in enabledSourceIds) return false
     val currentPkg = pkgBySourceId[id.sourceId]

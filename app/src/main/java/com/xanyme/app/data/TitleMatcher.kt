@@ -181,6 +181,22 @@ object TitleMatcher {
             val cs = seasonOf(candidate); val vs = seasonOf(v)
             if (cs != null && vs != null && cs != vs) continue
             if (cs != null && vs == null && cs > 1) continue
+            // Part / year / spinoff vetoes (1.23.35):
+            // stated on both sides must agree; a
+            // spinoff/movie/OVA marker only on the
+            // candidate is a different work.
+            fun partOf(s: String) = Regex("""part\s*(\d+)""")
+                .find(s.lowercase())?.groupValues?.get(1)?.toIntOrNull()
+            val cp = partOf(candidate); val vp = partOf(v)
+            if (cp != null && vp != null && cp != vp) continue
+            if (cp != null && vp == null && cp > 1) continue
+            fun yearOf(s: String) = Regex("""\b(19|20)\d{2}\b""")
+                .find(s)?.value?.toIntOrNull()
+            val cy = yearOf(candidate); val vy = yearOf(v)
+            if (cy != null && vy != null && cy != vy) continue
+            val markers = setOf("spinoff","gaiden","movie","ova","specials")
+            if ((ct intersect markers).isNotEmpty() &&
+                (vt intersect markers).isEmpty()) continue
             val inter = ct.intersect(vt).size.toDouble()
             if (inter == 0.0) continue
             val jaccard = inter / ct.union(vt).size
@@ -199,6 +215,31 @@ object TitleMatcher {
     internal fun titleAccepted(
         candidate: String, variants: List<String>
     ): Boolean = titleScore(candidate, variants) >= 0.5
+
+    /** Exact whole episode among duplicates: a name
+     *  stating a different season never wins; first
+     *  exact otherwise. -1 = none. Pure. */
+    internal fun exactEpisodePick(
+        numbers: List<Float>, names: List<String>,
+        wanted: Int, season: Int? = null
+    ): Int {
+        val exact = numbers.indices.filter {
+            numbers[it] % 1f == 0f &&
+                numbers[it].toInt() == wanted
+        }
+        if (exact.isEmpty()) return -1
+        if (season != null) {
+            exact.firstOrNull {
+                seasonOf(names.getOrElse(it) { "" }) == season
+            }?.let { return it }
+            val unstated = exact.filter {
+                seasonOf(names.getOrElse(it) { "" }) == null
+            }
+            if (unstated.isNotEmpty()) return unstated.first()
+            return -1
+        }
+        return exact.first()
+    }
 
     suspend fun match(
         source: AnimeCatalogueSource,
@@ -241,7 +282,7 @@ object TitleMatcher {
                     // shares no identity with this show
                     // (Naruto under Apothecary) is refused
                     // and fresh matching runs instead.
-                    (lastPlayed.animeTitle.isBlank() ||
+                    (lastPlayed.animeTitle.isNotBlank() &&
                         titleAccepted(
                             lastPlayed.animeTitle,
                             nameVariants(media)
@@ -323,8 +364,8 @@ object TitleMatcher {
         var weakScore = 0.0
         try {
             for ((index, variant) in variants.withIndex()) {
-                if (index >= 3) break
-                if (weak != null && index >= 2) break
+                if (index >= 5) break
+                if (weak != null && index >= 3) break
                 // Seanime providers match on the AniList
                 // media object itself (Patch 3): deposit
                 // it for the search road to consume.

@@ -1019,9 +1019,14 @@ internal fun PlayerSettingsPanel(
         },
         effectiveSnapshot.droppedSlotIds
     ).first
-    val pendingRows = dedupedPendingIndices.map {
+    val pendingRows = (dedupedPendingIndices.map {
         effectiveSnapshot.pending[it]
-    }
+    } + effectiveSnapshot.pending.filter {
+        it.deferredVariantCount > 0 &&
+            it !in dedupedPendingIndices.map { i ->
+                effectiveSnapshot.pending[i]
+            }
+    }).distinctBy { pendingRowIdentity(it) }
     val untriedPendingRows = pendingRows.filter { !it.failed }
     val failedPendingRows = pendingRows.filter { it.failed }
     // Dropped-only rows carry (name, slotId): a known
@@ -1435,22 +1440,22 @@ internal fun PlayerSettingsPanel(
                     // Details-filled server: every
                     // stated quality shows; the tap
                     // resolves that variant (1.23.30).
-                    block.rows.firstNotNullOfOrNull { row ->
+                    block.rows.flatMap { row ->
                         statedVariantsBySlot[
                             row.value.slotId
-                        ]?.takeIf { it.isNotEmpty() }
-                    }.orEmpty()
+                        ].orEmpty()
+                    }
                 } else {
                     // Playing server: manifest variants
                     // plus any stated variant the
                     // manifest/links do not already
                     // show (dedupe by height in the
                     // plan, manifest wins).
-                    block.rows.firstNotNullOfOrNull { row ->
+                    block.rows.flatMap { row ->
                         statedVariantsBySlot[
                             row.value.slotId
-                        ]?.takeIf { it.isNotEmpty() }
-                    }.orEmpty() +
+                        ].orEmpty()
+                    } +
                     variantOptions.map { variant ->
                         ServerVariantQuality(
                             height = variant.height,
@@ -1507,7 +1512,12 @@ internal fun PlayerSettingsPanel(
             type = nowPlayingType.ifBlank { null },
             audioLanguage = row.language
                 .ifBlank { null },
-            subtitleLanguage = null,
+            subtitleLanguage = subtitleOptions
+                .firstOrNull { it.selected }?.label
+                ?.substringBefore(" \u00b7")?.trim()
+                ?.takeIf { it.isNotBlank() &&
+                    !it.equals("Off", true) &&
+                    !it.startsWith("Auto", true) },
             height = row.resolution,
             autoPlayingHeight = if (
                 row.isMasterAuto &&
@@ -2039,20 +2049,27 @@ internal fun PlayerSettingsPanel(
             ) { mutableStateOf<List<TrackOption>?>(null) }
             LaunchedEffect(group, groupEntry, audioOptions) {
                 if (group == "audio" &&
-                    audioSnapshot == null &&
                     audioOptions.isNotEmpty()
                 ) {
-                    audioSnapshot = audioOptions
+                    // Append-only: late tracks append,
+                    // shown rows never reorder/vanish.
+                    val cur = audioSnapshot.orEmpty()
+                    audioSnapshot = cur + audioOptions.filter {
+                        opt -> cur.none { it.key == opt.key }
+                    }
                 }
             }
             LaunchedEffect(
                 group, groupEntry, subtitleOptions
             ) {
                 if (group == "subtitles" &&
-                    subtitleSnapshot == null &&
                     subtitleOptions.isNotEmpty()
                 ) {
-                    subtitleSnapshot = subtitleOptions
+                    val cur = subtitleSnapshot.orEmpty()
+                    subtitleSnapshot = cur +
+                        subtitleOptions.filter { opt ->
+                            cur.none { it.key == opt.key }
+                        }
                 }
             }
             val shownAudioOptions =
@@ -6507,6 +6524,7 @@ internal fun TvSourcesPanel(
     // "Playing" only after first frame; while the
     // spinner runs the active source is "Trying".
     activePlaying: Boolean = false,
+    activeBuffering: Boolean = false,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit = {},
     onActivity: () -> Unit = {}
@@ -6725,7 +6743,7 @@ internal fun TvSourcesPanel(
                                     androidx.compose.ui.text.font.FontWeight.Medium
                                 }
                             )
-                            if (option.note != null) {
+                            if (option.note != null && !active) {
                                 Text(
                                     option.note,
                                     color = if (rowFocused) {
@@ -6740,7 +6758,7 @@ internal fun TvSourcesPanel(
                         }
                         if (active) {
                             Text(
-                                if (activePlaying) "Playing" else "Trying\u2026",
+                                if (activeBuffering) "Buffering\u2026" else if (activePlaying) "Playing" else "Trying\u2026",
                                 color = if (rowFocused) Color(0xFF0B0B10) else accent,
                                 fontSize = su(14f),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
@@ -6766,6 +6784,7 @@ internal fun PhoneEpisodesPanel(
     episodeNumbers: List<Int>,
     currentEpisode: Int,
     activePlaying: Boolean = false,
+    activeBuffering: Boolean = false,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
@@ -6850,7 +6869,7 @@ internal fun PhoneEpisodesPanel(
                         )
                         if (current) {
                             Text(
-                                if (activePlaying) "Playing" else "Trying\u2026",
+                                if (activeBuffering) "Buffering\u2026" else if (activePlaying) "Playing" else "Trying\u2026",
                                 color = Color(0xFFAAAAAA),
                                 fontSize = 14.sp
                             )
@@ -6867,6 +6886,7 @@ internal fun PhoneSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
     activePlaying: Boolean = false,
+    activeBuffering: Boolean = false,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
@@ -6951,7 +6971,7 @@ internal fun PhoneSourcesPanel(
                                     androidx.compose.ui.text.font.FontWeight.Medium
                                 }
                             )
-                            if (option.note != null) {
+                            if (option.note != null && !active) {
                                 Text(
                                     option.note,
                                     color = PlayerOverlayColors.OnSurface
@@ -6963,7 +6983,7 @@ internal fun PhoneSourcesPanel(
                         }
                         if (active) {
                             Text(
-                                if (activePlaying) "Playing" else "Trying\u2026",
+                                if (activeBuffering) "Buffering\u2026" else if (activePlaying) "Playing" else "Trying\u2026",
                                 color = AccentStore.currentOnDark.color,
                                 fontSize = 14.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold

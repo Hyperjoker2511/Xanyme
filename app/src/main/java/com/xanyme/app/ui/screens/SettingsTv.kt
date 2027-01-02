@@ -1234,7 +1234,7 @@ internal fun TvSettingsHub(
                                     TvSettingRow(
                                         icon = Icons.Filled.NotificationsActive,
                                         title = "Android notifications",
-                                        subtitle = "Opens Android's notification settings for Xanyme",
+                                        subtitle = "Opens Android's notification settings — episode alerts are not in this build yet",
                                         value = if (tvNotificationsOn) {
                                             "On"
                                         } else {

@@ -2182,9 +2182,11 @@ internal fun qualityRowStableKey(
         java.net.URI(link.url).host ?: ""
     }.getOrDefault("")
     return effectiveType + "|" + link.hoster.key +
-        "|" + (link.resolution ?: 0) + "|" +
+        "|" + (videoLinkResolution(link) ?: 0) + "|" +
         qualityRowLanguage(link, effectiveType)
-            .lowercase() + "|" + host.lowercase()
+            .lowercase() + "|" + host.lowercase() +
+        "|bw:" + (link.bitrate ?: 0) +
+        "|pin:" + (link.masterPinHeight ?: 0)
 }
 
 internal fun qualityGroupLabel(
@@ -2262,7 +2264,10 @@ internal fun mergeIncomingLinks(
         // URL+title from the Japanese and English
         // servers are two choices, never merged.
         link.url + "|" + link.quality.lowercase() +
-            "|" + link.hoster.key
+            "|" + link.hoster.key +
+            "|h:" + (videoLinkResolution(link) ?: 0) +
+            "|bw:" + (link.bitrate ?: 0) +
+            "|pin:" + (link.masterPinHeight ?: 0)
     for (link in incoming) {
         var at = out.indexOfFirst {
             keyOf(it) == keyOf(link)
@@ -2281,6 +2286,10 @@ internal fun mergeIncomingLinks(
             val candidates = out.indices.filter { i ->
                 val old = out[i]
                 old.url == link.url &&
+                    videoLinkResolution(old) ==
+                        videoLinkResolution(link) &&
+                    old.masterPinHeight ==
+                        link.masterPinHeight &&
                     old.quality.equals(
                         link.quality, ignoreCase = true
                     ) &&
@@ -4291,14 +4300,13 @@ object VideoResolver {
                     policy.FAILOVER_ALT_PROBE_MS
                 else policy.FAILOVER_ALT_MATCH_BACKGROUND_MS +
                     policy.FAILOVER_ALT_PROBE_BACKGROUND_MS)
-            } else if (sourceIndex == 0 &&
-                exclude.isEmpty()
-            ) {
-                // Direct road + AniList time already
-                // spent charges against this attempt.
+            } else {
+                // One 20s clock: direct + AniList +
+                // prior elapsed charged, NO floor
+                // overdraw; spent = fail over now.
                 (20_000L - (attemptStartedAt -
-                    resolveStartedAt)).coerceAtLeast(3_000L)
-            } else 20_000L
+                    resolveStartedAt)).coerceAtLeast(0L)
+            }
             fun attemptRemainingMs(): Long =
                 attemptBudgetMs -
                     (System.currentTimeMillis() -
@@ -4827,9 +4835,13 @@ internal fun headerLadderFor(
     }.getOrNull()
     val out = mutableListOf<Map<String, String>>()
     if (host != null) {
+        // Synthesized host Referer never carries
+        // source/embed Cookie/Auth (1.23.35).
         val withHost = headers.filterKeys {
             !it.equals("Referer", true) &&
-                !it.equals("Origin", true)
+                !it.equals("Origin", true) &&
+                !it.equals("Cookie", true) &&
+                !it.equals("Authorization", true)
         } + ("Referer" to host)
         if (withHost != headers) out += withHost
     }
@@ -4847,7 +4859,10 @@ internal data class StreamHeadResult(
     val bytes: ByteArray,
     val contentType: String?,
     val httpCode: Int,
-    val usedFallbackHeaders: Boolean = false
+    val usedFallbackHeaders: Boolean = false,
+    // Winning probe headers ride to prepare,
+    // never discarded for a boolean.
+    val winningHeaders: Map<String, String>? = null
 )
 
 internal fun fetchStreamHeadDetailed(
@@ -4901,7 +4916,8 @@ internal fun fetchStreamHeadDetailed(
                     bytes = bytes,
                     contentType = response.header("Content-Type"),
                     httpCode = code,
-                    usedFallbackHeaders = fallbackFlag
+                    usedFallbackHeaders = fallbackFlag,
+                    winningHeaders = if (fallbackFlag) hdrs else null
                 ) to code
             }
         }.getOrDefault(null to 0)
@@ -6303,7 +6319,14 @@ internal fun titleLanguageOf(link: VideoLink): String? {
         "fra" to "French", "deu" to "German",
         "ita" to "Italian", "rus" to "Russian",
         "ara" to "Arabic", "ind" to "Indonesian",
-        "tha" to "Thai", "vie" to "Vietnamese"
+        "tha" to "Thai", "vie" to "Vietnamese", "mar" to "Marathi",
+        "mr" to "Marathi", "pan" to "Punjabi",
+        "pa" to "Punjabi", "urd" to "Urdu",
+        "ur" to "Urdu", "ben" to "Bengali",
+        "bn" to "Bengali", "kan" to "Kannada",
+        "kn" to "Kannada", "mal" to "Malayalam",
+        "ml" to "Malayalam", "guj" to "Gujarati",
+        "gu" to "Gujarati"
     )
     return tokens.firstNotNullOfOrNull { token ->
         TITLE_LANGUAGES.firstOrNull { it.lowercase() == token }
@@ -7401,103 +7424,134 @@ internal fun playerOrientation(
 /** Wall-clock playback watchdog (Gemini): defer-safe,
  *  same-link retries never reset the clock. */
 internal enum class WatchdogPhase { IDLE, RESOLVING, PREPARING_FIRST_FRAME, PLAYING, REBUFFERING, TERMINAL_FAILED }
-internal enum class WatchdogAction { NONE, CANCEL_RESOLVE_AND_FAILOVER, TRY_DECODER_FALLBACK_KEEP_CLOCK, FAILOVER_NEXT_SERVER }
+internal enum class WatchdogAction { NONE, CANCEL_RESOLVE_AND_FAILOVER, TRY_DECODER_FALLBACK_KEEP_CLOCK, FAILOVER_NEXT_SERVER, REPREPARE_SAME_LINK, DROP_QUALITY }
 internal data class PlaybackWatchdogState(
     val phase: WatchdogPhase = WatchdogPhase.IDLE,
     val phaseStartedAtMs: Long = 0L,
     val linkKey: String = "",
-    val resolveDeadlineMs: Long = 35_000L,
+    val resolveDeadlineMs: Long = 20_000L,
     val lastPositionMs: Long = -1L,
     val lastProgressAtMs: Long = 0L,
     val firstFrameRendered: Boolean = false,
     val decoderFallbackTried: Boolean = false,
     val actionInFlight: Boolean = false,
-    val lastEvaluateAtMs: Long = 0L
+    val lastEvaluateAtMs: Long = 0L,
+    // 1.23.35 accumulated no-advance budget: drip
+    // advance/rebuffer cycles accumulate; only
+    // sustained real-rate advance (>=5s) resets.
+    val accumulatedStallMs: Long = 0L,
+    val sustainedAdvanceMs: Long = 0L,
+    val reprepareTried: Boolean = false,
+    val qualityDropTried: Boolean = false,
+    val hasMaster: Boolean = false,
+    val attemptStartedAtMs: Long = 0L,
+    val firstFramePositionMs: Long = -1L,
+    val advanceProven: Boolean = false
 ) {
     fun onResolveStart(nowMs: Long, isManualSingleTap: Boolean) = copy(
         phase = WatchdogPhase.RESOLVING, phaseStartedAtMs = nowMs,
-        // Aligned with the shortened walk (1.23.29):
-        // auto/initial/source-switch resolve gets the
-        // ~35s walk total; a hand-tapped server keeps
-        // its full manual total (30s) plus prepare room.
-        resolveDeadlineMs = if (isManualSingleTap) 32_000L else 35_000L,
+        // One 20s attempt clock incl. prepare.
+        resolveDeadlineMs = 20_000L,
+        attemptStartedAtMs = nowMs,
+        accumulatedStallMs = 0L, sustainedAdvanceMs = 0L,
+        reprepareTried = false, qualityDropTried = false,
+        advanceProven = false,
         firstFrameRendered = false, decoderFallbackTried = false, actionInFlight = false)
-    fun onPrepare(nowMs: Long, linkKey: String): PlaybackWatchdogState =
+    fun onPrepare(nowMs: Long, linkKey: String, hasMaster: Boolean = false): PlaybackWatchdogState =
         if (linkKey == this.linkKey && phase != WatchdogPhase.IDLE &&
             phase != WatchdogPhase.TERMINAL_FAILED) {
-            copy(actionInFlight = false) // same link: clock preserved
+            copy(actionInFlight = false, hasMaster = hasMaster || this.hasMaster)
         } else copy(phase = WatchdogPhase.PREPARING_FIRST_FRAME,
             phaseStartedAtMs = nowMs, linkKey = linkKey,
             lastPositionMs = -1L, lastProgressAtMs = nowMs,
             firstFrameRendered = false, decoderFallbackTried = false,
-            actionInFlight = false)
+            actionInFlight = false, hasMaster = hasMaster,
+            accumulatedStallMs = 0L, sustainedAdvanceMs = 0L,
+            reprepareTried = false, qualityDropTried = false,
+            advanceProven = false,
+            attemptStartedAtMs = if (attemptStartedAtMs > 0L &&
+                nowMs - attemptStartedAtMs < 20_000L) attemptStartedAtMs else nowMs)
     fun onFirstFrame(nowMs: Long, positionMs: Long) = copy(
         phase = WatchdogPhase.PLAYING, phaseStartedAtMs = nowMs,
         firstFrameRendered = true, lastPositionMs = positionMs,
+        firstFramePositionMs = positionMs,
         lastProgressAtMs = nowMs, actionInFlight = false)
     fun evaluate(nowMs: Long, playing: Boolean, buffering: Boolean,
         positionMs: Long, paused: Boolean, defer: Boolean,
-        // Explicit user pause ONLY (1.23.29): the caller
-        // must never feed !playWhenReady here — during
-        // RESOLVING there is no stream yet, so
-        // playWhenReady is false by construction and
-        // deferring on it held AniSnatch ~43s forever.
         explicitUserPaused: Boolean = false
     ): Pair<PlaybackWatchdogState, WatchdogAction> {
         if (actionInFlight) return copy(lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
-        // RESOLVING defers ONLY on explicit user
-        // pause: generic doors (switching, sheets,
-        // !playWhenReady) never hold a resolve open.
-        val deferNow = explicitUserPaused ||
-            (phase != WatchdogPhase.RESOLVING &&
-                (defer || paused))
-        if (deferNow) {
-            // Shift clocks by deferred time so paused/
-            // deferred time never consumes the deadline.
+        // Defer ONLY on explicit user pause: prompts,
+        // doors, sheets never freeze the watchdog.
+        if (explicitUserPaused) {
             val shift = if (lastEvaluateAtMs > 0L) nowMs - lastEvaluateAtMs else 0L
             return copy(
                 phaseStartedAtMs = phaseStartedAtMs + shift,
                 lastProgressAtMs = lastProgressAtMs + shift,
+                attemptStartedAtMs = if (attemptStartedAtMs > 0L) attemptStartedAtMs + shift else 0L,
                 lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
         }
+        val wallDelta = if (lastEvaluateAtMs > 0L)
+            (nowMs - lastEvaluateAtMs).coerceIn(0L, 2_000L) else 0L
         var st = copy(lastEvaluateAtMs = nowMs)
-        if (lastPositionMs >= 0 && positionMs - lastPositionMs >= 250L) {
-            st = st.copy(lastPositionMs = positionMs, lastProgressAtMs = nowMs)
-            if (phase == WatchdogPhase.REBUFFERING && !buffering &&
-                positionMs - lastPositionMs >= 500L) {
+        val posDelta = if (lastPositionMs >= 0L) positionMs - lastPositionMs else 0L
+        val realAdvance = posDelta >= 250L &&
+            (wallDelta == 0L || posDelta >= wallDelta * 4 / 5)
+        if (realAdvance) {
+            val sustained = sustainedAdvanceMs + wallDelta
+            st = st.copy(lastPositionMs = positionMs, lastProgressAtMs = nowMs,
+                sustainedAdvanceMs = sustained,
+                accumulatedStallMs = if (sustained >= 5_000L) 0L else accumulatedStallMs,
+                advanceProven = advanceProven ||
+                    (firstFramePositionMs >= 0L &&
+                        positionMs - firstFramePositionMs >= 4_000L))
+            if (phase == WatchdogPhase.REBUFFERING && !buffering) {
                 st = st.copy(phase = WatchdogPhase.PLAYING, phaseStartedAtMs = nowMs)
             }
             if (firstFrameRendered || phase == WatchdogPhase.PLAYING ||
                 phase == WatchdogPhase.REBUFFERING) {
-                return st to WatchdogAction.NONE
+                // Trickle below real rate still falls
+                // through to the accumulated budget.
+                if (st.accumulatedStallMs < 12_000L) return st to WatchdogAction.NONE
             }
-            // Audio advancing, picture black: fall through to
-            // decoder-fallback / hard-failover deadlines.
+        } else if (phase == WatchdogPhase.PLAYING ||
+            phase == WatchdogPhase.REBUFFERING) {
+            // Frozen READY or buffering or drip: all
+            // accumulate, none resets.
+            st = st.copy(
+                accumulatedStallMs = accumulatedStallMs + wallDelta,
+                sustainedAdvanceMs = 0L,
+                phase = if (buffering) WatchdogPhase.REBUFFERING else phase)
+            if (posDelta > 0L) st = st.copy(lastPositionMs = positionMs)
         }
         val elapsed = nowMs - phaseStartedAtMs
         val noProgress = nowMs - maxOf(lastProgressAtMs, phaseStartedAtMs)
+        val attemptElapsed = if (attemptStartedAtMs > 0L) nowMs - attemptStartedAtMs else elapsed
         return when (phase) {
             WatchdogPhase.RESOLVING ->
                 if (elapsed >= resolveDeadlineMs)
-                    copy(actionInFlight = true) to WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER
+                    st.copy(actionInFlight = true) to WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER
                 else st to WatchdogAction.NONE
             WatchdogPhase.PREPARING_FIRST_FRAME -> when {
+                !firstFrameRendered && attemptElapsed >= 20_000L ->
+                    st.copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
                 !firstFrameRendered && positionMs > 0 && elapsed >= 15_000L ->
-                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                    st.copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
                 !firstFrameRendered && positionMs > 0 && elapsed >= 10_000L && !decoderFallbackTried ->
-                    copy(decoderFallbackTried = true) to WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK
+                    st.copy(decoderFallbackTried = true) to WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK
                 noProgress >= 10_000L ->
-                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                    st.copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
                 else -> st to WatchdogAction.NONE
             }
-            WatchdogPhase.PLAYING ->
-                if (buffering) copy(phase = WatchdogPhase.REBUFFERING,
-                    phaseStartedAtMs = nowMs, lastProgressAtMs = nowMs) to WatchdogAction.NONE
-                else st to WatchdogAction.NONE
-            WatchdogPhase.REBUFFERING ->
-                if (elapsed >= 20_000L)
-                    copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
-                else st to WatchdogAction.NONE
+            WatchdogPhase.PLAYING, WatchdogPhase.REBUFFERING -> when {
+                st.accumulatedStallMs >= 12_000L ->
+                    st.copy(actionInFlight = true) to WatchdogAction.FAILOVER_NEXT_SERVER
+                st.accumulatedStallMs >= 9_000L && hasMaster && !qualityDropTried ->
+                    st.copy(qualityDropTried = true) to WatchdogAction.DROP_QUALITY
+                st.accumulatedStallMs >= 6_000L && !reprepareTried ->
+                    st.copy(reprepareTried = true) to WatchdogAction.REPREPARE_SAME_LINK
+                else -> st to WatchdogAction.NONE
+            }
             else -> st to WatchdogAction.NONE
         }
     }

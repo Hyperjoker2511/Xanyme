@@ -53,7 +53,7 @@ object StreamWalkPolicy {
     // Past [CLEARANCE_FAST_BAIL_MS] of loading the player
     // shows one plain "Still loading…" line (Patch A
     // clean loading — no names, no verifying jargon).
-    const val HOSTER_LIST_MS = 5_000L
+    const val HOSTER_LIST_MS = 8_000L
     const val HOSTER_LIST_BACKGROUND_MS = 8_000L
     const val FIRST_CANDIDATE_MS = StreamEngine.FIRST_HOSTER_CAP_MS
     const val FIRST_CANDIDATE_BACKGROUND_MS = 10_000L
@@ -64,18 +64,18 @@ object StreamWalkPolicy {
     const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
     /** Manual extraction walk (after the list): 12+10+5
      *  inside the ~35s total (1.23.29 shortened walk). */
-    const val WALK_MANUAL_MS = 12_000L
+    const val WALK_MANUAL_MS = 20_000L
     /** Manual total deadline incl. the 8s list. */
     const val WALK_EXTENDED_MS = StreamEngine.MANUAL_DEADLINE_MS
     const val WALK_BACKGROUND_MS = 24_000L
-    const val BRIDGE_MANUAL_MS = 24_000L
+    const val BRIDGE_MANUAL_MS = 20_000L
     const val BRIDGE_BACKGROUND_MS = 27_000L
-    const val PLAYER_VIDEO_ATTEMPT_MS = 25_000L
+    const val PLAYER_VIDEO_ATTEMPT_MS = 20_000L
     const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
     /** Per-server budget on the manual Quality surface
      *  (drain + hand pick of a pending server). */
-    const val REMAINING_HOSTER_MS = 18_000L
-    const val MANUAL_PENDING_MS = 18_000L
+    const val REMAINING_HOSTER_MS = 15_000L
+    const val MANUAL_PENDING_MS = 15_000L
     // One hand pick, ONE total budget (1.23.20 owner
     // proof: tap OkCDN -> Loading -> back to Try, no
     // play). The pick road used to stack three clocks
@@ -93,9 +93,27 @@ object StreamWalkPolicy {
     // proxy/prepare overhead. Every leg reads these
     // constants; no leg invents its own number.
     const val PENDING_DRAIN_JOIN_MS = 5_000L
-    const val MANUAL_PENDING_TOTAL_MS =
-        MANUAL_PENDING_MS + PENDING_DRAIN_JOIN_MS +
-            7_000L
+    // One 20s tap clock (1.23.35): join + extraction
+    // + prepare-to-first-frame all inside it.
+    const val MANUAL_PENDING_TOTAL_MS = 20_000L
+    const val ATTEMPT_CLOCK_MS = 20_000L
+    /** Typed road origin: only Play/Tap strikes
+     *  health; details/load-all/self-test never do,
+     *  timeout never does. Pure. */
+    enum class RoadOrigin { PLAY, TAP, DETAILS, LOAD_ALL, SELF_TEST }
+    fun strikeAllowed(origin: RoadOrigin, timedOut: Boolean, rateLimited: Boolean): Boolean =
+        !timedOut && !rateLimited &&
+            (origin == RoadOrigin.PLAY || origin == RoadOrigin.TAP)
+    /** Remaining on the one attempt clock; a leg gets
+     *  min(cap, remaining), never a floor past it. */
+    fun attemptRemainingMs(startedAtMs: Long, nowMs: Long): Long =
+        (ATTEMPT_CLOCK_MS - (nowMs - startedAtMs)).coerceAtLeast(0L)
+    fun attemptLegMs(capMs: Long, startedAtMs: Long, nowMs: Long): Long =
+        minOf(capMs, attemptRemainingMs(startedAtMs, nowMs))
+    /** Same-source pending charged to the spent
+     *  attempt: skipped when the clock is spent. */
+    fun sameSourcePendingDue(elapsedMs: Long): Boolean =
+        elapsedMs < ATTEMPT_CLOCK_MS - 3_000L
 
     /** Budget left for a pick's OWN extraction after
      *  time already spent joining a shared extraction
@@ -231,7 +249,7 @@ object StreamWalkPolicy {
      *  candidate minus this reserve; the reserve is
      *  part of the candidate, never borrowed from a
      *  sibling. */
-    const val RESOLVE_RESERVE_MS = 4_000L
+    const val RESOLVE_RESERVE_MS = 2_500L
     const val RESOLVE_RESERVE_BACKGROUND_MS = 3_000L
 
     fun resolveReserveMs(manual: Boolean): Long =
@@ -245,9 +263,9 @@ object StreamWalkPolicy {
      *  this much past the candidate bound, serially,
      *  once per hoster in total — never an open-ended
      *  extension and never parallel. */
-    const val RESOLVE_OVERDRAW_MAX_MS = 4_000L
+    const val RESOLVE_OVERDRAW_MAX_MS = 0L
     const val RESOLVE_OVERDRAW_MAX_BACKGROUND_MS =
-        3_000L
+        0L
 
     fun resolveOverdrawMaxMs(manual: Boolean): Long =
         if (manual) RESOLVE_OVERDRAW_MAX_MS
@@ -1860,10 +1878,16 @@ object StreamWalkPolicy {
     fun detailsConcurrency(
         weak: Boolean, powerful: Boolean
     ): Int = when {
-        weak -> 1
-        powerful -> 3
-        else -> 2
+        // 1.23.35: details never compete with the
+        // watched stream — weak/normal 1, powerful 2.
+        powerful && !weak -> 2
+        else -> 1
     }
+    /** Details fill launches only with a real buffer
+     *  (>=30s ahead or halfway), never on first frame. */
+    fun detailsFillDue(bufferedAheadMs: Long, positionMs: Long, durationMs: Long): Boolean =
+        bufferedAheadMs >= 30_000L ||
+            (durationMs > 0L && positionMs >= durationMs / 2)
 
     /** Same-source failover bound (1.23.30):
      *  before other sources, at most this many

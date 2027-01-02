@@ -120,19 +120,19 @@ class Gemini12328Test {
     }
     @Test fun budgetsShortenedManualFullJoinFree() {
         val p = StreamWalkPolicy
-        assertEquals(5_000L, p.HOSTER_LIST_MS)
-        assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(6_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(8_000L, p.HOSTER_LIST_MS)
+        assertEquals(12_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
         assertEquals(20_000L, p.WALK_EXTENDED_MS)
-        assertEquals(18_000L, p.MANUAL_PENDING_MS)
-        assertEquals(30_000L, p.MANUAL_PENDING_TOTAL_MS)
+        assertEquals(15_000L, p.MANUAL_PENDING_MS)
+        assertEquals(20_000L, p.MANUAL_PENDING_TOTAL_MS)
         // Load-all join (<=5s) not charged to the tap.
         assertEquals(
             p.manualPendingOwnBudgetMs(0L),
             p.manualPendingOwnBudgetMs(5_000L, 5_000L)
         )
-        assertTrue(p.WALK_EXTENDED_MS < p.BRIDGE_MANUAL_MS)
-        assertTrue(p.BRIDGE_MANUAL_MS < p.PLAYER_VIDEO_ATTEMPT_MS)
+        assertEquals(p.WALK_EXTENDED_MS, p.BRIDGE_MANUAL_MS)
+        assertEquals(p.BRIDGE_MANUAL_MS, p.PLAYER_VIDEO_ATTEMPT_MS)
     }
     @Test fun watchdogBlackPictureDecoderThenFailover() {
         var st = PlaybackWatchdogState().onPrepare(0L, "a")

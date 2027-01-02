@@ -1114,6 +1114,8 @@ fun SessionPlayerScreen(
             // Drain yields to the tap (Patch A).
             ExtensionBridge.yieldDrainsToManualTap()
             val videos = try {
+                // One 20s attempt incl. browse road.
+                kotlinx.coroutines.withTimeoutOrNull(20_000L) {
                 ExtensionBridge.videos(
                     req.source, ep,
                     preferredType = sessionIntentTypeNow(),
@@ -1127,6 +1129,8 @@ fun SessionPlayerScreen(
                     recordDoor = true,
                     doorMediaId = sessionMediaId
                 )
+                } ?: throw StageException(stage,
+                    "That source took too long to answer")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 // Plain words on screen (1.1.9); the full cause
@@ -2778,6 +2782,7 @@ internal fun PlayerCore(
     // resolving: held, then walked if the switch fails —
     // never allowed to fight the switch mid-flight.
     var deferredStreamError by remember { mutableStateOf<String?>(null) }
+    var deferredStall by remember { mutableStateOf(false) }
     // Dropped hosters of the CURRENT link set, named in the
     // Quality header (not only in a fading note).
     var currentDroppedHosters by remember {
@@ -3239,14 +3244,19 @@ internal fun PlayerCore(
     LaunchedEffect(
         firstFrameRendered, servingSourceId,
         servingEpisodeUrl, videos.isNotEmpty(),
-        loading,
+        loading, bufferedMs, positionMs, durationMs,
         // Failed-tap re-arm (gate P1-4): the tick
         // re-fires this even when first frame /
         // identity never changed.
         detailsAutoRearmTick
     ) {
         if (firstFrameRendered && !loading &&
-            videos.isNotEmpty()
+            !buffering && videos.isNotEmpty() &&
+            com.xanyme.app.data.StreamWalkPolicy
+                .detailsFillDue(
+                    (bufferedMs - positionMs)
+                        .coerceAtLeast(0L),
+                    positionMs, durationMs)
         ) {
             startLoadAllServers(auto = true)
         }
@@ -3265,6 +3275,11 @@ internal fun PlayerCore(
                 servingSourceId, servingEpisodeUrl,
                 buffering
             )
+            // Rebuffer cancels in-flight details;
+            // they restart when buffer is healthy.
+            if (buffering && loadAllRunning) {
+                stopLoadAllAndDrain()
+            }
         }
     }
     // Source generation token (row 193): EVERY resolve road
@@ -3296,7 +3311,9 @@ internal fun PlayerCore(
     // nothing playing and no error view up, re-run the
     // first load instead of stranding a spinner.
     fun settleSupersededResolve() {
-        if (currentResolveGeneration == sourceGeneration) return
+        if (currentResolveGeneration == sourceGeneration &&
+            resolveJob?.isActive == true) return
+        currentResolveGeneration = 0
         sourceSwitching = false
         loading = false
         if (videos.isEmpty() && !localMode &&
@@ -5547,6 +5564,7 @@ internal fun PlayerCore(
         mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO,
         useFallbackHeaders: Boolean = false,
+        headerOverride: Map<String, String>? = null,
         // Late subtitle re-attach (same link, rebuilt
         // item): stale track-group overrides are
         // cleared and the viewer's manual audio
@@ -5662,7 +5680,7 @@ internal fun PlayerCore(
             // breaks segment reads); repeated
             // Cookie entries merge into one.
             val baseStreamHeaders = sanitiseStreamHeaders(
-                if (useFallbackHeaders) {
+                headerOverride ?: if (useFallbackHeaders) {
                     fallbackStreamHeadersFor(
                         streamHeadersFor(playLink)
                     )
@@ -5926,7 +5944,11 @@ internal fun PlayerCore(
         } else {
             watchdogState.onPrepare(
                 android.os.SystemClock.elapsedRealtime(),
-                playLink.url + "|" + playLink.hoster.key
+                playLink.url + "|" + playLink.hoster.key +
+                    "|pin:" + (playLink.masterPinHeight ?: 0) +
+                    "|h:" + (videoLinkResolution(playLink) ?: 0) +
+                    "|bw:" + (playLink.bitrate ?: 0),
+                hasMaster = playLink.hasMasterPin
             )
         }
         firstFramePrepareAtMs =
@@ -6119,8 +6141,15 @@ internal fun PlayerCore(
                 .takeIf { it != 0L } ?: pendingSourceId
             val sameEp = servingEpisodeUrl
                 .ifBlank { pendingEpisodeUrl }
+            val attemptElapsedMs =
+                android.os.SystemClock.elapsedRealtime() -
+                    watchdogState.attemptStartedAtMs
             if (!localMode && sameSid != 0L &&
-                sameEp.isNotBlank()
+                sameEp.isNotBlank() &&
+                (firstFrameRendered ||
+                    com.xanyme.app.data.StreamWalkPolicy
+                        .sameSourcePendingDue(
+                            attemptElapsedMs))
             ) {
                 val rows = ExtensionBridge
                     .pendingServerRows(sameSid, sameEp)
@@ -6507,9 +6536,15 @@ internal fun PlayerCore(
         // resolving must not walk the ladder against the
         // incoming source; re-arm and let the switch land.
         if (sourceSwitching || loading) {
+            // Preserve stall: walks immediately if
+            // the switch fails (1.23.35).
+            deferredStall = true
             watchdogState = watchdogState.copy(actionInFlight = false)
             stallFired = false
             return
+        }
+        if (servingSourceId != 0L) {
+            ExtensionBridge.noteStallStrike(servingSourceId)
         }
         watchdogState = watchdogState.copy(actionInFlight = true)
         if (manualPickLabel.isNotBlank() &&
@@ -6588,8 +6623,21 @@ internal fun PlayerCore(
      *  (dead) stream is what remains: next link, then next
      *  source, then the error view. */
     fun walkDeferredStreamError() {
-        val chain = deferredStreamError ?: return
+        val chain = deferredStreamError
+        if (chain == null) {
+            if (deferredStall) {
+                deferredStall = false
+                playerNote =
+                    "That stream stopped loading — trying another"
+                handleStall()
+            } else if (buffering &&
+                watchdogState.accumulatedStallMs >= 6_000L) {
+                handleStall()
+            }
+            return
+        }
         deferredStreamError = null
+        deferredStall = false
         val nextIdx = nextFailoverIndex()
         when {
             nextIdx != null && videos.isNotEmpty() -> {
@@ -7003,9 +7051,15 @@ internal fun PlayerCore(
         // (1.23.30); it restarts after the new
         // source's first frame.
         stopLoadAllAndDrain()
-        watchdogState = watchdogState.onResolveStart(
-            android.os.SystemClock.elapsedRealtime(), false
-        )
+        // Preserve stall clock across the tap: a
+        // buffering old stream keeps its accumulated
+        // budget; failure walks it at once.
+        if (!buffering &&
+            watchdogState.accumulatedStallMs == 0L) {
+            watchdogState = watchdogState.onResolveStart(
+                android.os.SystemClock.elapsedRealtime(), false
+            )
+        }
         switchingTargetName = sourceOptions
             .firstOrNull { it.key == key }?.name
             ?: if (key == "auto") "Auto" else key
@@ -7825,7 +7879,9 @@ internal fun PlayerCore(
                 subType = effectiveType,
                 localMode = localMode,
                 hasSubtitleFiles =
-                    link.subtitleUrls.isNotEmpty(),
+                    link.subtitleUrls.isNotEmpty() ||
+                        link.borrowedSubtitlesFrom
+                            .isNotBlank(),
                 donorLabel = subtitleDonorChoices(
                     videos, link, prefSubLang
                 ).firstOrNull()?.second ?: "",
@@ -10855,7 +10911,9 @@ internal fun PlayerCore(
                                     resumeAt,
                                     true,
                                     nextOverride,
-                                    useFallbackHeaders = retryWithFb
+                                    useFallbackHeaders = retryWithFb,
+                                    headerOverride =
+                                        head?.winningHeaders
                                 )
                             } else if (nextFailoverIndex() != null) {
                                 val prevDubLang = failedLink.audioUrls
@@ -10927,9 +10985,8 @@ internal fun PlayerCore(
                     // URL names .m3u8/.mpd) and the typed source
                     // still couldn't read it — retry once untyped,
                     // in case the declaration was the lie.
-                    containerUnsupported && failedLink != null &&
-                        untypedRetriedIndex != currentIndex &&
-                        com.xanyme.app.data.StreamTyping.explicitMime(failedLink.url) != null -> {
+                    formatFailure && failedLink != null &&
+                        untypedRetriedIndex != currentIndex -> {
                         untypedRetriedIndex = currentIndex
                         // Silent, same as the hidden-HLS
                         // retry: typing recovery is ours to
@@ -11671,8 +11728,42 @@ internal fun PlayerCore(
                     resumePrompt != null || unlockPending != null,
                 explicitUserPaused = explicitUserPaused
             )
+            if (nextWatchdog.advanceProven &&
+                !watchdogState.advanceProven &&
+                servingSourceId != 0L) {
+                ExtensionBridge.noteAdvanceProof(
+                    servingSourceId)
+            }
             watchdogState = nextWatchdog
             when (watchdogAction) {
+                WatchdogAction.REPREPARE_SAME_LINK -> {
+                    val link = videos.getOrNull(currentIndex)
+                    if (link != null && !localMode) {
+                        playerNote =
+                            "Stream stopped loading — retrying"
+                        prepare(link, livePos, true)
+                    }
+                }
+                WatchdogAction.DROP_QUALITY -> {
+                    // 1080 -> 720 -> 480 before failover.
+                    val curH = exoPlayer.videoFormat
+                        ?.height ?: 1080
+                    val nextH = when {
+                        curH > 720 -> 720
+                        curH > 480 -> 480
+                        else -> 360
+                    }
+                    exoPlayer.trackSelectionParameters =
+                        exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setMaxVideoSize(
+                                nextH * 16 / 9, nextH)
+                            .build()
+                    playerNote =
+                        "Stream is slow — trying ${nextH}p"
+                    prepare(
+                        videos[currentIndex], livePos, true)
+                }
                 WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
                     pendingPickJob?.cancel()
                     resolveJob?.cancel()
@@ -16977,7 +17068,8 @@ internal fun PlayerCore(
                 TvSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
-                    activePlaying = firstFrameRendered && !loading,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -16986,7 +17078,8 @@ internal fun PlayerCore(
                 PhoneSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
-                    activePlaying = firstFrameRendered && !loading,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -17013,7 +17106,8 @@ internal fun PlayerCore(
                 PhoneEpisodesPanel(
                     episodeNumbers = episodeNumbers,
                     currentEpisode = episodeNumber,
-                    activePlaying = firstFrameRendered && !loading,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
                     onSelect = { n ->
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
