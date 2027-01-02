@@ -240,16 +240,44 @@ data class HosterIdentity(
     // Blank = slot never stated (legacy rows).
     val slotId: String = ""
 ) {
-    /** Identity key segment: name + language + type. */
+    /** Identity key segment: name + language + type,
+     *  plus the display label and the exact pending
+     *  slot when either is known (1.23.37 review):
+     *  same-named twins in different slots, and a
+     *  display-only identity ("AniDB · Japanese"
+     *  with no raw name threaded), are different
+     *  identities and must never collapse. Blank
+     *  display/slot append nothing, so a legacy
+     *  name/language/type identity keys exactly as
+     *  before (default compat). */
     val key: String
         get() = name.trim().lowercase() + "|" +
             statedLanguage.trim().lowercase() + "|" +
-            statedType.trim().lowercase()
+            statedType.trim().lowercase() +
+            if (displayLabel.isBlank()) {
+                ""
+            } else {
+                "|display:" +
+                    displayLabel.trim().lowercase()
+            } +
+            if (slotId.isBlank()) {
+                ""
+            } else {
+                "|slot:" + slotId.trim()
+            }
 
+    /** Any identity fact at all — raw name, display
+     *  label, stated language/type, or the exact
+     *  slot alone. A slot-only or display-only
+     *  identity still registers and dedupes as
+     *  itself; only the fully blank identity is
+     *  unstated. */
     val isStated: Boolean
         get() = name.isNotBlank() ||
+            displayLabel.isNotBlank() ||
             statedLanguage.isNotBlank() ||
-            statedType.isNotBlank()
+            statedType.isNotBlank() ||
+            slotId.isNotBlank()
 }
 
 // A playable video link from a source

@@ -1734,11 +1734,14 @@ internal fun unifiedVolumeFraction(
 
 /** Bandwidth-only master row (height never stated,
  *  pin identity negative kbps): the supported video
- *  track whose stated bitrate is nearest the row's,
- *  for pinning on the MASTER stream — never a bare
- *  variant URL. Null when no supported video track
- *  has landed yet. */
-internal fun nearestVideoTrackByBitrate(
+ *  track whose stated bitrate EXACTLY equals the
+ *  row's, for pinning on the MASTER stream — never a
+ *  bare variant URL and never the nearest bitrate,
+ *  which played a different track than tapped
+ *  (review blocker). Null when no exact supported
+ *  track has landed yet; the caller waits unclaimed
+ *  instead of substituting. */
+internal fun exactVideoTrackByBitrate(
     tracks: Tracks?,
     bitrate: Int
 ): Pair<Tracks.Group, Int>? {
@@ -1751,15 +1754,9 @@ internal fun nearestVideoTrackByBitrate(
                 .map { g to it }
         }.orEmpty()
     if (candidates.size <= 1) return null
-    return candidates.minWithOrNull(
-        compareBy<Pair<Tracks.Group, Int>> { (g, t) ->
-            kotlin.math.abs(
-                g.getTrackFormat(t).bitrate - bitrate
-            )
-        }.thenByDescending { (g, t) ->
-            g.getTrackFormat(t).bitrate
-        }
-    )
+    return candidates.firstOrNull { (g, track) ->
+        g.getTrackFormat(track).bitrate == bitrate
+    }
 }
 
 /** Phone seek strip: finger x -> episode fraction. */
@@ -2580,6 +2577,22 @@ internal fun PlayerCore(
     var appliedVariantLinkKey by remember {
         mutableStateOf<String?>(null)
     }
+    // Exact bitrate of a manifest tap on THIS link
+    // (review blocker): the tap pins that exact track,
+    // never the nearest bitrate. Scoped to the link it
+    // was tapped on; a new link rides the remembered
+    // height road again.
+    var variantManualBitrate by remember {
+        mutableStateOf(0)
+    }
+    var variantManualBitrateLinkKey by remember {
+        mutableStateOf<String?>(null)
+    }
+    // Height the exact bitrate was tapped at; 0 =
+    // bitrate-only tap (height never stated).
+    var variantManualBitrateHeight by remember {
+        mutableStateOf(0)
+    }
     // Saveable: if the process dies while the other player
     // is in front (a real risk on a 2 GB TV box), the return
     // must still land — and Stage 2 must not launch the
@@ -3192,7 +3205,12 @@ internal fun PlayerCore(
                 }
             },
                 mediaId = mediaId,
-                includeFailedServers = !auto
+                includeFailedServers = !auto,
+                // Origin truth (review blocker): a
+                // manual Load all is a viewer road, so
+                // its 429 strike is manual-origin; the
+                // auto details fill stays background.
+                manual = !auto
             )
             when (started) {
                 ExtensionBridge.LoadAllStart
@@ -6861,10 +6879,21 @@ internal fun PlayerCore(
                     )
                     return@launch
                 }
+                // Exact slot first: a same-title twin
+                // of another slot is not this pick.
                 val at = videos.indexOfFirst {
-                    it.hoster.key == link.hoster.key &&
+                    link.hoster.slotId.isNotBlank() &&
+                        it.hoster.slotId.trim().equals(
+                            link.hoster.slotId.trim(),
+                            ignoreCase = true
+                        ) &&
                         it.quality == link.quality
-                }
+                }.takeIf { it >= 0 }
+                    ?: videos.indexOfFirst {
+                        it.hoster.key == link.hoster.key &&
+                            it.quality == link.quality &&
+                            it.url == link.url
+                    }
                 if (at < 0) {
                     pickOutcome = tapFailureOutcome(
                         label, "list changed"
@@ -7000,12 +7029,29 @@ internal fun PlayerCore(
                     eu.kanade.tachiyomi.animesource
                         .online.AnimeHttpSource)
                     ?.baseUrl
+                // Post-resolve slot (review blocker):
+                // conversion can lose the tapped slot,
+                // so stamp it (and the existing row's
+                // stated identity) onto every resolved
+                // link before merging/targeting.
+                val existingHoster = videos
+                    .firstOrNull {
+                        it.hoster.slotId.trim()
+                            .equals(
+                                slotId.trim(),
+                                ignoreCase = true
+                            )
+                    }?.hoster
                 val incoming = listOfNotNull(resolved)
                     .toLinks(
                         baseUrl,
                         PlaybackSettings
                             .preferredSubType(context)
-                    ).links
+                    ).links.map {
+                        stampStatedSlot(
+                            it, slotId, existingHoster
+                        )
+                    }
                 if (incoming.isEmpty()) {
                     pickOutcome = tapFailureOutcome(
                         label, "unusable link shape"
@@ -12039,9 +12085,18 @@ internal fun PlayerCore(
                 .filter { g.isTrackSupported(it) }
                 .map { i ->
                     val format = g.getTrackFormat(i)
-                    TrackOption(
+                        TrackOption(
                         subtitleTrackLabel(format), g.isTrackSelected(i),
-                        g, i, format, key = "sub:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
+                        g, i, format,
+                        // Snapshot key carries the playing
+                        // link (or "none"): group/index/
+                        // format ids recur across servers,
+                        // and a frozen snapshot must never
+                        // match the previous server's rows.
+                        key = "sub:" + subtitleSnapshotKey(
+                            currentLink, currentIndex
+                        ) + ":${g.mediaTrackGroup.id}:$i:" +
+                            (format.id ?: "")
                     )
                 }
         } ?: emptyList()
@@ -12226,10 +12281,44 @@ internal fun PlayerCore(
     // streams need no override (nothing to pin); the key
     // is only claimed once a real choice existed, so a
     // late-arriving variant list still gets its pick.
+    // Exact bitrate tapped on this link (or stated by
+    // its master+pin row): that exact track only.
+    val effectiveVariantBitrate = currentLink?.let {
+        if (it.hasMasterPin &&
+            (it.masterPinHeight ?: 0) > 0
+        ) {
+            it.bitrate ?: 0
+        } else if (
+            variantManualBitrateLinkKey ==
+                currentTracksKey
+        ) {
+            variantManualBitrate
+        } else {
+            0
+        }
+    } ?: 0
+    val effectiveVariantBitrateHeight =
+        currentLink?.let {
+            if (it.hasMasterPin &&
+                (it.masterPinHeight ?: 0) > 0
+            ) {
+                it.masterPinHeight ?: 0
+            } else if (
+                variantManualBitrateLinkKey ==
+                    currentTracksKey
+            ) {
+                variantManualBitrateHeight
+            } else {
+                effectiveVariantHeight
+            }
+        } ?: effectiveVariantHeight
     LaunchedEffect(
-        tracks, currentIndex, effectiveVariantHeight
+        tracks, currentIndex, effectiveVariantHeight,
+        effectiveVariantBitrate
     ) {
-        if (effectiveVariantHeight <= 0) {
+        if (effectiveVariantHeight <= 0 &&
+            effectiveVariantBitrate <= 0
+        ) {
             return@LaunchedEffect
         }
         val linkKey = currentTracksKey
@@ -12241,8 +12330,17 @@ internal fun PlayerCore(
             tracks, effectiveVariantHeight
         )
         if (options.size <= 1) return@LaunchedEffect
-        val target = options.firstOrNull { it.selected }
-            ?: return@LaunchedEffect
+        // Exact bitrate/track when the tap stated one:
+        // no exact row yet = wait unclaimed, never pin
+        // the nearest bitrate (review blocker).
+        val target = if (effectiveVariantBitrate > 0) {
+            exactVariantOption(
+                options, effectiveVariantBitrateHeight,
+                effectiveVariantBitrate
+            )
+        } else {
+            options.firstOrNull { it.selected }
+        } ?: return@LaunchedEffect
         val group = target.group ?: return@LaunchedEffect
         appliedVariantLinkKey = linkKey
         exoPlayer.trackSelectionParameters =
@@ -12257,10 +12355,11 @@ internal fun PlayerCore(
                 .build()
     }
     // Bandwidth-only master row playing: pin the
-    // nearest-bitrate video track on the master once
+    // EXACT-bitrate video track on the master once
     // variants land (same claim discipline as the
     // height pin above — a single-variant stream
-    // needs no override and stays unclaimed).
+    // needs no override and stays unclaimed, and no
+    // exact track yet stays unclaimed too).
     val bandwidthPin = currentLink?.takeIf {
         it.hasMasterPin && (it.masterPinHeight ?: 0) < 0
     }?.bitrate ?: 0
@@ -12271,7 +12370,7 @@ internal fun PlayerCore(
         if (appliedVariantLinkKey == linkKey) {
             return@LaunchedEffect
         }
-        val target = nearestVideoTrackByBitrate(
+        val target = exactVideoTrackByBitrate(
             tracks, bandwidthPin
         ) ?: return@LaunchedEffect
         appliedVariantLinkKey = linkKey
@@ -12339,26 +12438,21 @@ internal fun PlayerCore(
     // the empty claim: the viewer's own choice is the
     // summary, and the panel note names the empty list —
     // hiding Off behind "None" is how it trapped.
-    val currentSubLabel = when {
-        currentEffectiveType == "hard" -> "Hard subs (in video)"
-        subPref == "off" -> "Off"
-        tracksReady && subtitleOptions.isEmpty() ->
-            "None in this stream"
-        subPref == "auto" -> subtitleOptions
-            .firstOrNull { it.selected }?.label
-            ?.let { "Auto · $it" }
-            ?: if (subtitleOptions.isEmpty()) {
-                "Auto"
-            } else {
-                "Auto · none selected"
-            }
-        else -> subtitleOptions.firstOrNull { it.selected }?.label
-            ?: if (tracksReady) {
-                "Auto (chosen track not in this source)"
-            } else {
-                "Chosen track"
-            }
-    }
+    // Precedence (review blocker): manual track and
+    // Off are the viewer's choice and outrank a hard /
+    // settled-none server claim; the show's remembered
+    // Off counts unless a manual pick this session
+    // superseded it. One pure helper, exact fixtures.
+    val currentSubLabel = subtitleSummaryLabel(
+        hardSubbed = currentEffectiveType == "hard",
+        subPref = subPref,
+        intentOff = subtitleIntentOff(),
+        manualThisSession = manualSubtitleThisSession,
+        tracksReady = tracksReady,
+        selectedLabel = subtitleOptions
+            .firstOrNull { it.selected }?.label,
+        hasOptions = subtitleOptions.isNotEmpty()
+    )
 
     // Effective quality types (1.22.11, row 98): parsed
     // type, else the link's own files, else — current
@@ -12460,6 +12554,16 @@ internal fun PlayerCore(
         persist: Boolean = true
     ) {
         variantManualHeight = height.coerceAtLeast(0)
+        // Exact bitrate of this tap, scoped to this
+        // link; Auto / height-only clears it.
+        variantManualBitrate = if (height > 0) {
+            bitrate.coerceAtLeast(0)
+        } else {
+            0
+        }
+        variantManualBitrateLinkKey = currentTracksKey
+        variantManualBitrateHeight =
+            height.coerceAtLeast(0)
         if (persist) prefs.edit()
             .putInt(
                 "player_variant_height", variantManualHeight
@@ -12480,16 +12584,12 @@ internal fun PlayerCore(
         val options = manifestVariantOptions(
             tracks, height, playingManifestHeights
         ).filter { it.height == height }
-        val target = when {
-            bitrate > 0 -> options
-                .filter { it.bitrate > 0 }
-                .minByOrNull {
-                    kotlin.math.abs(it.bitrate - bitrate)
-                } ?: options.firstOrNull { it.selected }
-                ?: options.firstOrNull()
-            else -> options.firstOrNull { it.selected }
-                ?: options.firstOrNull()
-        }
+        // Exact bitrate/track when track data is
+        // available; no exact row falls to the
+        // size-pin below, never the nearest bitrate.
+        val target = exactVariantOption(
+            options, height, bitrate
+        )
         val group = target?.group
         if (target == null || group == null) {
             // Manifest-only height (track row not
@@ -12524,20 +12624,28 @@ internal fun PlayerCore(
         pickOutcome = playerNote.orEmpty()
     }
 
-    /** Bandwidth-only quality pick: pin by bitrate
-     *  on the master (height was never stated, so no
-     *  height is invented or remembered). */
+    /** Bandwidth-only quality pick: pin the EXACT
+     *  bitrate track on the master (height was never
+     *  stated, so no height is invented or remembered;
+     *  no nearest-bitrate substitution). */
     fun selectVariantByBitrate(bitrate: Int?) {
         val label = plainBitrateLabel(bitrate)
             ?: "Quality not stated"
+        // Remember the exact bitrate for this link so
+        // the pin effect lands it when its track does.
+        variantManualBitrate = bitrate
+            ?.coerceAtLeast(0) ?: 0
+        variantManualBitrateLinkKey = currentTracksKey
+        variantManualBitrateHeight = 0
         val target = bitrate?.let {
-            nearestVideoTrackByBitrate(tracks, it)
+            exactVideoTrackByBitrate(tracks, it)
         }
         if (target == null) {
-            // Variants not landed yet: the playing-row
-            // effect above pins when they do.
+            // Exact track not landed yet: stay
+            // unclaimed; the pin effect above lands
+            // the exact bitrate when it appears.
             playerNote = "Quality: $label"
-        pickOutcome = playerNote.orEmpty()
+            pickOutcome = playerNote.orEmpty()
             return
         }
         appliedVariantLinkKey = currentTracksKey
@@ -16004,8 +16112,12 @@ internal fun PlayerCore(
                         // carries its pin identity, which
                         // must never split its server block
                         // from the height rows beside it.
+                        // Blank server keeps its stated
+                        // title/type/language so twins
+                        // stay tellable apart, never a
+                        // row of identical "Server"s.
                         val cleanServerName =
-                            videoLinkServerName(
+                            videoLinkServerDisplayName(
                                 videos[idx], rowTypeForRow
                             ).trim()
                                 .trimEnd('-', '·', ' ')

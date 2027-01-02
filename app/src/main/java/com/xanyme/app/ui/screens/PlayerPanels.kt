@@ -1425,37 +1425,87 @@ internal fun PlayerSettingsPanel(
         serverBlocks.associate { block ->
             val isPlayingBlock =
                 block.key == playingServerBlock?.key
+            // Block identity stated once (1.23.37):
+            // type from the group words, row language
+            // as audio for Dub, subtitle language for
+            // sub types — plan dedupe reads these so
+            // distinct type/audio/sub rows never
+            // merge by height alone, while a link and
+            // its manifest variant of the same stated
+            // identity still merge into one height.
+            val blockType =
+                qualityTypeSectionOf(block.group)
+            val blockAudio = if (blockType == "dub") {
+                block.language
+            } else {
+                ""
+            }
+            val blockSub = if (blockType == "sub" ||
+                blockType == "soft" ||
+                blockType == "hard"
+            ) {
+                block.language
+            } else {
+                ""
+            }
+            val playingSlotId = block.rows
+                .firstOrNull {
+                    it.index == effectiveCurrentQuality
+                }?.value?.slotId ?: ""
+            fun statedOfBlock() =
+                block.rows.flatMap { row ->
+                    statedVariantsBySlot[
+                        row.value.slotId
+                    ].orEmpty()
+                }.map { variant ->
+                    if (variant.type.isBlank()) {
+                        variant.copy(type = blockType)
+                    } else {
+                        variant
+                    }
+                }
             block.key to planServerQualities(
                 links = block.rows.map { (pos, row) ->
+                    val rowType =
+                        qualityTypeSectionOf(row.group)
                     ServerLinkQuality(
                         height = row.resolution,
                         linkIndex = row.linkIndex,
                         isCurrent =
                             pos == effectiveCurrentQuality,
                         detail = row.detail.ifBlank { null },
-                        isMasterAuto = row.isMasterAuto
+                        isMasterAuto = row.isMasterAuto,
+                        slotId = row.slotId,
+                        type = rowType,
+                        audioLanguage =
+                            if (rowType == "dub") {
+                                row.language
+                            } else {
+                                ""
+                            },
+                        subtitleLanguage =
+                            if (rowType == "sub" ||
+                                rowType == "soft" ||
+                                rowType == "hard"
+                            ) {
+                                row.language
+                            } else {
+                                ""
+                            }
                     )
                 },
                 variants = if (!isPlayingBlock) {
                     // Details-filled server: every
                     // stated quality shows; the tap
                     // resolves that variant (1.23.30).
-                    block.rows.flatMap { row ->
-                        statedVariantsBySlot[
-                            row.value.slotId
-                        ].orEmpty()
-                    }
+                    statedOfBlock()
                 } else {
                     // Playing server: manifest variants
                     // plus any stated variant the
                     // manifest/links do not already
                     // show (dedupe by height in the
                     // plan, manifest wins).
-                    block.rows.flatMap { row ->
-                        statedVariantsBySlot[
-                            row.value.slotId
-                        ].orEmpty()
-                    } +
+                    statedOfBlock() +
                     variantOptions.map { variant ->
                         ServerVariantQuality(
                             height = variant.height,
@@ -1473,7 +1523,12 @@ internal fun PlayerSettingsPanel(
                                 } else {
                                     base
                                 }
-                            }
+                            },
+                            slotId = playingSlotId,
+                            stated = false,
+                            type = blockType,
+                            audioLanguage = blockAudio,
+                            subtitleLanguage = blockSub
                         )
                     }
                 }
@@ -2077,6 +2132,13 @@ internal fun PlayerSettingsPanel(
                         subtitleOptions.filter { opt ->
                             cur.none { it.key == opt.key }
                         }
+                } else if (group == "subtitles") {
+                    // None live = none shown (1.23.37):
+                    // a server switch inside the open
+                    // panel must not keep the previous
+                    // server's subtitle rows as a stale
+                    // snapshot.
+                    subtitleSnapshot = null
                 }
             }
             val shownAudioOptions =
@@ -2088,15 +2150,21 @@ internal fun PlayerSettingsPanel(
                     )
                 }
             val shownSubtitleOptions =
-                (subtitleSnapshot ?: subtitleOptions)
-                    .map { snap ->
-                        snap.copy(
-                            selected = subtitleOptions
-                                .firstOrNull {
-                                    it.key == snap.key
-                                }?.selected ?: snap.selected
-                        )
-                    }
+                if (subtitleOptions.isEmpty()) {
+                    // Live truth wins over any frozen
+                    // snapshot: no tracks, no rows.
+                    emptyList()
+                } else {
+                    (subtitleSnapshot ?: subtitleOptions)
+                        .map { snap ->
+                            snap.copy(
+                                selected = subtitleOptions
+                                    .firstOrNull {
+                                        it.key == snap.key
+                                    }?.selected ?: false
+                            )
+                        }
+                }
             CompositionLocalProvider(
                 LocalFocusEntryArmed provides focusEntryArmed
             ) {

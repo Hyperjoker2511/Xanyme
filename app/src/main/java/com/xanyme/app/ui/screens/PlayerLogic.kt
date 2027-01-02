@@ -2028,13 +2028,104 @@ internal fun textTrackVerdict(
             "text tracks ($trackCount)"
 }
 
-/** Resolution a link states, in its field or its title. */
-internal fun videoLinkResolution(link: VideoLink): Int? =
-    link.resolution
-        ?: Regex("""\d{3,4}\s?x\s?(\d{3,4})\b""")
-            .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
-        ?: Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
-            .find(link.quality)?.groupValues?.get(1)?.toIntOrNull()
+/**
+ * Resolution a link states, in its field or its title,
+ * bounded to real video heights (144..4320, the same
+ * bound the stated-variant parser uses). An out-of-bound
+ * field (a negative bandwidth pin, a width, a year, a
+ * 9999 sentinel) never becomes a height: the title is
+ * read instead, and its first IN-BOUND stated height
+ * wins — "9999p 720p" is 720, "10800p" states no height
+ * at all (never its 800 suffix), "1080p60" is 1080.
+ */
+internal fun videoLinkResolution(link: VideoLink): Int? {
+    link.resolution?.takeIf { it in 144..4320 }
+        ?.let { return it }
+    Regex(
+        """(?<!\d)(\d{3,4})\s?[xX×]\s?(\d{3,4})(?!\d)"""
+    ).findAll(link.quality).forEach { match ->
+        val width = match.groupValues[1].toIntOrNull()
+        val height = match.groupValues[2].toIntOrNull()
+        if (width != null && height != null &&
+            width in 144..7680 && height in 144..4320
+        ) {
+            return height
+        }
+    }
+    Regex(
+        """(?<!\d)(\d{3,4})\s?p(?![a-zA-Z])""",
+        RegexOption.IGNORE_CASE
+    ).findAll(link.quality).forEach { match ->
+        match.groupValues[1].toIntOrNull()
+            ?.takeIf { it in 144..4320 }
+            ?.let { return it }
+    }
+    return null
+}
+
+/**
+ * Snapshot identity of the PLAYING link's subtitle
+ * tracks: its exact slot (else hoster identity), URL,
+ * stated title and row index, or "none" when nothing
+ * is playing. Subtitle row keys carry this, so a
+ * frozen panel snapshot can never match the previous
+ * server's tracks as this server's (same group/index/
+ * format ids recur across links) or tick a stale row.
+ */
+internal fun subtitleSnapshotKey(
+    link: VideoLink?,
+    index: Int
+): String = link?.let {
+    listOf(
+        it.hoster.slotId.trim()
+            .ifBlank { it.hoster.key },
+        it.url,
+        it.quality,
+        index.toString()
+    ).joinToString("|")
+} ?: "none"
+
+/**
+ * Subtitles summary precedence: the viewer's manual
+ * track pick first, then Off (their own mode, or the
+ * show's remembered Off when no manual pick this
+ * session supersedes it), then hard subs in the video,
+ * then a settled none, then Auto. Off/manual are the
+ * viewer's choice and are never hidden behind a hard
+ * or empty server claim.
+ */
+internal fun subtitleSummaryLabel(
+    hardSubbed: Boolean,
+    subPref: String,
+    intentOff: Boolean,
+    manualThisSession: Boolean,
+    tracksReady: Boolean,
+    selectedLabel: String?,
+    hasOptions: Boolean
+): String = when {
+    subPref.startsWith("track:") ->
+        selectedLabel ?: if (tracksReady) {
+            "Auto (chosen track not in this source)"
+        } else {
+            "Chosen track"
+        }
+    subPref == "off" ||
+        (intentOff && !manualThisSession) -> "Off"
+    hardSubbed -> "Hard subs (in video)"
+    tracksReady && !hasOptions -> "None in this stream"
+    subPref == "auto" -> selectedLabel
+        ?.let { "Auto \u00b7 $it" }
+        ?: if (!hasOptions) {
+            "Auto"
+        } else {
+            "Auto \u00b7 none selected"
+        }
+    else -> selectedLabel ?: if (tracksReady) {
+        "Auto (chosen track not in this source)"
+    } else {
+        "Chosen track"
+    }
+}
 
 /**
  * Server name alone (1.22.15, row 126): the source title with
@@ -2104,6 +2195,60 @@ internal fun videoLinkServerName(
         if (stripped.isNotBlank()) server = stripped
     }
     return server.trim(' ', '-', '·', '|')
+}
+
+/**
+ * Server name for DISPLAY when [videoLinkServerName]
+ * is blank (the source stated only a title like
+ * "1080p", a type and/or a language): keep that stated
+ * title, type and language so blank-server twins stay
+ * tellable apart instead of every one reading plain
+ * "Server". A named server is returned unchanged;
+ * nothing stated at all still reads "Server". The
+ * bare [videoLinkServerName] stays blank for identity
+ * roads (intent, grouping, sibling inheritance) — only
+ * the shown name is disambiguated.
+ */
+internal fun videoLinkServerDisplayName(
+    link: VideoLink,
+    effectiveType: String = effectiveSubType(link)
+): String {
+    val server = videoLinkServerName(link, effectiveType)
+    if (server.isNotBlank()) return server
+    val title = link.quality.trim().takeUnless {
+        it.isBlank() || it.equals("auto", ignoreCase = true)
+    }
+    val typeLabel = if (effectiveType.isNotEmpty()) {
+        subTypeLabel(effectiveType)
+    } else {
+        genericSubLabel(link)
+    }
+    val language = qualityRowLanguage(link, effectiveType)
+        .trim().ifBlank { null }
+    val parts = mutableListOf<String>()
+    title?.let { parts += it }
+    val titleText = title.orEmpty()
+    if (typeLabel != null &&
+        !titleText.contains(typeLabel, ignoreCase = true) &&
+        !Regex(
+            "\\b" + Regex.escape(
+                typeLabel.substringBefore(' ')
+            ) + "\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(titleText)
+    ) {
+        parts += typeLabel
+    }
+    if (language != null &&
+        !Regex(
+            "\\b" + Regex.escape(language) + "\\b",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(parts.joinToString(" "))
+    ) {
+        parts += language
+    }
+    return parts.joinToString(" \u00b7 ")
+        .ifBlank { "Server" }
 }
 
 /**
@@ -2518,6 +2663,24 @@ internal fun qualityRowIndices(
  * existing row instead of duplicating the server beside
  * itself. Truly new links append. Returns the merged
  * list and the indices that are genuinely fresh.
+ *
+ * Identity is exact, never URL+title alone (review
+ * blocker): the merge key carries the exact slot, the
+ * stated type (sub-type and video type), the stated
+ * MIME, the stream headers, the subtitle/audio track
+ * sets and the borrowed-subtitle identity. Two links
+ * that state DIFFERENT facts on any of those axes are
+ * two choices and both stay reachable — merging them
+ * kept the old row's headers/type/MIME and silently
+ * dropped the incoming choice. A return that only
+ * FILLS facts in (blank slot/type/MIME, a subset of
+ * the headers/tracks/borrowed set growing richer)
+ * still merges in place, when exactly one existing row
+ * is compatible; two compatible rows are ambiguous and
+ * the arrival claims neither by guess. The merged row
+ * keeps the INCOMING slot when one is stated, so a
+ * stated-variant resolve landing on an unstated row
+ * leaves that row carrying its exact slot.
  */
 internal fun mergeIncomingLinks(
     existing: List<VideoLink>,
@@ -2525,42 +2688,153 @@ internal fun mergeIncomingLinks(
 ): Pair<List<VideoLink>, List<Int>> {
     val out = existing.toMutableList()
     val fresh = mutableListOf<Int>()
-    fun keyOf(link: VideoLink): String =
-        // Hoster identity in the key (1.23.18): same
-        // URL+title from the Japanese and English
-        // servers are two choices, never merged.
-        link.url + "|" + link.quality.lowercase() +
-            "|" + link.hoster.key +
-            "|h:" + (videoLinkResolution(link) ?: 0) +
-            "|bw:" + (link.bitrate ?: 0) +
-            "|pin:" + (link.masterPinHeight ?: 0)
+    fun trackSet(
+        tracks: List<Pair<String, String>>
+    ): Set<String> = tracks.map {
+        it.first.lowercase() + "=" + it.second
+    }.toSet()
+    fun headerSet(
+        headers: Map<String, String>
+    ): Set<String> = headers.entries.map {
+        it.key.lowercase() + "=" + it.value
+    }.toSet()
+    fun keyOf(link: VideoLink): String = listOf(
+        link.url,
+        link.quality.lowercase(),
+        link.hoster.key,
+        "slot:" + link.hoster.slotId.trim().lowercase(),
+        "type:" + link.subType.trim().lowercase() +
+            "/" + link.statedVideoType.trim().uppercase(),
+        "mime:" + link.statedMimeType
+            ?.trim()?.lowercase().orEmpty(),
+        "h:" + (videoLinkResolution(link) ?: 0),
+        "bw:" + (link.bitrate ?: 0),
+        "pin:" + (link.masterPinHeight ?: 0),
+        "subs:" + trackSet(link.subtitleUrls)
+            .sorted().joinToString(","),
+        "audio:" + trackSet(link.audioUrls)
+            .sorted().joinToString(","),
+        "headers:" + headerSet(link.headers)
+            .sorted().joinToString(","),
+        "borrowed:" +
+            link.borrowedSubtitlesFrom.trim().lowercase() +
+            ":" + link.borrowedSubtitleUrls
+                .sorted().joinToString(",") +
+            ":" + headerSet(link.borrowedSubtitleHeaders)
+                .sorted().joinToString(",")
+    ).joinToString("|")
+    fun <T> subsetEither(a: Set<T>, b: Set<T>): Boolean =
+        a.containsAll(b) || b.containsAll(a)
+    fun compatible(
+        old: VideoLink,
+        link: VideoLink
+    ): Boolean {
+        if (old.url != link.url ||
+            !old.quality.equals(
+                link.quality, ignoreCase = true
+            ) ||
+            videoLinkResolution(old) !=
+                videoLinkResolution(link) ||
+            old.masterPinHeight != link.masterPinHeight
+        ) {
+            return false
+        }
+        // Exact slot: two stated slots never merge.
+        val oldSlot = old.hoster.slotId.trim()
+        val newSlot = link.hoster.slotId.trim()
+        if (oldSlot.isNotBlank() &&
+            newSlot.isNotBlank() &&
+            !oldSlot.equals(newSlot, ignoreCase = true)
+        ) {
+            return false
+        }
+        // Stated hoster identity (name/language/type):
+        // both stated and different = two servers.
+        if (old.hoster.isStated && link.hoster.isStated &&
+            old.hoster.key != link.hoster.key
+        ) {
+            return false
+        }
+        // Stated type/MIME/bitrate: a blank fills in,
+        // two different stated values stay distinct.
+        if (old.subType.isNotBlank() &&
+            link.subType.isNotBlank() &&
+            !old.subType.equals(
+                link.subType, ignoreCase = true
+            )
+        ) {
+            return false
+        }
+        if (old.statedVideoType.isNotBlank() &&
+            link.statedVideoType.isNotBlank() &&
+            !old.statedVideoType.equals(
+                link.statedVideoType, ignoreCase = true
+            )
+        ) {
+            return false
+        }
+        val oldMime = old.statedMimeType?.trim().orEmpty()
+        val newMime = link.statedMimeType?.trim().orEmpty()
+        if (oldMime.isNotBlank() && newMime.isNotBlank() &&
+            !oldMime.equals(newMime, ignoreCase = true)
+        ) {
+            return false
+        }
+        if (old.bitrate != null && link.bitrate != null &&
+            old.bitrate != link.bitrate
+        ) {
+            return false
+        }
+        if (old.hardSubbed != link.hardSubbed &&
+            old.subType.isNotBlank() &&
+            link.subType.isNotBlank()
+        ) {
+            return false
+        }
+        // Headers/tracks/borrowed identity may only
+        // grow richer (subset either way); disjoint
+        // stated sets are different choices.
+        if (!subsetEither(
+                headerSet(old.headers),
+                headerSet(link.headers)
+            ) ||
+            !subsetEither(
+                trackSet(old.subtitleUrls),
+                trackSet(link.subtitleUrls)
+            ) ||
+            !subsetEither(
+                trackSet(old.audioUrls),
+                trackSet(link.audioUrls)
+            ) ||
+            !subsetEither(
+                old.borrowedSubtitleUrls.toSet(),
+                link.borrowedSubtitleUrls.toSet()
+            ) ||
+            !subsetEither(
+                headerSet(old.borrowedSubtitleHeaders),
+                headerSet(link.borrowedSubtitleHeaders)
+            )
+        ) {
+            return false
+        }
+        if (old.borrowedSubtitlesFrom.isNotBlank() &&
+            link.borrowedSubtitlesFrom.isNotBlank() &&
+            !old.borrowedSubtitlesFrom.equals(
+                link.borrowedSubtitlesFrom,
+                ignoreCase = true
+            )
+        ) {
+            return false
+        }
+        return true
+    }
     for (link in incoming) {
         var at = out.indexOfFirst {
             keyOf(it) == keyOf(link)
         }
         if (at < 0) {
-            // Identity appearing (P2): the same
-            // URL+quality already present with NO stated
-            // identity, now arriving WITH one (or the
-            // reverse), is the same choice gaining its
-            // facts — merge in place, never a duplicate
-            // row beside itself. Only when exactly one
-            // such candidate exists: two unstated
-            // same-URL rows (JP/EN before identity was
-            // threaded) are ambiguous and a stated
-            // arrival must not claim either by guess.
             val candidates = out.indices.filter { i ->
-                val old = out[i]
-                old.url == link.url &&
-                    videoLinkResolution(old) ==
-                        videoLinkResolution(link) &&
-                    old.masterPinHeight ==
-                        link.masterPinHeight &&
-                    old.quality.equals(
-                        link.quality, ignoreCase = true
-                    ) &&
-                    (!old.hoster.isStated ||
-                        !link.hoster.isStated)
+                compatible(out[i], link)
             }
             if (candidates.size == 1) {
                 at = candidates.first()
@@ -2578,21 +2852,33 @@ internal fun mergeIncomingLinks(
                 (a + b).distinctBy {
                     it.first.lowercase() + "=" + it.second
                 }
+            val mergedType = old.subType
+                .ifBlank { link.subType }
             out[at] = old.copy(
+                // Headers union (subset either way, so
+                // no name carries two values); the
+                // incoming stated set is never dropped.
+                headers = old.headers + link.headers,
                 subtitleUrls = unionTracks(
                     old.subtitleUrls, link.subtitleUrls
                 ),
                 audioUrls = unionTracks(
                     old.audioUrls, link.audioUrls
                 ),
+                hardSubbed = old.hardSubbed ||
+                    link.hardSubbed ||
+                    mergedType == "hard",
+                subType = mergedType,
+                resolution = old.resolution
+                    ?: link.resolution,
+                bitrate = old.bitrate ?: link.bitrate,
                 borrowedSubtitlesFrom =
                     old.borrowedSubtitlesFrom.ifBlank {
                         link.borrowedSubtitlesFrom
                     },
                 borrowedSubtitleHeaders =
-                    old.borrowedSubtitleHeaders.ifEmpty {
-                        link.borrowedSubtitleHeaders
-                    },
+                    old.borrowedSubtitleHeaders +
+                        link.borrowedSubtitleHeaders,
                 // Borrowed-file identity unions with
                 // the tracks it names (1.23.37); a copy
                 // either side proved initialized is
@@ -2603,12 +2889,32 @@ internal fun mergeIncomingLinks(
                     ).distinct(),
                 initialized = old.initialized ||
                     link.initialized,
-                // Identity fills in, never blanks out.
-                hoster = if (old.hoster.isStated) {
-                    old.hoster
-                } else {
-                    link.hoster
-                },
+                // Identity fills in, never blanks out,
+                // and the INCOMING exact slot wins: a
+                // stated resolve landing on an unstated
+                // row leaves it carrying that slot.
+                hoster = com.xanyme.app.data.HosterIdentity(
+                    name = old.hoster.name
+                        .ifBlank { link.hoster.name },
+                    displayLabel = old.hoster.displayLabel
+                        .ifBlank {
+                            link.hoster.displayLabel
+                        },
+                    statedLanguage =
+                        old.hoster.statedLanguage
+                            .ifBlank {
+                                link.hoster.statedLanguage
+                            },
+                    statedType = old.hoster.statedType
+                        .ifBlank { link.hoster.statedType },
+                    slotId = link.hoster.slotId
+                        .ifBlank { old.hoster.slotId }
+                ),
+                statedMimeType = old.statedMimeType
+                    ?.takeIf { it.isNotBlank() }
+                    ?: link.statedMimeType,
+                statedVideoType = old.statedVideoType
+                    .ifBlank { link.statedVideoType },
                 // A master+pin arrival fills the pin
                 // in; a plain arrival never clears it.
                 hasMasterPin = old.hasMasterPin ||
@@ -2623,6 +2929,48 @@ internal fun mergeIncomingLinks(
         }
     }
     return out to fresh
+}
+
+/**
+ * Stamp a stated-variant resolve's exact [slotId] onto
+ * the link it produced (review blocker): conversion
+ * alone can lose the slot (the resolved Video may carry
+ * no hoster identity), and the merged row then cannot
+ * be told from a same-title twin. The tapped slot is
+ * the truth post-resolve; stated name/language/type
+ * fill from the resolved link first, then the existing
+ * row of that slot. A blank slot changes nothing.
+ */
+internal fun stampStatedSlot(
+    link: VideoLink,
+    slotId: String,
+    existing: com.xanyme.app.data.HosterIdentity?
+): VideoLink {
+    val slot = slotId.trim()
+    if (slot.isBlank()) return link
+    val hoster = com.xanyme.app.data.HosterIdentity(
+        name = link.hoster.name
+            .ifBlank { existing?.name.orEmpty() },
+        displayLabel = link.hoster.displayLabel
+            .ifBlank { existing?.displayLabel.orEmpty() },
+        statedLanguage = link.hoster.statedLanguage
+            .ifBlank {
+                existing?.statedLanguage.orEmpty()
+            },
+        statedType = link.hoster.statedType
+            .ifBlank { existing?.statedType.orEmpty() },
+        slotId = slot
+    )
+    val type = link.subType.ifBlank {
+        hoster.statedType.takeIf {
+            it in setOf("hard", "soft", "dub", "sub")
+        }.orEmpty()
+    }
+    return link.copy(
+        hoster = hoster,
+        subType = type,
+        hardSubbed = link.hardSubbed || type == "hard"
+    )
 }
 
 /**
@@ -2766,22 +3114,48 @@ internal fun manualPendingTargetIndex(
         .map { it.hoster.key }
         .filter { it != "||" }
         .toSet()
+    // Exact slot first (review blocker): a stated
+    // resolve stamped with its slot targets that slot's
+    // row even when a same-URL/title twin of another
+    // slot stands beside it; the row must still be the
+    // resolved variant (same URL, title or height).
+    val incomingSlots = incoming
+        .map { it.hoster.slotId.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .toSet()
     val candidates = if (freshIndices.isNotEmpty()) {
         freshIndices.filter { it in merged.indices }
     } else {
         merged.indices.filter { i ->
             val link = merged[i]
-            val identityMatch =
-                incomingIdentities.isNotEmpty() &&
-                    link.hoster.key in incomingIdentities
             val urlQualityMatch = incoming.any {
                 it.url == link.url &&
                     it.quality.equals(
                         link.quality, ignoreCase = true
                     )
             }
-            if (incomingIdentities.isNotEmpty()) {
-                identityMatch && urlQualityMatch
+            if (incomingSlots.isNotEmpty()) {
+                link.hoster.slotId.trim().lowercase() in
+                    incomingSlots &&
+                    incoming.any { inc ->
+                        inc.hoster.slotId.trim()
+                            .equals(
+                                link.hoster.slotId.trim(),
+                                ignoreCase = true
+                            ) &&
+                            (inc.url == link.url ||
+                                inc.quality.equals(
+                                    link.quality,
+                                    ignoreCase = true
+                                ) ||
+                                (videoLinkResolution(inc) !=
+                                    null &&
+                                    videoLinkResolution(inc) ==
+                                    videoLinkResolution(link)))
+                    }
+            } else if (incomingIdentities.isNotEmpty()) {
+                link.hoster.key in incomingIdentities &&
+                    urlQualityMatch
             } else {
                 urlQualityMatch
             }
@@ -2791,7 +3165,12 @@ internal fun manualPendingTargetIndex(
     fun incomingOrder(index: Int): Int {
         val link = merged[index]
         val at = incoming.indexOfFirst {
-            it.url == link.url &&
+            (incomingSlots.isEmpty() ||
+                it.hoster.slotId.trim().equals(
+                    link.hoster.slotId.trim(),
+                    ignoreCase = true
+                )) &&
+                it.url == link.url &&
                 it.quality.equals(
                     link.quality, ignoreCase = true
                 ) &&
@@ -6996,6 +7375,47 @@ internal fun manifestVariantOptions(
             it.height
         }.thenByDescending { it.bitrate }
     )
+}
+
+/**
+ * The variant a manifest tap pins (review blocker):
+ * exact height AND exact bitrate when the tap stated
+ * a bitrate — never the nearest bitrate, which played
+ * a different track than the row the viewer tapped.
+ * With track data available the exact track row (its
+ * group/trackIndex) is the target; a bitrate-only tap
+ * (height unstated) likewise matches bitrate exactly.
+ * No exact row = null, and the caller pins by size /
+ * waits for the exact track instead of substituting.
+ * A height-only tap keeps the selected/first row at
+ * that height. Pure, contract-tested.
+ */
+internal fun exactVariantOption(
+    options: List<VideoVariantOption>,
+    height: Int,
+    bitrate: Int
+): VideoVariantOption? = when {
+    bitrate > 0 && height > 0 -> options
+        .filter {
+            it.height == height && it.bitrate == bitrate
+        }
+        .let { exact ->
+            exact.firstOrNull { it.group != null }
+                ?: exact.firstOrNull()
+        }
+    bitrate > 0 -> options
+        .filter { it.bitrate == bitrate }
+        .let { exact ->
+            exact.firstOrNull { it.group != null }
+                ?: exact.firstOrNull()
+        }
+    height > 0 -> options
+        .filter { it.height == height }
+        .let { atHeight ->
+            atHeight.firstOrNull { it.selected }
+                ?: atHeight.firstOrNull()
+        }
+    else -> null
 }
 
 /**

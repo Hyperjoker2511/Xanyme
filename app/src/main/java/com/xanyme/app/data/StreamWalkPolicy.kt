@@ -101,9 +101,30 @@ object StreamWalkPolicy {
      *  health; details/load-all/self-test never do,
      *  timeout never does. Pure. */
     enum class RoadOrigin { PLAY, TAP, DETAILS, LOAD_ALL, SELF_TEST }
+    /** The viewer's own road (play walk / explicit
+     *  tap): only this origin may strike health or
+     *  the source breaker as a manual origin. A
+     *  raced outcome keeps its CREATOR's origin —
+     *  a details/load-all answer a tap merely
+     *  joined never strikes as a tap, and a tap
+     *  answer load-all joined never loses its
+     *  strike to the joiner. Pure. */
+    fun originManual(origin: RoadOrigin): Boolean =
+        origin == RoadOrigin.PLAY ||
+            origin == RoadOrigin.TAP
     fun strikeAllowed(origin: RoadOrigin, timedOut: Boolean, rateLimited: Boolean): Boolean =
         !timedOut && !rateLimited &&
-            (origin == RoadOrigin.PLAY || origin == RoadOrigin.TAP)
+            originManual(origin)
+    /** May this origin park a DROPPED row beside
+     *  its answer? Play/tap/self-test answers park
+     *  their failure honestly; a details/load-all
+     *  listing miss parks nothing dropped — the
+     *  server stays a tappable pending row, even
+     *  when a tap joins that raced outcome and
+     *  reads the failure itself. Pure. */
+    fun parkDroppedAllowed(origin: RoadOrigin): Boolean =
+        origin != RoadOrigin.DETAILS &&
+            origin != RoadOrigin.LOAD_ALL
     /** Remaining on the one attempt clock; a leg gets
      *  min(cap, remaining), never a floor past it. */
     fun attemptRemainingMs(startedAtMs: Long, nowMs: Long): Long =
@@ -2062,8 +2083,15 @@ object StreamWalkPolicy {
      *  Pure. */
     fun videoIdentityKey(
         dedupeKey: String,
-        identityKey: String
-    ): String = dedupeKey + "|hoster:" + identityKey
+        identityKey: String,
+        // Master+pin segment (1.23.37 review): Auto
+        // and a pinned height of one master can
+        // share URL/title/tracks; the pin is part
+        // of identity. Blank appends nothing, so
+        // pin-less keys read exactly as before.
+        pinKey: String = ""
+    ): String = dedupeKey + "|hoster:" + identityKey +
+        if (pinKey.isBlank()) "" else "|pin:" + pinKey
 
     /** Display label with its uniqueness suffixes
      *  removed (gate P1-7): a trailing " (2)" copy
@@ -2423,6 +2451,11 @@ object StreamWalkPolicy {
                 isAuto -> "Auto"
                 height != null && height > 0 ->
                     "${height}p"
+                // Factless (height 0, no bandwidth)
+                // is never "0p" and never an invented
+                // height/bitrate.
+                height == 0 && bandwidth <= 0L ->
+                    "Quality not stated"
                 else -> masterBitrateLabel(bandwidth)
             }
     }
@@ -2543,7 +2576,9 @@ object StreamWalkPolicy {
      * Quality rows for one master: every declared
      * height best-first, then every bandwidth-only
      * row by bitrate, Auto last as its own honest
-     * row. Fewer than two renditions is no new
+     * row. Factless renditions make no pinned row
+     * (Auto represents them; never "0p"). Fewer
+     * than two renditions is no new
      * choice (a single-rendition master gains nothing
      * from a pin + Auto pair) and reads empty — the
      * stated row stands exactly as the source gave
@@ -2553,7 +2588,30 @@ object StreamWalkPolicy {
         renditions: List<MasterRendition>
     ): List<MasterQualityRow> {
         if (renditions.size < 2) return emptyList()
-        return renditions.map {
+        // Factless renditions (no height, no
+        // bandwidth) cannot be pinned — there is
+        // no fact to pin by — so they make no row
+        // of their own and never read "0p". The
+        // Auto row (the master itself, adaptive)
+        // is their honest representation; nothing
+        // is invented for them. One real height
+        // plus a factless sibling therefore still
+        // expands to that height + Auto, while an
+        // all-factless master makes no rows and
+        // the stated row stands untouched.
+        val pinned = renditions.filter {
+            it.height != 0 || it.bandwidth > 0L
+        }
+        if (pinned.isEmpty()) return emptyList()
+        // A lone pinned rendition with no factless
+        // sibling is the single-rendition master:
+        // no new choice, no invented Auto pair.
+        if (pinned.size == 1 &&
+            pinned.size == renditions.size
+        ) {
+            return emptyList()
+        }
+        return pinned.map {
             MasterQualityRow(it.height, it.bandwidth, false)
         } + MasterQualityRow(null, 0L, true)
     }

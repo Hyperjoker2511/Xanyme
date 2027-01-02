@@ -1,12 +1,22 @@
 package com.xanyme.app
 
 import com.xanyme.app.data.ChapterMark
+import com.xanyme.app.data.HosterIdentity
 import com.xanyme.app.data.VideoLink
 import com.xanyme.app.ui.screens.borrowSiblingSubtitles
 import com.xanyme.app.ui.screens.borrowSubtitlesFromExplicitDonor
 import com.xanyme.app.ui.screens.borrowedSubtitleRouteUrls
 import com.xanyme.app.ui.screens.detailsFillDueLocal
 import com.xanyme.app.ui.screens.detailsPausedForBuffer
+import com.xanyme.app.ui.screens.exactVariantOption
+import com.xanyme.app.ui.screens.manualPendingTargetIndex
+import com.xanyme.app.ui.screens.mergeIncomingLinks
+import com.xanyme.app.ui.screens.stampStatedSlot
+import com.xanyme.app.ui.screens.subtitleSnapshotKey
+import com.xanyme.app.ui.screens.subtitleSummaryLabel
+import com.xanyme.app.ui.screens.VideoVariantOption
+import com.xanyme.app.ui.screens.videoLinkResolution
+import com.xanyme.app.ui.screens.videoLinkServerDisplayName
 import com.xanyme.app.ui.screens.hardStripBorrowedSubtitles
 import com.xanyme.app.ui.screens.keptQualityResolveDue
 import com.xanyme.app.ui.screens.playbackCacheHeaderIdentity
@@ -17,6 +27,7 @@ import com.xanyme.app.ui.screens.toLink
 import eu.kanade.tachiyomi.animesource.model.Video
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,7 +47,13 @@ import org.junit.Test
  * Wiring in PlayerScreen (pause-not-cancel, debounced
  * same-link re-prepare, hard prepare filter,
  * generation guard, donor offset stamp) is traced
- * there; device proof owed.
+ * there; device proof owed. Review blockers below:
+ * exact merge identity (slot/type/tracks/headers/
+ * MIME/borrowed, incoming slot kept), exact manifest
+ * bitrate/track (no nearest), stated post-resolve
+ * slot, blank-server stated disambiguation, bounded
+ * resolution, subtitle snapshot key + Off/manual
+ * summary precedence, Load-all manual origin.
  */
 class Fix12337PlayerTest {
 
@@ -515,6 +532,437 @@ class Fix12337PlayerTest {
         assertEquals(
             base,
             playbackCacheHeaderIdentity(base, emptyMap())
+        )
+    }
+
+    // Merge identity is exact: a stated difference on
+    // slot, type, tracks, headers, MIME or borrowed
+    // identity is a second reachable choice, never a
+    // silent merge that drops the incoming facts.
+    @Test fun mergeKeyExactIdentity() {
+        val base = VideoLink(
+            url = "https://cdn.example/v.m3u8",
+            quality = "Yuki 720p",
+            headers = mapOf(
+                "Referer" to "https://a.example/"
+            ),
+            subtitleUrls = listOf(
+                "English" to "https://subs.example/en.vtt"
+            ),
+            audioUrls = listOf(
+                "Japanese" to "https://cdn.example/ja.m4a"
+            ),
+            subType = "soft",
+            resolution = 720,
+            hoster = HosterIdentity(
+                name = "Yuki",
+                statedLanguage = "Japanese",
+                statedType = "soft",
+                slotId = "slot-a"
+            ),
+            statedMimeType = "application/x-mpegURL"
+        )
+        val distinct = listOf(
+            base.copy(
+                hoster = base.hoster.copy(slotId = "slot-b")
+            ),
+            base.copy(subType = "dub"),
+            base.copy(
+                subtitleUrls = listOf(
+                    "Hindi" to
+                        "https://subs.example/hi.vtt"
+                )
+            ),
+            base.copy(
+                audioUrls = listOf(
+                    "English" to
+                        "https://cdn.example/en.m4a"
+                )
+            ),
+            base.copy(
+                headers = mapOf(
+                    "Referer" to "https://b.example/"
+                )
+            ),
+            base.copy(statedMimeType = "video/mp4"),
+            base.copy(statedVideoType = "TRAILER")
+        )
+        for (variant in distinct) {
+            val (merged, fresh) =
+                mergeIncomingLinks(listOf(base), listOf(variant))
+            assertEquals(2, merged.size)
+            assertEquals(listOf(1), fresh)
+        }
+        // Borrowed identity alone differs: same tracks,
+        // different donor + borrowed file set.
+        val borrowedBase = base.copy(
+            borrowedSubtitlesFrom = "Bird Soft sub",
+            borrowedSubtitleUrls = listOf(
+                "https://subs.example/bird-en.vtt"
+            )
+        )
+        val borrowedOther = base.copy(
+            borrowedSubtitlesFrom = "Alpha Soft sub",
+            borrowedSubtitleUrls = listOf(
+                "https://subs.example/alpha-en.vtt"
+            )
+        )
+        assertEquals(
+            2,
+            mergeIncomingLinks(
+                listOf(borrowedBase), listOf(borrowedOther)
+            ).first.size
+        )
+    }
+
+    // A return that only fills facts in merges in
+    // place and keeps the INCOMING exact slot.
+    @Test fun mergeFillsFactsKeepsIncomingSlot() {
+        val old = VideoLink(
+            url = "https://cdn.example/v.m3u8",
+            quality = "Yuki 720p",
+            subtitleUrls = listOf(
+                "English" to "https://subs.example/en.vtt"
+            ),
+            resolution = 720,
+            hoster = HosterIdentity(
+                name = "Yuki",
+                statedLanguage = "Japanese",
+                statedType = "soft"
+            )
+        )
+        val incoming = old.copy(
+            headers = mapOf(
+                "Referer" to "https://a.example/"
+            ),
+            subtitleUrls = listOf(
+                "English" to "https://subs.example/en.vtt",
+                "Hindi" to "https://subs.example/hi.vtt"
+            ),
+            subType = "soft",
+            borrowedSubtitlesFrom = "Bird Soft sub",
+            borrowedSubtitleUrls = listOf(
+                "https://subs.example/hi.vtt"
+            ),
+            hoster = old.hoster.copy(slotId = "slot-z"),
+            statedMimeType = "application/x-mpegURL"
+        )
+        val (merged, fresh) =
+            mergeIncomingLinks(listOf(old), listOf(incoming))
+        assertEquals(1, merged.size)
+        assertTrue(fresh.isEmpty())
+        assertEquals("slot-z", merged[0].hoster.slotId)
+        assertEquals(
+            mapOf("Referer" to "https://a.example/"),
+            merged[0].headers
+        )
+        assertEquals(
+            "application/x-mpegURL",
+            merged[0].statedMimeType
+        )
+        assertEquals("soft", merged[0].subType)
+        assertEquals(2, merged[0].subtitleUrls.size)
+        assertEquals(
+            listOf("https://subs.example/hi.vtt"),
+            merged[0].borrowedSubtitleUrls
+        )
+    }
+
+    // Manifest tap: exact height+bitrate track, exact
+    // bitrate alone, and NO nearest substitution.
+    @Test fun manifestTapExactBitrateNoNearest() {
+        fun option(
+            height: Int, bitrate: Int, index: Int,
+            selected: Boolean = false
+        ) = VideoVariantOption(
+            label = "${height}p",
+            detail = "",
+            height = height,
+            bitrate = bitrate,
+            group = null,
+            trackIndex = index,
+            selected = selected,
+            playingNow = false,
+            key = "qv:$height:$bitrate:$index"
+        )
+        val options = listOf(
+            option(720, 2_000_000, 0),
+            option(720, 4_000_000, 1, selected = true),
+            option(1080, 4_000_000, 2),
+            option(720, 0, 3)
+        )
+        assertEquals(
+            1,
+            exactVariantOption(
+                options, 720, 4_000_000
+            )?.trackIndex
+        )
+        // 3 Mbps was never stated: no nearest 2/4 Mbps.
+        assertNull(
+            exactVariantOption(options, 720, 3_000_000)
+        )
+        assertNull(
+            exactVariantOption(options, 0, 3_000_000)
+        )
+        // Bitrate-only tap matches bitrate exactly.
+        assertEquals(
+            1,
+            exactVariantOption(
+                options, 0, 4_000_000
+            )?.trackIndex
+        )
+        // Height-only tap keeps the selected row.
+        assertEquals(
+            1,
+            exactVariantOption(options, 720, 0)?.trackIndex
+        )
+        assertNull(exactVariantOption(options, 480, 0))
+        assertNull(exactVariantOption(options, 0, 0))
+    }
+
+    // Stated resolve: the tapped slot stamps onto the
+    // resolved link, and targeting picks that slot's
+    // twin, not the same-title other slot.
+    @Test fun statedPostResolveSlot() {
+        val resolved = VideoLink(
+            url = "https://cdn.example/v.m3u8",
+            quality = "720p",
+            resolution = 720
+        )
+        val existing = HosterIdentity(
+            name = "Yuki",
+            displayLabel = "Yuki Japanese",
+            statedLanguage = "Japanese",
+            statedType = "soft",
+            slotId = "slot-old"
+        )
+        val stamped =
+            stampStatedSlot(resolved, "slot-new", existing)
+        assertEquals("slot-new", stamped.hoster.slotId)
+        assertEquals("Yuki", stamped.hoster.name)
+        assertEquals(
+            "Japanese", stamped.hoster.statedLanguage
+        )
+        assertEquals("soft", stamped.subType)
+        assertEquals(
+            resolved, stampStatedSlot(resolved, " ", existing)
+        )
+        val twinA = stamped.copy(
+            hoster = stamped.hoster.copy(slotId = "slot-a")
+        )
+        val twinB = stamped.copy(
+            hoster = stamped.hoster.copy(slotId = "slot-b")
+        )
+        assertEquals(
+            1,
+            manualPendingTargetIndex(
+                listOf(twinA, twinB),
+                listOf(twinB), emptyList(), 720
+            )
+        )
+        assertEquals(
+            0,
+            manualPendingTargetIndex(
+                listOf(twinA, twinB),
+                listOf(twinA), emptyList(), 720
+            )
+        )
+    }
+
+    // Blank server: stated title/type/language stay
+    // visible so twins are tellable apart.
+    @Test fun blankServerKeepsStatedFacts() {
+        assertEquals(
+            "1080p · Soft sub · English",
+            videoLinkServerDisplayName(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = "1080p",
+                    subType = "soft",
+                    hoster = HosterIdentity(
+                        statedLanguage = "English",
+                        statedType = "soft"
+                    )
+                )
+            )
+        )
+        assertEquals(
+            "720p · Hard sub",
+            videoLinkServerDisplayName(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = "720p",
+                    subType = "hard"
+                )
+            )
+        )
+        assertEquals(
+            "Dub · Hindi",
+            videoLinkServerDisplayName(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = "",
+                    subType = "dub",
+                    hoster = HosterIdentity(
+                        statedLanguage = "Hindi",
+                        statedType = "dub"
+                    )
+                )
+            )
+        )
+        assertEquals(
+            "Server",
+            videoLinkServerDisplayName(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = "Auto"
+                )
+            )
+        )
+        // A named server is unchanged.
+        assertEquals(
+            "Yuki",
+            videoLinkServerDisplayName(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = "Yuki 720p",
+                    subType = "soft"
+                )
+            )
+        )
+    }
+
+    // Resolution bounds: 144..4320 only, field or
+    // title, first in-bound title height wins.
+    @Test fun videoLinkResolutionBounds() {
+        fun res(field: Int?, title: String) =
+            videoLinkResolution(
+                VideoLink(
+                    url = "https://cdn.example/v.m3u8",
+                    quality = title,
+                    resolution = field
+                )
+            )
+        assertEquals(144, res(144, ""))
+        assertEquals(4320, res(4320, ""))
+        assertEquals(720, res(143, "720p"))
+        assertEquals(720, res(9999, "720p"))
+        assertNull(res(4321, ""))
+        assertNull(res(-2500, ""))
+        assertEquals(720, res(null, "9999p 720p"))
+        assertNull(res(null, "10800p"))
+        assertEquals(1080, res(null, "1080p60"))
+        assertEquals(1080, res(null, "1920x1080"))
+        assertEquals(1280, res(null, "720x1280"))
+        assertNull(res(null, "9999x720"))
+        assertNull(res(null, "128x720"))
+        assertNull(res(null, "Auto"))
+    }
+
+    // Subtitle snapshot key is the playing link (or
+    // none); summary Off/manual outrank hard/none.
+    @Test fun subtitleSnapshotAndSummaryPrecedence() {
+        assertEquals("none", subtitleSnapshotKey(null, -1))
+        val playing = VideoLink(
+            url = "https://cdn.example/v.m3u8",
+            quality = "Yuki 720p",
+            hoster = HosterIdentity(slotId = "slot-a")
+        )
+        assertEquals(
+            "slot-a|https://cdn.example/v.m3u8|Yuki 720p|2",
+            subtitleSnapshotKey(playing, 2)
+        )
+        assertFalse(
+            subtitleSnapshotKey(playing, 2) ==
+                subtitleSnapshotKey(
+                    playing.copy(
+                        hoster = HosterIdentity(
+                            slotId = "slot-b"
+                        )
+                    ),
+                    2
+                )
+        )
+        fun summary(
+            hard: Boolean = false,
+            pref: String = "auto",
+            intentOff: Boolean = false,
+            manual: Boolean = false,
+            ready: Boolean = true,
+            selected: String? = null,
+            options: Boolean = true
+        ) = subtitleSummaryLabel(
+            hard, pref, intentOff, manual, ready,
+            selected, options
+        )
+        // Off beats hard and settled-none.
+        assertEquals(
+            "Off",
+            summary(hard = true, pref = "off")
+        )
+        assertEquals(
+            "Off",
+            summary(pref = "off", options = false)
+        )
+        // Manual track beats hard, none and intent Off.
+        assertEquals(
+            "English",
+            summary(
+                hard = true, pref = "track:en",
+                intentOff = true, selected = "English"
+            )
+        )
+        assertEquals(
+            "Auto (chosen track not in this source)",
+            summary(pref = "track:en", options = false)
+        )
+        // Remembered Off counts until a manual pick.
+        assertEquals(
+            "Off", summary(intentOff = true)
+        )
+        assertEquals(
+            "Auto · English",
+            summary(
+                intentOff = true, manual = true,
+                selected = "English"
+            )
+        )
+        assertEquals(
+            "Hard subs (in video)", summary(hard = true)
+        )
+        assertEquals(
+            "None in this stream",
+            summary(options = false)
+        )
+    }
+
+    // Wiring: Load all passes its origin (manual tap
+    // is manual, auto fill is background), the stated
+    // tap stamps its slot, and no nearest-bitrate
+    // track road remains in the player.
+    @Test fun loadAllOriginAndExactWiring() {
+        val roots = listOf(
+            java.io.File("app/src/main/java"),
+            java.io.File("src/main/java")
+        )
+        val root = roots.first { it.isDirectory }
+        val screen = java.io.File(
+            root,
+            "com/xanyme/app/ui/screens/PlayerScreen.kt"
+        ).readText()
+        assertTrue(screen.contains("manualOrigin = !auto"))
+        assertTrue(screen.contains("stampStatedSlot("))
+        assertTrue(
+            screen.contains("exactVideoTrackByBitrate(")
+        )
+        assertFalse(
+            screen.contains("nearestVideoTrackByBitrate")
+        )
+        assertTrue(
+            screen.contains("subtitleSnapshotKey(")
+        )
+        assertTrue(
+            screen.contains("videoLinkServerDisplayName(")
         )
     }
 }

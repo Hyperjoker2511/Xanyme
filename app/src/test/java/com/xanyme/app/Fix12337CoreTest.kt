@@ -1,7 +1,9 @@
 package com.xanyme.app
 
+import com.xanyme.app.data.HosterIdentity
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.StreamWalkPolicy
+import com.xanyme.app.data.StreamWalkPolicy.ResolveCandidate
 import com.xanyme.app.data.TitleMatcher
 import com.xanyme.app.data.seanimeVideoHeaderMap
 import eu.kanade.tachiyomi.animesource.model.SAnime
@@ -315,8 +317,8 @@ class Fix12337CoreTest {
         // Equal score: the initialized variant is the
         // representative (no resolve round trip).
         val tied = listOf(
-            p.ResolveCandidate(false, "sub|en", 720),
-            p.ResolveCandidate(
+            ResolveCandidate(false, "sub|en", 720),
+            ResolveCandidate(
                 false, "sub|en", 720, initialized = true)
         )
         assertEquals(
@@ -325,17 +327,17 @@ class Fix12337CoreTest {
         // readiness breaks ties, never overrides
         // quality preference.
         val scored = listOf(
-            p.ResolveCandidate(
+            ResolveCandidate(
                 false, "sub|en", 480, initialized = true),
-            p.ResolveCandidate(false, "sub|en", 720)
+            ResolveCandidate(false, "sub|en", 720)
         )
         assertEquals(
             setOf(1), p.resolveNowIndices(scored, true))
         // Preferred still leads its group.
         val preferred = listOf(
-            p.ResolveCandidate(
+            ResolveCandidate(
                 false, "sub|en", 720, initialized = true),
-            p.ResolveCandidate(true, "sub|en", 480)
+            ResolveCandidate(true, "sub|en", 480)
         )
         assertEquals(
             setOf(1), p.resolveNowIndices(preferred, true))
@@ -521,5 +523,136 @@ class Fix12337CoreTest {
         assertTrue(PlaybackCache.shouldClearForVersion("2"))
         assertFalse(PlaybackCache.shouldClearForVersion(
             PlaybackCache.CACHE_IDENTITY_VERSION))
+    }
+
+    // ---- HosterIdentity slot/display ----
+
+    @Test fun hosterIdentitySlotDisplayIsStated() {
+        // Legacy identity keys exactly as before.
+        assertEquals(
+            "anidb|japanese|sub",
+            HosterIdentity(
+                name = "AniDB",
+                statedLanguage = "Japanese",
+                statedType = "sub"
+            ).key
+        )
+        assertFalse(HosterIdentity().isStated)
+        // Display-only and slot-only are stated.
+        assertTrue(HosterIdentity(
+            displayLabel = "AniDB · Japanese"
+        ).isStated)
+        assertTrue(HosterIdentity(
+            slotId = "slot:1"
+        ).isStated)
+        // Same-named twins: slot separates, and a
+        // different display separates slotless rows.
+        val twinA = HosterIdentity(
+            name = "AniDB",
+            displayLabel = "AniDB · Japanese",
+            statedLanguage = "Japanese",
+            statedType = "sub", slotId = "slot:1"
+        )
+        val twinB = twinA.copy(slotId = "slot:2")
+        assertNotEquals(twinA.key, twinB.key)
+        assertNotEquals(
+            twinA.copy(slotId = "").key,
+            twinA.copy(
+                slotId = "",
+                displayLabel = "AniDB · English"
+            ).key
+        )
+        assertTrue(twinA.key.endsWith("|slot:slot:1"))
+    }
+
+    // ---- Master rows: factless / Auto ----
+
+    @Test fun masterRowsOneHeightFactlessNoInvent() {
+        val p = StreamWalkPolicy
+        fun rows(text: String) = p.masterQualityRows(
+            p.parseMasterRenditions(text)
+        )
+        // One height + factless: height + Auto,
+        // no 0p row, no invented factless pin.
+        val onePlusFactless = rows(
+            "#EXTM3U\n" +
+                "#EXT-X-STREAM-INF:BANDWIDTH=2500000," +
+                "RESOLUTION=1280x720\n720.m3u8\n" +
+                "#EXT-X-STREAM-INF:CODECS=\"avc1\"\n" +
+                "mystery.m3u8\n"
+        )
+        assertEquals(
+            listOf("720p", "Auto"),
+            onePlusFactless.map { it.label }
+        )
+        assertEquals(
+            listOf(720, null),
+            onePlusFactless.map { it.height }
+        )
+        // All-factless and single-height masters
+        // make no rows: the stated row stands.
+        assertTrue(rows(
+            "#EXTM3U\n#EXT-X-STREAM-INF:CODECS=\"a\"\n" +
+                "a.m3u8\n#EXT-X-STREAM-INF:CODECS=\"b\"\n" +
+                "b.m3u8\n"
+        ).isEmpty())
+        assertTrue(rows(
+            "#EXTM3U\n#EXT-X-STREAM-INF:" +
+                "RESOLUTION=1280x720\n720.m3u8\n"
+        ).isEmpty())
+        // Heights + factless: factless adds no row.
+        assertEquals(
+            listOf("1080p", "720p", "Auto"),
+            rows(
+                "#EXTM3U\n" +
+                    "#EXT-X-STREAM-INF:" +
+                    "RESOLUTION=1920x1080\n1080.m3u8\n" +
+                    "#EXT-X-STREAM-INF:" +
+                    "RESOLUTION=1280x720\n720.m3u8\n" +
+                    "#EXT-X-STREAM-INF:CODECS=\"a\"\n" +
+                    "mystery.m3u8\n"
+            ).map { it.label }
+        )
+        assertEquals(
+            "Quality not stated",
+            p.MasterQualityRow(0, 0L, false).label
+        )
+    }
+
+    // ---- Road origin ----
+
+    @Test fun roadOriginStrikeAndParkTable() {
+        val p = StreamWalkPolicy
+        val o = p.RoadOrigin::class.java.enumConstants
+        assertEquals(
+            listOf(true, true, false, false, false),
+            o.map { p.originManual(it) }
+        )
+        assertEquals(
+            listOf(true, true, false, false, false),
+            o.map { p.strikeAllowed(it, false, false) }
+        )
+        // Timeout/429 never strike, any origin.
+        assertFalse(p.strikeAllowed(
+            p.RoadOrigin.TAP, timedOut = true,
+            rateLimited = false))
+        assertFalse(p.strikeAllowed(
+            p.RoadOrigin.PLAY, timedOut = false,
+            rateLimited = true))
+        // Dropped parks: play/tap/self-test yes,
+        // details/load-all never.
+        assertEquals(
+            listOf(true, true, false, false, true),
+            o.map { p.parkDroppedAllowed(it) }
+        )
+        // Pin segment only when stated (compat).
+        assertEquals(
+            "d|hoster:h",
+            p.videoIdentityKey("d", "h")
+        )
+        assertEquals(
+            "d|hoster:h|pin:m:auto:0",
+            p.videoIdentityKey("d", "h", "m:auto:0")
+        )
     }
 }

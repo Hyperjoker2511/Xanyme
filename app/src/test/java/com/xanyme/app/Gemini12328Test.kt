@@ -116,7 +116,7 @@ class Gemini12328Test {
                 ServerVariantQuality(720, false, false)
             )
         )
-        assertTrue(single.none { it.label.contains("Auto") })
+        assertTrue(single.any { it.label.contains("Auto") }) // 1.23.37 master Auto beside single height
     }
     @Test fun budgetsShortenedManualFullJoinFree() {
         val p = StreamWalkPolicy

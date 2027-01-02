@@ -653,28 +653,36 @@ internal fun autoSubtitleLabel(language: String?): String {
 }
 
 /** Server-level identity inside a row's stableKey:
- *  the stableKey is per-height (type, hoster name /
- *  language / type, resolution, row language, link
- *  host, optional bandwidth pin), so drop the
- *  resolution segment and any bandwidth pin — what
- *  remains names the server (host included), and
- *  same-name/type/language twins on different hosts
- *  stay different servers. Blank stays blank. */
+ *  the stableKey is per-height
+ *  (type|hoster|resolution|language|host|bw:N|pin:N),
+ *  so drop the resolution, bandwidth and pin
+ *  segments — what remains names the server (host
+ *  included), and same-name/type/language twins on
+ *  different hosts stay different servers. One
+ *  server's 1080p/720p/bandwidth rows share this
+ *  identity and never split into two blocks.
+ *  Blank stays blank. */
 internal fun stableServerIdentity(stableKey: String): String {
+    // Real shape (qualityRowStableKey):
+    // type|hoster|resolution|language|host|bw:N|pin:N
+    // (a bandwidth row may append one more bw:).
+    // Resolution, bandwidth and master pin are
+    // per-quality facts, never server identity:
+    // drop every bw:/pin: segment wherever it sits
+    // and the numeric resolution segment (index 2
+    // in the stated shape; a shorter legacy key
+    // keeps its segments untouched).
     val parts = stableKey.trim().lowercase()
-        .split("|").toMutableList()
-    if (parts.size == 1 && parts[0].isBlank()) return ""
-    if (parts.lastOrNull()?.startsWith("bw:") == true) {
-        parts.removeAt(parts.lastIndex)
-    }
-    // Resolution sits third from the end
-    // (resolution | row language | host); drop it
-    // only when it really is the numeric segment.
-    val resIndex = parts.size - 3
-    if (resIndex >= 0 &&
-        parts[resIndex].toIntOrNull() != null
+        .split("|").map { it.trim() }
+        .filter {
+            !it.startsWith("bw:") &&
+                !it.startsWith("pin:")
+        }.toMutableList()
+    if (parts.all { it.isBlank() }) return ""
+    if (parts.size >= 5 &&
+        parts[2].toIntOrNull() != null
     ) {
-        parts.removeAt(resIndex)
+        parts.removeAt(2)
     }
     return parts.joinToString("|")
 }
@@ -730,15 +738,22 @@ internal fun buildServerTabBlocks(
         val base = qualityServerKey(
             row.group, row.server, row.language
         )
-        val stated = listOf(
-            row.slotId.trim().lowercase(),
-            stableServerIdentity(row.stableKey)
-        ).filter { it.isNotBlank() }
-        val identified = stated.isNotEmpty()
-        val identity = if (identified) {
-            base + "|" + stated.joinToString("|")
-        } else {
-            base
+        // One stated slot IS the server: rows of the
+        // same slot never split (whatever stableKey /
+        // language / type each row states), distinct
+        // slots never collapse (same name/type twins
+        // stay two reachable blocks). Slotless rows
+        // identify by stable server identity alone;
+        // only a row stating neither falls back to
+        // the base name identity.
+        val slot = row.slotId.trim().lowercase()
+        val stable = stableServerIdentity(row.stableKey)
+        val identified = slot.isNotBlank() ||
+            stable.isNotBlank()
+        val identity = when {
+            slot.isNotBlank() -> "slot:" + slot
+            stable.isNotBlank() -> "stable:" + stable
+            else -> base
         }
         var key = serverSlotRowKey(identity)
         if (!identified && blocks[key] == null) {
@@ -834,7 +849,19 @@ internal data class ServerLinkQuality(
     // Expanded master's Auto row (1.23.22): plans
     // as the Auto row itself, never as a
     // height-less link row beside a synthetic Auto.
-    val isMasterAuto: Boolean = false
+    val isMasterAuto: Boolean = false,
+    // Link identity for plan dedupe (1.23.37):
+    // slot, stated title, type and audio/subtitle
+    // language — two links differing in any of
+    // these are distinct qualities, never merged
+    // by height alone. All defaulted: older
+    // callers stating none keep exact-duplicate
+    // merging only.
+    val slotId: String = "",
+    val title: String = "",
+    val type: String = "",
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = ""
 )
 
 /** A master-variant quality of the playing stream,
@@ -852,7 +879,18 @@ internal data class ServerVariantQuality(
     // height stated, bitrate is its identity —
     // shown and selectable by bitrate, never
     // dropped for lacking a height.
-    val bitrate: Int = 0
+    val bitrate: Int = 0,
+    // Variant identity for plan dedupe (1.23.37),
+    // as on ServerLinkQuality. Defaulted.
+    // Stated-ness is its own fact: a manifest
+    // variant may carry the playing slot as
+    // identity without becoming a stated variant
+    // (its tap pins, never resolves). Null keeps
+    // the legacy reading: slot stated = stated.
+    val stated: Boolean? = null,
+    val type: String = "",
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = ""
 )
 
 internal enum class ServerQualityAction {
@@ -875,7 +913,13 @@ internal data class PlannedServerQuality(
     val slotId: String = "",
     val title: String = "",
     // Bandwidth-only row identity (gate P2).
-    val bitrate: Int = 0
+    val bitrate: Int = 0,
+    // Carried identity (1.23.37): type and
+    // audio/subtitle language as stated, so the
+    // row's identity survives planning whole.
+    val type: String = "",
+    val audioLanguage: String = "",
+    val subtitleLanguage: String = ""
 )
 
 /** TV focus claimant on the qualities page: the
@@ -905,18 +949,25 @@ internal fun snapshotTickConsumed(
 ): Boolean = panelScrollIdle || entryPending
 
 /**
- * Quality rows inside one server, flat: heights
- * descending, each height ONCE (dedupe winner:
- * playing, then selected, then variant over link),
- * variant keys stable by height. An adaptive master
- * (>=2 distinct variant heights) gets Auto once;
- * Auto also stands alone only when the list would
- * otherwise be empty beside a real master-Auto
- * link. A single fixed quality (one 1080p link)
- * shows just "1080p" — no fake Auto, no orphan
- * heightless row. Heightless links drop when
- * real heights exist; the master-Auto link itself
- * is represented by the Auto row, never listed.
+ * Quality rows inside one server, flat, show-all:
+ * heights descending. Dedupe merges ONLY exact
+ * identity duplicates — same action class, slot,
+ * height, bitrate, title, detail, type and
+ * audio/subtitle language (a stated variant is
+ * its own action class; a link and a manifest
+ * variant of the same stated identity are the
+ * same playable height and merge, winner:
+ * playing, then selected, then variant). Rows
+ * differing in any identity field all stay.
+ * Auto is single: a stated master link always
+ * plans exactly one Auto row (AUTO_LINK, plays
+ * the master) — beside many heights, beside one
+ * height, beside factless rows, or alone; an
+ * adaptive manifest master (>=2 variant heights,
+ * no master link) gets the one AUTO_VARIANT.
+ * Stated variants alone never invent Auto.
+ * Factless rows show by stated title, else
+ * "Default" — never dropped, never "Not stated".
  * Exactly one Playing marker survives.
  */
 internal fun planServerQualities(
@@ -927,101 +978,159 @@ internal fun planServerQualities(
     // Auto is a real adaptive master only: stated
     // variants of a details-filled server (slotId
     // stated) never invent an Auto row (1.23.30).
+    fun ServerVariantQuality.isStated(): Boolean =
+        stated ?: slotId.isNotBlank()
     val variantHeights = variants
-        .filter { it.slotId.isBlank() }
+        .filter { !it.isStated() }
         .map { it.height }
         .filter { it > 0 }.distinct()
     val adaptiveMaster = variantHeights.size >= 2
+    // Detail carries the stated title identity
+    // when the label cannot: a title that is not
+    // just the height/bitrate label itself stays
+    // visible in detail, stated once.
+    fun identityDetail(
+        title: String,
+        detail: String?,
+        label: String
+    ): String? {
+        val t = title.trim()
+        val redundant = t.isBlank() ||
+            t.equals(label, ignoreCase = true) ||
+            t.equals(
+                label.removeSuffix("p"),
+                ignoreCase = true
+            )
+        return dedupeDetailParts(
+            if (redundant) "" else t,
+            detail ?: ""
+        )
+    }
+    fun identitySuffix(
+        slotId: String,
+        title: String,
+        type: String,
+        audio: String,
+        sub: String
+    ): String {
+        val parts = listOf(
+            slotId, title, type, audio, sub
+        ).map { it.trim().lowercase() }
+        return if (parts.all { it.isBlank() }) {
+            ""
+        } else {
+            ":" + parts.joinToString(":")
+        }
+    }
     val rows = mutableListOf<PlannedServerQuality>()
     variants.forEach { variant ->
-        // Bandwidth-only stated variant (gate P2):
-        // no height, but a stated bitrate is a real
-        // selectable quality — label it by bitrate,
-        // never drop it or invent a height. A
-        // variant stating neither stays dropped.
-        if (variant.height <= 0 &&
-            variant.bitrate <= 0 &&
-            variant.title.isBlank()
-        ) {
-            return@forEach
-        }
+        // Factless variant (no height, no bitrate):
+        // shown by its stated title, else plain
+        // "Default" — a stated quality is never
+        // dropped for lacking facts (1.23.37).
         val bandwidthOnly = variant.height <= 0
+        val label = when {
+            bandwidthOnly && variant.bitrate > 0 ->
+                plainBitrateLabel(variant.bitrate)
+                    ?: variant.title.trim()
+                        .ifBlank { "Default" }
+            bandwidthOnly ->
+                variant.title.trim().ifBlank { "Default" }
+            else -> "${variant.height}p"
+        }
         rows += PlannedServerQuality(
-            // Full identity key: same-height variants
-            // with distinct bitrate/detail/title are
-            // distinct rows (show-all) and MUST NOT
-            // share a Lazy key (duplicate-key crash).
+            // Full identity key: distinct rows MUST
+            // NOT share a Lazy key (duplicate-key
+            // crash); identity-free rows keep the
+            // long-standing key shape.
             key = "v:" + variant.slotId + ":" +
                 variant.height + ":" + variant.bitrate +
                 ":" + variant.title.lowercase() + ":" +
-                (variant.detail ?: "").lowercase(),
-            label = when {
-                bandwidthOnly &&
-                    variant.bitrate > 0 ->
-                    plainBitrateLabel(variant.bitrate)
-                        ?: "Quality"
-                bandwidthOnly ->
-                    variant.title.ifBlank { "Quality" }
-                else -> "${variant.height}p"
-            },
+                (variant.detail ?: "").lowercase() +
+                identitySuffix(
+                    "", "",
+                    variant.type,
+                    variant.audioLanguage,
+                    variant.subtitleLanguage
+                ),
+            label = label,
             height = variant.height.takeIf { it > 0 },
-            action = if (variant.slotId.isBlank()) {
-                ServerQualityAction.VARIANT
-            } else {
+            action = if (variant.isStated()) {
                 ServerQualityAction.STATED_VARIANT
+            } else {
+                ServerQualityAction.VARIANT
             },
             linkIndex = -1,
             selected = variant.selected,
             playing = variant.playingNow,
-            detail = variant.detail,
+            detail = identityDetail(
+                variant.title, variant.detail, label
+            ),
             slotId = variant.slotId,
             title = variant.title,
-            bitrate = variant.bitrate
+            bitrate = variant.bitrate,
+            type = variant.type,
+            audioLanguage = variant.audioLanguage,
+            subtitleLanguage = variant.subtitleLanguage
         )
     }
     links.forEach { link ->
         if (link.isMasterAuto) return@forEach
         val h = link.height?.takeIf { it > 0 }
+        val label = h?.let { "${it}p" }
+            ?: link.title.trim().ifBlank { "Default" }
         rows += PlannedServerQuality(
-            // Stable by height, never rekeyed by link
-            // index / variant-vs-link winner (ghost):
-            // the same 720p row keeps one identity as
-            // arrivals land. Heightless keeps its link.
             key = "link:" + link.linkIndex + ":" +
                 (h?.toString() ?: "") + ":" +
-                (link.detail ?: "").lowercase(),
-            // Heightless-only quality: plain
-            // "Default", never "Not stated".
-            label = h?.let { "${it}p" } ?: "Default",
+                (link.detail ?: "").lowercase() +
+                identitySuffix(
+                    link.slotId, link.title,
+                    link.type, link.audioLanguage,
+                    link.subtitleLanguage
+                ),
+            label = label,
             height = h,
             action = ServerQualityAction.LINK,
             linkIndex = link.linkIndex,
             selected = link.isCurrent,
             playing = link.isCurrent,
-            detail = link.detail
+            detail = identityDetail(
+                link.title, link.detail, label
+            ),
+            slotId = link.slotId,
+            title = link.title,
+            type = link.type,
+            audioLanguage = link.audioLanguage,
+            subtitleLanguage = link.subtitleLanguage
         )
     }
-    // Heightless links drop beside real qualities
-    // (heights OR bandwidth rows); bandwidth rows
-    // themselves always survive (gate P2).
-    val hasRealQualities = rows.any {
-        (it.height ?: 0) > 0 || it.bitrate > 0
-    }
-    // 1.23.33 show-ALL: heightless/Auto-master rows
-    // survive beside real heights (may be the 720p).
-    val kept = rows
-    // Identity dedupe: same height + same detail
-    // (+ stated title) is one row; distinct detail/
-    // bitrate/language twins all stay (show-all).
-    val deduped = kept
+    // Identity dedupe (1.23.37): only exact
+    // identity duplicates merge. Action class
+    // keeps a stated variant distinct from the
+    // playable link/manifest height beside it;
+    // slot/title/detail/type/audio/subtitle keep
+    // twins distinct. Link index is NOT identity:
+    // two links stating everything the same are
+    // one quality, the winner keeps a playable
+    // index and the merged selected/playing.
+    val deduped = rows
         .groupBy { row ->
             listOf(
-                row.height?.toString() ?: "heightless",
-                (row.detail ?: "").lowercase(),
                 if (row.action ==
-                    ServerQualityAction.STATED_VARIANT)
-                    row.title.lowercase() else "",
-                row.bitrate.toString()
+                    ServerQualityAction.STATED_VARIANT
+                ) {
+                    "stated"
+                } else {
+                    "playable"
+                },
+                row.slotId.trim().lowercase(),
+                row.height?.toString() ?: "factless",
+                row.bitrate.toString(),
+                row.title.trim().lowercase(),
+                (row.detail ?: "").lowercase(),
+                row.type.trim().lowercase(),
+                row.audioLanguage.trim().lowercase(),
+                row.subtitleLanguage.trim().lowercase()
             ).joinToString("|")
         }
         .values.map { group ->
@@ -1046,7 +1155,9 @@ internal fun planServerQualities(
             )
         }
         // Heights descending, then bandwidth rows
-        // by bitrate descending (gate P2).
+        // by bitrate descending (gate P2), factless
+        // title/Default rows last in stated order
+        // (stable sort).
         .sortedWith(
             compareByDescending<PlannedServerQuality> {
                 it.height ?: 0
@@ -1061,10 +1172,36 @@ internal fun planServerQualities(
                     }
                 }
         )
+    // Single Auto (1.23.37): a stated master link
+    // is Auto beside one height or factless rows
+    // too, not only beside 2+ heights — hiding it
+    // hid the adaptive choice itself. It plays
+    // the master link; a manual variant pick
+    // takes the tick instead (onePlayingMarker).
     val auto = when {
-        adaptiveMaster || (masterAuto != null &&
-            deduped.mapNotNull { it.height }.distinct().size >= 2) ->
-            PlannedServerQuality(
+        masterAuto != null -> PlannedServerQuality(
+            key = "auto",
+            label = "Auto",
+            height = null,
+            action = ServerQualityAction.AUTO_LINK,
+            linkIndex = masterAuto.linkIndex,
+            selected = masterAuto.isCurrent &&
+                variants.none { it.selected },
+            playing = masterAuto.isCurrent &&
+                variants.none { it.selected },
+            detail = identityDetail(
+                masterAuto.title,
+                masterAuto.detail,
+                "Auto"
+            ),
+            slotId = masterAuto.slotId,
+            title = masterAuto.title,
+            type = masterAuto.type,
+            audioLanguage = masterAuto.audioLanguage,
+            subtitleLanguage =
+                masterAuto.subtitleLanguage
+        )
+        adaptiveMaster -> PlannedServerQuality(
             key = "auto",
             label = "Auto",
             height = null,
@@ -1074,17 +1211,6 @@ internal fun planServerQualities(
             playing = variants.none { it.selected } &&
                 variants.any { it.playingNow }
         )
-        deduped.isEmpty() && masterAuto != null ->
-            PlannedServerQuality(
-                key = "auto",
-                label = "Auto",
-                height = null,
-                action = ServerQualityAction.AUTO_LINK,
-                linkIndex = masterAuto.linkIndex,
-                selected = masterAuto.isCurrent,
-                playing = masterAuto.isCurrent,
-                detail = masterAuto.detail
-            )
         else -> null
     }
     return onePlayingMarker(
