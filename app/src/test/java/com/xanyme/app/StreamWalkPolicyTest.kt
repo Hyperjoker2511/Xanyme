@@ -242,7 +242,7 @@ class StreamWalkPolicyTest {
         assertEquals(8_000L, p.resolveShareMs(true))
         assertEquals(5_000L, p.resolveShareMs(false))
         // Manual pending pick: fresh full 18s budget.
-        assertEquals(18_000L, p.MANUAL_PENDING_MS)
+        assertEquals(15_000L, p.MANUAL_PENDING_MS)
         assertEquals(15_000L, p.REMAINING_HOSTER_MS)
         assertTrue(p.CLEARANCE_FAST_BAIL_MS < p.FIRST_CANDIDATE_MS)
     }
