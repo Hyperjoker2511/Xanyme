@@ -122,7 +122,7 @@ class Gemini12328Test {
         val p = StreamWalkPolicy
         assertEquals(5_000L, p.HOSTER_LIST_MS)
         assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(6_000L, p.LATER_CANDIDATE_MS)
         assertEquals(20_000L, p.WALK_EXTENDED_MS)
         assertEquals(18_000L, p.MANUAL_PENDING_MS)
         assertEquals(30_000L, p.MANUAL_PENDING_TOTAL_MS)

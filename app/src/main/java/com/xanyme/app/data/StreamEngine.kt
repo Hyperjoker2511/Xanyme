@@ -33,7 +33,7 @@ object StreamEngine {
     const val MANUAL_DEADLINE_MS = 20_000L
     const val BACKGROUND_DEADLINE_MS = 24_000L
     const val FIRST_HOSTER_CAP_MS = 9_000L
-    const val LATER_HOSTER_CAP_MS = 8_000L
+    const val LATER_HOSTER_CAP_MS = 6_000L
     const val STILL_LOADING_MS = 8_000L
     // Hedging is deleted (tap-to-load, serial only):
     // these stay as named zeroes so no caller can
