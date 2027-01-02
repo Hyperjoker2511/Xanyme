@@ -720,7 +720,7 @@ class VideoFetchContractTest {
             val gammaRow = ExtensionBridge
                 .pendingServerRows(source.id, ep.url)
                 .first { it.rawHosterName == "Gamma" }
-            assertTrue(gammaRow.failed)
+            assertTrue(!gammaRow.failed) // 1.23.33 listing not FAILED
             assertEquals("Error", gammaRow.statusText)
             assertEquals(
                 "Server reported an error",

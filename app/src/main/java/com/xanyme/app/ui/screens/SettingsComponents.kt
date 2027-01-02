@@ -41,12 +41,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -896,6 +898,9 @@ internal fun settingsRowIcon(label: String): ImageVector {
         "subtitle" in l -> Icons.Filled.Subtitles
         "audio" in l || "volume" in l ->
             Icons.Filled.VolumeUp
+        "data saver" in l -> Icons.Filled.DataSaverOn
+        "notification" in l ->
+            Icons.Filled.NotificationsActive
         "download" in l -> Icons.Filled.CloudDownload
         "backup" in l -> Icons.Filled.CloudUpload
         "restore" in l -> Icons.Filled.Sync

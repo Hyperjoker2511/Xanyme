@@ -154,6 +154,7 @@ import com.xanyme.app.data.LocalPlaybackStore
 import com.xanyme.app.data.LocalProxyServers
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.SubtitleHeaderRoutingFactory
+import com.xanyme.app.data.sanitiseStreamHeaders
 import com.xanyme.app.data.streamHeadersFor
 import com.xanyme.app.data.subtitleHeadersFor
 import com.xanyme.app.data.PlaybackSettings
@@ -1932,7 +1933,16 @@ internal fun PlayerCore(
     var firstFrameFired by remember { mutableStateOf(false) }
     var watchdogState by remember { mutableStateOf(PlaybackWatchdogState()) }
     var autoPendingFallbacks by remember { mutableStateOf(0) }
+    // Same-link sniff-retry budget is PER LINK
+    // (1.23.33): keyed by resolve generation +
+    // index + URL, so two retries spent on one
+    // link never leave every later link in the
+    // session with a dead budget. A new link (or
+    // a fresh resolve) re-arms its own two.
     var sameLinkRetryCount by remember { mutableStateOf(0) }
+    var sameLinkRetryKey by remember {
+        mutableStateOf("")
+    }
     var donorPickBusySlot by remember { mutableStateOf<String?>(null) }
     var donorNoFilesSlot by remember { mutableStateOf<Pair<String, String>?>(null) }
     var donorNoFilesMessage by remember { mutableStateOf<String?>(null) }
@@ -5642,11 +5652,22 @@ internal fun PlayerCore(
         } else {
             val sharedClient =
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
-            val baseStreamHeaders = if (useFallbackHeaders) {
-                fallbackStreamHeadersFor(streamHeadersFor(playLink))
-            } else {
-                streamHeadersFor(playLink)
-            }
+            // Sanitise at prepare (1.23.33): stated
+            // Host/Range/Content-Length/Connection/
+            // Accept-Encoding and invalid entries
+            // never reach OkHttp (it throws on
+            // invalid values and a stated Range
+            // breaks segment reads); repeated
+            // Cookie entries merge into one.
+            val baseStreamHeaders = sanitiseStreamHeaders(
+                if (useFallbackHeaders) {
+                    fallbackStreamHeadersFor(
+                        streamHeadersFor(playLink)
+                    )
+                } else {
+                    streamHeadersFor(playLink)
+                }
+            )
             // App-road marker (stripped by the shared
             // interceptor): playback HTTP is never
             // deadline-cancelled by a resolving
@@ -5670,7 +5691,9 @@ internal fun PlayerCore(
                         subtitleFactory =
                             OkHttpDataSource.Factory(sharedClient)
                                 .setDefaultRequestProperties(
-                                    subtitleHeadersFor(playLink) +
+                                    sanitiseStreamHeaders(
+                                        subtitleHeadersFor(playLink)
+                                    ) +
                                         ("X-Xanyme-App-Road" to "1")
                                 ),
                         subtitleUrls = borrowedSubtitleUrls
@@ -5680,7 +5703,11 @@ internal fun PlayerCore(
                         subtitleFactory =
                             OkHttpDataSource.Factory(sharedClient)
                                 .setDefaultRequestProperties(
-                                    cleanSubtitleHeadersFor(streamHeadersFor(playLink)) +
+                                    sanitiseStreamHeaders(
+                                        cleanSubtitleHeadersFor(
+                                            streamHeadersFor(playLink)
+                                        )
+                                    ) +
                                         ("X-Xanyme-App-Road" to "1")
                                 ),
                         subtitleUrls = linkCleanSubs
@@ -10619,6 +10646,16 @@ internal fun PlayerCore(
                     return null
                 }
                 val streamHttpCode = httpResponseCodeOf(error.cause) ?: httpResponseCodeOf(error)
+                // 401/403 recovery gate (1.23.33):
+                // structured code first, message
+                // text only as fallback — Media3's
+                // code often rides with no "HTTP
+                // 403" words in the chain.
+                val isHttpAuthFailure =
+                    com.xanyme.app.data.Diagnostics
+                        .isHttpAuthFailure(
+                            streamHttpCode, chain
+                        )
                 val isStreamRateLimited = streamHttpCode == 429 ||
                     com.xanyme.app.data.SourceRateGate.isRateLimited(error)
                 if (manualPickLabel.isNotBlank() &&
@@ -10722,7 +10759,10 @@ internal fun PlayerCore(
                         val sniffGen = sourceGeneration
                         val targetUrl = failedLink.url
                         val resumeAt = positionMs
-                        val origHeaders = streamHeadersFor(failedLink)
+                        val origHeaders =
+                            sanitiseStreamHeaders(
+                                streamHeadersFor(failedLink)
+                            )
                         val autoMime = com.xanyme.app.data.StreamTyping.mimeFor(
                             targetUrl,
                             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
@@ -10790,6 +10830,19 @@ internal fun PlayerCore(
                                     com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
                                 }
                                 else -> null
+                            }
+                            // Per-link budget (1.23.33):
+                            // a different link (or a
+                            // fresh resolve generation)
+                            // re-arms its own two.
+                            val retryKey =
+                                "$sniffGen|$targetIdx|" +
+                                    targetUrl
+                            if (sameLinkRetryKey !=
+                                retryKey
+                            ) {
+                                sameLinkRetryKey = retryKey
+                                sameLinkRetryCount = 0
                             }
                             if (nextOverride != null && sameLinkRetryCount < 2) {
                                 sameLinkRetryCount++
@@ -10889,9 +10942,18 @@ internal fun PlayerCore(
                     // Try once without Referer/Origin before moving on.
                     failedLink != null &&
                         headerRetriedIndex != currentIndex &&
-                        com.xanyme.app.data.Diagnostics.isHttpAuthFailureText(chain) &&
-                        fallbackStreamHeadersFor(streamHeadersFor(failedLink)).size !=
-                        streamHeadersFor(failedLink).size -> {
+                        isHttpAuthFailure &&
+                        // Compare sanitised both sides
+                        // (1.23.33): a difference only
+                        // in stripped names is no
+                        // difference at prepare.
+                        sanitiseStreamHeaders(
+                            fallbackStreamHeadersFor(
+                                streamHeadersFor(failedLink)
+                            )
+                        ) != sanitiseStreamHeaders(
+                            streamHeadersFor(failedLink)
+                        ) -> {
                         headerRetriedIndex = currentIndex
                         playerNote = "Server refused headers — retrying with compatible headers…"
                         prepare(
@@ -10943,8 +11005,7 @@ internal fun PlayerCore(
                         activeSourceKeyState &&
                         com.xanyme.app.data.SourceDomain
                             .looksSigned(failedLink.url) &&
-                        com.xanyme.app.data.Diagnostics
-                            .isHttpAuthFailureText(chain) -> {
+                        isHttpAuthFailure -> {
                         signedReextractKey =
                             "$mediaId:$episodeNumber:" +
                             activeSourceKeyState

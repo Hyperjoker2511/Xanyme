@@ -290,6 +290,22 @@ object Diagnostics {
                 """\b(?:401|403)\s+(?:unauthorized|forbidden)\b"""
             ).containsMatchIn(text.lowercase())
 
+    /** 401/403 recovery gate (1.23.33): the
+     *  STRUCTURED stream HTTP code decides first —
+     *  Media3's InvalidResponseCodeException often
+     *  carries the code with no "HTTP 403" words in
+     *  its message chain, so a regex-only gate
+     *  silently skipped header recovery and the
+     *  signed-link re-extract. Text stays as the
+     *  fallback for roads with no structured code.
+     *  A structured non-auth code (404/429/5xx)
+     *  never opens the gate by itself. Pure. */
+    fun isHttpAuthFailure(
+        httpCode: Int?, text: String
+    ): Boolean =
+        httpCode == 401 || httpCode == 403 ||
+            isHttpAuthFailureText(text)
+
     /** Row 334 plain one-line verdict per failure
      *  class. Host + stage named, never tokens/query. */
     fun plainVerdict(

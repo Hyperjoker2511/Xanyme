@@ -4849,7 +4849,11 @@ internal fun fetchStreamHeadDetailed(
 
     val (first, firstCode) = probeOnce(headers, withRange = true, fallbackFlag = false)
     if (first != null) return first
-    if (firstCode == 429) return null // 429: never retry/probe again
+    if (firstCode == 429) {
+        // 1.23.33: carry 429 to caller hard-stop;
+        // null was ambiguous and fell through.
+        return StreamHeadResult(ByteArray(0), null, 429, false)
+    }
     if (firstCode == 400 || firstCode == 405 || firstCode == 416) {
         val (noRange, _) = probeOnce(headers, withRange = false, fallbackFlag = false)
         if (noRange != null) return noRange
@@ -6297,25 +6301,50 @@ internal fun languageMatches(preferred: String, candidateRaw: String?): Boolean 
     return candidateRaw.contains(preferred, ignoreCase = true)
 }
 
-internal fun trackKey(format: Format): String =
-    // 1.22.14: language intent, never a fragile id — the
-    // same English choice must land on the dub server's
-    // English track too. Old language|id keys migrate by
-    // reading the part before '|' as the language.
-    canonicalLanguageName(format.language)
+internal fun trackKey(format: Format): String {
+    val lang = canonicalLanguageName(format.language)
         ?: canonicalLanguageName(format.label)
         ?: cleanSubtitleLabel(format.label ?: format.language ?: "Subtitles")
+    val region = format.language?.substringAfter('-', "")
+        ?.takeIf { it.isNotBlank() }?.uppercase()
+    val roles = mutableListOf<String>()
+    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) roles += "forced"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) roles += "sdh"
+    if (format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0) roles += "commentary"
+    val suffix = listOfNotNull(region, roles.joinToString("+").takeIf { it.isNotBlank() }).joinToString("|")
+    return if (suffix.isBlank()) lang else "$lang|$suffix"
+}
+
+internal fun playingIdentityLine(type: String?, audioLanguage: String?, subtitleLanguage: String?, height: Int?, autoPlayingHeight: Int? = null): String {
+    val parts = mutableListOf<String>()
+    parts += type?.takeIf { it.isNotBlank() } ?: "Type not stated"
+    parts += audioLanguage?.takeIf { it.isNotBlank() }?.let { "$it audio" } ?: "Audio not stated"
+    parts += subtitleLanguage?.takeIf { it.isNotBlank() }?.let { "$it subs" } ?: "Subs not stated"
+    parts += when {
+        autoPlayingHeight != null && autoPlayingHeight > 0 -> "Auto (playing ${autoPlayingHeight}p)"
+        height != null && height > 0 -> "${height}p"
+        else -> "Quality not stated"
+    }
+    return parts.joinToString(" · ")
+}
 
 internal fun audioTrackLabel(format: Format): String {
-    val base = format.label?.takeIf { it.isNotBlank() }
-        ?: format.language?.let { displayLanguageName(it) }
-        ?: "One audio track (language not stated)"
+    val langName = format.language?.let { displayLanguageName(it) }
+    val labelName = format.label?.takeIf { it.isNotBlank() }
+    val base = when {
+        langName != null && labelName != null && !labelName.contains(langName, true) -> "$langName · $labelName"
+        langName != null -> langName
+        labelName != null -> labelName
+        else -> "Audio (language not stated)"
+    }
     val details = mutableListOf<String>()
+    if (format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0) details += "Default"
+    if (format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0) details += "Commentary"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) details += "Audio description"
     when (format.channelCount) {
-        6 -> details += "5.1"
-        8 -> details += "7.1"
-        2 -> details += "Stereo"
-        1 -> details += "Mono"
+        6 -> details += "5.1"; 8 -> details += "7.1"
+        2 -> details += "Stereo"; 1 -> details += "Mono"
+        else -> if (format.channelCount > 0) details += "${format.channelCount} ch"
     }
     format.sampleMimeType?.substringAfter('/')?.uppercase()?.let { details += it }
     return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"

@@ -118,6 +118,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.primaryTrackerWarning
+import com.xanyme.app.data.Additions12333
 import com.xanyme.app.data.CacheCare
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
@@ -206,6 +207,9 @@ internal val SETTINGS_SEARCH_SYNONYMS: Map<String, List<String>> = mapOf(
     "export" to listOf("backup", "data"),
     "import" to listOf("restore", "backup"),
     "save" to listOf("backup", "data"),
+    "saver" to listOf("data"),
+    "notifications" to listOf("notification"),
+    "alerts" to listOf("notification"),
     "group" to listOf("telegram"),
     "chat" to listOf("telegram")
 )
@@ -315,7 +319,10 @@ internal val SETTINGS_SEARCH_KEYS: List<String> = listOf(
     // Patch C groups.
     "playing skipping watching streaming tracks speed gestures",
     "cards discovery details library screen theme home rows",
-    "subtitle size place player screen"
+    "subtitle size place player screen",
+    // 1.23.33 additions.
+    "data saver quality cap save data",
+    "notifications notification alerts android"
 )
 
 @OptIn(
@@ -627,6 +634,23 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
     var preferredQuality by remember {
         mutableStateOf(PlaybackSettings.preferredQuality(context))
     }
+    // Data saver (1.23.33): caps the preferred quality
+    // above at 480p through Additions12333 — the same
+    // store the player reads — and restores it on off.
+    var dataSaverOn by remember {
+        mutableStateOf(Additions12333.isDataSaverOn(context))
+    }
+    // Notifications (1.23.33): Android's real per-app
+    // switch, refreshed on resume below (the viewer may
+    // have just changed it in Android's settings page).
+    var notificationsOn by remember {
+        mutableStateOf(
+            Additions12333.notificationsEnabled(context)
+        )
+    }
+    var notificationStatus by remember {
+        mutableStateOf<String?>(null)
+    }
     var priorityOrder by remember {
         mutableStateOf(
             com.xanyme.app.data.StreamEngine.storedPriority(context)
@@ -660,6 +684,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                     playerChoice = ExternalPlayer.mode(playerPrefs)
                     rememberedPlayerLabel = ExternalPlayer
                         .rememberedPlayer(playerPrefs)?.label
+                    notificationsOn = Additions12333
+                        .notificationsEnabled(context)
                 }
             }
             activity.lifecycle.addObserver(observer)
@@ -1371,6 +1397,18 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 PlaybackSettings.setPreferredQuality(
                     context, preferredQuality
                 )
+            }
+        }
+        if (settingsMatches("data saver quality cap save data") && sectionVisible("playback")) item {
+            SettingSwitch(
+                "Data saver",
+                "New episodes start at 480p or lower to save data — your quality pick returns when this is off",
+                dataSaverOn,
+                isTv = isTv
+            ) {
+                dataSaverOn = it
+                preferredQuality =
+                    Additions12333.setDataSaver(context, it)
             }
         }
         // Step 2 priority order: 1st/2nd/3rd server type,
@@ -2185,6 +2223,35 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 trailingButton = "Restore"
             ) {
                 requestRestore()
+            }
+        }
+        if (settingsMatches("notifications notification alerts android") && sectionVisible("about")) item {
+            SettingRow(
+                "Notifications",
+                "Opens Android's notification settings for Xanyme",
+                if (notificationsOn) "On" else "Off",
+                isTv = isTv,
+                trailingButton = "Open"
+            ) {
+                notificationStatus =
+                    if (Additions12333
+                            .openNotificationSettings(context)
+                    ) {
+                        null
+                    } else {
+                        "Android didn't open notification " +
+                            "settings on this device"
+                    }
+            }
+        }
+        if (notificationStatus != null) {
+            if (settingsMatches("notifications notification alerts android") && sectionVisible("about")) item {
+                Text(
+                    notificationStatus!!,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
         if (backupStatus != null) {

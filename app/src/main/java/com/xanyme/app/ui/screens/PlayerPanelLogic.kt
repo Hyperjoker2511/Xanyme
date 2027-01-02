@@ -1011,21 +1011,19 @@ internal fun planServerQualities(
     val hasRealQualities = rows.any {
         (it.height ?: 0) > 0 || it.bitrate > 0
     }
-    val kept = if (hasRealQualities) {
-        rows.filter {
-            (it.height ?: 0) > 0 || it.bitrate > 0 ||
-                it.title.isNotBlank()
-        }
-    } else {
-        rows
-    }
+    // 1.23.33 show-ALL: heightless/Auto-master rows
+    // survive beside real heights (may be the 720p).
+    val kept = rows
     val deduped = kept
         .groupBy { row ->
-            row.height?.takeIf { it > 0 }?.let { "h:$it" }
-                ?: row.bitrate.takeIf { it > 0 }
-                    ?.let { "bw:$it" }
-                ?: ("d:" + (row.detail ?: "")
-                    .lowercase().trim())
+            // Exact-duplicate collapse only: distinct
+            // bitrate/detail at same height both kept.
+            listOf(
+                row.height?.toString() ?: "",
+                row.bitrate.toString(),
+                (row.detail ?: "").lowercase().trim(),
+                row.title.lowercase().trim()
+            ).joinToString("|")
         }
         .values.map { group ->
             val winner = group.maxWithOrNull(

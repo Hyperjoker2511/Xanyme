@@ -50,10 +50,19 @@ object StreamTyping {
      *  actually emit inside URLs (\/ and &amp;), so
      *  "HTTPS:\\/\\/CDN\\/PL.M3U8?A=1&amp;B=2" types
      *  exactly like its plain form. */
-    private fun normalized(url: String): String =
-        url.trim().lowercase()
+    private fun normalized(url: String): String {
+        val base = url.trim().lowercase()
             .replace("\\/", "/")
             .replace("&amp;", "&")
+        // 1.23.33 link matrix: percent-encoded type
+        // tokens (%2Em3u8, type=application%2Fx-mpegurl)
+        // type like their plain form. Decode once,
+        // typing only — playback URL untouched.
+        return Regex("%([0-9a-f]{2})").replace(base) { m ->
+            m.groupValues[1].toIntOrNull(16)
+                ?.toChar()?.toString() ?: m.value
+        }
+    }
 
     internal fun hasProgressiveExtension(url: String): Boolean {
         val path = normalized(url)

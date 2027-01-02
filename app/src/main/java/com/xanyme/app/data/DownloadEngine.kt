@@ -29,6 +29,130 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
+// ── Download content guards (1.23.33) ────────────────────────
+// Pure helpers, unit-tested in DownloadFix12333Test. The rule
+// they serve: a manifest is never a finished download, and a
+// stated separate sound track is never silently dropped.
+
+/** One EXT-X-MEDIA rendition of an HLS master playlist. */
+internal data class HlsMediaRendition(
+    val type: String,
+    val groupId: String,
+    val name: String,
+    val language: String?,
+    val uri: String?,
+    val isDefault: Boolean
+)
+
+/** The chosen EXT-X-STREAM-INF variant and the rendition
+ *  groups it names (AUDIO= / SUBTITLES=), when it names any. */
+internal data class HlsVariant(
+    val uri: String,
+    val bandwidth: Long,
+    val height: Int?,
+    val audioGroup: String?,
+    val subtitlesGroup: String?
+)
+
+/** Attribute list of an HLS tag line, quote-aware: a NAME may
+ *  itself contain commas and '=' signs. */
+internal fun parseHlsAttributes(line: String): Map<String, String> {
+    val attrs = mutableMapOf<String, String>()
+    val body = line.substringAfter(':', "")
+    for (m in Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""").findAll(body)) {
+        attrs[m.groupValues[1]] =
+            m.groupValues[2].removeSurrounding("\"").trim()
+    }
+    return attrs
+}
+
+/** Every EXT-X-MEDIA rendition a master playlist states, in
+ *  playlist order — audio, subtitles, video, captions alike.
+ *  Nothing stated is hidden from the download decision. */
+internal fun parseHlsMediaRenditions(
+    masterText: String
+): List<HlsMediaRendition> =
+    masterText.lines().mapNotNull { raw ->
+        val line = raw.trim()
+        if (!line.startsWith("#EXT-X-MEDIA:")) return@mapNotNull null
+        val a = parseHlsAttributes(line)
+        HlsMediaRendition(
+            type = a["TYPE"].orEmpty().uppercase(),
+            groupId = a["GROUP-ID"].orEmpty(),
+            name = a["NAME"].orEmpty(),
+            language = a["LANGUAGE"]?.ifBlank { null },
+            uri = a["URI"]?.ifBlank { null },
+            isDefault = a["DEFAULT"].equals("YES", ignoreCase = true)
+        )
+    }
+
+/** Remove one attribute from an HLS tag line — used when a
+ *  rendition group could not land, so the rewritten master
+ *  does not name a group that is not in it. */
+internal fun stripHlsAttribute(line: String, name: String): String =
+    line.replace(Regex(""",?\s*$name=("[^"]*"|[^,]*)"""), "")
+        .replace(":,", ":")
+
+/** A .mpd path (query/fragment ignored) is a DASH manifest. */
+internal fun isDashManifestUrl(url: String): Boolean =
+    url.substringBefore('?').substringBefore('#')
+        .endsWith(".mpd", ignoreCase = true)
+
+internal fun isDashContentType(contentType: String): Boolean {
+    val t = contentType.lowercase()
+    return t.contains("dash+xml") || t.contains("mpeg.dash") ||
+        t.contains("vnd.mpeg.dash")
+}
+
+/** The head of a DASH manifest: an <MPD root, usually behind
+ *  an XML declaration. A media file's binary head does not
+ *  carry this text. */
+internal fun looksLikeDashManifest(head: String): Boolean {
+    val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+    return h.contains("<MPD") &&
+        (h.startsWith("<") || h.contains("urn:mpeg:dash"))
+}
+
+internal fun looksLikeHtml(head: String): Boolean {
+    val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n').lowercase()
+    return h.startsWith("<!doctype html") || h.startsWith("<html") ||
+        h.startsWith("<head") || h.startsWith("<body")
+}
+
+/** The subtitle format a file's head actually is, by its own
+ *  markers — never by the URL's claim alone. Null when the
+ *  head is empty, a web page, or no known subtitle shape. */
+internal fun detectSubtitleExtension(head: String): String? {
+    val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+    if (h.isBlank() || looksLikeHtml(h)) return null
+    return when {
+        h.startsWith("WEBVTT") -> ".vtt"
+        h.contains("<tt") || h.contains("<dfxp") -> ".ttml"
+        h.contains("[Script Info]") || h.contains("Dialogue:") -> ".ass"
+        h.contains("-->") -> ".srt"
+        else -> null
+    }
+}
+
+/** A subtitle sidecar counts only when its content is a real
+ *  subtitle (1.23.33): an HTML error page or an empty body
+ *  saved as .vtt used to count as a landed track. */
+internal fun subtitleContentLooksValid(head: String): Boolean =
+    detectSubtitleExtension(head) != null
+
+/** The sidecar extension a subtitle URL states, TTML kept as
+ *  TTML (it used to be renamed .vtt, which no parser reads
+ *  as TTML). Null when the URL states no known subtitle type. */
+internal fun statedSubtitleExtension(url: String): String? {
+    val path = url.substringBefore('?').substringBefore('#')
+    val dot = path.lastIndexOf('.')
+    if (dot < 0 || dot < path.lastIndexOf('/')) return null
+    val ext = path.substring(dot).lowercase()
+    return ext.takeIf {
+        it in setOf(".vtt", ".srt", ".ass", ".ssa", ".ttml", ".dfxp")
+    }
+}
+
 /**
  * The downloads engine (1.16.0, brief decision D5): in-process,
  * on an application-scope IO scope, ONE transfer at a time — the
@@ -71,6 +195,18 @@ object DownloadEngine {
      *  an encrypted HLS stream (EXT-X-KEY) cannot be downloaded. */
     private const val PROTECTED_PLAIN =
         "This episode's stream is protected, so it can't be downloaded."
+
+    /** 1.23.33: a DASH manifest is not a video file. Saving
+     *  the .mpd and calling it DONE was a silent broken
+     *  download; the row now fails in plain words (and the
+     *  re-resolve road first tries another offered server). */
+    private const val DASH_PLAIN =
+        "This server uses a DASH stream, which can't be downloaded yet — pick another server to download"
+
+    /** 1.23.33: sound in a separate file the local player
+     *  cannot attach. One sentence everywhere this is said. */
+    private const val SEPARATE_AUDIO_PLAIN =
+        "This server keeps sound in a separate file, so the download would be silent — pick another server to download"
 
     /** Resolution must answer within this, or the row fails in
      *  plain words instead of spinning forever (1.18.4). */
@@ -171,16 +307,23 @@ object DownloadEngine {
         row: StoredDownload? = null,
         source: AnimeCatalogueSource? = null
     ): Video? =
-        videos.sortedBy { v ->
-            com.xanyme.app.ui.screens.subTypeRank(
-                com.xanyme.app.ui.screens.parseSubType(
-                    v.videoTitle,
-                    v.subtitleTracks.isNotEmpty(),
-                    v.audioTracks.map { it.lang }
-                ),
-                preferredSubType
-            )
-        }.firstOrNull { v ->
+        // 1.23.33: a video whose sound is a separate file
+        // cannot be downloaded whole, so a muxed offer always
+        // ranks ahead of it — the download then succeeds on
+        // the feasible server instead of failing on the first.
+        videos.sortedWith(
+            compareBy<Video> { it.audioTracks.isNotEmpty() }
+                .thenBy { v ->
+                    com.xanyme.app.ui.screens.subTypeRank(
+                        com.xanyme.app.ui.screens.parseSubType(
+                            v.videoTitle,
+                            v.subtitleTracks.isNotEmpty(),
+                            v.audioTracks.map { it.lang }
+                        ),
+                        preferredSubType
+                    )
+                }
+        ).firstOrNull { v ->
             excludeUrl == null || row == null || source == null ||
                 rowFromVideo(row, v, source).videoUrl != excludeUrl
         }
@@ -266,7 +409,7 @@ object DownloadEngine {
                 if (cancelled.contains(base.id)) return@launch
                 if (video.audioTracks.isNotEmpty()) {
                     insertFailed(base, source.name,
-                        "This server keeps sound in a separate file, so the download would be silent — pick another server to download",
+                        SEPARATE_AUDIO_PLAIN,
                         "Separate audio tracks: " + video.audioTracks.map { it.lang })
                     return@launch
                 }
@@ -340,7 +483,11 @@ object DownloadEngine {
                 }
                 when (out) {
                     is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
-                        val link = out.videos.firstOrNull()
+                        // 1.23.33: prefer a muxed offer over a
+                        // separate-sound one (see pickVideo).
+                        val link = out.videos.firstOrNull {
+                            it.audioUrls.isEmpty()
+                        } ?: out.videos.firstOrNull()
                         if (link == null) {
                             insertFailed(base, out.sourceName, "No playable videos came back", "Resolver returned no links")
                             return@launch
@@ -348,7 +495,7 @@ object DownloadEngine {
                         if (cancelled.contains(base.id)) return@launch
                         if (link.audioUrls.isNotEmpty()) {
                             insertFailed(base, out.sourceName,
-                                "This server keeps sound in a separate file, so the download would be silent — pick another server to download",
+                                SEPARATE_AUDIO_PLAIN,
                                 "Separate audio: " + link.audioUrls.map { it.first })
                             return@launch
                         }
@@ -586,6 +733,15 @@ object DownloadEngine {
     private class ProtectedStream : Exception("EXT-X-KEY")
     private class Stall : Exception("stalled")
 
+    /** 1.23.33: this stream shape can never land as a whole
+     *  local file (DASH manifest, separate sound that could
+     *  not be fetched). Carries its plain sentence. It is an
+     *  IOException so the re-resolve road still tries another
+     *  offered server, but the resume-retry road must not
+     *  re-ask the same stream — it would answer the same. */
+    private class NotDownloadable(plain: String) :
+        java.io.IOException(plain)
+
     /** Download transfers never ride the shared 10 MB HTTP
      *  cache (1.18.4): segment/file bodies churned it and a
      *  cached playlist could go stale. Same DNS/cookies/UA. */
@@ -625,6 +781,10 @@ object DownloadEngine {
         }
         touchProgress(row.item.id)
         try {
+            // 1.23.33: a .mpd is a manifest, never the video.
+            if (isDashManifestUrl(row.videoUrl)) {
+                throw NotDownloadable(DASH_PLAIN)
+            }
             val isHls = sniffIsHls(row)
             if (isHls) {
                 performHls(row, dir)
@@ -646,6 +806,7 @@ object DownloadEngine {
             // with backoff, resuming from the partial bytes
             // already on disk — progress is never thrown away.
             if ((t is java.io.IOException || t is Stall) &&
+                t !is NotDownloadable &&
                 resumeAttemptsLeft > 0 && !cancelled.contains(row.item.id)
             ) {
                 stalled.remove(row.item.id)
@@ -721,23 +882,63 @@ object DownloadEngine {
             executeTracked(row.item.id, client, request) { res ->
                 if (!res.isSuccessful) return false
                 val type = res.body?.contentType()?.toString().orEmpty()
+                // 1.23.33: DASH by content type or by its
+                // <MPD head (extension-less manifest URLs
+                // used to land as a DONE manifest file).
+                if (isDashContentType(type)) {
+                    throw NotDownloadable(DASH_PLAIN)
+                }
                 if (type.contains("mpegurl", ignoreCase = true) ||
                     type.contains("m3u8", ignoreCase = true)
                 ) {
                     return true
                 }
                 val head = res.peekBody(4096).bytes()
-                    .take(16).toByteArray()
                     .toString(Charsets.UTF_8)
-                    .trimStart()
-                head.startsWith("#EXTM3U")
+                if (looksLikeDashManifest(head)) {
+                    throw NotDownloadable(DASH_PLAIN)
+                }
+                head.trimStart().startsWith("#EXTM3U")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Stall) {
             throw e
+        } catch (e: NotDownloadable) {
+            throw e
         } catch (t: Throwable) {
             false
+        }
+    }
+
+    /** 1.23.33: the last gate before DONE on the direct road.
+     *  An empty file, a DASH manifest, an HLS playlist or a
+     *  web page is not a downloaded episode, whatever the
+     *  server called it. */
+    private fun validateDirectFile(file: File) {
+        if (!file.exists() || file.length() <= 0L) {
+            throw java.io.IOException(
+                "The server sent an empty file instead of the video — tap Retry"
+            )
+        }
+        if (isDashManifestUrl(file.name)) {
+            throw NotDownloadable(DASH_PLAIN)
+        }
+        val head = file.inputStream().use { input ->
+            val buf = ByteArray(4096)
+            val n = input.read(buf)
+            if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+        }
+        when {
+            looksLikeDashManifest(head) ->
+                throw NotDownloadable(DASH_PLAIN)
+            looksLikeHtml(head) -> throw java.io.IOException(
+                "The server sent a web page instead of the video — tap Retry"
+            )
+            head.trimStart().startsWith("#EXTM3U") ->
+                throw NotDownloadable(
+                    "This server sent a playlist instead of the video file, so it can't be downloaded — pick another server"
+                )
         }
     }
 
@@ -755,7 +956,15 @@ object DownloadEngine {
             .build()
         executeTracked(row.item.id, client, request) { res ->
             if (res.code == 416 && existing > 0) {
-                // Range beyond end: the partial is already whole.
+                // Range beyond end: the partial is already
+                // whole — but whole WHAT? A manifest partial
+                // from an older build must not finish DONE.
+                try {
+                    validateDirectFile(part)
+                } catch (t: Throwable) {
+                    part.delete()
+                    throw t
+                }
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) {
                     part.copyTo(target, overwrite = true); part.delete()
@@ -766,11 +975,32 @@ object DownloadEngine {
             }
             if (!res.isSuccessful) throw HttpStatus(res.code)
             val ctype = res.header("Content-Type")?.lowercase().orEmpty()
+            if (isDashContentType(ctype)) {
+                throw NotDownloadable(DASH_PLAIN)
+            }
             if (ctype.contains("text/html")) {
                 throw java.io.IOException("The server sent a web page instead of the video — tap Retry")
             }
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
             val appending = existing > 0 && res.code == 206
+            if (!appending) {
+                // Head check before a byte is saved (1.23.33):
+                // manifest / playlist / web page bodies are
+                // refused here, not discovered after DONE.
+                val head = res.peekBody(4096).bytes()
+                    .toString(Charsets.UTF_8)
+                when {
+                    looksLikeDashManifest(head) ->
+                        throw NotDownloadable(DASH_PLAIN)
+                    looksLikeHtml(head) -> throw java.io.IOException(
+                        "The server sent a web page instead of the video — tap Retry"
+                    )
+                    head.trimStart().startsWith("#EXTM3U") ->
+                        throw NotDownloadable(
+                            "This server sent a playlist instead of the video file, so it can't be downloaded — pick another server"
+                        )
+                }
+            }
             val total = if (body.contentLength() > 0) {
                 (if (appending) existing else 0L) + body.contentLength()
             } else {
@@ -804,6 +1034,14 @@ object DownloadEngine {
             if (total > 0 && written < total) {
                 throw java.io.IOException("Download stopped early ($written of $total bytes) — tap Retry to continue")
             }
+            // Final content gate (1.23.33); an invalid partial
+            // is deleted so a retry cannot resume onto it.
+            try {
+                validateDirectFile(part)
+            } catch (t: Throwable) {
+                part.delete()
+                throw t
+            }
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) {
                 part.copyTo(target, overwrite = true)
@@ -814,21 +1052,231 @@ object DownloadEngine {
         }
     }
 
+    /**
+     * HLS download (1.23.33 rendition-complete): a media
+     * playlist downloads as before (segments + rewritten
+     * playlist.m3u8). A MASTER playlist now downloads the
+     * chosen variant AND every feasible EXT-X-MEDIA rendition
+     * in the groups that variant names — audio and subtitles
+     * each into their own folder — and the local master.m3u8
+     * points only at files actually on disk. Before, the
+     * variant alone was saved and a separate-audio master
+     * finished DONE silent. Now the default (or first) audio
+     * rendition MUST land or the row fails in plain words;
+     * extra audio languages and subtitle renditions are
+     * best-effort and are dropped from the rewritten master
+     * when they cannot land, so the local playlist never
+     * claims a track that is not there.
+     */
     private fun performHls(row: StoredDownload, dir: File) {
-        var playlistUrl = row.videoUrl
-        var text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
-        // Master playlist: pick the variant the chosen Video's
-        // resolution matches, else the highest bandwidth.
-        if (text.contains("#EXT-X-STREAM-INF")) {
-            val variant = pickVariant(text, row.resolution)
-                ?: throw java.io.IOException("The master playlist listed no variants")
-            playlistUrl = resolveUrl(playlistUrl, variant)
-            text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
-            if (text.contains("#EXT-X-STREAM-INF")) {
-                throw java.io.IOException("The playlist kept answering with a master playlist")
+        val playlistUrl = row.videoUrl
+        val text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
+        if (!text.contains("#EXT-X-STREAM-INF")) {
+            val bytes = downloadMediaPlaylist(row, playlistUrl, text, dir)
+            val subs = downloadSubtitles(row, dir)
+            finishDone(
+                row, File(dir, "playlist.m3u8").absolutePath, bytes, subs
+            )
+            return
+        }
+        val variant = pickVariant(text, row.resolution)
+            ?: throw java.io.IOException("The master playlist listed no variants")
+        val renditions = parseHlsMediaRenditions(text)
+        fun inGroup(type: String, group: String?) = renditions.filter {
+            it.type == type && it.uri != null &&
+                (group == null || it.groupId == group)
+        }
+        val audioRenditions = inGroup("AUDIO", variant.audioGroup)
+            .distinctBy { it.uri }
+        val subtitleRenditions = inGroup("SUBTITLES", variant.subtitlesGroup)
+            .distinctBy { it.uri }
+
+        var totalBytes = 0L
+        val variantUrl = resolveUrl(playlistUrl, variant.uri)
+        val variantText = fetchPlaylistText(row.item.id, variantUrl, row.headers)
+        if (variantText.contains("#EXT-X-STREAM-INF")) {
+            throw java.io.IOException("The playlist kept answering with a master playlist")
+        }
+        val variantDir = File(dir, "variant").apply { mkdirs() }
+        totalBytes += downloadMediaPlaylist(
+            row, variantUrl, variantText, variantDir,
+            // Percent only when the variant is the whole
+            // job; with renditions still to land, 100%
+            // here would be a lie.
+            reportPercent = audioRenditions.isEmpty() &&
+                subtitleRenditions.isEmpty()
+        )
+
+        // Local playlist path per downloaded rendition URI.
+        val localByUri = mutableMapOf<String, String>()
+        val audioPaths = mutableListOf<String>()
+        val sidecarSubs = mutableListOf<String>()
+
+        val requiredAudioUri = audioRenditions.firstOrNull { it.isDefault }?.uri
+            ?: audioRenditions.firstOrNull()?.uri
+        for ((index, rendition) in audioRenditions.withIndex()) {
+            val uri = rendition.uri ?: continue
+            try {
+                val rDir = File(dir, "audio$index").apply { mkdirs() }
+                val rUrl = resolveUrl(playlistUrl, uri)
+                val rText = fetchPlaylistText(row.item.id, rUrl, row.headers)
+                if (rText.contains("#EXT-X-STREAM-INF")) {
+                    throw java.io.IOException("Audio rendition answered with a master playlist")
+                }
+                totalBytes += downloadMediaPlaylist(
+                    row, rUrl, rText, rDir, reportPercent = false
+                )
+                val local = "audio$index/playlist.m3u8"
+                localByUri[uri] = local
+                audioPaths += File(dir, local).absolutePath
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (uri == requiredAudioUri) {
+                    // Stated separate sound that cannot land:
+                    // never a silent DONE.
+                    throw NotDownloadable(
+                        if (t is ProtectedStream) {
+                            "This server keeps sound in a separate protected file, so it can't be downloaded — pick another server"
+                        } else {
+                            SEPARATE_AUDIO_PLAIN
+                        }
+                    )
+                }
+                // An extra language that cannot land is
+                // dropped from the rewritten master below.
             }
         }
+
+        for ((index, rendition) in subtitleRenditions.withIndex()) {
+            val uri = rendition.uri ?: continue
+            try {
+                val rDir = File(dir, "subs$index").apply { mkdirs() }
+                val rUrl = resolveUrl(playlistUrl, uri)
+                val rText = fetchPlaylistText(row.item.id, rUrl, row.headers)
+                if (rText.contains("#EXT-X-STREAM-INF")) {
+                    throw java.io.IOException("Subtitle rendition answered with a master playlist")
+                }
+                totalBytes += downloadMediaPlaylist(
+                    row, rUrl, rText, rDir, reportPercent = false
+                )
+                localByUri[uri] = "subs$index/playlist.m3u8"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Some servers state a direct subtitle file
+                // as the rendition URI instead of a playlist:
+                // land it as a validated sidecar instead.
+                downloadSubtitleFile(
+                    row, resolveUrl(playlistUrl, uri), dir,
+                    "hls-sub-$index", row.headers
+                )?.let { sidecarSubs += it }
+            }
+        }
+
+        // Groups the rewritten master may still name: a group
+        // with a downloaded rendition, or a muxed (no-URI)
+        // rendition of a chosen group, which rides inside
+        // the variant itself.
+        val keptGroups = renditions.filter { r ->
+            (r.uri != null && localByUri.containsKey(r.uri)) ||
+                (r.uri == null &&
+                    ((r.type == "AUDIO" && r.groupId == variant.audioGroup) ||
+                        (r.type == "SUBTITLES" &&
+                            r.groupId == variant.subtitlesGroup)))
+        }.map { "${it.type}:${it.groupId}" }.toSet()
+
+        val outLines = mutableListOf<String>()
+        var pendingVariantLine: String? = null
+        var variantKept = false
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXT-X-STREAM-INF") ->
+                    pendingVariantLine = line
+                pendingVariantLine != null && line.isNotEmpty() &&
+                    !line.startsWith("#") -> {
+                    if (!variantKept && line == variant.uri) {
+                        var vLine = pendingVariantLine!!
+                        if (variant.audioGroup != null &&
+                            "AUDIO:${variant.audioGroup}" !in keptGroups
+                        ) {
+                            vLine = stripHlsAttribute(vLine, "AUDIO")
+                        }
+                        if (variant.subtitlesGroup != null &&
+                            "SUBTITLES:${variant.subtitlesGroup}" !in keptGroups
+                        ) {
+                            vLine = stripHlsAttribute(vLine, "SUBTITLES")
+                        }
+                        // A master that states renditions but
+                        // names no group on the variant: name
+                        // the downloaded group, or the player
+                        // may never attach the sound/subs.
+                        if (variant.audioGroup == null) {
+                            audioRenditions.firstOrNull {
+                                it.uri != null &&
+                                    localByUri.containsKey(it.uri)
+                            }?.let {
+                                vLine += ",AUDIO=\"${it.groupId}\""
+                            }
+                        }
+                        if (variant.subtitlesGroup == null) {
+                            subtitleRenditions.firstOrNull {
+                                it.uri != null &&
+                                    localByUri.containsKey(it.uri)
+                            }?.let {
+                                vLine += ",SUBTITLES=\"${it.groupId}\""
+                            }
+                        }
+                        outLines += vLine
+                        outLines += "variant/playlist.m3u8"
+                        variantKept = true
+                    }
+                    pendingVariantLine = null
+                }
+                line.startsWith("#EXT-X-MEDIA:") -> {
+                    val r = parseHlsMediaRenditions(line).firstOrNull()
+                    val local = r?.uri?.let { localByUri[it] }
+                    when {
+                        local != null -> outLines += line.replace(
+                            Regex("""URI="[^"]+""""), "URI=\"$local\""
+                        )
+                        r != null && r.uri == null &&
+                            "${r.type}:${r.groupId}" in keptGroups ->
+                            outLines += line
+                        // Not downloaded: the local master must
+                        // not claim it. Dropped, honestly.
+                    }
+                }
+                // I-frame trickplay variants were not
+                // downloaded; naming one would dangle.
+                line.startsWith("#EXT-X-I-FRAME-STREAM-INF") -> Unit
+                line.isNotEmpty() -> outLines += line
+            }
+        }
+        if (!variantKept) {
+            throw java.io.IOException(
+                "The master playlist's chosen variant could not be kept locally"
+            )
+        }
+        val masterFile = File(dir, "master.m3u8")
+        masterFile.writeText(outLines.joinToString("\n") + "\n")
+        val subs = sidecarSubs + downloadSubtitles(row, dir)
+        finishDone(row, masterFile.absolutePath, totalBytes, subs, audioPaths)
+    }
+
+    /** One media playlist's segments into [dir], playlist
+     *  rewritten to bare local names; returns bytes landed.
+     *  Shared by the variant and every rendition (1.23.33). */
+    private fun downloadMediaPlaylist(
+        row: StoredDownload,
+        playlistUrl: String,
+        text: String,
+        dir: File,
+        reportPercent: Boolean = true
+    ): Long {
         if (text.contains("#EXT-X-KEY")) throw ProtectedStream()
+        dir.mkdirs()
 
         // The media playlist's entries, in order: segment lines,
         // plus the EXT-X-MAP init segment when one is declared.
@@ -842,69 +1290,102 @@ object DownloadEngine {
                     val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
                     if (uri != null) entries += Entry(i, uri, isMap = true)
                 }
-                line.isNotEmpty() && !line.startsWith("#") -> entries += Entry(i, line, isMap = false)
+                line.isNotEmpty() && !line.startsWith("#") ->
+                    entries += Entry(i, line, isMap = false)
             }
         }
-        if (entries.isEmpty()) throw java.io.IOException("The playlist listed no segments")
+        if (entries.isEmpty()) {
+            throw java.io.IOException("The playlist listed no segments")
+        }
 
         val client = downloadClient()
         var totalBytes = 0L
         var doneSegments = 0
         for ((segIndex, entry) in entries.withIndex()) {
-            if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
+            if (cancelled.contains(row.item.id)) {
+                throw CancellationException("cancelled")
+            }
             val segUrl = resolveUrl(playlistUrl, entry.uri)
             val ext = extensionOf(segUrl) ?: if (entry.isMap) ".mp4" else ".ts"
             val name = if (entry.isMap) "init$ext" else "seg%05d%s".format(segIndex, ext)
             val file = File(dir, name)
-            if (file.exists() && file.length() > 0) {
-                // Resume: this segment already landed whole in
-                // an earlier attempt — keep it, don't refetch.
-                totalBytes += file.length()
-                lines[entry.lineIndex] = if (entry.isMap) {
-                    lines[entry.lineIndex].replace(Regex("URI=\"[^\"]+\""), "URI=\"$name\"")
-                } else {
-                    name
+            val alreadyLanded = if (file.exists() && file.length() > 0) {
+                try {
+                    validateDirectFile(file)
+                    true
+                } catch (t: Throwable) {
+                    // A manifest/web-page "segment" from an
+                    // older attempt is not resume material.
+                    file.delete()
+                    false
                 }
-                doneSegments++
-                progress(row, totalBytes, -1L, percent = doneSegments * 100 / entries.size)
-                continue
+            } else {
+                false
             }
-            val partFile = File(dir, "$name.part")
-            executeTracked(row.item.id, client, buildRequest(segUrl, row.headers)) { res ->
-                if (!res.isSuccessful) throw HttpStatus(res.code)
-                val body = res.body ?: throw java.io.IOException("Empty segment body")
-                body.byteStream().use { input ->
-                    partFile.outputStream().use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            out.write(buffer, 0, n)
-                            totalBytes += n
-                            touchProgress(row.item.id)
+            if (!alreadyLanded) {
+                val partFile = File(dir, "$name.part")
+                executeTracked(row.item.id, client, buildRequest(segUrl, row.headers)) { res ->
+                    if (!res.isSuccessful) throw HttpStatus(res.code)
+                    val ctype = res.header("Content-Type")
+                        ?.lowercase().orEmpty()
+                    if (isDashContentType(ctype)) {
+                        throw NotDownloadable(DASH_PLAIN)
+                    }
+                    if (ctype.contains("text/html")) {
+                        throw java.io.IOException(
+                            "The server sent a web page instead of a segment — tap Retry"
+                        )
+                    }
+                    val body = res.body
+                        ?: throw java.io.IOException("Empty segment body")
+                    body.byteStream().use { input ->
+                        partFile.outputStream().use { out ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                if (cancelled.contains(row.item.id)) {
+                                    throw CancellationException("cancelled")
+                                }
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                out.write(buffer, 0, n)
+                                touchProgress(row.item.id)
+                            }
                         }
                     }
                 }
+                try {
+                    validateDirectFile(partFile)
+                } catch (t: Throwable) {
+                    partFile.delete()
+                    throw t
+                }
+                if (file.exists()) file.delete()
+                if (!partFile.renameTo(file)) {
+                    partFile.copyTo(file, overwrite = true)
+                    partFile.delete()
+                }
             }
-            if (file.exists()) file.delete()
-            if (!partFile.renameTo(file)) {
-                partFile.copyTo(file, overwrite = true)
-                partFile.delete()
-            }
+            totalBytes += file.length()
             // The rewritten playlist names bare local files only.
             lines[entry.lineIndex] = if (entry.isMap) {
-                lines[entry.lineIndex].replace(Regex("URI=\"[^\"]+\""), "URI=\"$name\"")
+                lines[entry.lineIndex].replace(
+                    Regex("URI=\"[^\"]+\""), "URI=\"$name\""
+                )
             } else {
                 name
             }
             doneSegments++
-            progress(row, totalBytes, -1L, percent = doneSegments * 100 / entries.size)
+            progress(
+                row, totalBytes, -1L,
+                percent = if (reportPercent) {
+                    doneSegments * 100 / entries.size
+                } else {
+                    -1
+                }
+            )
         }
-        val playlistFile = File(dir, "playlist.m3u8")
-        playlistFile.writeText(lines.joinToString("\n"))
-        val subs = downloadSubtitles(row, dir)
-        finishDone(row, playlistFile.absolutePath, totalBytes, subs)
+        File(dir, "playlist.m3u8").writeText(lines.joinToString("\n"))
+        return totalBytes
     }
 
     private fun fetchPlaylistText(id: String, url: String, headers: List<Pair<String, String>>): String {
@@ -921,35 +1402,120 @@ object DownloadEngine {
 
     /** The master-playlist variant pick: the variant whose
      *  RESOLUTION height equals the chosen Video's resolution
-     *  when one matches; otherwise the highest BANDWIDTH. */
-    private fun pickVariant(masterText: String, resolution: Int?): String? {
-        data class Variant(val uri: String, val bandwidth: Long, val height: Int?)
-        val variants = mutableListOf<Variant>()
-        val lines = masterText.lines()
-        var pendingBandwidth = 0L
-        var pendingHeight: Int? = null
-        var pending = false
-        for (raw in lines) {
+     *  when one matches; otherwise the highest BANDWIDTH.
+     *  The pick carries its AUDIO=/SUBTITLES= group names so
+     *  the rendition download knows what it must fetch. */
+    private fun pickVariant(masterText: String, resolution: Int?): HlsVariant? {
+        val variants = mutableListOf<HlsVariant>()
+        var pending: Map<String, String>? = null
+        for (raw in masterText.lines()) {
             val line = raw.trim()
             when {
-                line.startsWith("#EXT-X-STREAM-INF") -> {
-                    pending = true
-                    pendingBandwidth = Regex("""BANDWIDTH=(\d+)""").find(line)
-                        ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-                    pendingHeight = Regex("""RESOLUTION=\d+x(\d+)""").find(line)
-                        ?.groupValues?.get(1)?.toIntOrNull()
-                }
-                pending && line.isNotEmpty() && !line.startsWith("#") -> {
-                    variants += Variant(line, pendingBandwidth, pendingHeight)
-                    pending = false
+                line.startsWith("#EXT-X-STREAM-INF") ->
+                    pending = parseHlsAttributes(line)
+                pending != null && line.isNotEmpty() &&
+                    !line.startsWith("#") -> {
+                    val a = pending!!
+                    variants += HlsVariant(
+                        uri = line,
+                        bandwidth = a["BANDWIDTH"]?.toLongOrNull() ?: 0L,
+                        height = a["RESOLUTION"]
+                            ?.substringAfter('x', "")
+                            ?.toIntOrNull(),
+                        audioGroup = a["AUDIO"]?.ifBlank { null },
+                        subtitlesGroup = a["SUBTITLES"]?.ifBlank { null }
+                    )
+                    pending = null
                 }
             }
         }
         if (variants.isEmpty()) return null
         if (resolution != null) {
-            variants.firstOrNull { it.height == resolution }?.let { return it.uri }
+            variants.firstOrNull { it.height == resolution }
+                ?.let { return it }
         }
-        return variants.maxByOrNull { it.bandwidth }?.uri
+        return variants.maxByOrNull { it.bandwidth }
+    }
+
+    /** The first bytes of a landed file as text, for the
+     *  content gates. Binary heads decode lossily, which is
+     *  fine: the gates look for text markers only. */
+    private fun readHead(file: File, maxBytes: Int = 8192): String {
+        if (!file.exists()) return ""
+        return file.inputStream().use { input ->
+            val buf = ByteArray(maxBytes)
+            val n = input.read(buf)
+            if (n <= 0) "" else String(buf, 0, n, Charsets.UTF_8)
+        }
+    }
+
+    /**
+     * One subtitle file, validated by content (1.23.33): an
+     * HTML error page, an empty body, or bytes with no
+     * subtitle marker do NOT count as a landed track and
+     * leave no file behind. The landed extension follows
+     * the content — TTML stays .ttml (a stated .dfxp stays
+     * .dfxp) instead of being renamed .vtt. Null on any
+     * failure: subtitles stay best-effort, never a reason
+     * to fail the episode itself.
+     */
+    private fun downloadSubtitleFile(
+        row: StoredDownload,
+        url: String,
+        dir: File,
+        baseName: String,
+        headers: List<Pair<String, String>>
+    ): String? {
+        if (cancelled.contains(row.item.id)) {
+            throw CancellationException("cancelled")
+        }
+        touchProgress(row.item.id)
+        val stated = statedSubtitleExtension(url)
+        val part = File(dir, "$baseName.part")
+        return try {
+            var landed = false
+            executeTracked(
+                row.item.id, downloadClient(), buildRequest(url, headers)
+            ) { res ->
+                if (!res.isSuccessful) return@executeTracked
+                val ctype = res.header("Content-Type")
+                    ?.lowercase().orEmpty()
+                if (ctype.contains("text/html")) return@executeTracked
+                val body = res.body ?: return@executeTracked
+                body.byteStream().use { input ->
+                    part.outputStream().use { output ->
+                        input.copyTo(output, 64 * 1024)
+                    }
+                }
+                landed = true
+            }
+            if (!landed || part.length() <= 0L) {
+                part.delete()
+                return null
+            }
+            val detected = detectSubtitleExtension(readHead(part))
+            if (detected == null) {
+                part.delete()
+                return null
+            }
+            val ext = if (detected == ".ttml" && stated == ".dfxp") {
+                ".dfxp"
+            } else {
+                detected
+            }
+            val file = File(dir, "$baseName$ext")
+            if (file.exists()) file.delete()
+            if (!part.renameTo(file)) {
+                part.copyTo(file, overwrite = true)
+                part.delete()
+            }
+            file.absolutePath
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            part.delete()
+            null
+        }
     }
 
     /** Subtitle tracks of the chosen video, downloaded beside it.
@@ -958,34 +1524,18 @@ object DownloadEngine {
     private fun downloadSubtitles(row: StoredDownload, dir: File): List<String> {
         if (row.subtitleTracks.isEmpty()) return emptyList()
         touchProgress(row.item.id)
-        val client = downloadClient()
         val out = mutableListOf<String>()
+        // Borrowed files fetch with donor identity
+        // (subtitleHeaders), never the stream's
+        // (1.22.67); old rows fall back to headers.
+        val subHeaders = row.subtitleHeaders.ifEmpty { row.headers }
         for ((index, track) in row.subtitleTracks.withIndex()) {
             val (lang, url) = track
-            try {
-                val ext = extensionOf(url)?.takeIf { it in setOf(".vtt", ".srt", ".ass", ".ssa") } ?: ".vtt"
-                val safeLang = lang.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "sub" }
-                val file = File(dir, "sub-$index-$safeLang$ext")
-                // Borrowed files fetch with donor identity
-                // (subtitleHeaders), never the stream's
-                // (1.22.67); old rows fall back to headers.
-                val subHeaders = row.subtitleHeaders
-                    .ifEmpty { row.headers }
-                if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
-                touchProgress(row.item.id)
-                executeTracked(row.item.id, client, buildRequest(url, subHeaders)) { res ->
-                    if (!res.isSuccessful) return@executeTracked
-                    val body = res.body ?: return@executeTracked
-                    body.byteStream().use { input ->
-                        file.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-                    }
-                    out += file.absolutePath
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                // Best effort (see above).
-            }
+            val safeLang = lang.replace(Regex("[^A-Za-z0-9_-]"), "_")
+                .ifBlank { "sub" }
+            downloadSubtitleFile(
+                row, url, dir, "sub-$index-$safeLang", subHeaders
+            )?.let { out += it }
         }
         return out
     }
@@ -1023,9 +1573,19 @@ object DownloadEngine {
                     } ?: PlaybackSettings.DEFAULT_SUB_TYPE,
                     excludeUrl, row, source
                 ) ?: return null
+                // 1.23.33: enqueue refused separate sound,
+                // but re-resolution used to store it anyway
+                // and finish DONE silent. Same plain refusal
+                // here (pickVideo already ranked muxed first,
+                // so this means no feasible offer exists).
+                if (video.audioTracks.isNotEmpty()) {
+                    throw NotDownloadable(SEPARATE_AUDIO_PLAIN)
+                }
                 return rowFromVideo(row, video, source)
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: NotDownloadable) {
             throw e
         } catch (t: Throwable) {
             // Fall through to the AniList road below.
@@ -1041,8 +1601,18 @@ object DownloadEngine {
                 } ?: PlaybackSettings.DEFAULT_SUB_TYPE
             )) {
                 is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
-                    val link = out.videos.firstOrNull { it.url != excludeUrl }
-                        ?: return null
+                    val candidates = out.videos.filter {
+                        it.url != excludeUrl
+                    }
+                    // Muxed first; separate sound alone is a
+                    // plain refusal, never a silent DONE.
+                    val link = candidates.firstOrNull {
+                        it.audioUrls.isEmpty()
+                    } ?: if (candidates.isNotEmpty()) {
+                        throw NotDownloadable(SEPARATE_AUDIO_PLAIN)
+                    } else {
+                        return null
+                    }
                     row.copy(
                         sourceName = out.sourceName,
                         videoUrl = link.url,
@@ -1056,6 +1626,8 @@ object DownloadEngine {
                 is com.xanyme.app.ui.screens.ResolveOutcome.Failure -> null
             }
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: NotDownloadable) {
             throw e
         } catch (t: Throwable) {
             null
@@ -1168,8 +1740,30 @@ object DownloadEngine {
         publish()
     }
 
-    private fun finishDone(row: StoredDownload, localPath: String, bytes: Long, subtitlePaths: List<String>) {
+    private fun finishDone(
+        row: StoredDownload,
+        localPath: String,
+        bytes: Long,
+        subtitlePaths: List<String>,
+        audioPaths: List<String> = emptyList()
+    ) {
         if (cancelled.contains(row.item.id)) return
+        // 1.23.33 final gate, every road: DONE means a real
+        // local file — never a manifest, never empty. An HLS
+        // playlist.m3u8/master.m3u8 is the one text file that
+        // may finish, and only with its segments beside it
+        // (downloadMediaPlaylist already landed them).
+        val file = File(localPath)
+        if (!file.exists() || file.length() <= 0L || bytes <= 0L) {
+            throw java.io.IOException(
+                "The download finished empty — tap Retry"
+            )
+        }
+        if (isDashManifestUrl(file.name) ||
+            looksLikeDashManifest(readHead(file))
+        ) {
+            throw NotDownloadable(DASH_PLAIN)
+        }
         val stored = DownloadStore.stored(row.item.id) ?: return
         DownloadStore.upsertStored(
             stored.copy(
@@ -1180,7 +1774,8 @@ object DownloadEngine {
                     localPath = localPath,
                     plainError = null,
                     progressPercent = 100,
-                    subtitlePaths = subtitlePaths
+                    subtitlePaths = subtitlePaths,
+                    audioPaths = audioPaths
                 )
             )
         )

@@ -2295,10 +2295,10 @@ object StreamWalkPolicy {
         val uri: String
     ) {
         val label: String
-            get() = if (height > 0) {
-                "${height}p"
-            } else {
-                masterBitrateLabel(bandwidth)
+            get() = when {
+                height > 0 -> "${height}p"
+                bandwidth > 0 -> masterBitrateLabel(bandwidth)
+                else -> "Quality"
             }
     }
 
@@ -2392,7 +2392,7 @@ object StreamWalkPolicy {
             val attrs = masterAttributes(line)
             val statedHeight = attrs["RESOLUTION"]
                 ?.let { resolution ->
-                    Regex("""(\d+)\s*x\s*(\d+)""")
+                    Regex("""(\d+)\s*[xX\u00d7]\s*(\d+)""")
                         .find(resolution)
                         ?.groupValues?.get(2)
                         ?.toIntOrNull()
@@ -2402,11 +2402,10 @@ object StreamWalkPolicy {
                     ?: attrs["AVERAGE-BANDWIDTH"]
                 )?.filter { it.isDigit() }
                 ?.toLongOrNull() ?: 0L
-            // Neither fact stated: no honest row and
-            // no pin identity — skip, never invent.
-            if (statedHeight == null && bandwidth <= 0L) {
-                continue
-            }
+            // 1.23.33 show-ALL: fact-less variant is
+            // still a real URI (may be the 720p) —
+            // keep as height-0 row, never invent. (uri
+            // read below; guard moved after uri.)
             val uri = lines.drop(i + 1)
                 .firstOrNull {
                     it.isNotBlank() && !it.startsWith("#")
@@ -2415,21 +2414,25 @@ object StreamWalkPolicy {
             // (see MasterRendition) — distinct per
             // bitrate, never read as a height.
             val height = statedHeight
-                ?: -((bandwidth / 1_000L)
+                ?: if (bandwidth <= 0L) 0 else -((bandwidth / 1_000L)
                     .coerceAtLeast(1L)
                     .coerceAtMost(Int.MAX_VALUE.toLong())
                     .toInt())
             found += MasterRendition(height, bandwidth, uri)
         }
-        val deduped = found.groupBy { it.height }
-            .mapValues { (_, same) ->
-                same.maxByOrNull { it.bandwidth }!!
-            }.values
+        // 1.23.33: exact-duplicate collapse only.
+        // Same-height codec/bitrate/audio-group
+        // variants are distinct choices, kept.
+        val deduped = found.distinctBy {
+            Triple(it.height, it.bandwidth, it.uri)
+        }
         val byHeight = deduped.filter { it.height > 0 }
-            .sortedByDescending { it.height }
+            .sortedWith(compareByDescending<MasterRendition> { it.height }
+                .thenByDescending { it.bandwidth })
         val byBitrate = deduped.filter { it.height < 0 }
             .sortedByDescending { it.bandwidth }
-        return byHeight + byBitrate
+        val factless = deduped.filter { it.height == 0 }
+        return byHeight + byBitrate + factless
     }
 
     /**

@@ -17,6 +17,11 @@ enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
  * -1 when no percentage is known yet. [subtitlePaths] are the
  * local subtitle files downloaded beside the video, in the
  * source's own track order — the local player's subtitle list.
+ * [audioPaths] (1.23.33) are the local HLS audio-rendition
+ * playlists downloaded beside a master playlist, in master
+ * order; the master already names them, and the paths are
+ * kept so the row honestly records the sound it carries.
+ * Old manifests have neither field's new key and read empty.
  */
 data class DownloadItem(
     val id: String, val mediaId: Int, val title: String,
@@ -34,7 +39,8 @@ data class DownloadItem(
     // card badges). Mirrors StoredDownload.resolution;
     // enriched by DownloadStore.all()/get(), never a
     // second source of truth.
-    val resolution: Int? = null
+    val resolution: Int? = null,
+    val audioPaths: List<String> = emptyList()
 )
 
 /** Download card badges (Aperture adopt), pure: quality
@@ -230,6 +236,7 @@ object DownloadStore {
             item.plainError?.let { put("plainError", it) }
             put("createdAt", item.createdAt)
             put("subtitlePaths", JSONArray(item.subtitlePaths))
+            put("audioPaths", JSONArray(item.audioPaths))
             put("progressPercent", item.progressPercent)
             put("sourceName", row.sourceName)
             put("videoUrl", row.videoUrl)
@@ -291,6 +298,15 @@ object DownloadStore {
                         pArr.optString(j).takeIf { it.isNotBlank() }?.let { subPaths += it }
                     }
                 }
+                // 1.23.33: absent on old manifests -> empty.
+                val audioPaths = mutableListOf<String>()
+                val aArr = o.optJSONArray("audioPaths")
+                if (aArr != null) {
+                    for (j in 0 until aArr.length()) {
+                        aArr.optString(j).takeIf { it.isNotBlank() }
+                            ?.let { audioPaths += it }
+                    }
+                }
                 val state = try {
                     DownloadState.valueOf(o.optString("state", "QUEUED"))
                 } catch (t: Throwable) {
@@ -314,6 +330,7 @@ object DownloadStore {
                         plainError = o.optString("plainError").ifBlank { null },
                         createdAt = o.optLong("createdAt"),
                         subtitlePaths = subPaths,
+                        audioPaths = audioPaths,
                         progressPercent = o.optInt("progressPercent", -1)
                     ),
                     sourceName = o.optString("sourceName"),

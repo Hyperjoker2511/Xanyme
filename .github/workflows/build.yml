@@ -61,6 +61,10 @@ jobs:
           --tests "com.xanyme.app.Details12330Test"
           --tests "com.xanyme.app.Fix12331Test"
           --tests "com.xanyme.app.Fix12332Test"
+          --tests "com.xanyme.app.Fix12333Test"
+          --tests "com.xanyme.app.ServerFix12333Test"
+          --tests "com.xanyme.app.DownloadFix12333Test"
+          --tests "com.xanyme.app.Additions12333Test"
 
       - name: Upload unit test reports
         if: always() && !contains(github.event.head_commit.message, '[skip-tests]')

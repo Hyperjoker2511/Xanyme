@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Extension
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -118,6 +120,7 @@ import com.xanyme.app.data.LoadedExtensions
 import com.xanyme.app.data.MalAuth
 import com.xanyme.app.data.MalSync
 import com.xanyme.app.data.primaryTrackerWarning
+import com.xanyme.app.data.Additions12333
 import com.xanyme.app.data.CacheCare
 import com.xanyme.app.data.PlaybackCache
 import com.xanyme.app.data.PlaybackSettings
@@ -398,6 +401,19 @@ internal fun TvSettingsHub(
     var tvPreferredQuality by remember {
         mutableStateOf(PlaybackSettings.preferredQuality(context))
     }
+    // Data saver + notifications (1.23.33): same stores
+    // and same Additions12333 roads as the phone rows.
+    var tvDataSaverOn by remember {
+        mutableStateOf(Additions12333.isDataSaverOn(context))
+    }
+    var tvNotificationsOn by remember {
+        mutableStateOf(
+            Additions12333.notificationsEnabled(context)
+        )
+    }
+    var tvNotificationStatus by remember {
+        mutableStateOf<String?>(null)
+    }
     var tvPriorityOrder by remember {
         mutableStateOf(
             com.xanyme.app.data.StreamEngine.storedPriority(context)
@@ -472,6 +488,8 @@ internal fun TvSettingsHub(
                         ExternalPlayer.mode(tvPlayerPrefs)
                     tvRememberedPlayerLabel = ExternalPlayer
                         .rememberedPlayer(tvPlayerPrefs)?.label
+                    tvNotificationsOn = Additions12333
+                        .notificationsEnabled(context)
                 }
             }
             activity.lifecycle.addObserver(observer)
@@ -1212,6 +1230,43 @@ internal fun TvSettingsHub(
                                         value = "Restore",
                                         showChevron = false
                                     ) { onRestore() }
+                                    TvSettingDivider()
+                                    TvSettingRow(
+                                        icon = Icons.Filled.NotificationsActive,
+                                        title = "Notifications",
+                                        subtitle = "Opens Android's notification settings for Xanyme",
+                                        value = if (tvNotificationsOn) {
+                                            "On"
+                                        } else {
+                                            "Off"
+                                        },
+                                        showChevron = false
+                                    ) {
+                                        tvNotificationStatus =
+                                            if (Additions12333
+                                                    .openNotificationSettings(
+                                                        context
+                                                    )
+                                            ) {
+                                                null
+                                            } else {
+                                                "Android didn't open " +
+                                                    "notification settings " +
+                                                    "on this device"
+                                            }
+                                    }
+                                }
+                            }
+                            if (tvNotificationStatus != null) {
+                                item {
+                                    Text(
+                                        tvNotificationStatus!!,
+                                        color = TvColors.Secondary,
+                                        fontSize = su(12.8f),
+                                        modifier = Modifier.padding(
+                                            start = du(28f), end = du(20f), top = du(10f)
+                                        )
+                                    )
                                 }
                             }
                             if (backupStatus != null) {
@@ -1444,6 +1499,18 @@ internal fun TvSettingsHub(
                                                 }
                                             )
                                         )
+                                    }
+                                    TvSettingDivider()
+                                    TvSettingSwitchRow(
+                                        icon = Icons.Filled.DataSaverOn,
+                                        title = "Data saver",
+                                        subtitle = "New episodes start at 480p or lower to save data — your quality pick returns when this is off",
+                                        checked = tvDataSaverOn
+                                    ) {
+                                        tvDataSaverOn = it
+                                        tvPreferredQuality =
+                                            Additions12333
+                                                .setDataSaver(context, it)
                                     }
                                     tvPriorityOrder.forEachIndexed { slot, _ ->
                                         TvSettingDivider()

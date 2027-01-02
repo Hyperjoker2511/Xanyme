@@ -90,6 +90,119 @@ data class PendingVariant(
     val label: String = ""
 )
 
+/** Header names playback must never send as stated
+ *  (1.23.33): Host/Range/Content-Length/Connection
+ *  are owned by the HTTP stack per request (a stated
+ *  Range also breaks HLS segment reads), and a stated
+ *  Accept-Encoding defeats OkHttp's transparent gzip
+ *  / range handling. Extensions copying browser or
+ *  embed headers hand these over regularly. */
+private val STRIPPED_STREAM_HEADERS = setOf(
+    "host", "range", "content-length",
+    "connection", "accept-encoding"
+)
+
+/** Sanitise extension-stated stream headers at
+ *  prepare (1.23.33). Pure. Strips the stack-owned
+ *  names above, drops invalid entries (blank or
+ *  non-token name, blank value, CR/LF/control bytes
+ *  in the value — OkHttp would throw on those and
+ *  kill the whole prepare), merges repeated Cookie
+ *  entries (case variants included) into one
+ *  "; "-joined header with exact-duplicate cookie
+ *  pairs dropped, and folds other case-variant
+ *  duplicates to the last value under the first
+ *  casing seen. Order of first appearance is kept;
+ *  every other header rides byte-exact. */
+internal fun sanitiseStreamHeaders(
+    headers: Map<String, String>
+): Map<String, String> {
+    val tokenChars =
+        "!#$%&'*+-.^_`|~" +
+            "abcdefghijklmnopqrstuvwxyz" +
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    val out = LinkedHashMap<String, String>()
+    val keyByLower = HashMap<String, String>()
+    for ((rawName, rawValue) in headers) {
+        val name = rawName.trim()
+        val value = rawValue.trim()
+        if (name.isEmpty() ||
+            name.any { it !in tokenChars }
+        ) {
+            continue
+        }
+        if (value.isEmpty() || value.any {
+                (it.code < 0x20 && it != '\t') ||
+                    it.code == 0x7f
+            }
+        ) {
+            continue
+        }
+        val lower = name.lowercase()
+        if (lower in STRIPPED_STREAM_HEADERS) continue
+        val existingKey = keyByLower[lower]
+        if (existingKey == null) {
+            keyByLower[lower] = name
+            out[name] = value
+        } else if (lower == "cookie") {
+            val pairs = (out.getValue(existingKey)
+                .split(';') + value.split(';'))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            out[existingKey] = pairs.joinToString("; ")
+        } else {
+            out[existingKey] = value
+        }
+    }
+    return out
+}
+
+/** Health-memory write gate (1.23.33). Pure. A
+ *  playable answer is remembered-working from any
+ *  road; a FAILURE strike lands only from a
+ *  manual/tap road — details listing, prefetch and
+ *  the self-test probe (manual=false) must not
+ *  brand a server dead for a listing-time miss.
+ *  429 / never-tried / timeout-only /
+ *  deadline-deferred never record either way. */
+internal fun healthOutcomeRecordable(
+    playable: Boolean,
+    manual: Boolean,
+    detailsOnly: Boolean,
+    rateLimited: Boolean,
+    neverTried: Boolean,
+    timedOut: Boolean,
+    deadlineDeferred: Boolean
+): Boolean {
+    if (rateLimited || neverTried || timedOut ||
+        deadlineDeferred
+    ) {
+        return false
+    }
+    if (playable) return true
+    return manual && !detailsOnly
+}
+
+/** Listing-time FAILED gate (1.23.33). Pure. A
+ *  timeout-only answer and a source-stated ERROR
+ *  at listing time are NOT proven dead: their rows
+ *  stay tappable pending (deferred-only, so the
+ *  automatic details fill does not re-ask behind
+ *  the viewer's back; a tap / manual Load all
+ *  re-asks fresh) instead of FAILED-sticky, which
+ *  the automatic fill never re-asked. Only a real
+ *  failure answer parks FAILED from the walk. */
+internal fun listingParksFailed(
+    videosEmpty: Boolean,
+    deadlineDeferred: Boolean,
+    rateLimited: Boolean,
+    timedOutOnly: Boolean,
+    statedError: Boolean
+): Boolean =
+    videosEmpty && !deadlineDeferred &&
+        !rateLimited && !timedOutOnly && !statedError
+
 object ExtensionBridge {
 
     /** Step 2 serial fallback: true reverts guarded
@@ -2458,11 +2571,22 @@ object ExtensionBridge {
             outcome.errors.all {
                 StreamWalkPolicy.isTimeoutFailure(it)
             }
-        // Details listing failure: no health
-        // strike (1.23.32) — listing is not a tap.
-        if (!detailsOnly && !rateLimited &&
-            !neverTried && !timedOut &&
-            !outcome.deadlineDeferred
+        // Health strike only from a manual/tap
+        // road (1.23.33): details listing (1.23.32),
+        // prefetch and the self-test probe carry
+        // manual=false and must not brand a server
+        // dead; a playable answer still records
+        // remembered-working from any road.
+        if (healthOutcomeRecordable(
+                playable = outcome.videos.isNotEmpty(),
+                manual = manual,
+                detailsOnly = detailsOnly,
+                rateLimited = rateLimited,
+                neverTried = neverTried,
+                timedOut = timedOut,
+                deadlineDeferred =
+                    outcome.deadlineDeferred
+            )
         ) {
             SourceHealth.recordServerOutcome(
                 source.id, serverHealthKeyOf(hoster),
@@ -3498,6 +3622,14 @@ object ExtensionBridge {
                                     },
                                     retryable = true
                                 )
+                    } else if (hoster.status ==
+                        Hoster.State.ERROR
+                    ) {
+                        // Stated ERROR, not FAILED
+                        // (1.23.33): the row stays
+                        // tappable pending and still
+                        // names why it was skipped.
+                        statusErrorVerdict()
                     } else {
                         StreamWalkPolicy
                             .classifyFailedServer(
@@ -6001,29 +6133,26 @@ object ExtensionBridge {
         // Manual road only — background/prefetch/probe
         // never publish into the player's Quality.
         // Source-stated ERROR servers publish as
-        // FAILED rows from the start (1.23.25); the
-        // rest publish pending. A hand tap may still
-        // retry an ERROR server.
+        // tappable pending rows, deferred-only so
+        // the automatic fill never re-asks them
+        // (1.23.33; FAILED-sticky from listing made
+        // the fill skip them forever). The auto
+        // walk still skips them; a hand tap retries.
         fun storeOrderedPending() {
             val errorHosters = ordered.filter {
                 it.status == Hoster.State.ERROR
             }
             storePending(
                 source, episode,
-                ordered.filter {
-                    it.status != Hoster.State.ERROR
-                },
+                ordered,
                 StreamWalkPolicy.primaryTypeOf(
                     preferredType,
                     ordered.firstOrNull()
                         ?.let { statedTypeOf(it) }
                         .orEmpty()
                 ),
-                failed = errorHosters,
                 preferredLanguage = preferredLanguage,
-                failedVerdicts = errorHosters.associate {
-                    hosterKey(it) to statusErrorVerdict()
-                }
+                deferredOnly = errorHosters
             )
         }
         if (manual && probeBudgetMs == null && live()) {
@@ -6827,11 +6956,26 @@ object ExtensionBridge {
             // Deadline-deferred is pending, never
             // failed (1.23.25) — even when it was tried
             // and came back empty.
+            // Timeout-only and stated-ERROR are
+            // not proven dead (1.23.33): pending
+            // deferred-only (tap / manual Load all
+            // re-asks; the automatic fill does not
+            // hammer), never FAILED-sticky.
+            fun timedOutOnly(
+                outcome: HosterOutcome
+            ): Boolean =
+                outcome.videos.isEmpty() &&
+                    outcome.errors.isNotEmpty() &&
+                    outcome.errors.all {
+                        StreamWalkPolicy
+                            .isTimeoutFailure(it)
+                    }
             val deadlinePending = triedHosters
                 .zip(outcomes)
                 .filter {
                     it.second.videos.isEmpty() &&
                         (it.second.deadlineDeferred ||
+                            timedOutOnly(it.second) ||
                             it.second.errors.any { e ->
                                 SourceRateGate
                                     .isRateLimited(e)
@@ -6839,28 +6983,40 @@ object ExtensionBridge {
                 }
                 .map { it.first }
             val failedTried = triedHosters.zip(outcomes)
-                .filter {
-                    !it.second.deadlineDeferred &&
-                        it.second.videos.isEmpty() &&
-                        it.second.errors.none { e ->
-                            SourceRateGate.isRateLimited(e)
-                        }
+                .filter { (hoster, outcome) ->
+                    listingParksFailed(
+                        videosEmpty =
+                            outcome.videos.isEmpty(),
+                        deadlineDeferred =
+                            outcome.deadlineDeferred,
+                        rateLimited =
+                            outcome.errors.any { e ->
+                                SourceRateGate
+                                    .isRateLimited(e)
+                            },
+                        timedOutOnly =
+                            timedOutOnly(outcome),
+                        statedError = hoster.status ==
+                            Hoster.State.ERROR
+                    )
                 }
                 .map { it.first }
             val statusErrorUntried = untried.filter {
                 it.status == Hoster.State.ERROR
             }
+            val timeoutTried = triedHosters
+                .zip(outcomes)
+                .filter { timedOutOnly(it.second) }
+                .map { it.first }
             storePending(
                 source, episode,
-                untried.filter {
-                    it.status != Hoster.State.ERROR
-                } + deferredOnlyHosters +
+                untried + deferredOnlyHosters +
                     deadlinePending,
                 gate.primaryType,
-                failed = failedTried +
-                    statusErrorUntried,
+                failed = failedTried,
                 preferredLanguage = preferredLanguage,
-                deferredOnly = deferredOnlyHosters,
+                deferredOnly = deferredOnlyHosters +
+                    statusErrorUntried + timeoutTried,
                 answered = ordered.filterIndexed { i, _ ->
                     slots[i]?.videos?.isNotEmpty() == true
                 },
@@ -6872,11 +7028,7 @@ object ExtensionBridge {
                                 hosterKey(hoster) to
                                     it.verdict
                             }
-                    }.toMap() +
-                    statusErrorUntried.associate {
-                        hosterKey(it) to
-                            statusErrorVerdict()
-                    }
+                    }.toMap()
             )
             // Variants noted during collect may have
             // found no live pending set yet (this store
