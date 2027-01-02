@@ -36,11 +36,11 @@ class Details12330Test {
                 .detailsConcurrency(weak = true, powerful = false)
         )
         assertEquals(
-            2, StreamWalkPolicy
+            1, StreamWalkPolicy
                 .detailsConcurrency(weak = false, powerful = false)
         )
         assertEquals(
-            3, StreamWalkPolicy
+            2, StreamWalkPolicy
                 .detailsConcurrency(weak = false, powerful = true)
         )
         // Weak wins even if powerful also claimed.

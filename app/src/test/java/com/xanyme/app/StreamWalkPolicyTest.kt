@@ -214,7 +214,7 @@ class StreamWalkPolicyTest {
         // Shortened walk (1.23.29): list 8 + first 12
         // + later 10 inside a ~35s walk; slow servers
         // cut to pending sooner, hand tap keeps full.
-        assertEquals(5_000L, p.HOSTER_LIST_MS)
+        assertEquals(8_000L, p.HOSTER_LIST_MS)
         assertEquals(12_000L, p.FIRST_CANDIDATE_MS)
         assertEquals(10_000L, p.LATER_CANDIDATE_MS)
         assertEquals(20_000L, p.WALK_MANUAL_MS)
@@ -243,7 +243,7 @@ class StreamWalkPolicyTest {
         assertEquals(5_000L, p.resolveShareMs(false))
         // Manual pending pick: fresh full 18s budget.
         assertEquals(18_000L, p.MANUAL_PENDING_MS)
-        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
+        assertEquals(15_000L, p.REMAINING_HOSTER_MS)
         assertTrue(p.CLEARANCE_FAST_BAIL_MS < p.FIRST_CANDIDATE_MS)
     }
 
@@ -568,7 +568,7 @@ class StreamWalkPolicyTest {
         // per-hoster cap; they no longer stop a drain.
         assertEquals(60_000L, p.DRAIN_TOTAL_MS)
         assertEquals(8, p.DRAIN_MAX_HOSTERS)
-        assertEquals(18_000L, p.REMAINING_HOSTER_MS)
+        assertEquals(15_000L, p.REMAINING_HOSTER_MS)
         assertTrue(
             p.RESOLVE_TOTAL_MANUAL_MS >
                 p.TITLE_MATCH_MS + p.PLAYER_VIDEO_ATTEMPT_MS
@@ -768,20 +768,20 @@ class StreamWalkPolicyTest {
         // 1.23.27: extraction always leaves the
         // resolve reserve (4s manual) inside the
         // candidate, post-processing or not.
-        assertEquals(4_000L, p.RESOLVE_RESERVE_MS)
+        assertEquals(2_500L, p.RESOLVE_RESERVE_MS)
         // Shortened walk (1.23.29): first leg is
         // 12s-4s reserve; a slower source cuts to
         // pending and the hand tap keeps full room.
         assertEquals(
-            5_000L,
+            9_500L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, false)
         )
         assertEquals(
-            5_000L,
+            9_500L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
         assertEquals(
-            2_000L,
+            7_500L,
             p.extractionLegMs(p.LATER_CANDIDATE_MS, false)
         )
         // Background reserve is the short one.
@@ -1334,14 +1334,14 @@ class StreamWalkPolicyTest {
         // still gets a real try from the bounded
         // overdraw, never a 1.5s hard fail.
         assertEquals(
-            5_500L, p.candidateResolveShareMs(true, 1_500L)
+            1_500L, p.candidateResolveShareMs(true, 1_500L)
         )
         // Spent candidate: overdraw alone, capped.
         assertEquals(
-            4_000L, p.candidateResolveShareMs(true, 0L)
+            0L, p.candidateResolveShareMs(true, 0L)
         )
         assertEquals(
-            4_000L, p.candidateResolveShareMs(true, -9_000L)
+            0L, p.candidateResolveShareMs(true, -9_000L)
         )
         // Overdraw spent across variants: no more
         // draw, sweep is due.

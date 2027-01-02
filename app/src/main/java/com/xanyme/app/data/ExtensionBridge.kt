@@ -7300,9 +7300,10 @@ object ExtensionBridge {
             // apps. Repaired address when scheme
             // crash gave one, else original hoster
             // exactly as stated.
-            // No timeout/failure retry (1.23.35):
-            // only a repaired scheme address retries.
-            if (repaired == null ||
+            // No timeout retry (1.23.35); a real
+            // failure answer / repaired scheme retries
+            // once, no delay.
+            if (StreamWalkPolicy.isTimeoutFailure(t) ||
                 SourceRateGate.isRateLimited(t) ||
                 remainingMs() < 3_000L
             ) {

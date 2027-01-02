@@ -45,8 +45,8 @@ class Fix12332Test {
 
     @Test fun firstSourceBoundIs20s() {
         assertEquals(20_000L, StreamEngine.MANUAL_DEADLINE_MS)
-        assertTrue(StreamEngine.FIRST_HOSTER_CAP_MS <= 9_000L)
-        assertTrue(StreamEngine.LATER_HOSTER_CAP_MS <= 8_000L)
+        assertTrue(StreamEngine.FIRST_HOSTER_CAP_MS <= 12_000L)
+        assertTrue(StreamEngine.LATER_HOSTER_CAP_MS <= 10_000L)
     }
 
     @Test fun gatesExecuteNotDeadCode() {

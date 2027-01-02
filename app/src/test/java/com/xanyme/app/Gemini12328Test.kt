@@ -24,9 +24,9 @@ class Gemini12328Test {
     @Test fun watchdogResolveDeadline() {
         val st = PlaybackWatchdogState().onResolveStart(0L, true)
         assertEquals(WatchdogAction.NONE,
-            st.evaluate(31_000L, true, true, 0L, false, false).second)
+            st.evaluate(19_000L, true, true, 0L, false, false).second)
         assertEquals(WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER,
-            st.evaluate(32_000L, true, true, 0L, false, false).second)
+            st.evaluate(20_000L, true, true, 0L, false, false).second)
     }
     @Test fun watchdogDeferDoesNotConsume() {
         // RESOLVING (1.23.29): generic defer and
@@ -39,12 +39,12 @@ class Gemini12328Test {
             st.evaluate(99_000L, false, true, 0L, true, true,
                 explicitUserPaused = true).second)
     }
-    @Test fun watchdogAutoDeadline35() {
+    @Test fun watchdogAutoDeadline20() {
         val st = PlaybackWatchdogState().onResolveStart(0L, false)
         assertEquals(WatchdogAction.NONE,
-            st.evaluate(34_000L, false, true, 0L, true, false).second)
+            st.evaluate(19_000L, false, true, 0L, true, false).second)
         assertEquals(WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER,
-            st.evaluate(35_000L, false, true, 0L, true, false).second)
+            st.evaluate(20_000L, false, true, 0L, true, false).second)
     }
     @Test fun gearSevenSourceUnderQuality() {
         assertEquals(7, PLAYER_SETTINGS_GROUPS.size)

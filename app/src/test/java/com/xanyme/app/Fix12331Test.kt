@@ -28,7 +28,7 @@ class Fix12331Test {
         assertTrue(bridge.contains("Details-only = list like other apps"))
         assertTrue(bridge.contains("expandAutoRenditions("))
         assertTrue(bridge.contains("getVideoUrl(video)"))
-        assertTrue(bridge.contains("val parallelCap = if (manual"))
+        assertTrue(bridge.contains("val parallelCap = 1"))
         assertTrue(panels.contains("Mobile C anime cards"))
         assertTrue(panels.contains("TV Option A right panel"))
     }

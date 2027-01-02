@@ -7444,7 +7444,7 @@ internal data class PlaybackWatchdogState(
     val reprepareTried: Boolean = false,
     val qualityDropTried: Boolean = false,
     val hasMaster: Boolean = false,
-    val attemptStartedAtMs: Long = 0L,
+    val attemptStartedAtMs: Long = -1L,
     val firstFramePositionMs: Long = -1L,
     val advanceProven: Boolean = false
 ) {
@@ -7469,7 +7469,7 @@ internal data class PlaybackWatchdogState(
             accumulatedStallMs = 0L, sustainedAdvanceMs = 0L,
             reprepareTried = false, qualityDropTried = false,
             advanceProven = false,
-            attemptStartedAtMs = if (attemptStartedAtMs > 0L &&
+            attemptStartedAtMs = if (attemptStartedAtMs >= 0L &&
                 nowMs - attemptStartedAtMs < 20_000L) attemptStartedAtMs else nowMs)
     fun onFirstFrame(nowMs: Long, positionMs: Long) = copy(
         phase = WatchdogPhase.PLAYING, phaseStartedAtMs = nowMs,
@@ -7488,7 +7488,7 @@ internal data class PlaybackWatchdogState(
             return copy(
                 phaseStartedAtMs = phaseStartedAtMs + shift,
                 lastProgressAtMs = lastProgressAtMs + shift,
-                attemptStartedAtMs = if (attemptStartedAtMs > 0L) attemptStartedAtMs + shift else 0L,
+                attemptStartedAtMs = if (attemptStartedAtMs >= 0L) attemptStartedAtMs + shift else -1L,
                 lastEvaluateAtMs = nowMs) to WatchdogAction.NONE
         }
         val wallDelta = if (lastEvaluateAtMs > 0L)
@@ -7526,7 +7526,7 @@ internal data class PlaybackWatchdogState(
         }
         val elapsed = nowMs - phaseStartedAtMs
         val noProgress = nowMs - maxOf(lastProgressAtMs, phaseStartedAtMs)
-        val attemptElapsed = if (attemptStartedAtMs > 0L) nowMs - attemptStartedAtMs else elapsed
+        val attemptElapsed = if (attemptStartedAtMs >= 0L) nowMs - attemptStartedAtMs else elapsed
         return when (phase) {
             WatchdogPhase.RESOLVING ->
                 if (elapsed >= resolveDeadlineMs)
