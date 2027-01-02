@@ -23,8 +23,8 @@ class Fix12331Test {
         assertTrue(rows.any { it.label == "720" })
     }
     @Test fun wiring() {
-        val bridge = File("app/src/main/java/com/xanyme/app/data/ExtensionBridge.kt").readText()
-        val panels = File("app/src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt").readText()
+        val bridge = File("src/main/java/com/xanyme/app/data/ExtensionBridge.kt").readText()
+        val panels = File("src/main/java/com/xanyme/app/ui/screens/PlayerPanels.kt").readText()
         assertTrue(bridge.contains("Details-only = list like other apps"))
         assertTrue(bridge.contains("expandAutoRenditions("))
         assertTrue(bridge.contains("getVideoUrl(video)"))
