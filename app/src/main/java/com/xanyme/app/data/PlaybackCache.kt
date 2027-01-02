@@ -291,8 +291,7 @@ object PlaybackCache {
             part.startsWith("0x") || part.startsWith("0X") ->
                 part.substring(2).takeIf {
                     it.isNotEmpty() && it.all { c ->
-                        c.isDigit() || c.lowercaseChar()
-                            in 'a'..'f'
+                        c.isDigit() || (c.lowercaseChar() in 'a'..'f')
                     }
                 }?.toLongOrNull(16)
             part.length > 1 && part.startsWith("0") ->
