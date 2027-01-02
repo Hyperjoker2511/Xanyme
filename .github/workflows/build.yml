@@ -64,7 +64,7 @@ jobs:
           --tests "com.xanyme.app.Fix12333Test"
           --tests "com.xanyme.app.ServerFix12333Test"
           --tests "com.xanyme.app.DownloadFix12333Test"
-          --tests "com.xanyme.app.Additions12333Test" \
+          --tests "com.xanyme.app.Additions12333Test"
           --tests "com.xanyme.app.Fix12334Test"
 
       - name: Upload unit test reports
