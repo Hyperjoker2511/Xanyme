@@ -552,7 +552,7 @@ class Details12330Test {
             )
         )
         assertEquals(
-            "srvq:block:h:720",
+            "srvq:block:v::720:0::",
             serverQualitiesClaimant("block", selected)
         )
     }
